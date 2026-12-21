@@ -6,9 +6,11 @@ const { clientErrorRateLimiter, validateClientError, rateLimiter } = require('..
 
 // POST / is the client-side logging beacon every logged-in user's frontend ships
 // events to — any authenticated role, not just admin. It checks the token signature
-// only (authenticateTelemetry), so logging never reads the database. Everything else
-// here (reading, purging, diagnosing, auto-remediating, performance tuning) is
-// Admin-only.
+// only (authenticateTelemetry), so logging never reads the database. Frontend entries
+// (POST / and POST /client-error) are written to the console only, so Cloudflare
+// Workers Logs is their one store; GET / and the other admin routes below never see
+// them. Everything else here (reading, purging, diagnosing, auto-remediating,
+// performance tuning) is Admin-only.
 // Public client error beacon for early boot, login, and registration crashes
 router.post('/client-error', clientErrorRateLimiter, validateClientError, logsController.createLog);
 

@@ -496,6 +496,78 @@ describe('ManualRFQModal: saving', () => {
   });
 });
 
+// The postal records service could not be used (for example its TLS certificate expired): the PIN is
+// neither confirmed nor rejected, so the buyer sees a notice, types the location and can still save.
+describe('ManualRFQModal: a PIN code the postal service cannot check', () => {
+  const NOTICE_CASES: Array<[string, string | undefined, string]> = [
+    ['the message the validator returned', UI_STRINGS.pincodeVerification.unverifiedOffline, UI_STRINGS.pincodeVerification.unverifiedOffline],
+    ['the default notice when the validator returned none', undefined, UI_STRINGS.pincodeVerification.unverified],
+  ];
+  const pinInput = () => screen.getByLabelText(new RegExp(MODAL.deliveryPincodeLabel, 'i'));
+  const locationInput = () => screen.getByLabelText(new RegExp(MODAL.deliveryLocationLabel, 'i'));
+
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it.each(NOTICE_CASES)('shows %s after the typing debounce and keeps the typed location', async (_case, message, expectedNotice) => {
+    jest.useFakeTimers();
+    validationSchemas.validatePincode.mockResolvedValue({ isValid: false, unverified: true, message });
+    renderModal();
+    fireEvent.change(locationInput(), { target: { value: 'Aligarh Works' } });
+    fireEvent.change(pinInput(), { target: { value: '251002' } });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(350);
+    });
+
+    expect(validationSchemas.validatePincode).toHaveBeenCalledWith('251002');
+    expect(screen.getByText(expectedNotice)).toHaveAttribute('role', 'status');
+    expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+    expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+    expect(locationInput()).toHaveValue('Aligarh Works');
+  });
+
+  it.each(NOTICE_CASES)('shows %s when the field loses focus, before the debounce runs', async (_case, message, expectedNotice) => {
+    jest.useFakeTimers();
+    validationSchemas.validatePincode.mockResolvedValue({ isValid: false, unverified: true, message });
+    renderModal();
+    fireEvent.change(locationInput(), { target: { value: 'Aligarh Works' } });
+    fireEvent.change(pinInput(), { target: { value: '251002' } });
+
+    await act(async () => {
+      fireEvent.blur(pinInput());
+      await Promise.resolve();
+    });
+
+    expect(validationSchemas.validatePincode).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(expectedNotice)).toHaveAttribute('role', 'status');
+    expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+    expect(locationInput()).toHaveValue('Aligarh Works');
+  });
+
+  it('saves the RFQ with the unchecked PIN and the location the buyer typed', async () => {
+    validationSchemas.validatePincode.mockResolvedValue({
+      isValid: false,
+      unverified: true,
+      message: UI_STRINGS.pincodeVerification.unverified,
+    });
+    renderModal();
+    fillRow();
+    fillHeaderFields();
+    chooseMode('mode_1');
+    expect(await screen.findByText(UI_STRINGS.pincodeVerification.unverified)).toBeInTheDocument();
+
+    clickSave();
+
+    await waitFor(() => expect(rfqClient.createRFQ).toHaveBeenCalledTimes(1));
+    const payload = rfqClient.createRFQ.mock.calls[0][0];
+    expect(payload.deliveryPincode).toBe('400701');
+    expect(payload.deliveryLocation).toBe('Navi Mumbai Plant, Gate 3');
+  });
+});
+
 describe('ManualRFQModal: supporting documents', () => {
   const chooseFiles = (files: File[]) =>
     fireEvent.change(screen.getByTestId('manual-modal-attachment-input'), { target: { files } });

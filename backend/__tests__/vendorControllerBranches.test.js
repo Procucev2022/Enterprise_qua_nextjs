@@ -2278,6 +2278,293 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
         expect(resBuyerPass.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
       });
     });
+
+    describe('createVendor validation, ownership fields, and getPublicVendorById edge branches', () => {
+      test('createVendor covers PAN rejection, invalid buyer email, vendor credential trimming, and claimMigratedVendorProfile', async () => {
+        const next = jest.fn();
+        const resBadPan = mockRes();
+        await vendorController.createVendor(
+          {
+            user: { role: 'vendor', id: 'u-v-pan', email: 'vpan@co.in' },
+            body: { name: 'Bad Pan Co', majorCategory: 'IT', minorCategories: ['Laptops'], pan: 'INVALIDPAN' },
+          },
+          resBadPan,
+          next
+        );
+        expect(resBadPan.status).toHaveBeenCalledWith(400);
+
+        jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+          id: 'b-1',
+          corporateEmail: 'buyer@co.in',
+          organizationName: 'Co',
+        });
+        const resBadBuyerEmail = mockRes();
+        await vendorController.createVendor(
+          {
+            user: { role: 'buyer', id: 'u-b-1', email: 'buyer@co.in', orgName: 'Co' },
+            body: { name: 'Bad Email Co', majorCategory: 'IT', minorCategories: ['Laptops'], email: 'not-valid' },
+          },
+          resBadBuyerEmail,
+          next
+        );
+        expect(resBadBuyerEmail.status).toHaveBeenCalledWith(400);
+
+        jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+          id: 'b-1',
+          corporateEmail: 'buyer@co.in',
+          organizationName: 'Co',
+        });
+        const resBlankBuyerEmail = mockRes();
+        await vendorController.createVendor(
+          {
+            user: { role: 'buyer', id: 'u-b-1', email: 'buyer@co.in', orgName: 'Co' },
+            body: { name: 'Blank Email Co', majorCategory: 'IT', minorCategories: ['Laptops'], email: '   ' },
+          },
+          resBlankBuyerEmail,
+          next
+        );
+        expect(resBlankBuyerEmail.status).toHaveBeenCalledWith(400);
+
+        jest.spyOn(storeService, 'claimMigratedVendorProfile').mockResolvedValueOnce({
+          id: 'v-claimed-1',
+          name: 'Claimed Co',
+          email: 'trimmed@co.in',
+          tempPassword: 'secret',
+        });
+        const resClaimed = mockRes();
+        await vendorController.createVendor(
+          {
+            user: { role: 'vendor', id: 'u-v-trim', email: 'trimmed@co.in' },
+            body: {
+              name: 'Claimed Co',
+              majorCategory: 'IT',
+              minorCategories: ['Laptops'],
+              email: '  Trimmed@Co.in ',
+              password: ' pass123 ',
+              tempPassword: ' tmp123 ',
+              contactPhone: '+91 9876543210',
+            },
+          },
+          resClaimed,
+          next
+        );
+        expect(resClaimed.status).toHaveBeenCalledWith(201);
+      });
+
+      test('updateVendor checks orgId/buyerOrganizationId/buyerEmail ownership and getPublicVendorById guards private rosters', async () => {
+        const next = jest.fn();
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+          id: 'v-org-own',
+          name: 'Org Owned Co',
+          buyerOrganizationId: 'org-mine',
+          email: 'v@org.in',
+        });
+        jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValueOnce({
+          id: 'v-org-own',
+          name: 'Updated Org Co',
+        });
+        const resOrgOwn = mockRes();
+        await vendorController.updateVendor(
+          {
+            params: { id: 'v-org-own' },
+            user: { role: 'buyer', id: 'u-mine', email: 'b@mine.in', orgId: 'org-mine' },
+            body: { name: 'Updated Org Co' },
+          },
+          resOrgOwn,
+          next
+        );
+        expect(resOrgOwn.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+          id: 'v-org-foreign',
+          name: 'Foreign Org Co',
+          orgId: 'org-other',
+          email: 'v@other.in',
+        });
+        const resOrgForeign = mockRes();
+        await vendorController.updateVendor(
+          {
+            params: { id: 'v-org-foreign' },
+            user: { role: 'buyer', id: 'u-mine', email: 'b@mine.in', orgId: 'org-mine' },
+            body: { name: 'Hacked' },
+          },
+          resOrgForeign,
+          next
+        );
+        expect(resOrgForeign.status).toHaveBeenCalledWith(403);
+
+        const domainQueries = require('../src/db/domainQueries');
+        const resNoId = mockRes();
+        await vendorController.getPublicVendorById({ params: { id: '' } }, resNoId, next);
+        expect(resNoId.status).toHaveBeenCalledWith(400);
+
+        jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValueOnce(null);
+        const resNotFound = mockRes();
+        await vendorController.getPublicVendorById({ params: { id: 'v-none' } }, resNotFound, next);
+        expect(resNotFound.status).toHaveBeenCalledWith(404);
+
+        jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValueOnce({
+          id: 'v-private-1',
+          name: 'Private Roster',
+          buyerId: 'buyer-123',
+        });
+        const resPrivate = mockRes();
+        await vendorController.getPublicVendorById({ params: { id: 'v-private-1' } }, resPrivate, next);
+        expect(resPrivate.status).toHaveBeenCalledWith(404);
+
+        jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValueOnce({
+          id: 'v-public-ok',
+          name: 'Public Network Co',
+          email: 'pub@network.in',
+          source: 'procucev_network',
+        });
+        const resPublicOk = mockRes();
+        resPublicOk.setHeader = jest.fn();
+        await vendorController.getPublicVendorById({ params: { id: 'v-public-ok' }, user: null }, resPublicOk, next);
+        expect(resPublicOk.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockRejectedValueOnce(new Error('db fail'));
+        await vendorController.getPublicVendorById({ params: { id: 'v-err' } }, mockRes(), next);
+        expect(next).toHaveBeenCalled();
+
+        jest.spyOn(domainQueries, 'getPublicVendorFiltersFromDB').mockResolvedValueOnce({ categories: ['IT'], states: ['KA'] });
+        const resFiltersOk = mockRes();
+        resFiltersOk.setHeader = jest.fn();
+        await vendorController.getPublicVendorFilters({}, resFiltersOk, next);
+        expect(resFiltersOk.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        jest.spyOn(domainQueries, 'getPublicVendorFiltersFromDB').mockRejectedValueOnce(new Error('filter fail'));
+        await vendorController.getPublicVendorFilters({}, mockRes(), next);
+        expect(next).toHaveBeenCalled();
+
+        jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockRejectedValueOnce(new Error('public page fail'));
+        await vendorController.getPublicVendors({ query: {} }, mockRes(), next);
+        expect(next).toHaveBeenCalled();
+
+        // authenticateVendorDirectory missing/invalid/valid key
+        const prevKey = process.env.VENDOR_DIRECTORY_ACCESS_KEY;
+        try {
+          delete process.env.VENDOR_DIRECTORY_ACCESS_KEY;
+          const res503 = mockRes();
+          await vendorController.authenticateVendorDirectory({ body: {} }, res503, next);
+          expect(res503.status).toHaveBeenCalledWith(503);
+
+          process.env.VENDOR_DIRECTORY_ACCESS_KEY = 'secret-dir-key';
+          const res401 = mockRes();
+          await vendorController.authenticateVendorDirectory({ body: { accessKey: 'wrong' } }, res401, next);
+          expect(res401.status).toHaveBeenCalledWith(401);
+
+          const res200 = mockRes();
+          await vendorController.authenticateVendorDirectory({ body: { passcode: 'secret-dir-key' } }, res200, next);
+          expect(res200.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+        } finally {
+          if (prevKey === undefined) delete process.env.VENDOR_DIRECTORY_ACCESS_KEY;
+          else process.env.VENDOR_DIRECTORY_ACCESS_KEY = prevKey;
+        }
+
+        // getBuyerDashboardVendorSummary in-memory fallback (exercises tallyNetworkVendorCategories)
+        const pool = require('../src/db/pool');
+        jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+        jest.spyOn(storeService, 'getVendors').mockResolvedValueOnce([
+          null,
+          { id: 'v-b1', buyerId: 'buyer-sum-1', isActive: true },
+          { id: 'v-b2', addedByBuyerCompany: 'acme co', status: 'INACTIVE' },
+          { id: 'v-n1', isProcucevNetwork: true, isActive: true, majorCategory: 'IT' },
+          { id: 'v-n2', isBuyerUploaded: false, isActive: true, category: 'Packaging' },
+          { id: 'v-n3', vendorCategory: 'Procucev - AI Rec', isActive: false },
+          { id: 'v-other', buyerId: 'other-buyer', isActive: true },
+        ]);
+        jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+          id: 'buyer-sum-1',
+          organizationId: 'org-sum-1',
+          organizationName: 'Acme Co',
+          corporateEmail: 'sum@acme.in',
+        });
+        jest.spyOn(storeService, 'getRFQs').mockReturnValueOnce([]);
+        const resSummaryMem = mockRes();
+        resSummaryMem.setHeader = jest.fn();
+        await vendorController.getBuyerDashboardVendorSummary(
+          { user: { role: 'buyer', id: 'u-sum-1', email: 'sum@acme.in' }, query: {} },
+          resSummaryMem,
+          next
+        );
+        expect(resSummaryMem.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            yourVendorsCount: 2,
+            yourVendorsActiveCount: 1,
+            yourVendorsInactiveCount: 1,
+            procucevNetworkVendorsCount: 2,
+          })
+        );
+
+        // Global admin summary fallback with query filters + autoProvisionEmailMatchedVendors + ownership string/mismatch checks
+        jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+        jest.spyOn(storeService, 'getVendors').mockResolvedValueOnce([
+          { id: 'v-glob-1', buyerId: 'b-glob', isActive: true },
+          { id: 'v-glob-2', isProcucevNetwork: true, isActive: true, majorCategory: '' },
+        ]);
+        jest.spyOn(storeService, 'getRFQs').mockReturnValueOnce([]);
+        const resAdminMem = mockRes();
+        resAdminMem.setHeader = jest.fn();
+        await vendorController.getBuyerDashboardVendorSummary(
+          {
+            user: { role: 'admin', id: 'u-admin-1', email: 'admin@procucev.com' },
+            query: {
+              dateRange: '30d',
+              category: 'IT',
+              status: 'ACTIVE',
+              search: 'Acme',
+              sourcingMode: 'mode_2',
+              startDate: '2026-12-01',
+              endDate: '2026-12-15',
+              buyerId: 'all',
+            },
+          },
+          resAdminMem,
+          next
+        );
+        expect(resAdminMem.json).toHaveBeenCalledWith(expect.objectContaining({ yourVendorsCount: 1 }));
+
+        // Ownership mismatch / unauthenticated / email-search auto-provisioning branches
+        const identityQueries = require('../src/db/identityQueries');
+        expect(await vendorController.checkVendorOwnership(null, { id: 'x' })).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'vendor', email: 'a@b.in' }, { email: 'other@b.in' })).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, { buyerAccountId: 'other-acc' })).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, { buyerEmail: 'other@c.in' })).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-hist-1')).toBe(true);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-buyer-1')).toBe(true);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'vm-1')).toBe(true);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-ingest-1')).toBe(true);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-bulk-1')).toBe(true);
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({ id: 'x', name: 'X' });
+        await vendorController.updateVendor({ user: null, params: { id: 'x' }, body: { name: 'Y' } }, mockRes(), next);
+
+        // autoProvisionEmailMatchedVendors via getVendors persisted search
+        const domainQueries2 = require('../src/db/domainQueries');
+        jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true);
+        jest.spyOn(domainQueries2, 'getVendorsPageFromDB').mockResolvedValueOnce({
+          rows: [{ id: 'v-existing', email: 'already@example.com', corporateEmail: 'corp@example.com' }],
+          total: 1,
+        });
+        jest.spyOn(identityQueries, 'findVendorUsersByEmailSearch').mockResolvedValueOnce([
+          { email: 'already@example.com' },
+          { email: 'newuser@dom.test' },
+          { email: '' },
+        ]);
+        jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValueOnce({
+          id: 'v-prov-new',
+          name: 'Provisioned Vendor',
+          email: 'newuser@dom.test',
+        });
+        const resAutoProv = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', id: 'u-adm', email: 'admin@procucev.com' }, query: { search: '@dom.test', limit: '20' } },
+          resAutoProv,
+          next
+        );
+        expect(resAutoProv.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+      });
+    });
   });
 });
 

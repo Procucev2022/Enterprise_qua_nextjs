@@ -147,19 +147,27 @@ async function getCreditHistory(req, res, next) {
 
     const { reconcileVendorCreditLedger, formatCreditHistoryEntries } = require('../services/vendorCreditLedgerService');
     const ledger = reconcileVendorCreditLedger(transactions);
+    const hasLedgerRows = Array.isArray(transactions) && transactions.length > 0;
+    const isUnlimited = Boolean(
+      creditInfo.hasUnlimitedDownloads ||
+      String(creditInfo.subscriptionPlan || vendor.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
+    );
     const isSubscribed = Boolean(
       creditInfo.isSubscribed ||
+      isUnlimited ||
       vendor.subscriptionPlan === 'connect' ||
       vendor.subscriptionPlan === 'select'
     );
-    const totalCreditsAllocated = ledger.totalCreditsAllocated > 0
+    const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
+    const totalCreditsAllocated = hasLedgerRows
       ? ledger.totalCreditsAllocated
       : alloc;
-    const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
-    const totalCreditsConsumed = ledger.totalCreditsConsumed > 0
-      ? Math.max(ledger.totalCreditsConsumed, snapshotUsed)
+    const totalCreditsConsumed = hasLedgerRows
+      ? ledger.totalCreditsConsumed
       : snapshotUsed;
-    const availableCredits = Math.max(0, totalCreditsAllocated - totalCreditsConsumed);
+    const availableCredits = hasLedgerRows
+      ? ledger.availableCredits
+      : Math.max(0, totalCreditsAllocated - totalCreditsConsumed);
 
     const summary = {
       totalCreditsAllocated,
@@ -169,6 +177,7 @@ async function getCreditHistory(req, res, next) {
       adjustedCredits: ledger.adjustedCredits,
       currentCreditBalance: availableCredits,
       isSubscribed,
+      isUnlimited,
       subscriptionPlan: creditInfo.subscriptionPlan || vendor.subscriptionPlan || 'Free Tier',
     };
 
@@ -545,6 +554,23 @@ async function getVendorPaymentHistory(req, res, next) {
       });
     }
 
+    try {
+      const internalTaskQueries = require('../db/internalTaskQueries');
+      const { resolveSellerOfflinePaymentPlan } = require('../config/constants');
+      const offlineTasks = await internalTaskQueries.getOfflinePaymentTasksForAccount('SELLER', [vendor.id, id].filter(Boolean));
+      for (const task of offlineTasks) {
+        payments.push(
+          internalTaskQueries.mapOfflinePaymentTaskToHistoryItem(task, {
+            resolvePlan: resolveSellerOfflinePaymentPlan,
+          })
+        );
+      }
+    } catch (offlineErr) {
+      logger.warn('Failed to load vendor offline payment history', { vendorId: vendor.id, error: offlineErr?.message || offlineErr }, 'VENDOR_CONTROLLER');
+    }
+
+    payments.sort((a, b) => new Date(b.transactionDate || b.date || 0).getTime() - new Date(a.transactionDate || a.date || 0).getTime());
+
     let totalPaid = 0;
     let totalSuccessful = 0;
     let pending = 0;
@@ -552,7 +578,7 @@ async function getVendorPaymentHistory(req, res, next) {
     let refunded = 0;
 
     for (const p of payments) {
-      const st = String(p.status).toUpperCase();
+      const st = String(p.status || '').toUpperCase();
       if (st === 'PAID' || st === 'SUCCESS' || st === 'COMPLETED') {
         totalPaid += p.amount || 0;
         totalSuccessful += 1;
@@ -612,7 +638,12 @@ async function addQuoteCredits(req, res, next) {
     const reason = validation.sanitizedData.reason || `Manual quote credit addition by ${actor}`;
 
     const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
-    const creditInfo = storeService.getVendorRfqCredits(vendor.id, vendor);
+    const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+    const creditInfo = await reconcileCreditsSnapshotWithLedger(
+      vendor.id,
+      storeService.getVendorRfqCredits(vendor.id, vendor),
+      { domainQueries, pool, logger }
+    );
     const planKey = String(vendor.subscriptionPlan || '').toLowerCase();
     const isSubscribed = Boolean(VENDOR_PLAN_RFQ_QUOTA[planKey] !== undefined || creditInfo.isSubscribed);
     const currentBalance = isSubscribed
@@ -647,8 +678,8 @@ async function addQuoteCredits(req, res, next) {
           await client.query('BEGIN');
           inTx = true;
           await client.query(
-            "UPDATE vendors SET credits = $1, raw = jsonb_set(COALESCE(raw, '{}'::jsonb), '{freeQuotationCredits}', $2) WHERE id = $3",
-            [updatedBalance, JSON.stringify(updatedBalance), vendor.id]
+            "UPDATE vendors SET raw = jsonb_set(COALESCE(raw, '{}'::jsonb), '{freeQuotationCredits}', $1) WHERE id = $2",
+            [JSON.stringify(updatedBalance), vendor.id]
           );
           await client.query(
             `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
@@ -761,6 +792,9 @@ async function requestCreditApproval(req, res, next) {
       transactionId,
       buyerSourceMode,
       sellerSourceMode,
+      targetMode,
+      subscriptionMode,
+      mode,
       paymentAmount,
       proofFileName,
       proofFileUrl,
@@ -780,6 +814,23 @@ async function requestCreditApproval(req, res, next) {
       finalPayableAmount,
     } = validation.sanitizedData;
 
+    const { parseCanonicalSubscriptionMode, formatCurrencyAmount } = require('../config/constants');
+    const resolvedOfflineMode =
+      requestType === 'Offline Payments'
+        ? parseCanonicalSubscriptionMode(
+            targetMode || subscriptionMode || sellerSourceMode || selectedMode || buyerSourceMode || mode
+          )
+        : null;
+    if (requestType === 'Offline Payments' && !resolvedOfflineMode) {
+      return res.status(400).json({
+        success: false,
+        error: 'Validation failed on quote credit approval request.',
+        details: {
+          targetMode: 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).',
+        },
+      });
+    }
+
     // The maker is the signed-in user. The request body does not set who submitted the approval.
     const makerName = actorDisplayName(req.user);
     if (!makerName) {
@@ -791,7 +842,12 @@ async function requestCreditApproval(req, res, next) {
 
     const vendorLabel = vendor.name || vendor.id;
     const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
-    const creditInfo = storeService.getVendorRfqCredits(vendor.id, vendor);
+    const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+    const creditInfo = await reconcileCreditsSnapshotWithLedger(
+      vendor.id,
+      storeService.getVendorRfqCredits(vendor.id, vendor),
+      { domainQueries, pool, logger }
+    );
     const planKey = String(vendor.subscriptionPlan || '').toLowerCase();
     const isSubscribed = Boolean(VENDOR_PLAN_RFQ_QUOTA[planKey] !== undefined || creditInfo.isSubscribed);
     const balance = isSubscribed
@@ -845,10 +901,10 @@ async function requestCreditApproval(req, res, next) {
     } else if (requestType === 'Offline Payments') {
       taskCategory = 'PAYMENT';
       taskType = 'Offline Payments';
-      const safeAmount = Number(paymentAmount !== undefined ? paymentAmount : numAmount) || 0;
+      const safeAmount = Math.round((Number(paymentAmount !== undefined ? paymentAmount : numAmount) || 0) * 100) / 100;
       effectiveAmount = safeAmount;
       const ref = transactionId || paymentReference || (paymentType === 'Cash' ? 'Cash' : '');
-      const formattedAmount = safeAmount.toLocaleString('en-IN');
+      const formattedAmount = formatCurrencyAmount(safeAmount);
       title = `Offline Payment Verification: ₹${formattedAmount} for ${vendorLabel}`;
       description = reason || `Offline payment verification (${paymentReference ? `Ref: ${paymentReference}` : (ref ? `Ref: ${ref}` : 'Offline')}) for ${vendorLabel}`;
       valueImpact = `₹${formattedAmount} (${paymentReference ? `Ref: ${paymentReference}` : (paymentType ? `${paymentType}${ref && paymentType !== 'Cash' ? ` • ${ref}` : ''}` : 'Offline Payment')})`;
@@ -913,13 +969,16 @@ async function requestCreditApproval(req, res, next) {
           payment_date: paymentDate,
           payment_type: paymentType,
           transaction_id: transactionId || paymentReference,
-          seller_source_mode: sellerSourceMode || selectedMode || buyerSourceMode,
+          seller_source_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (sellerSourceMode || selectedMode || buyerSourceMode),
+          target_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (targetMode || sellerSourceMode || selectedMode || buyerSourceMode),
+          subscription_mode: resolvedOfflineMode ? resolvedOfflineMode.subscriptionMode : subscriptionMode,
+          ...(requestType === 'Offline Payments' ? { require_mode_activation: true } : {}),
           payment_amount: effectiveAmount,
           proof_file_name: proofFileName,
           proof_file_url: proofFileUrl,
           proof_file_type: proofFileType,
           proof_file_size: proofFileSize,
-          selected_mode: selectedMode,
+          selected_mode: selectedMode || (resolvedOfflineMode ? resolvedOfflineMode.mode : undefined),
           billing_duration: billingDuration,
           original_price: originalPrice,
           discount_amount: discountAmount,
@@ -954,7 +1013,12 @@ async function requestCreditApproval(req, res, next) {
         maker_role: makerRole,
         assigned_approver: approverName,
         status: 'Pending',
-        details: description,
+        details: requestType === 'Offline Payments'
+          ? [
+              reason,
+              `[${resolvedOfflineMode ? resolvedOfflineMode.mode : (sellerSourceMode || selectedMode || 'Connect Model')} • ${paymentType || 'Offline'}${paymentType !== 'Cash' && (transactionId || paymentReference) ? ` • Txn ID: ${transactionId || paymentReference}` : ''}${paymentDate ? ` • Date: ${paymentDate}` : ''}${proofFileName ? ` • Proof: ${proofFileName}` : ''}]`,
+            ].filter(Boolean).join(' ')
+          : description,
         seller_id: vendor.id,
         raw: {
           proof_file_name: proofFileName,
@@ -963,10 +1027,13 @@ async function requestCreditApproval(req, res, next) {
           proof_file_size: proofFileSize,
           payment_date: paymentDate,
           payment_type: paymentType,
-          transaction_id: transactionId,
+          transaction_id: transactionId || paymentReference,
           payment_amount: effectiveAmount,
-          seller_source_mode: sellerSourceMode || selectedMode || buyerSourceMode,
-          selected_mode: selectedMode,
+          seller_source_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (sellerSourceMode || selectedMode || buyerSourceMode),
+          target_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (targetMode || sellerSourceMode || selectedMode || buyerSourceMode),
+          subscription_mode: resolvedOfflineMode ? resolvedOfflineMode.subscriptionMode : subscriptionMode,
+          ...(requestType === 'Offline Payments' ? { require_mode_activation: true } : {}),
+          selected_mode: selectedMode || (resolvedOfflineMode ? resolvedOfflineMode.mode : undefined),
           billing_duration: billingDuration,
           original_price: originalPrice,
           discount_amount: discountAmount,

@@ -90,9 +90,15 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
   const workspace = ROLE_WORKSPACE_META[role];
   const navItems = ROLE_SIDEBAR_NAV[role];
 
+  const standaloneItems = useMemo(
+    () => navItems.filter((item) => item.standalone),
+    [navItems]
+  );
+
   const navGroups = useMemo<NavGroup[]>(
     () =>
       navItems.reduce<NavGroup[]>((groups, item) => {
+        if (item.standalone) return groups;
         const bucket = groups.find((entry) => entry.group === item.group);
         if (bucket) {
           bucket.items.push(item);
@@ -102,6 +108,51 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
       }, []),
     [navItems]
   );
+
+  const renderNavItem = (item: (typeof navItems)[number]) => {
+    const ItemIcon = SIDEBAR_ICONS[item.icon];
+    // The URL is the single source of truth for which module is
+    // active, so deep links and browser back/forward stay in sync.
+    const isActive = pathname === item.route;
+
+    return (
+      <Link
+        key={item.id}
+        href={item.route}
+        onClick={() => setMobileOpen(false)}
+        aria-label={item.screenTag ? `${item.screenTag}: ${item.label}` : item.label}
+        aria-current={isActive ? 'page' : undefined}
+        title={item.description}
+        className={`group w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border transition-all text-left ${
+          isActive
+            ? `${workspace.accentActive} border-transparent shadow-xs`
+            : `border-transparent text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800/60 ${workspace.accentRing}`
+        }`}
+      >
+        <span
+          className={`flex items-center justify-center w-7 h-7 rounded-lg shrink-0 border transition-all ${
+            isActive
+              ? 'bg-white/20 border-white/30 text-white'
+              : 'bg-slate-100 dark:bg-gray-800/70 border-slate-200 dark:border-gray-700/60'
+          }`}
+        >
+          <ItemIcon size={14} />
+        </span>
+
+        <span className="min-w-0 flex-1">
+          <span className="truncate text-[12px] font-semibold block">{item.label}</span>
+        </span>
+
+        {isActive && (
+          <span
+            aria-hidden="true"
+            title={NAV.activeModuleIndicator}
+            className="w-1.5 h-1.5 rounded-full bg-white shrink-0"
+          />
+        )}
+      </Link>
+    );
+  };
 
   if (!isLoggedIn) {
     return null;
@@ -157,7 +208,13 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
         </div>
 
         {/* Module Groups */}
-        <nav className="flex-1 px-2 pb-2">
+        <nav className="flex-1 px-2 pb-2 pt-2">
+          {standaloneItems.length > 0 && (
+            <div className="space-y-0.5 pb-1">
+              {standaloneItems.map(renderNavItem)}
+            </div>
+          )}
+
           {navGroups.map((group) => {
             const isCollapsed = Boolean(collapsedSections[group.group]);
 
@@ -181,50 +238,7 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
 
                 {!isCollapsed && (
                   <div className="space-y-0.5">
-                    {group.items.map((item) => {
-                      const ItemIcon = SIDEBAR_ICONS[item.icon];
-                      // The URL is the single source of truth for which module is
-                      // active, so deep links and browser back/forward stay in sync.
-                      const isActive = pathname === item.route;
-
-                      return (
-                        <Link
-                          key={item.id}
-                          href={item.route}
-                          onClick={() => setMobileOpen(false)}
-                          aria-label={item.screenTag ? `${item.screenTag}: ${item.label}` : item.label}
-                          aria-current={isActive ? 'page' : undefined}
-                          title={item.description}
-                          className={`group w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border transition-all text-left ${
-                            isActive
-                              ? `${workspace.accentActive} border-transparent shadow-xs`
-                              : `border-transparent text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800/60 ${workspace.accentRing}`
-                          }`}
-                        >
-                          <span
-                            className={`flex items-center justify-center w-7 h-7 rounded-lg shrink-0 border transition-all ${
-                              isActive
-                                ? 'bg-white/20 border-white/30 text-white'
-                                : 'bg-slate-100 dark:bg-gray-800/70 border-slate-200 dark:border-gray-700/60'
-                            }`}
-                          >
-                            <ItemIcon size={14} />
-                          </span>
-
-                          <span className="min-w-0 flex-1">
-                            <span className="truncate text-[12px] font-semibold block">{item.label}</span>
-                          </span>
-
-                          {isActive && (
-                            <span
-                              aria-hidden="true"
-                              title={NAV.activeModuleIndicator}
-                              className="w-1.5 h-1.5 rounded-full bg-white shrink-0"
-                            />
-                          )}
-                        </Link>
-                      );
-                    })}
+                    {group.items.map(renderNavItem)}
                   </div>
                 )}
               </div>

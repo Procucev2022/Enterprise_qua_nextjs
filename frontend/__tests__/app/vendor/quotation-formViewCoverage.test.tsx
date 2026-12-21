@@ -1085,7 +1085,9 @@ describe('bid form', () => {
 
     fireEvent.change(screen.getByLabelText('Rate for Centrifugal Pump 15HP'), { target: { value: '1250' } });
     fireEvent.change(screen.getByLabelText('Rate for Mounting Base Plate'), { target: { value: '300' } });
-    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    const exportBtn = screen.getByRole('button', { name: /Export as Excel/ });
+    fireEvent.click(exportBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: UI_STRINGS.vendorQuotationPage.exportExcelRfqLevel }));
 
     expect(mockedExcelExport).toHaveBeenCalledTimes(1);
     expect(mockedExcelExport).toHaveBeenCalledWith(
@@ -1097,13 +1099,16 @@ describe('bid form', () => {
       {},
       {},
       false,
-      undefined
+      'INR',
+      undefined,
+      '',
+      ''
     );
 
-    // Toggling Item-wise Warranty & Lead Time ON switches Excel export flag to true
-    fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
-    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
-    expect(mockedExcelExport).toHaveBeenCalledWith(
+    // Format 1 (Item-Wise) is also available while the UI switch is OFF, and Format 2 stays available with switch ON
+    fireEvent.click(exportBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: UI_STRINGS.vendorQuotationPage.exportExcelItemWise }));
+    expect(mockedExcelExport).toHaveBeenLastCalledWith(
       BID_RFQ_NUMBER,
       opportunity.lineItems,
       { 'li-1': '1250', 'li-2': '300' },
@@ -1112,7 +1117,28 @@ describe('bid form', () => {
       {},
       {},
       true,
-      undefined
+      'INR',
+      undefined,
+      '',
+      ''
+    );
+
+    fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
+    fireEvent.click(exportBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: UI_STRINGS.vendorQuotationPage.exportExcelRfqLevel }));
+    expect(mockedExcelExport).toHaveBeenLastCalledWith(
+      BID_RFQ_NUMBER,
+      opportunity.lineItems,
+      { 'li-1': '1250', 'li-2': '300' },
+      {},
+      {},
+      {},
+      {},
+      false,
+      'INR',
+      undefined,
+      '',
+      ''
     );
   });
 

@@ -18,6 +18,7 @@ import type {
   MajorMinorCategory,
   CurrencyCode,
   CurrencyConfig,
+  MockDbOverloadOperation,
 } from './types';
 import { UI_STRINGS, formatString } from './uiStrings';
 import {
@@ -550,7 +551,8 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       label: NAV_ITEMS.commandCenter.label,
       description: NAV_ITEMS.commandCenter.description,
       icon: 'Layers',
-      group: NAV_GROUPS.buyerSourcing,
+      group: '',
+      standalone: true,
       route: '/buyer/dashboard',
     },
     {
@@ -1075,18 +1077,31 @@ export const ORGANIZATION_TYPE_OPTIONS: OrganizationType[] = [
  * inconsistency this constant exists to prevent.
  */
 export const DEFAULT_CURRENCY: CurrencyCode = 'INR';
+export const CUSTOM_CURRENCY_OPTION = 'OTHERS' as const;
+export const CUSTOM_CURRENCY_CODE_PATTERN = /^[A-Z]{2,6}$/;
+const INVALID_CURRENCY_TOKENS = new Set([
+  'UNKNOWN',
+  'INVALID',
+  'NONE',
+  'NULL',
+  'UNDEFINED',
+  'NA',
+  'N/A',
+  'OTHER',
+  'OTHERS',
+]);
 
 export const SUPPORTED_CURRENCIES: readonly CurrencyConfig[] = [
   { code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en-IN', label: 'INR (₹) - Indian Rupee' },
   { code: 'USD', name: 'US Dollar', symbol: '$', locale: 'en-US', label: 'USD ($) - US Dollar' },
   { code: 'EUR', name: 'Euro', symbol: '€', locale: 'en-IE', label: 'EUR (€) - Euro' },
   { code: 'GBP', name: 'British Pound Sterling', symbol: '£', locale: 'en-GB', label: 'GBP (£) - British Pound Sterling' },
-  { code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED (AED) - UAE Dirham' },
+  { code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED - UAE Dirham' },
 ] as const;
 
 export const SUPPORTED_CURRENCY_CODES: readonly CurrencyCode[] = SUPPORTED_CURRENCIES.map((c) => c.code);
 
-export const SUPPORTED_CURRENCY_MAP: Readonly<Record<CurrencyCode, CurrencyConfig>> = {
+export const SUPPORTED_CURRENCY_MAP: Readonly<Record<string, CurrencyConfig>> = {
   INR: SUPPORTED_CURRENCIES[0],
   USD: SUPPORTED_CURRENCIES[1],
   EUR: SUPPORTED_CURRENCIES[2],
@@ -1119,6 +1134,23 @@ const CURRENCY_ALIASES: Readonly<Record<string, CurrencyCode>> = {
   DIRHAMS: 'AED',
 };
 
+export function isPresetCurrencyCode(code?: unknown): boolean {
+  if (typeof code !== 'string') return false;
+  const trimmed = code.trim().toUpperCase();
+  return Boolean(trimmed && trimmed in CURRENCY_ALIASES);
+}
+
+export function normalizeCurrencyName(name?: unknown): string {
+  if (typeof name !== 'string') return '';
+  return name.trim().replace(/\s+/g, ' ').slice(0, 64);
+}
+
+export function isValidCustomCurrencyCode(code?: unknown): boolean {
+  if (typeof code !== 'string') return false;
+  const trimmed = code.trim().toUpperCase();
+  return Boolean(trimmed && !INVALID_CURRENCY_TOKENS.has(trimmed) && CUSTOM_CURRENCY_CODE_PATTERN.test(trimmed));
+}
+
 export function normalizeCurrencyCode(code?: unknown): CurrencyCode {
   if (typeof code !== 'string') return DEFAULT_CURRENCY;
   const trimmed = code.trim().toUpperCase();
@@ -1126,15 +1158,43 @@ export function normalizeCurrencyCode(code?: unknown): CurrencyCode {
   if (trimmed in CURRENCY_ALIASES) {
     return CURRENCY_ALIASES[trimmed];
   }
+  if (isValidCustomCurrencyCode(trimmed)) {
+    return trimmed;
+  }
   return DEFAULT_CURRENCY;
 }
 
-export function getCurrencyConfig(code?: unknown): CurrencyConfig {
-  return SUPPORTED_CURRENCY_MAP[normalizeCurrencyCode(code)];
+export function getCurrencyConfig(code?: unknown, currencyName?: unknown): CurrencyConfig {
+  const normalized = normalizeCurrencyCode(code);
+  const preset = SUPPORTED_CURRENCY_MAP[normalized];
+  if (preset) {
+    return preset;
+  }
+  const cleanName = normalizeCurrencyName(currencyName);
+  return {
+    code: normalized,
+    name: cleanName || normalized,
+    symbol: normalized,
+    locale: 'en-US',
+    label: cleanName ? `${cleanName} (${normalized})` : normalized,
+    isCustom: true,
+  };
 }
 
 export function getCurrencySymbol(code?: unknown): string {
   return getCurrencyConfig(code).symbol;
+}
+
+export function getCurrencyHeaderTag(code?: unknown, currencyName?: unknown): string {
+  const cfg = getCurrencyConfig(code, currencyName);
+  if (cfg.isCustom) {
+    const cleanName = normalizeCurrencyName(currencyName);
+    if (cleanName && cleanName.toUpperCase() !== cfg.code) {
+      return `${cleanName}, ${cfg.code}`;
+    }
+    return cfg.code;
+  }
+  return cfg.symbol && cfg.symbol !== cfg.code ? `${cfg.code}, ${cfg.symbol}` : cfg.code;
 }
 
 export function formatCurrencyNumber(
@@ -1173,7 +1233,7 @@ export function formatCurrencyValue(
   const formattedNumber = options
     ? absVal.toLocaleString(cfg.locale, options)
     : Math.round(absVal).toLocaleString(cfg.locale);
-  const prefix = cfg.symbol === 'AED' ? `${cfg.symbol} ` : cfg.symbol;
+  const prefix = cfg.isCustom || cfg.code === 'AED' ? `${cfg.code} ` : cfg.symbol;
   return `${isNegative ? '-' : ''}${prefix}${formattedNumber}`;
 }
 
@@ -1436,9 +1496,9 @@ export function isBuyerQuotesSealed(
 ): boolean {
   if (!rfq) return false;
   if (role && role !== 'buyer') return false;
-  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-  if (mode === RFQ_MODES.MODE_0 || mode === 'v0' || mode === 'version_0') return false;
   if (isRfqConcluded(rfq)) return false;
+  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  if (mode === RFQ_MODES.MODE_0 || mode === 'v0' || mode === 'version_0') return true;
 
   const created = parseRfqTimestamp(rfq.createdAt);
   const closing = parseRfqTimestamp(rfq.closingDeadline);
@@ -1703,6 +1763,61 @@ export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 250;
 export const ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS = 450;
 /** Minimum characters required before triggering a server-side admin account search. */
 export const ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH = 2;
+
+/**
+ * Database overload experiment (lib/mockDbOverload.ts). The mocked reply copies what the backend sends
+ * when Cloudflare D1 is overloaded: backend/src/middleware/errorHandler.js with D1_OVERLOAD_CONFIG.
+ */
+export const MOCK_DB_OVERLOAD_CONFIG = Object.freeze({
+  /** Query parameter that overrides the MOCK_DB_OVERLOAD build variable for the browser tab. */
+  QUERY_PARAM: 'MOCK_DB_OVERLOAD',
+  /** sessionStorage key that keeps the tab's override ('true' or 'false') across page changes. */
+  SESSION_STORAGE_KEY: 'procucev_mock_db_overload',
+  /** How long a covered request waits before it fails (ms). */
+  RESPONSE_DELAY_MS: 3 * 1000,
+  RESPONSE_STATUS: 503,
+  RESPONSE_STATUS_TEXT: 'Service Unavailable',
+  /** Same value as the backend's D1_OVERLOAD_CONFIG.RETRY_AFTER_SECONDS. */
+  RETRY_AFTER_SECONDS: 15,
+  /** Marks a mocked reply. The backend never sends this header. */
+  RESPONSE_HEADER: 'X-Mock-Db-Overload',
+  /**
+   * How long after a mocked reply frontend log entries stay in the browser instead of going to the
+   * backend (ms). The caller's error handling, which may log the failure, runs right after the reply.
+   */
+  LOCAL_LOG_WINDOW_MS: 5 * 1000,
+  LOG_CATEGORY: 'MOCK_DB_OVERLOAD',
+});
+/** Signed-in roles the database overload experiment applies to. Buyer and vendor sessions are never affected. */
+export const MOCK_DB_OVERLOAD_ROLES: readonly UserRole[] = Object.freeze(['admin', 'category_manager']);
+const MOCK_DB_OVERLOAD_OFFLINE_PAYMENT_REQUEST_TYPE: ApprovalRequestType = 'Offline Payments';
+/**
+ * The only requests that get the mocked reply while the experiment is on. Every other request is sent.
+ * Credit additions, deletions, discounts and trials share the offline payment endpoints, so those
+ * entries also match the body's `requestType`.
+ */
+export const MOCK_DB_OVERLOAD_OPERATIONS: readonly MockDbOverloadOperation[] = Object.freeze([
+  // Admin Infra Control: "Create Account" for a buyer or vendor.
+  { id: 'ADMIN_ACCOUNT_CREATE', method: 'POST', pathPattern: /^\/api\/admin\/accounts\/?$/ },
+  // Admin Infra Control: "Switch to Vendor" / "Switch to Buyer".
+  { id: 'ADMIN_ACCOUNT_CONVERT_ROLE', method: 'PATCH', pathPattern: /^\/api\/admin\/accounts\/[^/]+\/convert-role\/?$/ },
+  // Admin Infra Control: "Delete Account".
+  { id: 'ADMIN_ACCOUNT_DELETE', method: 'DELETE', pathPattern: /^\/api\/admin\/accounts\/[^/]+\/?$/ },
+  // Buyer dossier: Offline Payments proof, payment type and mode, submitted for approval.
+  {
+    id: 'BUYER_OFFLINE_PAYMENT_SUBMIT',
+    method: 'POST',
+    pathPattern: /^\/api\/buyer-accounts\/[^/]+\/request-credit-approval\/?$/,
+    requestType: MOCK_DB_OVERLOAD_OFFLINE_PAYMENT_REQUEST_TYPE,
+  },
+  // Seller dossier: Offline Payments proof, payment type and model, submitted for approval.
+  {
+    id: 'SELLER_OFFLINE_PAYMENT_SUBMIT',
+    method: 'POST',
+    pathPattern: /^\/api\/vendors\/[^/]+\/request-credit-approval\/?$/,
+    requestType: MOCK_DB_OVERLOAD_OFFLINE_PAYMENT_REQUEST_TYPE,
+  },
+]);
 /** Support chat endpoint (POST). It answers only when a support service is connected. */
 export const SUPPORT_CHAT_ENDPOINT = '/api/support-chat';
 /** How long the support chat widget shows the copied confirmation (ms). */
@@ -2332,21 +2447,25 @@ export function resolveVendorDisplayName(
 /** Classification helper: Uploaded by Buyer using ownership & ingestion source attributes. */
 export function isBuyerUploadedVendor(v: VendorOwnershipShape | null | undefined): boolean {
   if (!v || v.isProcucevNetwork || v.isBuyerUploaded === false) return false;
-  if (v.isBuyerUploaded === true) return true;
+  if (v.isBuyerUploaded === true || (v as { isOwnVendor?: boolean }).isOwnVendor === true) return true;
   const vendorCategory = String(v.vendorCategory || '').toLowerCase().trim();
   if (vendorCategory === 'procucev network' || vendorCategory === 'procucev - ai rec') return false;
   if (vendorCategory === 'client list') return true;
   const s = String(v.source || '').toLowerCase().trim();
+  const idStr = String((v as { id?: string }).id || '').toLowerCase().trim();
   return (
     s === 'buyer_uploaded' ||
     s === 'vendor_master_ingestion' ||
     s === 'historical_purchase_dump' ||
     s === 'buyer_manual' ||
     s === 'buyer_excel' ||
+    s === 'buyer_vendor' ||
+    s === 'private_roster' ||
     s === 'buyer' ||
     s.includes('buyer') ||
     s.includes('ingestion') ||
     s.includes('purchase_dump') ||
+    idStr.startsWith('v-master-') ||
     Boolean(v.addedByBuyerCompany) ||
     Boolean(v.buyerId) ||
     Boolean(v.buyerAccountId)

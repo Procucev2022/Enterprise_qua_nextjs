@@ -17,7 +17,7 @@ import {
   DEFAULT_CURRENCY,
   formatCurrency,
   formatIndianSlashDate,
-  getCurrencySymbol,
+  getCurrencyHeaderTag,
   normalizeCurrencyCode,
 } from './constants';
 import { UI_STRINGS, formatString } from './uiStrings';
@@ -809,11 +809,11 @@ export function buildBidComparisonWorksheet(
   const includeWarrantyAndLeadTime = options?.includeWarrantyAndLeadTime !== false;
   const perVendorCols = includeWarrantyAndLeadTime ? VENDOR_BLOCK_COL_COUNT : 6;
   const currencyCode = normalizeCurrencyCode(rfq?.currency);
-  const currencySymbol = getCurrencySymbol(currencyCode);
-  const colInitialUnitPrice = formatString(QM.colInitialUnitPrice, { symbol: currencySymbol });
-  const colFinalUnitPrice = formatString(QM.colFinalUnitPrice, { symbol: currencySymbol });
-  const colInitialTotalAmount = formatString(QM.colInitialTotalAmount, { symbol: currencySymbol });
-  const colFinalTotalAmount = formatString(QM.colFinalTotalAmount, { symbol: currencySymbol });
+  const currencyTag = getCurrencyHeaderTag(currencyCode, rfq?.currencyName);
+  const colInitialUnitPrice = formatString(QM.colInitialUnitPrice, { tag: currencyTag });
+  const colFinalUnitPrice = formatString(QM.colFinalUnitPrice, { tag: currencyTag });
+  const colInitialTotalAmount = formatString(QM.colInitialTotalAmount, { tag: currencyTag });
+  const colFinalTotalAmount = formatString(QM.colFinalTotalAmount, { tag: currencyTag });
 
   const headerRow1: (string | number)[] = [
     QM.colSno,
@@ -1113,8 +1113,17 @@ export function downloadBidComparisonExcel(rfq: RFQItem, quotes: QuoteComparison
  * Single-sheet full quotes Excel export with complete untruncated specs,
  * all 6 vendor columns, and summary rows without Best Price or blank rows.
  */
-export function downloadFullQuotesExcel(rfq: RFQItem, quotes: QuoteComparison[]): void {
-  downloadComparisonWorkbook(rfq, quotes || [], 'Full_Quotes', { includeWarrantyAndLeadTime: true });
+export function downloadFullQuotesExcel(
+  rfq: RFQItem,
+  quotes: QuoteComparison[],
+  includeWarrantyAndLeadTime: boolean = true
+): void {
+  downloadComparisonWorkbook(
+    rfq,
+    quotes || [],
+    includeWarrantyAndLeadTime ? 'Full_Quotes' : 'Full_Quotes_RFQLevel',
+    { includeWarrantyAndLeadTime }
+  );
 }
 
 /**
@@ -1125,8 +1134,9 @@ export function downloadFullQuotesExcel(rfq: RFQItem, quotes: QuoteComparison[])
  */
 export function downloadSingleVendorQuoteExcel(rfq: RFQItem, quote: QuoteComparison): void {
   const currencyCode = normalizeCurrencyCode(rfq?.currency || quote?.currency);
-  const unitPriceHeader = `Unit Price (${currencyCode})`;
-  const totalPriceHeader = `Total Price (${currencyCode})`;
+  const currencyTag = getCurrencyHeaderTag(currencyCode, rfq?.currencyName || quote?.currencyName);
+  const unitPriceHeader = formatString(UI_STRINGS.vendorQuotationPage.colRate, { tag: currencyTag });
+  const totalPriceHeader = formatString(UI_STRINGS.vendorQuotationPage.colAmount, { tag: currencyTag });
   const lineItemQuotes = Array.isArray(quote.lineItemQuotes) ? quote.lineItemQuotes : [];
   const rows: Record<string, string | number>[] = lineItemQuotes.length > 0
     ? lineItemQuotes.map((item, idx) => ({
@@ -1198,11 +1208,15 @@ export function downloadVendorQuotationExcel(
   warranties: Record<string, string> = {},
   leadTimes: Record<string, string> = {},
   includeWarrantyAndLeadTime: boolean = false,
-  currency: CurrencyCode | string = DEFAULT_CURRENCY
+  currency: CurrencyCode | string = DEFAULT_CURRENCY,
+  currencyName?: string,
+  overallLeadTime?: string | number,
+  overallWarranty?: string | number
 ): void {
   const currencyCode = normalizeCurrencyCode(currency);
-  const rateHeader = `Rate (${currencyCode})`;
-  const amountHeader = `Amount (${currencyCode})`;
+  const currencyTag = getCurrencyHeaderTag(currencyCode, currencyName);
+  const rateHeader = formatString(UI_STRINGS.vendorQuotationPage.colRate, { tag: currencyTag });
+  const amountHeader = formatString(UI_STRINGS.vendorQuotationPage.colAmount, { tag: currencyTag });
   const rows = lineItems.map((item) => {
     const rate = Number(rates[item.id]) || 0;
     const disc = parseOptionalFiniteNumber(discounts[item.id]);
@@ -1250,6 +1264,27 @@ export function downloadVendorQuotationExcel(
         amountHeader,
       ]
     : ['Item', 'Quantity', 'UOM', rateHeader, 'Discount (%)', 'GST (%)', amountHeader];
+
+  if (!includeWarrantyAndLeadTime) {
+    rows.push({
+      Item: 'Overall Lead Time (Days)',
+      Quantity: overallLeadTime !== undefined && overallLeadTime !== null && String(overallLeadTime).trim() !== '' ? String(overallLeadTime).trim() : '',
+      UOM: '',
+      [rateHeader]: '',
+      'Discount (%)': '',
+      'GST (%)': '',
+      [amountHeader]: '',
+    });
+    rows.push({
+      Item: 'Overall Warranty (Years)',
+      Quantity: overallWarranty !== undefined && overallWarranty !== null && String(overallWarranty).trim() !== '' ? String(overallWarranty).trim() : '',
+      UOM: '',
+      [rateHeader]: '',
+      'Discount (%)': '',
+      'GST (%)': '',
+      [amountHeader]: '',
+    });
+  }
 
   downloadWorkbook('Quotation', rows, headers, `Quotation_${rfqNumber}.xlsx`);
 }

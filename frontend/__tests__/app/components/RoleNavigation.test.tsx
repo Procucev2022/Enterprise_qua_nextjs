@@ -71,16 +71,22 @@ describe('RoleNavigation Sidebar Dashboard', () => {
       screen.queryByText(formatString(NAV.modulesCountTemplate, { count: ROLE_SIDEBAR_NAV.buyer.length }))
     ).not.toBeInTheDocument();
 
-    // Toggling a section collapses its items
-    expect(screen.getByRole('link', { name: /Screen 1\.1/ })).toBeInTheDocument();
+    // Standalone Dashboard sits above RFQ Management and stays visible when sections collapse,
+    // while toggling RFQ Management collapses Create RFQ(AI) and RFQ Summary.
+    const dashboardLink = screen.getByRole('link', { name: /Screen 1\.1/ });
+    expect(dashboardLink).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Screen 1\.2/ })).toBeInTheDocument();
     fireEvent.click(sourcingSection);
     expect(sourcingSection).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('link', { name: /Screen 1\.1/ })).not.toBeInTheDocument();
+    expect(dashboardLink).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Screen 1\.2/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Screen 1\.3/ })).not.toBeInTheDocument();
 
     // Toggling again expands it back
     fireEvent.click(sourcingSection);
     expect(sourcingSection).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('link', { name: /Screen 1\.1/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Screen 1\.2/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Screen 1\.3/ })).toBeInTheDocument();
 
     // Active module is derived from the pathname and flagged for assistive tech
     expect(screen.getByRole('link', { name: /Screen 1\.1/ })).toHaveAttribute('aria-current', 'page');
@@ -240,15 +246,20 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     mockStore({ currentRole: 'buyer' });
     render(<RoleNavigation onLogout={mockOnLogout} />);
 
+    // Standalone Dashboard appears above RFQ MANAGEMENT
+    const dashboardLink = screen.getByRole('link', { name: /Screen 1\.1: Dashboard/ });
     const rfqSectionBtn = screen.getByRole('button', { name: /Toggle RFQ Management section/i });
+    expect(dashboardLink.getAttribute('href')).toBe('/buyer/dashboard');
+    expect(
+      Boolean(dashboardLink.compareDocumentPosition(rfqSectionBtn) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+
     const rfqLinks = Array.from((rfqSectionBtn.parentElement as HTMLElement).querySelectorAll('a'));
     expect(rfqLinks.map((a) => a.textContent?.trim())).toEqual([
-      'Dashboard',
       'Create RFQ(AI)',
       'RFQ Summary',
     ]);
     expect(rfqLinks.map((a) => a.getAttribute('href'))).toEqual([
-      '/buyer/dashboard',
       '/buyer/ingestion-wizard',
       '/buyer/rfq-summary',
     ]);

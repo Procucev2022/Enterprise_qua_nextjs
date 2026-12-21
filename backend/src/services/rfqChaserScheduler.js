@@ -1635,6 +1635,12 @@ async function dispatchDueV0BuyerQuotationJobs(limit = 25, options = {}) {
   return storeService.dispatchDueV0BuyerQuotations(limit, options);
 }
 
+/** Dispatch scheduled Mode 0 quote summaries to buyers via VENDOR_DIRECT_RFQ_EMAIL_ADDRESS. */
+async function dispatchScheduledMode0QuoteEmailJobs(limit = 10, options = {}) {
+  const storeService = require('./storeService');
+  return storeService.dispatchScheduledMode0QuoteEmails(limit, options);
+}
+
 /**
  * Schedule chasers for every vendor assigned to an RFQ in one call.
  * Convenience wrapper used by storeService.createRFQ.
@@ -1755,6 +1761,7 @@ module.exports = {
   recoverChasersOnBoot,
   dispatchDueChaserJobs,
   dispatchDueV0BuyerQuotationJobs,
+  dispatchScheduledMode0QuoteEmailJobs,
   buildBuyerComparisonJobIntent,
   scheduleBuyerComparison,
   schedulePersistedBuyerComparison,

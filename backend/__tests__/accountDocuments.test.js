@@ -886,6 +886,9 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentAmount: 5000,
           paymentType: 'Cash',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Connect Model',
+          targetMode: 'Connect Model',
+          subscriptionMode: 'connect',
           proofFileName: 'cash_receipt.png',
           proofFileUrl: 'https://cdn.procucev.com/receipt.png',
           proofFileSize: 2048,
@@ -907,6 +910,7 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentType: 'NEFT/RTGS',
           transactionId: 'TXN998877',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Select Model',
           approverName: 'Sudheer Sir',
           initiatorName: 'Krishna',
         });
@@ -922,6 +926,7 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentReference: 'CHQ-554433',
           paymentType: 'Cheque',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Connect Model',
           approverName: 'Sudheer Sir',
           initiatorName: 'Krishna',
         });
@@ -936,6 +941,7 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentAmount: 2000,
           paymentType: 'UPI',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Select Model',
           proofFileName: 'proof.jpg',
           approverName: 'Sudheer Sir',
           initiatorName: 'Krishna',
@@ -2250,6 +2256,137 @@ describe('Account Documents & Credit Workflows API', () => {
         pool.hasStorage = origHasStorage;
         pool.query = origQuery;
       }
+    });
+
+    it('includes offline payment history (before and after approval) in getBuyerPaymentHistory and getVendorPaymentHistory', async () => {
+      const buyerController = require('../src/controllers/buyerAccountController');
+      const vendorDossierExtensions = require('../src/controllers/vendorDossierExtensions');
+      const internalTaskQueries = require('../src/db/internalTaskQueries');
+
+      const offlineBuyer = storeService.addBuyerAccount({
+        id: 'buyer-hist-off-1',
+        organizationName: 'Supply Zone',
+        corporateEmail: 'supply@zone.test',
+        sourcingMode: 'mode_0',
+      });
+      const offlineVendor = storeService.addVendor({
+        id: 'vendor-hist-off-1',
+        name: 'Offline Vendor Corp',
+        email: 'offline-vendor@zone.test',
+      });
+
+      const getLinksBuyerSpy = jest.spyOn(storeService, 'getPaymentLinksForBuyer').mockResolvedValue([]);
+      const getLinksVendorSpy = jest.spyOn(storeService, 'getPaymentLinksForVendor').mockResolvedValue([]);
+      const offlineSpy = jest.spyOn(internalTaskQueries, 'getOfflinePaymentTasksForAccount')
+        .mockResolvedValueOnce([
+          {
+            id: 'tsk-b-off-1',
+            task_number: 'TSK-B-1',
+            status: 'Pending Approval',
+            approval_status: 'PENDING',
+            credit_quantity: 8848.82,
+            created_at: '2026-12-15T09:00:00Z',
+            raw: {
+              buyer_source_mode: 'Mode 2',
+              payment_amount: 8848.82,
+              payment_type: 'NEFT / RTGS',
+              payment_date: '2026-12-15',
+              transaction_id: 'UTR-B-PENDING',
+            },
+          },
+          {
+            id: 'tsk-b-off-2',
+            task_number: 'TSK-B-2',
+            status: 'Closed',
+            approval_status: 'APPROVED',
+            credit_quantity: 4999.5,
+            created_at: '2026-12-16T09:00:00Z',
+            raw: {
+              buyer_source_mode: 'Mode 1',
+              payment_amount: 4999.5,
+              payment_type: 'UPI',
+              payment_date: '2026-12-16',
+              transaction_id: 'UTR-B-PAID',
+            },
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'tsk-v-off-1',
+            task_number: 'TSK-V-1',
+            status: 'Closed',
+            approval_status: 'APPROVED',
+            credit_quantity: 855.55,
+            created_at: '2026-12-16T10:00:00Z',
+            raw: {
+              seller_source_mode: 'Select Model',
+              payment_amount: 855.55,
+              payment_type: 'NEFT / RTGS',
+              payment_date: '2026-12-16',
+              transaction_id: 'UTR-V-PAID',
+            },
+          },
+        ])
+        .mockRejectedValueOnce(new Error('offline query timeout'));
+
+      const buyerRes = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await buyerController.getBuyerPaymentHistory(
+        { params: { id: offlineBuyer.id }, user: { role: 'category_manager', email: 'cm@test.com' } },
+        buyerRes,
+        jest.fn()
+      );
+      const buyerBody = buyerRes.json.mock.calls[0][0];
+      expect(buyerBody.success).toBe(true);
+      expect(buyerBody.payments).toHaveLength(2);
+      expect(buyerBody.summary).toMatchObject({
+        totalAmountPaid: 4999.5,
+        totalSuccessfulPayments: 1,
+        pendingPayments: 1,
+        failedPayments: 0,
+      });
+
+      const vendorRes = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await vendorDossierExtensions.getVendorPaymentHistory(
+        { params: { id: offlineVendor.id }, user: { role: 'category_manager', email: 'cm@test.com' } },
+        vendorRes,
+        jest.fn()
+      );
+      const vendorBody = vendorRes.json.mock.calls[0][0];
+      expect(vendorBody.success).toBe(true);
+      expect(vendorBody.payments).toHaveLength(1);
+      expect(vendorBody.payments[0]).toMatchObject({
+        invoiceNo: 'UTR-V-PAID',
+        amount: 855.55,
+        status: 'PAID',
+        subscriptionPlan: 'select',
+        gateway: 'Offline Payment',
+      });
+      expect(vendorBody.summary).toMatchObject({
+        totalAmountPaid: 855.55,
+        totalSuccessfulPayments: 1,
+      });
+
+      // Fallback when offline history query errors
+      const buyerFallbackRes = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await buyerController.getBuyerPaymentHistory(
+        { params: { id: offlineBuyer.id }, user: { role: 'category_manager', email: 'cm@test.com' } },
+        buyerFallbackRes,
+        jest.fn()
+      );
+      expect(buyerFallbackRes.json.mock.calls[0][0]).toMatchObject({ success: true, payments: [] });
+
+      offlineSpy.mockRejectedValueOnce(new Error('vendor offline query timeout'));
+      const vendorFallbackRes = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await vendorDossierExtensions.getVendorPaymentHistory(
+        { params: { id: offlineVendor.id }, user: { role: 'category_manager', email: 'cm@test.com' } },
+        vendorFallbackRes,
+        jest.fn()
+      );
+      expect(vendorFallbackRes.json.mock.calls[0][0]).toMatchObject({ success: true, payments: [] });
+
+      getLinksBuyerSpy.mockRestore();
+      getLinksVendorSpy.mockRestore();
+      offlineSpy.mockRestore();
     });
   });
 

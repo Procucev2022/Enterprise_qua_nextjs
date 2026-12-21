@@ -280,13 +280,13 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
 
     expect(await screen.findByText(BASE_ACCOUNTS[0].companyName)).toBeInTheDocument();
     expect(screen.getByText(STRINGS.securityBadge)).toBeInTheDocument();
-    expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 2');
-    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 2');
+    expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 2');
+    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 2');
     expect(screen.getByTestId('telemetry-rfqs-count')).toHaveTextContent('RFQs: 14');
 
     expect(screen.getByTestId('role-tab-all')).toHaveTextContent('All Accounts (4)');
-    expect(screen.getByTestId('role-tab-buyer')).toHaveTextContent('Buyers (2)');
-    expect(screen.getByTestId('role-tab-vendor')).toHaveTextContent('Vendors (2)');
+    expect(screen.getByTestId('role-tab-buyer')).toHaveTextContent('Buyer Logins (2)');
+    expect(screen.getByTestId('role-tab-vendor')).toHaveTextContent('Vendor Logins (2)');
 
     // Square icon-only refresh button contains zero visible text
     const refreshBtn = screen.getByTestId('toolbar-refresh-btn');
@@ -500,7 +500,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.click(within(modal).getByTestId('create-account-submit-btn'));
 
     expect(await screen.findByText('Nova Turbines')).toBeInTheDocument();
-    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 3');
+    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 3');
     expect(screen.getByTestId('role-tab-all')).toHaveTextContent('All Accounts (5)');
     expect(latestSnap.vendorEmails).toContain('nova@suppliers.com');
 
@@ -509,8 +509,8 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.click(screen.getByTestId('switch-role-btn-acc-b2'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 1');
-      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 4');
+      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 1');
+      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 4');
     });
     expect(latestSnap.buyerEmails).not.toContain('meera@deltainfra.com');
     expect(latestSnap.vendorEmails).toContain('meera@deltainfra.com');
@@ -522,7 +522,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
 
     await waitFor(() => {
       expect(screen.queryByText('Bharat Pumps Limited')).not.toBeInTheDocument();
-      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 3');
+      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 3');
     });
     expect(latestSnap.vendorEmails).not.toContain('sales@bharatpumps.com');
 
@@ -531,7 +531,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     expect(buyerDeleteModal).toHaveTextContent('buyer_accounts');
     fireEvent.click(within(buyerDeleteModal).getByTestId('confirm-delete-account-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 0');
+      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 0');
     });
 
     // Switch Vendor -> Buyer on created Nova Turbines (now vendor -> buyer)
@@ -540,7 +540,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     );
     if (novaSwitch) fireEvent.click(novaSwitch);
     await waitFor(() => {
-      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 1');
+      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 1');
     });
   });
 
@@ -736,6 +736,73 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     }
   });
 
+  test('does not re-request accounts on its own, and sends one search per filter change', async () => {
+    jest.useFakeTimers();
+    try {
+      (global.fetch as jest.Mock).mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/db/status')) {
+          return { ok: true, status: 200, json: async () => ({ success: true, isConfigured: true, isConnected: true, providerLabel: 'Cloudflare D1', latencyMs: 5 }) };
+        }
+        if (url.includes('/api/admin/accounts')) {
+          // More accounts exist than are loaded, so filter changes are answered by the server.
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              accounts: BASE_ACCOUNTS,
+              counts: { allAccountsCount: 10, buyersCount: 5, vendorsCount: 5, rfqsCount: 14 },
+              totalMatching: 10,
+              hasMore: true,
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+      });
+      const accountRequests = () =>
+        (global.fetch as jest.Mock).mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/api/admin/accounts'));
+
+      render(
+        <AppProvider>
+          <InfraControl />
+        </AppProvider>
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const afterMount = accountRequests().length;
+      expect(afterMount).toBeGreaterThanOrEqual(1);
+
+      // Store updates (loading flags, new counts, the 15 s status poll) used to restart the re-query
+      // effect, which cancelled each request and sent another about once a second.
+      for (let second = 0; second < 20; second += 1) {
+        await act(async () => {
+          jest.advanceTimersByTime(1000);
+          await Promise.resolve();
+        });
+      }
+      expect(accountRequests()).toHaveLength(afterMount);
+
+      fireEvent.change(screen.getByTestId('accounts-search-input'), { target: { value: 'Apex' } });
+      await act(async () => {
+        jest.advanceTimersByTime(450);
+        await Promise.resolve();
+      });
+      for (let second = 0; second < 10; second += 1) {
+        await act(async () => {
+          jest.advanceTimersByTime(1000);
+          await Promise.resolve();
+        });
+      }
+      const searches = accountRequests().slice(afterMount);
+      expect(searches).toHaveLength(1);
+      expect(searches[0]).toContain('search=Apex');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('displays retry state when accounts endpoint fails', async () => {
     (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
       if (url.includes('/api/admin/accounts')) {
@@ -798,5 +865,160 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     expect(res.success).toBe(false);
     expect(res.aborted).toBe(true);
     expect(res.accounts).toEqual([]);
+  });
+
+  test('shows min search length hint for 1-character search when database has more pages', async () => {
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      if (url.includes('/api/db/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, isConfigured: true, isConnected: true, providerLabel: 'Cloudflare D1', latencyMs: 12 }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          accounts: BASE_ACCOUNTS,
+          counts: { allAccountsCount: 112879, buyersCount: 1921, vendorsCount: 110958, rfqsCount: 341 },
+          totalMatching: 112879,
+          hasMore: true,
+        }),
+      };
+    });
+
+    render(
+      <AppProvider>
+        <InfraControl />
+      </AppProvider>
+    );
+
+    expect(await screen.findByText(BASE_ACCOUNTS[1].companyName)).toBeInTheDocument();
+    const input = screen.getByTestId('accounts-search-input');
+    fireEvent.change(input, { target: { value: 'a' } });
+    expect(screen.getByTestId('search-min-length-hint')).toHaveTextContent(
+      formatString(STRINGS.searchMinLengthHint, { count: '2' })
+    );
+
+    fireEvent.change(input, { target: { value: 'so' } });
+    expect(screen.queryByTestId('search-min-length-hint')).not.toBeInTheDocument();
+  });
+
+  test('covers refresh toast variants and fallback error handling for create/convert', async () => {
+    let statusMode: 'connected' | 'disconnected' | 'failNoMsg' | 'throw' = 'disconnected';
+    let postShouldSucceed = false;
+    (global.fetch as jest.Mock).mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/db/status')) {
+        if (statusMode === 'throw') {
+          throw new Error('Status socket closed');
+        }
+        if (statusMode === 'failNoMsg') {
+          return { ok: false, status: 500, json: async () => ({ success: false }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isConfigured: true,
+            isConnected: statusMode === 'connected',
+            providerLabel: statusMode === 'connected' ? 'Cloudflare D1' : '',
+            latencyMs: 14,
+          }),
+        };
+      }
+      if (url.includes('/api/admin/accounts') && init?.method === 'POST') {
+        if (postShouldSucceed) {
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({
+              success: true,
+              account: {
+                id: 'acc-v-new',
+                companyName: 'V New Co',
+                name: 'V New',
+                email: 'vnew@acme.com',
+                phone: '+919876501234',
+                address: '',
+                registerDate: '2026-12-17T00:00:00.000Z',
+                role: 'vendor',
+                status: 'Active',
+                organizationId: 'org-vnew',
+              },
+              counts: { allAccountsCount: 5, buyersCount: 2, vendorsCount: 3, rfqsCount: 14 },
+            }),
+          };
+        }
+        return { ok: false, status: 400, json: async () => ({ success: false }) };
+      }
+      if (url.includes('/convert-role') && init?.method === 'PATCH') {
+        return { ok: false, status: 500, json: async () => ({ success: false }) };
+      }
+      if (url.includes('/api/admin/accounts/') && init?.method === 'DELETE') {
+        return { ok: false, status: 500, json: async () => ({ success: false }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          accounts: BASE_ACCOUNTS,
+          counts: INITIAL_COUNTS,
+          totalMatching: 4,
+          hasMore: false,
+        }),
+      };
+    });
+
+    render(
+      <AppProvider>
+        <InfraControl />
+      </AppProvider>
+    );
+
+    expect(await screen.findByText(BASE_ACCOUNTS[1].companyName)).toBeInTheDocument();
+
+    // Refresh when disconnected (no errorMessage/providerLabel) -> covers fallback warning branches
+    fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/api/db/status'), expect.any(Object)));
+
+    // Refresh when status returns { success: false } without error fields -> covers 282 fallback branches
+    statusMode = 'failNoMsg';
+    fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
+    await waitFor(() => expect(screen.getByTestId('db-status-pill')).toBeInTheDocument());
+
+    // Refresh when status fetch throws -> covers catch + userInitiated warning
+    statusMode = 'throw';
+    fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
+
+    // Refresh when connected -> covers success toast branch
+    statusMode = 'connected';
+    fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
+
+    // Convert role fallback error without .error message
+    fireEvent.click(screen.getByTestId('switch-role-btn-acc-b1'));
+
+    // Delete modal failure without .error fallback branch
+    fireEvent.click(screen.getByTestId('delete-account-btn-acc-v1'));
+    const delModal = await screen.findByTestId('delete-account-modal');
+    fireEvent.click(within(delModal).getByTestId('confirm-delete-account-btn'));
+    fireEvent.click(within(delModal).getByRole('button', { name: STRINGS.cancelButton }));
+
+    // Open Create modal and hit fallback error without .error / .details, then create a Vendor account
+    fireEvent.click(screen.getByTestId('create-account-btn'));
+    const modal = await screen.findByTestId('create-account-modal');
+    fireEvent.click(within(modal).getByTestId('create-role-vendor'));
+    fireEvent.change(within(modal).getByLabelText(/Email Address/i), { target: { value: 'vnew@acme.com' } });
+    fireEvent.change(within(modal).getByLabelText(/Phone Number/i), { target: { value: '9876501234' } });
+    fireEvent.click(within(modal).getByTestId('create-account-submit-btn'));
+    await waitFor(() => expect(within(modal).getByRole('alert')).toHaveTextContent('Failed to create account (HTTP 400).'));
+
+    // Now succeed creating vendor -> covers vendor role badge toast branch
+    postShouldSucceed = true;
+    fireEvent.click(within(modal).getByTestId('create-account-submit-btn'));
+    await waitFor(() => expect(screen.queryByTestId('create-account-modal')).not.toBeInTheDocument());
   });
 });

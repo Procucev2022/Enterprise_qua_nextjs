@@ -469,6 +469,22 @@ async function createApproval(data, actor = {}) {
   return prepared.item;
 }
 
+async function revertFailedApproval(approvalId, previousRaw) {
+  const hasRaw = previousRaw !== undefined;
+  const revertSql = hasRaw
+    ? `UPDATE approvals
+        SET status = 'Pending', approver_name = NULL, approver_remarks = NULL, raw = $1, updated_at = $2
+        WHERE id = $3`
+    : `UPDATE approvals
+        SET status = 'Pending', approver_name = NULL, approver_remarks = NULL, updated_at = $1
+        WHERE id = $2`;
+  const params = hasRaw
+    ? [typeof previousRaw === 'string' ? previousRaw : JSON.stringify(previousRaw), new Date().toISOString(), approvalId]
+    : [new Date().toISOString(), approvalId];
+  await pool.query(revertSql, params, { d1: true, d1Text: revertSql }).catch(() => {});
+  pool.queryCache.invalidate('approvals');
+}
+
 /**
  * Process approval or rejection action.
  * For Buyer Credit Additions, updates buyer credit balance and synchronizes corresponding internal task.
@@ -688,6 +704,23 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
 
     const updatedApproval = hydrateApprovalRow(saved);
     pool.queryCache.invalidate('approvals');
+    pool.queryCache.invalidate('internal_tasks');
+    pool.queryCache.invalidate('buyer_accounts');
+    pool.queryCache.invalidate('vendors');
+    pool.queryCache.invalidate('user');
+
+    const approvalTypeText = String(
+      updatedApproval.module || updatedApproval.request_type || updatedApproval.raw?.request_type || ''
+    ).toLowerCase();
+    const isOfflinePaymentApproval = approvalTypeText.includes('offline payment');
+    const isCreditMutationApproval =
+      isOfflinePaymentApproval ||
+      approvalTypeText.includes('credit addition') ||
+      approvalTypeText.includes('credit deletion') ||
+      approvalTypeText.includes('add credit') ||
+      approvalTypeText.includes('delete credit') ||
+      approvalTypeText.includes('trial') ||
+      approvalTypeText.includes('discount');
 
     if (updatedApproval.internal_task_id) {
       try {
@@ -698,6 +731,11 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
           await internalTaskQueries.rejectCreditTask(updatedApproval.internal_task_id, actor, normalizedRemarks);
         }
       } catch (error) {
+        if (normalizedAction === 'Approved' && isCreditMutationApproval) {
+          // Revert approval status to Pending so a credit/payment approval is never marked Approved when balance/mode execution fails
+          await revertFailedApproval(updatedApproval.id, genericApproval.raw);
+          throw error;
+        }
         logger.error('Approval decision saved but internal credit task synchronization failed', {
           approvalId: updatedApproval.id,
           requestNumber: updatedApproval.request_number,
@@ -705,19 +743,31 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
           error,
         }, 'APPROVAL_QUERIES');
       }
+    } else if (normalizedAction === 'Approved' && isCreditMutationApproval) {
+      try {
+        const internalTaskQueries = require('./internalTaskQueries');
+        if (internalTaskQueries.syncLinkedTasksForApproval) {
+          await internalTaskQueries.syncLinkedTasksForApproval(updatedApproval, normalizedAction, actor, normalizedRemarks);
+        }
+      } catch (syncError) {
+        await revertFailedApproval(updatedApproval.id, genericApproval.raw);
+        throw syncError;
+      }
     }
 
-    try {
-      const internalTaskQueries = require('./internalTaskQueries');
-      if (internalTaskQueries.syncLinkedTasksForApproval) {
-        await internalTaskQueries.syncLinkedTasksForApproval(updatedApproval, normalizedAction, actor, normalizedRemarks);
+    if (updatedApproval.internal_task_id || !isCreditMutationApproval) {
+      try {
+        const internalTaskQueries = require('./internalTaskQueries');
+        if (internalTaskQueries.syncLinkedTasksForApproval) {
+          await internalTaskQueries.syncLinkedTasksForApproval(updatedApproval, normalizedAction, actor, normalizedRemarks);
+        }
+      } catch (syncError) {
+        logger.error('Approval decision saved but linked internal tasks synchronization failed', {
+          approvalId: updatedApproval.id,
+          requestNumber: updatedApproval.request_number,
+          error: syncError,
+        }, 'APPROVAL_QUERIES');
       }
-    } catch (syncError) {
-      logger.error('Approval decision saved but linked internal tasks synchronization failed', {
-        approvalId: updatedApproval.id,
-        requestNumber: updatedApproval.request_number,
-        error: syncError,
-      }, 'APPROVAL_QUERIES');
     }
 
     // The requester is notified only when the record holds a requester address.
@@ -758,7 +808,7 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
     }, updatedApproval.request_number);
     return updatedApproval;
   } catch (error) {
-    if (error?.code === 'APPROVAL_ALREADY_DECIDED') throw error;
+    if (error?.code === 'APPROVAL_ALREADY_DECIDED' || error?.code === 'OFFLINE_PAYMENT_MODE_UNRESOLVED' || error?.statusCode === 400) throw error;
     throw persistenceUnavailable(error, 'process-approval-action');
   }
 }

@@ -16,8 +16,10 @@ const {
 } = require('../config/constants');
 const identityQueries = require('../db/identityQueries');
 const domainQueries = require('../db/domainQueries');
+const directoryKPIQueries = require('../db/directoryKPIQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const vendorIngestionQueries = require('../db/vendorIngestionQueries');
+const buyerDashboardQueries = require('../db/buyerDashboardQueries');
 const pool = require('../db/pool');
 const d1Bridge = require('../db/d1Bridge');
 const { VALIDATION_SCHEMAS, validatePayload, derivePanFromGstin } = require('../config/validationSchemas');
@@ -288,21 +290,65 @@ async function getBuyerAccounts(req, res, next) {
       });
     }
     logger.info('Fetching buyer accounts', {}, 'BUYER_ACCOUNT_CONTROLLER');
-    const parsedLimit = req.query && req.query.limit ? Number(req.query.limit) : null;
-    const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
-    let accounts;
+    const isPagedRequest =
+      req.query &&
+      (req.query.paged === '1' ||
+        req.query.paged === 'true' ||
+        typeof req.query.search === 'string' ||
+        typeof req.query.offset !== 'undefined');
+
     if (user.role === 'buyer') {
       const userId = user.sub || user.id;
       let account = userId ? await domainQueries.getBuyerAccountByIdFromDB(userId) : null;
       if (!account && typeof storeService.getBuyerAccountByEmail === 'function') {
         account = await storeService.getBuyerAccountByEmail(user.email, { user });
       }
-      accounts = account ? [account] : [];
-    } else {
-      const persisted = await domainQueries.getBuyerAccountsFromDB(limit);
-      accounts = persisted.accounts;
+      const accounts = account ? [account] : [];
+      return res.json({
+        success: true,
+        source: 'persisted',
+        data: accounts,
+        ...(isPagedRequest ? { totalCount: accounts.length, limit: accounts.length || 1, offset: 0 } : {}),
+      });
     }
-    res.json({ success: true, source: 'persisted', data: accounts });
+
+    if (isPagedRequest) {
+      const validation = validatePayload(VALIDATION_SCHEMAS.buyerAccountListQuery, req.query || {});
+      if (!validation.isValid) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid buyer account query parameters.',
+          details: validation.errors,
+        });
+      }
+      const q = validation.sanitizedData;
+      const parsedLimit = q.limit ? Number(q.limit) : 25;
+      const parsedOffset = q.offset ? Number(q.offset) : 0;
+      const page = await domainQueries.getBuyerAccountsPageFromDB({
+        search: q.search || '',
+        mode: q.mode || 'all',
+        status: q.status || 'all',
+        plan: q.plan || 'all',
+        source: q.source || 'all',
+        sortBy: q.sortBy || 'createdAt',
+        sortOrder: q.sortOrder || 'desc',
+        limit: Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 25,
+        offset: Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0,
+      });
+      return res.json({
+        success: true,
+        source: 'persisted',
+        data: page.accounts,
+        totalCount: page.totalCount,
+        limit: page.limit,
+        offset: page.offset,
+      });
+    }
+
+    const parsedLimit = req.query && req.query.limit ? Number(req.query.limit) : null;
+    const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
+    const persisted = await domainQueries.getBuyerAccountsFromDB(limit);
+    res.json({ success: true, source: 'persisted', data: persisted.accounts });
   } catch (err) {
     if (pool.hasStorage()) {
       err.status = 503;
@@ -393,6 +439,7 @@ async function createBuyerAccount(req, res, next) {
       throw createErr;
     }
     await syncOrganizationFromBuyerAccount(created, sessionUserId, sessionEmail || normalizedEmail);
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     res.status(201).json({ success: true, data: created });
   } catch (err) {
     logger.error('Error creating buyer account', err, 'BUYER_ACCOUNT_CONTROLLER');
@@ -475,6 +522,7 @@ async function updateBuyerAccount(req, res, next) {
       return res.status(404).json({ success: false, error: `Buyer account ${id} not found.` });
     }
     await syncOrganizationFromBuyerAccount(updated, req.user && (req.user.sub || req.user.id), req.user && req.user.email);
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     res.json({ success: true, data: updated });
   } catch (err) {
     logger.error('Error updating buyer account', err, 'BUYER_ACCOUNT_CONTROLLER');
@@ -492,6 +540,7 @@ async function deleteBuyerAccount(req, res, next) {
       logger.warn(`Buyer account not found for deletion: ${id}`, { id }, 'BUYER_ACCOUNT_CONTROLLER');
       return res.status(404).json({ success: false, error: `Buyer account ${id} not found.` });
     }
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     res.json({
       success: true,
       message: `Buyer account ${id} deleted successfully.`,
@@ -1115,6 +1164,7 @@ async function addCredit(req, res, next) {
       });
     }
 
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     return res.json({
       success: true,
       message: `Successfully allocated ${creditAmount} credits to ${buyer.organizationName}.`,
@@ -1167,6 +1217,9 @@ async function requestCreditApproval(req, res, next) {
       paymentType,
       transactionId,
       buyerSourceMode,
+      targetMode,
+      subscriptionMode,
+      mode,
       paymentAmount,
       proofFileName,
       proofFileUrl,
@@ -1185,6 +1238,23 @@ async function requestCreditApproval(req, res, next) {
       gstAmount,
       finalPayableAmount,
     } = validation.sanitizedData;
+
+    const { parseCanonicalSubscriptionMode, formatCurrencyAmount } = require('../config/constants');
+    const resolvedOfflineMode =
+      requestType === 'Offline Payments'
+        ? parseCanonicalSubscriptionMode(
+            targetMode || subscriptionMode || buyerSourceMode || selectedMode || mode
+          )
+        : null;
+    if (requestType === 'Offline Payments' && !resolvedOfflineMode) {
+      return res.status(400).json({
+        success: false,
+        error: 'Validation failed on credit approval request.',
+        details: {
+          targetMode: 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).',
+        },
+      });
+    }
 
     // The maker is the signed-in account, not a name typed into the form.
     const makerEmail = req.user.email;
@@ -1256,12 +1326,13 @@ async function requestCreditApproval(req, res, next) {
     } else if (requestType === 'Offline Payments') {
       taskCategory = 'PAYMENT';
       taskType = 'Offline Payments';
-      effectiveAmount = paymentAmount !== undefined ? paymentAmount : numAmount;
+      const rawPaymentAmount = paymentAmount !== undefined ? paymentAmount : numAmount;
+      effectiveAmount = Math.round(Number(rawPaymentAmount || 0) * 100) / 100;
+      const formattedAmount = formatCurrencyAmount(effectiveAmount);
       const ref = transactionId || paymentReference || (paymentType === 'Cash' ? 'Cash' : '');
-      const mode = buyerSourceMode || selectedMode || 'Mode 2';
-      title = `Offline Payment Verification: ₹${effectiveAmount.toLocaleString('en-IN')} for ${buyer.organizationName}`;
+      title = `Offline Payment Verification: ₹${formattedAmount} for ${buyer.organizationName}`;
       description = reason || `Offline payment verification (${paymentReference ? `Ref: ${paymentReference}` : (ref ? `Ref: ${ref}` : 'Offline')}) for ${buyer.organizationName}`;
-      valueImpact = `₹${effectiveAmount.toLocaleString('en-IN')} (${paymentReference ? `Ref: ${paymentReference}` : (paymentType ? `${paymentType}${ref && paymentType !== 'Cash' ? ` • ${ref}` : ''}` : 'Offline Payment')})`;
+      valueImpact = `₹${formattedAmount} (${paymentReference ? `Ref: ${paymentReference}` : (paymentType ? `${paymentType}${ref && paymentType !== 'Cash' ? ` • ${ref}` : ''}` : 'Offline Payment')})`;
       quantity = 1;
     }
 
@@ -1323,13 +1394,16 @@ async function requestCreditApproval(req, res, next) {
           payment_date: paymentDate,
           payment_type: paymentType,
           transaction_id: transactionId || paymentReference,
-          buyer_source_mode: buyerSourceMode || selectedMode,
+          buyer_source_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (buyerSourceMode || selectedMode),
+          target_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (targetMode || buyerSourceMode || selectedMode),
+          subscription_mode: resolvedOfflineMode ? resolvedOfflineMode.subscriptionMode : subscriptionMode,
+          ...(requestType === 'Offline Payments' ? { require_mode_activation: true } : {}),
           payment_amount: effectiveAmount,
           proof_file_name: proofFileName,
           proof_file_url: proofFileUrl,
           proof_file_type: proofFileType,
           proof_file_size: proofFileSize,
-          selected_mode: selectedMode,
+          selected_mode: selectedMode || (resolvedOfflineMode ? resolvedOfflineMode.mode : undefined),
           billing_duration: billingDuration,
           original_price: originalPrice,
           discount_amount: discountAmount,
@@ -1367,7 +1441,7 @@ async function requestCreditApproval(req, res, next) {
         details: requestType === 'Offline Payments'
           ? [
               reason,
-              `[${buyerSourceMode || selectedMode || 'Mode 2'} • ${paymentType || 'Offline'}${paymentType !== 'Cash' && (transactionId || paymentReference) ? ` • Txn ID: ${transactionId || paymentReference}` : ''}${paymentDate ? ` • Date: ${paymentDate}` : ''}${proofFileName ? ` • Proof: ${proofFileName}` : ''}]`,
+              `[${resolvedOfflineMode ? resolvedOfflineMode.mode : (buyerSourceMode || selectedMode || 'Mode 2')} • ${paymentType || 'Offline'}${paymentType !== 'Cash' && (transactionId || paymentReference) ? ` • Txn ID: ${transactionId || paymentReference}` : ''}${paymentDate ? ` • Date: ${paymentDate}` : ''}${proofFileName ? ` • Proof: ${proofFileName}` : ''}]`,
             ].filter(Boolean).join(' ')
           : requestType === 'Trial Periods'
           ? [
@@ -1412,13 +1486,16 @@ async function requestCreditApproval(req, res, next) {
           payment_date: paymentDate,
           payment_type: paymentType,
           transaction_id: transactionId || paymentReference,
-          buyer_source_mode: buyerSourceMode || selectedMode,
+          buyer_source_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (buyerSourceMode || selectedMode),
+          target_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (targetMode || buyerSourceMode || selectedMode),
+          subscription_mode: resolvedOfflineMode ? resolvedOfflineMode.subscriptionMode : subscriptionMode,
+          ...(requestType === 'Offline Payments' ? { require_mode_activation: true } : {}),
           payment_amount: effectiveAmount,
           proof_file_name: proofFileName,
           proof_file_url: proofFileUrl,
           proof_file_type: proofFileType,
           proof_file_size: proofFileSize,
-          selected_mode: selectedMode,
+          selected_mode: selectedMode || (resolvedOfflineMode ? resolvedOfflineMode.mode : undefined),
           billing_duration: billingDuration,
           original_price: originalPrice,
           discount_amount: discountAmount,
@@ -1840,6 +1917,23 @@ async function getBuyerPaymentHistory(req, res, next) {
       });
     }
 
+    try {
+      const internalTaskQueries = require('../db/internalTaskQueries');
+      const { resolveBuyerOfflinePaymentPlan } = require('../config/constants');
+      const offlineTasks = await internalTaskQueries.getOfflinePaymentTasksForAccount('BUYER', candidateIds);
+      for (const task of offlineTasks) {
+        payments.push(
+          internalTaskQueries.mapOfflinePaymentTaskToHistoryItem(task, {
+            resolvePlan: resolveBuyerOfflinePaymentPlan,
+          })
+        );
+      }
+    } catch (offlineErr) {
+      logger.warn('[buyerAccountController] Failed to load offline payment history:', { error: offlineErr?.message || offlineErr, buyerId: buyer.id }, 'BUYER_ACCOUNT_CONTROLLER');
+    }
+
+    payments.sort((a, b) => new Date(b.transactionDate || b.date || 0).getTime() - new Date(a.transactionDate || a.date || 0).getTime());
+
     // Calculate Payment Summary
     let totalPaid = 0;
     let totalSuccessful = 0;
@@ -1901,15 +1995,57 @@ async function getBuyerUploadedVendors(req, res, next) {
 
     let dbVendors = [];
     if (pool.hasStorage()) {
-      dbVendors = await domainQueries.getVendorsUploadedByBuyerFromDB(
+      const legacyDbVendors = await domainQueries.getVendorsUploadedByBuyerFromDB(
         buyer.id,
         buyer.corporateEmail || buyer.email,
         buyer.organizationName || buyer.companyName
       );
+      let canonicalRows = [];
+      if (typeof buyerDashboardQueries.resolveBuyerScope === 'function' &&
+          typeof buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB === 'function') {
+        try {
+          const scope = await buyerDashboardQueries.resolveBuyerScope(
+            {
+              sub: req.user?.sub || req.user?.id || null,
+              role: req.user?.role || 'buyer',
+              email: buyer.corporateEmail || buyer.email || req.user?.email || null,
+              orgId: buyer.organizationId || req.user?.orgId || null,
+              organizationId: buyer.organizationId || req.user?.organizationId || null,
+              orgName: buyer.organizationName || buyer.companyName || req.user?.orgName || null,
+            },
+            buyer.id
+          );
+          const canonicalPage = await buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB(scope, {
+            limit: 1000,
+            offset: 0,
+            skipCount: true,
+          });
+          canonicalRows = Array.isArray(canonicalPage?.rows) ? canonicalPage.rows : [];
+        } catch (canonicalErr) {
+          logger.warn('Canonical buyer uploaded vendor lookup failed; falling back to domain query', {
+            error: canonicalErr,
+            buyerId: buyer.id,
+          }, 'BUYER_ACCOUNT_CONTROLLER');
+        }
+      }
+      dbVendors = [...canonicalRows, ...(Array.isArray(legacyDbVendors) ? legacyDbVendors : [])];
     }
 
     const inMemVendors = (storeService.vendors || []).filter((v) => {
       if (!v) return false;
+      const vCategory = String(v.vendorCategory || '').trim().toLowerCase();
+      if (
+        v.isProcucevNetwork === true ||
+        v.isProcucevNetwork === 1 ||
+        String(v.isProcucevNetwork || '').toLowerCase() === 'true' ||
+        v.isBuyerUploaded === false ||
+        v.isBuyerUploaded === 0 ||
+        String(v.isBuyerUploaded || '').toLowerCase() === 'false' ||
+        vCategory === 'procucev network' ||
+        vCategory === 'procucev - ai rec'
+      ) {
+        return false;
+      }
       const bId = String(buyer.id).toLowerCase();
       const bEmail = buyer.corporateEmail ? String(buyer.corporateEmail).toLowerCase() : '';
       const bOrg = buyer.organizationName ? String(buyer.organizationName).toLowerCase() : '';

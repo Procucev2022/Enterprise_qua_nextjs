@@ -8,8 +8,8 @@ import {
   BUYER_DASHBOARD_CATEGORIES,
   BUYER_DASHBOARD_DATE_RANGES,
   BUYER_DASHBOARD_TABS,
-  isBuyerQuotesSealed,
 } from '@/lib/constants';
+import { getSettledApiWrites } from '@/lib/apiMutationTracker';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
   BuyerDashboardCategoryPieSlice,
@@ -25,10 +25,17 @@ import {
   buildMergedAiOutreachFeed,
   formatInrAmount,
 } from '@/app/buyer/buyerDashboardAnalytics';
-import { fetchBuyerDashboardOverview } from '@/lib/buyerDashboardClient';
-import { fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
+import { authClient } from '@/lib/authClient';
+import {
+  fetchBuyerDashboardOverview,
+  getCachedBuyerDashboardOverview,
+} from '@/lib/buyerDashboardClient';
+import {
+  fetchBuyerDashboardVendorSummary,
+  getCachedBuyerDashboardVendorSummary,
+} from '@/lib/rfqClient';
 import { RFQFollowUpDeepDiveModal } from '@/app/components/Modals';
-import { SyncingIndicator } from '@/app/components/LoadingIndicators';
+import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
   Bot,
   ChevronRight,
@@ -51,6 +58,8 @@ export default function CommandCenter({
   const {
     rfqs,
     aiFeed,
+    activeBuyerAccount,
+    currentUserSession,
     setSelectedRFQForMatrix,
     selectedRFQForDeepDive,
     setSelectedRFQForDeepDive,
@@ -73,8 +82,47 @@ export default function CommandCenter({
   const [feedChannelFilter, setFeedChannelFilter] = useState<
     'all' | 'call' | 'whatsapp' | 'sms' | 'email'
   >('all');
-  const [overviewData, setOverviewData] = useState<BuyerDashboardOverviewResponse | null>(null);
-  const [vendorSummary, setVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(null);
+  const hasSessionToken = Boolean(
+    typeof authClient?.getToken === 'function' && authClient.getToken()
+  );
+  const settledWrites = getSettledApiWrites();
+  const accountScopeKey = activeBuyerAccount?.id || currentUserSession?.id || '';
+  const activeOverviewKey = `${accountScopeKey}|${settledWrites}|${dateRange}|${selectedCategory.trim().toLowerCase()}`;
+  const activeSuppliersKey = activeOverviewKey;
+
+  const [overviewData, setOverviewData] = useState<BuyerDashboardOverviewResponse | null>(() =>
+    typeof getCachedBuyerDashboardOverview === 'function'
+      ? getCachedBuyerDashboardOverview({ dateRange, category: selectedCategory })
+      : null
+  );
+  const [loadedOverviewKey, setLoadedOverviewKey] = useState<string | null>(() =>
+    typeof getCachedBuyerDashboardOverview === 'function' &&
+    getCachedBuyerDashboardOverview({ dateRange, category: selectedCategory })
+      ? activeOverviewKey
+      : null
+  );
+  const [isLoadingOverview, setIsLoadingOverview] = useState<boolean>(() =>
+    hasSessionToken &&
+    !(
+      typeof getCachedBuyerDashboardOverview === 'function' &&
+      getCachedBuyerDashboardOverview({ dateRange, category: selectedCategory })
+    )
+  );
+  const overviewRequestIdRef = useRef<number>(0);
+
+  const [vendorSummary, setVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(() =>
+    typeof getCachedBuyerDashboardVendorSummary === 'function'
+      ? getCachedBuyerDashboardVendorSummary({ dateRange, category: selectedCategory })
+      : null
+  );
+  const [loadedSuppliersKey, setLoadedSuppliersKey] = useState<string | null>(() =>
+    typeof getCachedBuyerDashboardVendorSummary === 'function' &&
+    getCachedBuyerDashboardVendorSummary({ dateRange, category: selectedCategory })
+      ? activeSuppliersKey
+      : null
+  );
+  const [isLoadingVendorSummary, setIsLoadingVendorSummary] = useState<boolean>(false);
+  const suppliersRequestIdRef = useRef<number>(0);
   const vendorSummaryCacheRef = useRef<Map<string, { data: BuyerDashboardVendorSummaryResponse; fetchedAt: number }>>(new Map());
   const [invitedPopupOpen, setInvitedPopupOpen] = useState<boolean>(false);
   const [supplierCategoryMode, setSupplierCategoryMode] = useState<'available' | 'invited'>('available');
@@ -112,24 +160,42 @@ export default function CommandCenter({
 
   useEffect(() => {
     if (typeof fetchBuyerDashboardOverview !== 'function') return;
+    const cached =
+      typeof getCachedBuyerDashboardOverview === 'function'
+        ? getCachedBuyerDashboardOverview({ dateRange, category: selectedCategory })
+        : null;
+    if (cached) {
+      setOverviewData(cached);
+      setLoadedOverviewKey(activeOverviewKey);
+      setIsLoadingOverview(false);
+      return;
+    }
     const controller = new AbortController();
+    const requestId = ++overviewRequestIdRef.current;
     let cancelled = false;
+    if (hasSessionToken) {
+      setIsLoadingOverview(true);
+    }
     void fetchBuyerDashboardOverview({
       dateRange,
       category: selectedCategory,
       signal: controller.signal,
     }).then((res) => {
-      if (!cancelled && res) {
+      if (cancelled || requestId !== overviewRequestIdRef.current) return;
+      if (res) {
         setOverviewData(res);
       }
+      setLoadedOverviewKey(activeOverviewKey);
+      setIsLoadingOverview(false);
     });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [dateRange, selectedCategory]);
+  }, [activeOverviewKey, dateRange, hasSessionToken, selectedCategory]);
 
   const filteredRfqs = useMemo(() => {
+    if (activeTab !== 'rfqs') return [];
     const query = rfqSearchTerm.trim().toLowerCase();
     return rfqs.filter((r) => {
       if (
@@ -159,7 +225,7 @@ export default function CommandCenter({
         (r.category || '').toLowerCase().includes(query)
       );
     });
-  }, [rfqs, selectedCategory, rfqSourceFilter, rfqSearchTerm]);
+  }, [activeTab, rfqs, selectedCategory, rfqSourceFilter, rfqSearchTerm]);
 
   useEffect(() => {
     if (activeTab === 'rfqs' && typeof ensureRFQs === 'function') {
@@ -176,42 +242,77 @@ export default function CommandCenter({
 
   useEffect(() => {
     if (activeTab !== 'suppliers') return;
-    const cacheKey = `${dateRange}|${selectedCategory.trim().toLowerCase()}`;
-    const cached = vendorSummaryCacheRef.current.get(cacheKey);
+    const cached = vendorSummaryCacheRef.current.get(activeSuppliersKey);
     if (cached && Date.now() - cached.fetchedAt < 30_000) {
       setVendorSummary(cached.data);
+      setLoadedSuppliersKey(activeSuppliersKey);
+      setIsLoadingVendorSummary(false);
       return;
     }
+    const clientCached =
+      typeof getCachedBuyerDashboardVendorSummary === 'function'
+        ? getCachedBuyerDashboardVendorSummary({ dateRange, category: selectedCategory })
+        : null;
+    if (clientCached) {
+      vendorSummaryCacheRef.current.set(activeSuppliersKey, {
+        data: clientCached,
+        fetchedAt: Date.now(),
+      });
+      setVendorSummary(clientCached);
+      setLoadedSuppliersKey(activeSuppliersKey);
+      setIsLoadingVendorSummary(false);
+      return;
+    }
+    if (typeof fetchBuyerDashboardVendorSummary !== 'function') return;
     const controller = new AbortController();
+    const requestId = ++suppliersRequestIdRef.current;
     let cancelled = false;
+    setIsLoadingVendorSummary(true);
     void fetchBuyerDashboardVendorSummary({
       dateRange,
       category: selectedCategory,
       signal: controller.signal,
     }).then((summary) => {
-      if (!cancelled && summary) {
-        vendorSummaryCacheRef.current.set(cacheKey, {
+      if (cancelled || requestId !== suppliersRequestIdRef.current) return;
+      if (summary) {
+        vendorSummaryCacheRef.current.set(activeSuppliersKey, {
           data: summary,
           fetchedAt: Date.now(),
         });
         setVendorSummary(summary);
       }
+      setLoadedSuppliersKey(activeSuppliersKey);
+      setIsLoadingVendorSummary(false);
     });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [activeTab, dateRange, selectedCategory]);
+  }, [activeSuppliersKey, activeTab, dateRange, selectedCategory]);
 
-  const suppliersMetrics = useMemo(
-    () =>
-      buildBuyerSuppliersDashboardMetrics({
-        rfqs,
-        vendorSummary,
-        categoryFilter: selectedCategory === 'All categories' ? 'all' : selectedCategory,
-      }),
-    [rfqs, vendorSummary, selectedCategory]
-  );
+  const isOverviewPending =
+    isLoadingOverview || (hasSessionToken && loadedOverviewKey !== activeOverviewKey);
+  const isSuppliersPending =
+    isLoadingVendorSummary ||
+    (hasSessionToken &&
+      activeTab === 'suppliers' &&
+      loadedSuppliersKey !== activeSuppliersKey &&
+      !vendorSummaryCacheRef.current.has(activeSuppliersKey));
+
+  const suppliersMetrics = useMemo(() => {
+    if (activeTab !== 'suppliers') {
+      return buildBuyerSuppliersDashboardMetrics({
+        rfqs: [],
+        vendorSummary: null,
+        categoryFilter: 'all',
+      });
+    }
+    return buildBuyerSuppliersDashboardMetrics({
+      rfqs,
+      vendorSummary,
+      categoryFilter: selectedCategory === 'All categories' ? 'all' : selectedCategory,
+    });
+  }, [activeTab, rfqs, vendorSummary, selectedCategory]);
 
   const mergedAiFeed = useMemo(() => {
     if (activeTab !== 'ai_activity') return aiFeed;
@@ -234,11 +335,11 @@ export default function CommandCenter({
   return (
     <div className="w-full min-w-0 space-y-4">
       {/* Single-Row Header Toolbar: Tabs on Left, Compact Filters & + Create RFQ on Right */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 border-b border-slate-200 dark:border-gray-800 pb-2">
-        <div className="flex items-center gap-4 min-w-0">
+      <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-2 border-b border-slate-200 dark:border-gray-800 pb-2 min-w-0">
+        <div className="flex items-center gap-3 min-w-0 shrink">
           <nav
             aria-label={strings.pageTitle}
-            className="flex items-center gap-5 overflow-x-auto"
+            className="flex items-center gap-3 lg:gap-4 xl:gap-5 overflow-x-auto min-w-0"
           >
             {BUYER_DASHBOARD_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
@@ -261,7 +362,9 @@ export default function CommandCenter({
               );
             })}
           </nav>
-          {isLoadingRFQs && <SyncingIndicator active={Boolean(isLoadingRFQs)} />}
+          {(isLoadingRFQs || (activeTab === 'suppliers' && isSuppliersPending)) && (
+            <SyncingIndicator active={true} />
+          )}
         </div>
 
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
@@ -269,7 +372,7 @@ export default function CommandCenter({
             aria-label={strings.dateRangeAriaLabel}
             value={dateRange}
             onChange={(e) => setDateRange(e.target.value as BuyerDashboardDateRange)}
-            className="h-8 px-2.5 py-1 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs leading-tight font-medium text-[#0F172A] dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-[#0B63F6] whitespace-nowrap"
+            className="h-8 px-2 py-1 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs leading-tight font-medium text-[#0F172A] dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-[#0B63F6] whitespace-nowrap"
           >
             {BUYER_DASHBOARD_DATE_RANGES.map((range) => (
               <option key={range.id} value={range.id}>
@@ -282,7 +385,7 @@ export default function CommandCenter({
             aria-label={strings.categoryFilterAriaLabel}
             value={selectedCategory}
             onChange={(e) => setSelectedCategory(e.target.value)}
-            className="h-8 px-2.5 py-1 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs leading-tight font-medium text-[#0F172A] dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-[#0B63F6] whitespace-nowrap max-w-[180px]"
+            className="h-8 px-2 py-1 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs leading-tight font-medium text-[#0F172A] dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-[#0B63F6] whitespace-nowrap max-w-[140px] lg:max-w-[175px]"
           >
             {categoryOptions.map((cat) => (
               <option key={cat} value={cat}>
@@ -309,7 +412,9 @@ export default function CommandCenter({
             {strings.kpis.activeRfqs}
           </span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            {snapshot.activeRfqs}
+            <LoadingValue loading={isOverviewPending} label={strings.loadingMetricAriaLabel} size={20}>
+              {snapshot.activeRfqs}
+            </LoadingValue>
           </div>
           <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
             {formatString(strings.kpis.activeRfqsSubTemplate, {
@@ -325,9 +430,11 @@ export default function CommandCenter({
             {strings.kpis.supplierResponseRate}
           </span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            {formatString(strings.kpis.totalSpendValueTemplate, {
-              lakhs: snapshot.totalSpendLakhs,
-            })}
+            <LoadingValue loading={isOverviewPending} label={strings.loadingMetricAriaLabel} size={20}>
+              {formatString(strings.kpis.totalSpendValueTemplate, {
+                lakhs: snapshot.totalSpendLakhs,
+              })}
+            </LoadingValue>
           </div>
           <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mt-1.5">
             {formatString(strings.kpis.responseRateDeltaTemplate, {
@@ -341,7 +448,9 @@ export default function CommandCenter({
             {strings.kpis.avgQuotesPerRfq}
           </span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            {snapshot.totalQuotations}
+            <LoadingValue loading={isOverviewPending} label={strings.loadingMetricAriaLabel} size={20}>
+              {snapshot.totalQuotations}
+            </LoadingValue>
           </div>
           <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
             {strings.kpis.avgQuotesTarget}
@@ -353,9 +462,11 @@ export default function CommandCenter({
             {strings.kpis.timeToFirstQuote}
           </span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            {formatString(strings.kpis.timeToFirstQuoteSuffix, {
-              hours: snapshot.timeToFirstQuoteHours,
-            })}
+            <LoadingValue loading={isOverviewPending} label={strings.loadingMetricAriaLabel} size={20}>
+              {formatString(strings.kpis.timeToFirstQuoteSuffix, {
+                hours: snapshot.timeToFirstQuoteHours,
+              })}
+            </LoadingValue>
           </div>
           <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mt-1.5">
             {formatString(strings.kpis.timeToFirstQuoteSubTemplate, {
@@ -369,9 +480,11 @@ export default function CommandCenter({
             {strings.kpis.avgCycleTime}
           </span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            {formatString(strings.kpis.avgCycleTimeValueTemplate, {
-              days: snapshot.avgCycleTimeDays,
-            })}
+            <LoadingValue loading={isOverviewPending} label={strings.loadingMetricAriaLabel} size={20}>
+              {formatString(strings.kpis.avgCycleTimeValueTemplate, {
+                days: snapshot.avgCycleTimeDays,
+              })}
+            </LoadingValue>
           </div>
           <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
             {strings.kpis.avgCycleTimeSub}
@@ -387,7 +500,9 @@ export default function CommandCenter({
             {strings.kpis.needsMyAction}
           </span>
           <div className="text-2xl font-bold text-white mt-1 tabular-nums">
-            {snapshot.needsActionCount}
+            <LoadingValue loading={isOverviewPending} label={strings.loadingMetricAriaLabel} size={20}>
+              {snapshot.needsActionCount}
+            </LoadingValue>
           </div>
           <span className="text-[11px] font-semibold text-blue-50 underline underline-offset-2 mt-1.5">
             {strings.kpis.viewActionQueue}
@@ -816,12 +931,9 @@ export default function CommandCenter({
                 {strings.suppliersTab.yourVendorsHeading}
               </div>
               <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
-                {suppliersMetrics.yourVendorsCount.toLocaleString('en-IN')}
-              </div>
-              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
-                {formatString(strings.suppliersTab.yourVendorsSubTemplate, {
-                  quotes: suppliersMetrics.yourQuotesReceived.toLocaleString('en-IN'),
-                })}
+                <LoadingValue loading={isSuppliersPending} label={strings.loadingCountsAriaLabel} size={24}>
+                  {suppliersMetrics.yourVendorsCount.toLocaleString('en-IN')}
+                </LoadingValue>
               </div>
             </div>
 
@@ -830,12 +942,9 @@ export default function CommandCenter({
                 {strings.suppliersTab.procucevNetworkHeading}
               </div>
               <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
-                {suppliersMetrics.procucevNetworkVendorsCount.toLocaleString('en-IN')}
-              </div>
-              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
-                {formatString(strings.suppliersTab.procucevNetworkSubTemplate, {
-                  quotes: suppliersMetrics.procucevQuotesSourced.toLocaleString('en-IN'),
-                })}
+                <LoadingValue loading={isSuppliersPending} label={strings.loadingCountsAriaLabel} size={24}>
+                  {suppliersMetrics.procucevNetworkVendorsCount.toLocaleString('en-IN')}
+                </LoadingValue>
               </div>
             </div>
           </div>
@@ -856,7 +965,9 @@ export default function CommandCenter({
                 })}
               </div>
               <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
-                {suppliersMetrics.yourVendorsInvited.toLocaleString('en-IN')}
+                <LoadingValue loading={isSuppliersPending} label={strings.loadingCountsAriaLabel} size={24}>
+                  {suppliersMetrics.yourVendorsInvited.toLocaleString('en-IN')}
+                </LoadingValue>
               </div>
               <div className="text-xs text-slate-500 dark:text-gray-400 mt-1">
                 {strings.suppliersTab.invitedTotalSub}
@@ -877,7 +988,9 @@ export default function CommandCenter({
                 })}
               </div>
               <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
-                {suppliersMetrics.procucevVendorsInvited.toLocaleString('en-IN')}
+                <LoadingValue loading={isSuppliersPending} label={strings.loadingCountsAriaLabel} size={24}>
+                  {suppliersMetrics.procucevVendorsInvited.toLocaleString('en-IN')}
+                </LoadingValue>
               </div>
               <div className="text-xs text-slate-500 dark:text-gray-400 mt-1">
                 {strings.suppliersTab.invitedTotalSub}
@@ -918,6 +1031,8 @@ export default function CommandCenter({
                 subtitle={strings.suppliersTab.rfqPieSubtitle}
                 slices={suppliersMetrics.rfqCategoryBreakdown}
                 emptyText={strings.suppliersTab.pieEmpty}
+                loading={isSuppliersPending}
+                loadingText={strings.loadingCountsAriaLabel}
                 onSelectSlice={(slice) =>
                   setSelectedPiePopup({
                     slice,
@@ -943,6 +1058,8 @@ export default function CommandCenter({
                     : suppliersMetrics.invitedVendorCategories
                 }
                 emptyText={strings.suppliersTab.pieEmpty}
+                loading={isSuppliersPending}
+                loadingText={strings.loadingCountsAriaLabel}
                 onSelectSlice={(slice) =>
                   setSelectedPiePopup({
                     slice,
@@ -1143,11 +1260,10 @@ export default function CommandCenter({
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-gray-800">
               {filteredRfqs.map((rfq) => {
-                const quoteCount = isBuyerQuotesSealed(rfq, 'buyer')
-                  ? 0
-                  : Array.isArray(rfq.quotes) && rfq.quotes.length > 0
-                    ? rfq.quotes.length
-                    : rfq.quotesCount || 0;
+                const quoteCount = Math.max(
+                  Array.isArray(rfq.quotes) ? rfq.quotes.length : 0,
+                  rfq.quotesCount || 0
+                );
                 return (
                   <div
                     key={rfq.id}
@@ -1301,6 +1417,8 @@ interface SupplierCategoryPieChartProps {
   subtitle: string;
   slices: BuyerDashboardCategoryPieSlice[];
   emptyText: string;
+  loading?: boolean;
+  loadingText?: string;
   onSelectSlice: (slice: BuyerDashboardCategoryPieSlice) => void;
 }
 
@@ -1309,9 +1427,24 @@ function SupplierCategoryPieChart({
   subtitle,
   slices,
   emptyText,
+  loading,
+  loadingText,
   onSelectSlice,
 }: SupplierCategoryPieChartProps) {
   const total = slices.reduce((sum, s) => sum + s.count, 0);
+  if (loading && (slices.length === 0 || total === 0)) {
+    return (
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">{title}</h3>
+          <p className="text-xs text-slate-500 dark:text-gray-400">{subtitle}</p>
+        </div>
+        <div className="rounded-lg border border-dashed border-slate-200 dark:border-gray-800">
+          <LoadingState compact message={loadingText} />
+        </div>
+      </div>
+    );
+  }
   if (slices.length === 0 || total === 0) {
     return (
       <div className="space-y-3">

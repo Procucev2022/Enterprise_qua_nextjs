@@ -12,6 +12,16 @@ const LOG_LEVELS = {
   AUDIT: 4,
 };
 
+// The browser logger (frontend/lib/logger.ts, nextLogEntryId) starts every entry id with this
+// prefix and sends the id as metadata.id, so it marks entries that came in through POST /api/logs.
+// Those entries are written to the console only: Cloudflare Workers Logs is their one store.
+const FRONTEND_LOG_ENTRY_ID_PREFIX = 'flog-';
+
+function isFrontendLogEntry(entry) {
+  const id = entry && entry.metadata ? entry.metadata.id : undefined;
+  return typeof id === 'string' && id.startsWith(FRONTEND_LOG_ENTRY_ID_PREFIX);
+}
+
 const REDACTED_VALUE = '[REDACTED]';
 const SENSITIVE_LOG_KEYS = new Set([
   'password', 'passwordhash', 'passcode', 'otp', 'otpcode', 'token', 'accesstoken',
@@ -299,30 +309,37 @@ class LoggerService {
     }
   }
 
+  /**
+   * Console output. On Cloudflare this is the Worker's log stream, which Workers Logs stores;
+   * other hosts (Render, Railway) stream it live. Skipped in tests.
+   */
+  writeToConsole(entry) {
+    if (process.env.NODE_ENV === 'test') return;
+    // Use entry.metadata/entry.stackTrace (already normalized by createLogEntry) rather than the
+    // raw `meta` — a plain Error's message/stack are non-enumerable, so Object.keys(meta) on the
+    // raw value is empty and JSON.stringify(meta) silently drops the actual error detail.
+    // Audit entries keep the full actor identity in the restricted audit
+    // record, but stdout is also forwarded to hosted log providers. Redact
+    // that console projection so the provider stream does not expose PII.
+    const { level, category } = entry;
+    const consoleMetadata = redactLogValue(entry.metadata, 'metadata');
+    const metaStr = consoleMetadata && Object.keys(consoleMetadata).length > 0
+      ? ` ${JSON.stringify(consoleMetadata)}`
+      : '';
+    const stackStr = entry.stackTrace ? `\n${entry.stackTrace}` : '';
+    if (level === 'ERROR') {
+      console.error(`[${level}] [${category}] ${entry.message}${metaStr}${stackStr}`);
+    } else if (level === 'WARN') {
+      console.warn(`[${level}] [${category}] ${entry.message}${metaStr}`);
+    } else {
+      console.log(`[${level}] [${category}] ${entry.message}${metaStr}`);
+    }
+  }
+
   log(level, message, meta = {}, category = 'SYSTEM') {
     const entry = this.createLogEntry(level, message, withRequestContext(meta), category);
 
-    // Output to console in non-test environment so cloud dashboards (Render, Railway) stream logs live
-    if (process.env.NODE_ENV !== 'test') {
-      // Use entry.metadata/entry.stackTrace (already normalized by createLogEntry) rather than the
-      // raw `meta` — a plain Error's message/stack are non-enumerable, so Object.keys(meta) on the
-      // raw value is empty and JSON.stringify(meta) silently drops the actual error detail.
-      // Audit entries keep the full actor identity in the restricted audit
-      // record, but stdout is also forwarded to hosted log providers. Redact
-      // that console projection so the provider stream does not expose PII.
-      const consoleMetadata = redactLogValue(entry.metadata, 'metadata');
-      const metaStr = consoleMetadata && Object.keys(consoleMetadata).length > 0
-        ? ` ${JSON.stringify(consoleMetadata)}`
-        : '';
-      const stackStr = entry.stackTrace ? `\n${entry.stackTrace}` : '';
-      if (level === 'ERROR') {
-        console.error(`[${level}] [${category}] ${entry.message}${metaStr}${stackStr}`);
-      } else if (level === 'WARN') {
-        console.warn(`[${level}] [${category}] ${entry.message}${metaStr}`);
-      } else {
-        console.log(`[${level}] [${category}] ${entry.message}${metaStr}`);
-      }
-    }
+    this.writeToConsole(entry);
 
     // Keep within buffer limit
     this.inMemoryLogs.unshift(entry);
@@ -333,6 +350,17 @@ class LoggerService {
     // Persist to local disk
     this.writeToDisk(entry);
 
+    return entry;
+  }
+
+  /**
+   * Writes an entry to the console and nowhere else: not to the in-memory buffer that
+   * GET /api/logs reads, and not to the local log files. Frontend log entries (POST /api/logs)
+   * use this, so Cloudflare Workers Logs is the only place they are stored.
+   */
+  logToConsoleOnly(level, message, meta = {}, category = 'SYSTEM') {
+    const entry = this.createLogEntry(level, message, withRequestContext(meta), category);
+    this.writeToConsole(entry);
     return entry;
   }
 
@@ -431,8 +459,18 @@ class LoggerService {
     const now = Date.now();
     const cutoffTime = now - maxAgeDays * 24 * 60 * 60 * 1000;
 
+    // Frontend log entries are stored only by Cloudflare Workers Logs. Any copy kept here or in the
+    // local files (written before POST /api/logs went to the console only) is deleted, whatever its age.
+    let frontendEntriesPurged = 0;
+    const keepUnlessFrontend = (entry) => {
+      if (!isFrontendLogEntry(entry)) return true;
+      frontendEntriesPurged += 1;
+      return false;
+    };
+
     const initialCount = this.inMemoryLogs.length;
     this.inMemoryLogs = this.inMemoryLogs.filter((l) => {
+      if (!keepUnlessFrontend(l)) return false;
       const logTime = new Date(l.timestamp).getTime();
       return !isNaN(logTime) && logTime >= cutoffTime;
     });
@@ -452,6 +490,7 @@ class LoggerService {
             const recentLines = lines.filter((line) => {
               try {
                 const entry = JSON.parse(line);
+                if (!keepUnlessFrontend(entry)) return false;
                 const timestamp = entry.timestamp ? new Date(entry.timestamp).getTime() : NaN;
                 return !Number.isFinite(timestamp) || timestamp >= cutoffTime;
               } catch {
@@ -489,6 +528,7 @@ class LoggerService {
       success: true,
       purgedMemoryCount: purgedCount,
       diskFilesPurged,
+      frontendEntriesPurged,
       retentionDays: maxAgeDays,
       purgedAt: this.formatTimestamp(),
     };
@@ -548,4 +588,6 @@ module.exports = {
   LoggerService,
   logger: defaultLogger,
   LOG_LEVELS,
+  FRONTEND_LOG_ENTRY_ID_PREFIX,
+  isFrontendLogEntry,
 };

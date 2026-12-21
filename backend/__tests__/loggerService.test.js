@@ -1,6 +1,12 @@
 const fs = require('fs');
 const path = require('path');
-const { LoggerService, logger, LOG_LEVELS } = require('../src/services/loggerService');
+const {
+  LoggerService,
+  logger,
+  LOG_LEVELS,
+  FRONTEND_LOG_ENTRY_ID_PREFIX,
+  isFrontendLogEntry,
+} = require('../src/services/loggerService');
 
 describe('Backend LoggerService Unit Tests', () => {
   const testLogsDir = path.resolve(__dirname, '../logs_test');
@@ -276,6 +282,80 @@ describe('Backend LoggerService Unit Tests', () => {
     expect(purgeReport.success).toBe(true);
     expect(purgeReport.purgedMemoryCount).toBe(1);
     expect(purgeReport.diskFilesPurged).toBeGreaterThanOrEqual(1);
+  });
+
+  test('isFrontendLogEntry recognises entries the browser logger sent', () => {
+    expect(isFrontendLogEntry({ metadata: { id: `${FRONTEND_LOG_ENTRY_ID_PREFIX}3f2b8c1e` } })).toBe(true);
+    expect(isFrontendLogEntry({ metadata: { id: 'log-1796873418003-0e4906' } })).toBe(false);
+    expect(isFrontendLogEntry({ metadata: { id: 42 } })).toBe(false);
+    expect(isFrontendLogEntry({ metadata: {} })).toBe(false);
+    expect(isFrontendLogEntry({})).toBe(false);
+    expect(isFrontendLogEntry(null)).toBe(false);
+  });
+
+  test('logToConsoleOnly writes a frontend entry to the console and stores it nowhere', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      process.env.NODE_ENV = 'production';
+      const entry = testLogger.logToConsoleOnly(
+        'ERROR',
+        'Admin accounts list request failed',
+        { status: 503, id: `${FRONTEND_LOG_ENTRY_ID_PREFIX}3f2b8c1e`, url: '/admin/infra-control' },
+        'ADMIN_ACCOUNTS_CLIENT'
+      );
+      expect(entry).toMatchObject({ level: 'ERROR', category: 'ADMIN_ACCOUNTS_CLIENT', message: 'Admin accounts list request failed' });
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy.mock.calls[0][0]).toContain('[ERROR] [ADMIN_ACCOUNTS_CLIENT] Admin accounts list request failed');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      consoleErrorSpy.mockRestore();
+    }
+
+    // Defaults, and no console output inside tests.
+    expect(testLogger.logToConsoleOnly('INFO', 'Default category').category).toBe('SYSTEM');
+    expect(testLogger.inMemoryLogs).toHaveLength(0);
+    expect(testLogger.queryLogs().total).toBe(0);
+    expect(fs.existsSync(path.join(testLogsDir, 'app.log'))).toBe(false);
+    expect(fs.existsSync(path.join(testLogsDir, 'error.log'))).toBe(false);
+  });
+
+  test('purgeExpiredLogs deletes stored frontend entries from memory and the local files, whatever their age', () => {
+    const now = testLogger.formatTimestamp();
+    const frontendEntry = (message) => JSON.stringify({
+      id: 'log-1796873418003-0e4906',
+      timestamp: now,
+      level: 'ERROR',
+      category: 'ADMIN_ACCOUNTS_CLIENT',
+      message,
+      metadata: { status: 503, url: '/admin/infra-control', id: `${FRONTEND_LOG_ENTRY_ID_PREFIX}${message.length}` },
+    });
+    const backendEntry = JSON.stringify({ id: 'log-2', timestamp: now, level: 'INFO', category: 'BOOT', message: 'Server started', metadata: {} });
+    fs.writeFileSync(
+      path.join(testLogsDir, 'app.log'),
+      [frontendEntry('Frontend failure one'), backendEntry, 'unstructured line'].join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(testLogsDir, 'error.log'), `${frontendEntry('Frontend failure two')}\n`, 'utf8');
+    testLogger.inMemoryLogs.unshift(
+      { ...JSON.parse(frontendEntry('Frontend failure in memory')) },
+      { ...JSON.parse(backendEntry) }
+    );
+
+    const report = testLogger.purgeExpiredLogs({ maxAgeDays: 30 });
+
+    expect(report.frontendEntriesPurged).toBe(3);
+    expect(report.purgedMemoryCount).toBe(1);
+    expect(report.diskFilesPurged).toBe(2);
+    expect(testLogger.inMemoryLogs.map((entry) => entry.message)).toEqual(['Server started']);
+    const appLog = fs.readFileSync(path.join(testLogsDir, 'app.log'), 'utf8');
+    expect(appLog).not.toContain(FRONTEND_LOG_ENTRY_ID_PREFIX);
+    expect(appLog).toContain('Server started');
+    expect(appLog).toContain('unstructured line');
+    expect(fs.readFileSync(path.join(testLogsDir, 'error.log'), 'utf8')).toBe('');
+
+    // A second purge has nothing left to delete.
+    expect(testLogger.purgeExpiredLogs({ maxAgeDays: 30 }).frontendEntriesPurged).toBe(0);
   });
 
   test('purges expired disk entries automatically after the configured write threshold', () => {

@@ -1,13 +1,16 @@
 import { authClient } from '@/lib/authClient';
+import { recordApiMutation } from '@/lib/apiMutationTracker';
 import {
   clearBuyerDashboardOverviewCache,
   fetchBuyerDashboardOverview,
+  getCachedBuyerDashboardOverview,
 } from '@/lib/buyerDashboardClient';
 import type { BuyerDashboardAnalyticsSnapshot } from '@/lib/types';
 
 jest.mock('@/lib/authClient', () => ({
   authClient: {
     getToken: jest.fn(),
+    getSessionUser: jest.fn().mockReturnValue(null),
   },
 }));
 
@@ -148,5 +151,111 @@ describe('buyerDashboardClient', () => {
       '/api/rfqs/buyer-dashboard-overview?dateRange=7d&category=All+categories',
       expect.objectContaining({ signal: controller.signal })
     );
+  });
+
+  it('invalidates cached overview on API mutations and deduplicates in-flight requests', async () => {
+    (authClient as unknown as { getToken: jest.Mock }).getToken = jest.fn().mockReturnValue('tok-dedupe-1234567890');
+    clearBuyerDashboardOverviewCache();
+
+    let resolveFetch!: (val: unknown) => void;
+    global.fetch = jest.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        })
+    ) as unknown as typeof fetch;
+
+    const p1 = fetchBuyerDashboardOverview({ sourcingMode: 'mode_0', startDate: '2026-12-01', endDate: '2026-12-15' });
+    const p2 = fetchBuyerDashboardOverview({ sourcingMode: 'mode_0', startDate: '2026-12-01', endDate: '2026-12-15' });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/rfqs/buyer-dashboard-overview?dateRange=7d&category=All+categories&sourcingMode=mode_0&startDate=2026-12-01&endDate=2026-12-15',
+      expect.any(Object)
+    );
+
+    resolveFetch({
+      ok: true,
+      json: async () => ({ snapshot: mockSnapshot, categoryOptions: ['IT'] }),
+    });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1?.snapshot.activeRfqs).toBe(81);
+    expect(r2?.snapshot.activeRfqs).toBe(81);
+
+    // Cache hit before any API mutation settles
+    await fetchBuyerDashboardOverview({ sourcingMode: 'mode_0', startDate: '2026-12-01', endDate: '2026-12-15' });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    // Settle an API mutation -> busts cache automatically
+    recordApiMutation();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ snapshot: { ...mockSnapshot, activeRfqs: 82 }, categoryOptions: ['IT'] }),
+    }) as unknown as typeof fetch;
+    const afterMutation = await fetchBuyerDashboardOverview({
+      sourcingMode: 'mode_0',
+      startDate: '2026-12-01',
+      endDate: '2026-12-15',
+    });
+    expect(afterMutation?.snapshot.activeRfqs).toBe(82);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(
+      getCachedBuyerDashboardOverview({
+        sourcingMode: 'mode_0',
+        startDate: '2026-12-01',
+        endDate: '2026-12-15',
+      })?.snapshot.activeRfqs
+    ).toBe(82);
+    expect(getCachedBuyerDashboardOverview({ dateRange: '90d', category: 'Unknown' })).toBeNull();
+    (authClient as unknown as { getToken: jest.Mock }).getToken = jest.fn().mockReturnValue(null);
+    expect(getCachedBuyerDashboardOverview()).toBeNull();
+  });
+
+  it('isolates cached overview entries by active session user identity and handles session lookup errors', async () => {
+    const authMock = authClient as unknown as {
+      getToken: jest.Mock;
+      getSessionUser: jest.Mock;
+    };
+    authMock.getToken.mockReturnValue('tok-shared-secret-tail');
+    authMock.getSessionUser.mockReturnValue({
+      id: 'user-veera',
+      email: 'veera@veerasolutions.in',
+      role: 'buyer',
+      orgId: 'org-veera',
+    });
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        snapshot: { ...mockSnapshot, activeRfqs: 11 },
+        categoryOptions: ['Fasteners'],
+      }),
+    }) as unknown as typeof fetch;
+
+    const veeraRes = await fetchBuyerDashboardOverview();
+    expect(veeraRes?.snapshot.activeRfqs).toBe(11);
+    expect(getCachedBuyerDashboardOverview()?.snapshot.activeRfqs).toBe(11);
+
+    // Switching user identity (even with same token suffix) must miss the prior account's cache
+    authMock.getSessionUser.mockReturnValue({
+      id: '',
+      email: '',
+      role: '',
+      orgId: '',
+    });
+    expect(getCachedBuyerDashboardOverview()).toBeNull();
+
+    // Defensive fallback if getSessionUser throws
+    authMock.getSessionUser.mockImplementation(() => {
+      throw new Error('storage read failed');
+    });
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        snapshot: { ...mockSnapshot, activeRfqs: 3 },
+        categoryOptions: [],
+      }),
+    }) as unknown as typeof fetch;
+    const anonRes = await fetchBuyerDashboardOverview();
+    expect(anonRes?.snapshot.activeRfqs).toBe(3);
   });
 });

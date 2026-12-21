@@ -91,11 +91,11 @@ describe('subscriber credit balance', () => {
       expect(storeService.getVendorById('v-re', 'all').rfqDownloadsUsed).toBe(5);
     });
 
-    test("an RFQ from the vendor's own buyer is free", async () => {
+    test("an RFQ from the vendor's own buyer is free in mode_1/mode_2/mode_3", async () => {
       storeService.vendors = [
         { id: 'v-own', email: 'own@plan.test', subscriptionPlan: 'connect', rfqDownloadsUsed: 3, buyerId: 'buyer-own', unlockedRfqIds: [] },
       ];
-      storeService.rfqs = [{ ...marketplaceRfq, id: 'rfq-own-1', buyerAccountId: 'buyer-own' }];
+      storeService.rfqs = [{ ...marketplaceRfq, sourcingMode: 'mode_1', id: 'rfq-own-1', buyerAccountId: 'buyer-own' }];
 
       const res = await storeService.unlockRFQForVendor('v-own', 'rfq-own-1');
 
@@ -188,11 +188,11 @@ describe('subscriber credit balance', () => {
       expect(updated.rfqDownloadsUsed).toBe(50);
     });
 
-    test('an RFQ from the subscriber vendor own buyer is free', () => {
+    test('an RFQ from the subscriber vendor own buyer is free in mode_1/mode_2/mode_3', () => {
       storeService.vendors = [
         { id: 'v-quote-own', email: 'qco@plan.test', subscriptionPlan: 'connect', rfqDownloadsUsed: 15, buyerId: 'buyer-org-1', unlockedRfqIds: [], quotedRfqIds: [] },
       ];
-      storeService.rfqs = [{ ...marketplaceRfq, id: 'rfq-own-quote-1', buyerAccountId: 'buyer-org-1' }];
+      storeService.rfqs = [{ ...marketplaceRfq, sourcingMode: 'mode_1', id: 'rfq-own-quote-1', buyerAccountId: 'buyer-org-1' }];
 
       storeService.consumeVendorQuotationCredit('v-quote-own', 'rfq-own-quote-1');
       const updated = storeService.getVendorById('v-quote-own', 'all');

@@ -703,7 +703,7 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
     expect(ids).not.toContain('v-master-vmr-current-draft');
   });
 
-  test('reconciles buyer directory with vendor_upload_history: hides other org uploads and restores own upload history fallback', async () => {
+  test('scopes buyer directory cleanly without resurrecting stale vendor_upload_history rows or leaking other org uploads', async () => {
     const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
     jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({
       id: 'ba-veera',
@@ -736,27 +736,7 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
     });
     jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce(null);
     jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([]);
-    jest.spyOn(vendorUploadHistoryQueries, 'listUploadHistory').mockResolvedValueOnce([
-      {
-        id: 'up-veera-failed',
-        status: 'FAILED',
-        ownerKey: 'ba-veera',
-        buyerId: 'ba-veera',
-        records: [{ id: 'v-failed', name: 'Failed Vendor', email: 'failed@veera.test' }],
-      },
-      {
-        id: 'up-veera-1',
-        status: 'COMPLETED',
-        ownerKey: 'ba-veera',
-        buyerId: 'ba-veera',
-        records: [
-          { id: 'v-veera-own', name: 'Veera Own Vendor', email: 'own@veera.test' },
-          { id: '', name: '', email: 'restored@veera.test', minorCategories: ['Boxes'], city: 'Pune' },
-          { id: 'v-veera-nominor', name: 'No Minor Vendor', email: 'nominor@veera.test' },
-          { id: 'v-blank', name: '', email: '' },
-        ],
-      },
-    ]);
+    const listHistorySpy = jest.spyOn(vendorUploadHistoryQueries, 'listUploadHistory');
     const allHistorySpy = jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory');
     jest.spyOn(vendorUploadHistoryQueries, 'listRecentUploadRecordEmails').mockResolvedValueOnce([
       { role: 'category_manager', ownerKey: 'cm@procucev.com', buyerId: '', emails: ['cm@network.test'] },
@@ -772,19 +752,18 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
     );
     const ids = res.data.data.vendors.map((v) => v.id);
     expect(ids).toContain('v-veera-own');
-    expect(ids).toContain('v-hist-up-veera-1-1');
-    expect(ids).toContain('v-veera-nominor');
+    expect(ids).not.toContain('v-hist-up-veera-1-1');
     expect(ids).not.toContain('v-chinna-leaked');
-    expect(ids).not.toContain('v-failed');
-    // Other buyers' batches are read as email lists, never as full records.
+    // Other buyers' batches are read as email lists, never as full records, and history batches are never resurrected into vendor counts.
     expect(allHistorySpy).not.toHaveBeenCalled();
+    expect(listHistorySpy).not.toHaveBeenCalled();
 
-    // Also covers upload history query failure fallback gracefully
+    // Also covers email list exclusion error fallback gracefully
     jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce(null);
     jest.spyOn(storeService, 'getBootstrapData').mockResolvedValueOnce({ buyerAccounts: [], vendors: [], evaluations: [], auditLogs: [] });
     jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce(null);
     jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([]);
-    jest.spyOn(vendorUploadHistoryQueries, 'listUploadHistory').mockRejectedValueOnce(new Error('history db down'));
+    jest.spyOn(vendorUploadHistoryQueries, 'listRecentUploadRecordEmails').mockRejectedValueOnce(new Error('history db down'));
     const errRes = mockRes();
     await bootstrapController.getBootstrap(
       { user: { role: 'buyer', sub: 'usr-err', orgId: 'org-err', email: 'err@test.com' } },
@@ -792,5 +771,110 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
       jest.fn()
     );
     expect(errRes.statusCode).toBe(200);
+  });
+
+  test('covers findSessionsByOrganization rejection, matchedExisting GSTIN/code backfill, and canonical DB error fallback', async () => {
+    const pool = require('../src/db/pool');
+    const buyerDashboardQueries = require('../src/db/buyerDashboardQueries');
+
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({
+      id: 'ba-enrich',
+      organizationId: 'org-enrich',
+      organizationName: 'Enrich Buyer Ltd',
+      corporateEmail: 'enrich@buyer.test',
+    });
+    jest.spyOn(storeService, 'getBootstrapData').mockResolvedValueOnce({
+      buyerAccounts: [],
+      vendors: [
+        { id: 'v-enrich-1', name: 'Existing Missing Meta', email: 'meta@sup.test', buyerId: 'ba-enrich' },
+      ],
+      evaluations: [],
+      auditLogs: [],
+    });
+    jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce({ id: 'sess-e', status: 'CONFIRMED' });
+    jest.spyOn(vendorIngestionQueries, 'findSessionsByOrganization').mockRejectedValueOnce(new Error('sessions err'));
+    jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([
+      {
+        id: 'vmr-e1',
+        sessionId: 'sess-e',
+        companyName: 'Existing Missing Meta',
+        email: 'meta@sup.test',
+        gstin: '29AABCT1234F1Z5',
+        vendorCode: 'VC-99',
+      },
+    ]);
+    jest.spyOn(vendorIngestionQueries, 'findCategoryMappings').mockResolvedValueOnce([]);
+
+    const resEnrich = mockRes();
+    await bootstrapController.getBootstrap(
+      { user: { role: 'buyer', sub: 'usr-enrich', orgId: 'org-enrich', email: 'enrich@buyer.test' } },
+      resEnrich,
+      jest.fn()
+    );
+    expect(resEnrich.data.data.vendors[0].gstin).toBe('29AABCT1234F1Z5');
+    expect(resEnrich.data.data.vendors[0].vendorCode).toBe('VC-99');
+
+    // Pool hasStorage true with canonical error fallback
+    jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true);
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({
+      id: 'ba-cfall',
+      organizationId: 'org-cfall',
+      organizationName: 'Fallback Org',
+    });
+    jest.spyOn(storeService, 'getBootstrapData').mockResolvedValueOnce({
+      buyerAccounts: [],
+      vendors: [{ id: 'v-cf-1', buyerId: 'ba-cfall', name: 'Fallback Row' }],
+      evaluations: [],
+      auditLogs: [],
+    });
+    jest.spyOn(buyerDashboardQueries, 'resolveBuyerScope').mockRejectedValueOnce(new Error('canonical down'));
+    jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce(null);
+    jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([]);
+
+    const resFallback = mockRes();
+    await bootstrapController.getBootstrap(
+      { user: { role: 'buyer', sub: 'usr-cfall', orgId: 'org-cfall', email: 'cfall@test.com' } },
+      resFallback,
+      jest.fn()
+    );
+    expect(resFallback.statusCode).toBe(200);
+    expect(resFallback.data.data.vendors).toHaveLength(1);
+
+    // Covers findSessionsByOrganization returning confirmed + draft sessions (lines 63, 69) and network-flagged/other-org unmasking branches (line 429)
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({
+      id: 'ba-sess',
+      organizationId: 'org-sess',
+      organizationName: 'Session Co',
+    });
+    jest.spyOn(storeService, 'getBootstrapData').mockResolvedValueOnce({
+      buyerAccounts: [],
+      vendors: [
+        { id: 'v-net-explicit', name: 'Net Vendor', buyerId: 'ba-sess', isProcucevNetwork: true },
+        { id: 'v-other-org', name: 'Other Org Vendor', buyerId: 'ba-other', addedByBuyerCompany: 'Other Co' },
+      ],
+      evaluations: [],
+      auditLogs: [],
+    });
+    jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce({ id: 'sess-draft-2', status: 'DRAFT' });
+    jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([
+      { id: 'vmr-ok', sessionId: 'sess-confirmed-2', companyName: 'Confirmed Co', email: 'ok@sess.test' },
+      { id: 'vmr-draft', sessionId: 'sess-draft-2', companyName: 'Draft Co', email: 'draft@sess.test' },
+    ]);
+    jest.spyOn(vendorIngestionQueries, 'findSessionsByOrganization').mockResolvedValueOnce([
+      { id: 'sess-confirmed-2', status: 'CONFIRMED' },
+      { id: 'sess-draft-2', status: 'DRAFT' },
+    ]);
+    jest.spyOn(vendorIngestionQueries, 'findCategoryMappings').mockResolvedValueOnce([]);
+
+    const resSess = mockRes();
+    await bootstrapController.getBootstrap(
+      { user: { role: 'buyer', sub: 'usr-sess', orgId: 'org-sess', email: 'sess@buyer.test', orgName: 'Session Co' } },
+      resSess,
+      jest.fn()
+    );
+    const sessIds = resSess.data.data.vendors.map((v) => v.id);
+    expect(sessIds).toContain('v-master-vmr-ok');
+    expect(sessIds).not.toContain('v-master-vmr-draft');
+    expect(sessIds).not.toContain('v-other-org');
   });
 });

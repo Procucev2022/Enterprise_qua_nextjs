@@ -31,6 +31,7 @@
 
 const pool = require('./pool');
 const d1Bridge = require('./d1Bridge');
+const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
 const { VENDOR_STAT_SNAPSHOT_CONFIG } = require('../config/constants');
 const { SELLER_KPI_COLUMNS_D1 } = require('./vendorKpiSql');
@@ -712,6 +713,44 @@ function __resetForTests() {
   snapshotTableMissingUntil = 0;
 }
 
+/**
+ * Applies a pre-cutoff delta to the stored vendor totals snapshot when a vendor row created before
+ * the snapshot's cutoff date is deleted or converted out of `vendors`, avoiding a 630k+ rescan.
+ */
+async function adjustVendorTotalsSnapshot({
+  deltaTotal = 0,
+  deltaSubscription = 0,
+  deltaNetwork = 0,
+  deltaBuyerUploaded = 0,
+  deltaVerifiedActive = 0,
+  createdAt = null,
+  now = Date.now(),
+} = {}) {
+  if (!canUseSnapshots() || !deltaTotal) return false;
+  try {
+    const snapshot = await readUsableSnapshot(VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, now, { useCache: false });
+    if (!snapshot) return false;
+    const createdDay = typeof createdAt === 'string' && createdAt.length >= 10 ? createdAt.slice(0, 10) : '';
+    if (createdDay && createdDay >= snapshot.cutoffDate) {
+      return false;
+    }
+    const payload = { ...snapshot.payload };
+    payload.totalVendors = Math.max(0, toCount(payload.totalVendors) + toCount(deltaTotal));
+    payload.subscriptionVendors = Math.max(0, toCount(payload.subscriptionVendors) + toCount(deltaSubscription));
+    payload.networkSuppliers = Math.max(0, toCount(payload.networkSuppliers) + toCount(deltaNetwork));
+    payload.buyerUploaded = Math.max(0, toCount(payload.buyerUploaded) + toCount(deltaBuyerUploaded));
+    payload.verifiedActive = Math.max(0, toCount(payload.verifiedActive) + toCount(deltaVerifiedActive));
+    if (typeof payload.publicActive === 'number') {
+      payload.publicActive = Math.max(0, toCount(payload.publicActive) + toCount(deltaNetwork));
+    }
+    await writeSnapshot(VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, snapshot.cutoffDate, now, payload);
+    queryCache.invalidate(SNAPSHOT_TABLE_TAG);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   getVendorTotals,
   countScopedVendorsInCategory,
@@ -721,6 +760,7 @@ module.exports = {
   refreshVendorTotalsSnapshot,
   refreshVendorCategorySnapshot,
   refreshMissingVendorStatSnapshots,
+  adjustVendorTotalsSnapshot,
   __resetForTests,
   SNAPSHOT_TOTALS_CHUNK_SQL,
   RECENT_TOTALS_SQL,

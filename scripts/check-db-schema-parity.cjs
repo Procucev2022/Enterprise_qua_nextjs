@@ -58,6 +58,12 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'rfqs', columns: ['(raw->>\'buyerAccountId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId and created_at' },
     { table: 'rfqs', columns: ['(raw->>\'buyerId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerId and created_at' },
     { table: 'rfqs', columns: ['(raw->>\'buyerAccountId\')', 'status', 'category', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId, status, category, and created_at' },
+    { table: 'vendor_master_records', columns: ['organization_id', 'session_id', 'updated_at DESC'], query: 'canonical buyer-uploaded vendor master lookup by organization and session' },
+    { table: 'rfqs', columns: ['(raw->>\'buyerId\')', 'status', 'category', 'created_at DESC'], query: 'buyer dashboard display queries by buyerId, status, category, and created_at' },
+    { table: 'user', columns: ['phone_digits'], query: 'admin/buyer search by normalized full phone digits' },
+    { table: 'user', columns: ['phone_last10'], query: 'admin/buyer search by canonical 10-digit mobile number' },
+    { table: 'user', columns: ['lower(email)'], query: 'admin/buyer case-insensitive email prefix lookup' },
+    { table: 'organization', columns: ['lower(organization_name)'], query: 'admin/buyer case-insensitive company name prefix lookup' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -92,6 +98,12 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerAccountId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId and created_at' },
     { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerId and created_at' },
     { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerAccountId\')', 'status', 'category', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId, status, category, and created_at' },
+    { table: 'vendor_master_records', columns: ['organization_id', 'session_id', 'updated_at DESC'], query: 'canonical buyer-uploaded vendor master lookup by organization and session' },
+    { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerId\')', 'status', 'category', 'created_at DESC'], query: 'buyer dashboard display queries by buyerId, status, category, and created_at' },
+    { table: 'user', columns: ['phone_digits'], query: 'admin/buyer search by normalized full phone digits' },
+    { table: 'user', columns: ['phone_last10'], query: 'admin/buyer search by canonical 10-digit mobile number' },
+    { table: 'user', columns: ['email COLLATE NOCASE'], query: 'admin/buyer case-insensitive email prefix lookup' },
+    { table: 'organization', columns: ['organization_name COLLATE NOCASE'], query: 'admin/buyer case-insensitive company name prefix lookup' },
   ],
 });
 

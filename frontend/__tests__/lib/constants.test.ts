@@ -5,12 +5,16 @@ import {
   RFQ_MODE_MAP,
   rfqVersionLabel,
   CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
   DEFAULT_CURRENCY,
   SUPPORTED_CURRENCIES,
   SUPPORTED_CURRENCY_CODES,
+  isPresetCurrencyCode,
+  normalizeCurrencyName,
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,
+  getCurrencyHeaderTag,
   formatCurrencyNumber,
   formatCurrencyValue,
   formatCurrency,
@@ -1193,7 +1197,10 @@ describe('Indian address location extraction helpers', () => {
 
     expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'buyer')).toBe(true);
     expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'admin')).toBe(false);
-    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
+    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'buyer')).toBe(true);
+    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: fiftyHoursAgo }, 'buyer')).toBe(true);
+    expect(isBuyerQuotesSealed({ status: 'Closed', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
+    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'category_manager')).toBe(false);
     expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_2', createdAt: fiftyHoursAgo, closingDeadline: futureClosing }, 'buyer')).toBe(true);
     expect(isBuyerQuotesSealed({ status: 'Closed', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
     expect(isBuyerQuotesSealed({ status: 'PO Generated', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
@@ -1645,6 +1652,76 @@ describe('Indian address location extraction helpers', () => {
       expect(formatCurrencyNumber(1234.5, 'USD', { minimumFractionDigits: 2 })).toBe('1,234.50');
       expect(formatCurrencyNumber(Number.NaN, 'USD')).toBe('0');
       expect(formatCurrency(Number.NaN, 'USD')).toBe('$0');
+
+      expect(CUSTOM_CURRENCY_OPTION).toBe('OTHERS');
+      expect(isPresetCurrencyCode('INR')).toBe(true);
+      expect(isPresetCurrencyCode('usd')).toBe(true);
+      expect(isPresetCurrencyCode(null)).toBe(false);
+      expect(isPresetCurrencyCode('JPY')).toBe(false);
+      expect(normalizeCurrencyName('  Japanese   Yen  ')).toBe('Japanese Yen');
+      expect(normalizeCurrencyName(null)).toBe('');
+      expect(normalizeCurrencyCode('jpy')).toBe('JPY');
+      expect(normalizeCurrencyCode('OTHERS')).toBe('INR');
+      expect(getCurrencyConfig('JPY', 'Japanese Yen')).toMatchObject({
+        code: 'JPY',
+        name: 'Japanese Yen',
+        label: 'Japanese Yen (JPY)',
+        isCustom: true,
+      });
+      expect(getCurrencyConfig('JPY')).toMatchObject({ code: 'JPY', label: 'JPY', isCustom: true });
+      expect(getCurrencyHeaderTag('INR')).toBe('INR, ₹');
+      expect(getCurrencyHeaderTag('USD')).toBe('USD, $');
+      expect(getCurrencyHeaderTag('EUR')).toBe('EUR, €');
+      expect(getCurrencyHeaderTag('GBP')).toBe('GBP, £');
+      expect(getCurrencyHeaderTag('AED')).toBe('AED');
+      expect(getCurrencyHeaderTag('JPY', 'Japanese Yen')).toBe('Japanese Yen, JPY');
+      expect(getCurrencyHeaderTag('JPY', 'JPY')).toBe('JPY');
+      expect(getCurrencyHeaderTag('JPY')).toBe('JPY');
+      expect(formatCurrencyValue(10000, 'JPY')).toBe('JPY 10,000');
+
+      const {
+        isValidCustomCurrencyCode,
+        resolveAttachmentMimeType,
+        getAvailableVendorDivisions,
+        findMajorCategoryForMinor,
+        parseVendorPhoneInput,
+        resolveVendorSubmittedCategories,
+        canPlaceManualCalls,
+        isRfqClosedForCalls,
+      } = require('@/lib/constants');
+
+      expect(isValidCustomCurrencyCode(null)).toBe(false);
+      expect(isValidCustomCurrencyCode('JPY')).toBe(true);
+      expect(isValidCustomCurrencyCode('UNKNOWN')).toBe(false);
+
+      expect(resolveAttachmentMimeType('spec.pdf', 'application/octet-stream')).toBe('application/pdf');
+      expect(resolveAttachmentMimeType('spec.unknown', '')).toBe('application/octet-stream');
+      expect(resolveAttachmentMimeType('data.csv', 'text/csv; charset=utf-8')).toBe('text/csv');
+      expect(resolveAttachmentMimeType(null, null)).toBe('application/octet-stream');
+
+      const tax = [{ majorCategory: 'IT', minorCategories: ['Laptops', 'Monitors'] }, { majorCategory: 'NA', minorCategories: [] }];
+      expect(getAvailableVendorDivisions(tax)).toEqual(['IT']);
+      expect(getAvailableVendorDivisions(null)).toEqual([]);
+      expect(findMajorCategoryForMinor('laptops', tax)).toBe('IT');
+      expect(findMajorCategoryForMinor('', tax)).toBe('');
+      expect(findMajorCategoryForMinor('unknown', tax)).toBe('');
+      expect(parseVendorPhoneInput('+91 9876543210').isInvalid).toBe(false);
+      expect(parseVendorPhoneInput('abc12345').isInvalid).toBe(true);
+      expect(resolveVendorSubmittedCategories({ minorInput: 'NA', minorCategories: [], majorCategory: 'IT', majorCategories: [] }).ok).toBe(false);
+      expect(resolveVendorSubmittedCategories({ minorInput: 'Valves', minorCategories: [], majorCategory: 'NA', majorCategories: [] }).ok).toBe(false);
+      expect(resolveVendorSubmittedCategories({ minorInput: 'Valves', minorCategories: [], majorCategory: '', majorCategories: ['Mechanical'] }).ok).toBe(true);
+      expect(canPlaceManualCalls('buyer')).toBe(true);
+      expect(canPlaceManualCalls(null)).toBe(false);
+      expect(isRfqClosedForCalls(null)).toBe(false);
+      expect(isRfqClosedForCalls({ isDeleted: true })).toBe(true);
+      expect(isRfqClosedForCalls({ status: 'Closed' })).toBe(true);
+      expect(isRfqClosedForCalls({ status: 'Quotes Pending' })).toBe(false);
+
+      const { isBuyerUploadedVendor } = require('@/lib/constants');
+      expect(isBuyerUploadedVendor({ id: 'v-master-123' })).toBe(true);
+      expect(isBuyerUploadedVendor({ isOwnVendor: true })).toBe(true);
+      expect(isBuyerUploadedVendor({ source: 'vendor_master_ingestion' })).toBe(true);
+      expect(isBuyerUploadedVendor({ id: 'v-master-123', isProcucevNetwork: true })).toBe(false);
     });
   });
 });

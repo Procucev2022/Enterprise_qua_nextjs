@@ -119,4 +119,139 @@ describeWithSqlite('vendor upload history record emails (migration 0050)', () =>
 
     expect(entries).toEqual([{ ownerKey: 'org-pre', buyerId: '', role: 'buyer', emails: ['pre@supplier.com'] }]);
   });
+
+  test('supplements upload history from vendor_ingestion_sessions and vendor_master_records using indexes', async () => {
+    db.exec(RECORD_EMAILS_SQL);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS vendor_ingestion_sessions (
+        id TEXT PRIMARY KEY,
+        organization_id TEXT NOT NULL,
+        created_by_email TEXT,
+        status TEXT NOT NULL DEFAULT 'DRAFT',
+        vendor_master_file_name TEXT,
+        vendor_master_row_count INTEGER DEFAULT 0,
+        po_file_name TEXT,
+        po_row_count INTEGER DEFAULT 0,
+        matched_vendor_count INTEGER DEFAULT 0,
+        unmatched_vendor_count INTEGER DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_vendor_ingestion_sessions_org ON vendor_ingestion_sessions (organization_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS vendor_master_records (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        organization_id TEXT NOT NULL,
+        source_row_number INTEGER,
+        vendor_code TEXT,
+        company_name TEXT NOT NULL,
+        contact_person TEXT,
+        email TEXT,
+        phone TEXT,
+        address TEXT,
+        gstin TEXT,
+        rating REAL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        raw TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_vendor_master_records_session ON vendor_master_records (session_id);
+    `);
+
+    insertLegacyBatch('up-existing', 'org-veera', '2026-12-02 10:00:00', JSON.stringify([{ name: 'Existing Co' }]));
+    db.prepare(`
+      INSERT INTO vendor_ingestion_sessions (
+        id, organization_id, created_by_email, status, vendor_master_file_name,
+        vendor_master_row_count, po_file_name, po_row_count, matched_vendor_count,
+        unmatched_vendor_count, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'vis-veera-1',
+      'org-veera',
+      'veera@veerasolutions.in',
+      'COMPLETED',
+      'veera_master.xlsx',
+      0,
+      'veera_po.xlsx',
+      15,
+      11,
+      4,
+      '2026-12-01 09:00:00'
+    );
+    db.prepare(`
+      INSERT INTO vendor_master_records (
+        id, session_id, organization_id, source_row_number, vendor_code, company_name,
+        contact_person, email, phone, address, gstin, rating, raw
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'vmr-1',
+      'vis-veera-1',
+      'org-veera',
+      1,
+      'VC-101',
+      'Govardhan Solutions pvt LTD',
+      'Govardhan',
+      'govardhan.kilari@procucev.com',
+      '+91 9966766905',
+      'Bengaluru',
+      '29AAMCP4349L1Z0',
+      3.4,
+      JSON.stringify({ minorCategories: ['Customised Parts'], state: 'KA', pincode: '560038' })
+    );
+    db.prepare(`
+      INSERT INTO vendor_master_records (
+        id, session_id, organization_id, source_row_number, vendor_code, company_name,
+        contact_person, email, phone, address, gstin, rating, raw
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'vmr-2',
+      'vis-veera-1',
+      'org-veera',
+      2,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      null,
+      '{bad-json'
+    );
+
+    statements.length = 0;
+    const batches = await vendorUploadHistoryQueries.listUploadHistory({
+      ownerKeys: ['org-veera', 'veera@veerasolutions.in'],
+      buyerIds: ['buyer-veera'],
+      orgIds: ['org-veera'],
+      limit: 10,
+    });
+
+    expect(batches.map((b) => b.fileName)).toEqual(['up-existing.xlsx', 'veera_master.xlsx', 'veera_po.xlsx']);
+    const masterBatch = batches.find((b) => b.id === 'vis-vis-veera-1-master');
+    expect(masterBatch).toBeTruthy();
+    expect(masterBatch.imported).toBe(2);
+    expect(masterBatch.records).toHaveLength(2);
+    expect(masterBatch.records[0].category).toBe('Customised Parts');
+
+    for (const stmt of statements) {
+      const joined = stmt.plan.join(' | ');
+      expect(joined).not.toMatch(/\bSCAN vendor_ingestion_sessions\b/i);
+      expect(joined).not.toMatch(/\bSCAN vendor_master_records\b/i);
+      expect(joined).toMatch(/USING.*INDEX/i);
+    }
+
+    // Error resilience when session fallback query throws or master records table is absent
+    expect(await vendorUploadHistoryQueries.listUploadHistory({ orgIds: ['   '] })).toEqual([]);
+    db.exec('DROP TABLE vendor_master_records');
+    queryCache.clear();
+    const withoutRecordsTable = await vendorUploadHistoryQueries.listUploadHistory({
+      orgIds: ['org-veera'],
+      limit: 10,
+    });
+    expect(withoutRecordsTable.some((b) => b.fileName === 'veera_master.xlsx')).toBe(true);
+
+    db.exec('DROP TABLE vendor_ingestion_sessions');
+    queryCache.clear();
+    expect(await vendorUploadHistoryQueries.listUploadHistory({ orgIds: ['org-veera'], limit: 10 })).toEqual([]);
+  });
 });

@@ -2,10 +2,21 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { fetchAllVendors } from '@/lib/rfqClient';
+import { authClient } from '@/lib/authClient';
+import { getSettledApiWrites } from '@/lib/apiMutationTracker';
+import {
+  fetchAllVendors,
+  fetchBuyerDashboardVendorSummary,
+  getCachedBuyerDashboardVendorSummary,
+} from '@/lib/rfqClient';
 import { fetchBuyerProfile } from '@/lib/buyerProfileClient';
 import { fetchVendorUploadHistory } from '@/lib/vendorUploadHistoryClient';
-import { VendorEvaluationRecord, VendorEntry, VendorPageMeta } from '@/lib/types';
+import {
+  BuyerDashboardVendorSummaryResponse,
+  VendorEvaluationRecord,
+  VendorEntry,
+  VendorPageMeta,
+} from '@/lib/types';
 import { getMinorCategories, findMajorForMinor, resolveMinorCategory } from '@/lib/categoryTaxonomy';
 import {
   BUYER_VENDOR_DIRECTORY_COLUMNS,
@@ -210,6 +221,71 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
+  const settledApiWrites = getSettledApiWrites();
+  const hasSessionToken = Boolean(
+    typeof authClient?.getToken === 'function' && authClient.getToken()
+  );
+  const activeAccountScopeId = String(activeBuyerAccount?.id || currentUserSession?.id || '');
+  const summaryScopeKey = `${activeAccountScopeId}|${settledApiWrites}|${buyerVendors.length}`;
+  const [serverVendorSummary, setServerVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(() =>
+    typeof getCachedBuyerDashboardVendorSummary === 'function'
+      ? getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+      : null
+  );
+  const [loadedSummaryScopeKey, setLoadedSummaryScopeKey] = useState<string | null>(() =>
+    typeof getCachedBuyerDashboardVendorSummary === 'function' &&
+    getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+      ? summaryScopeKey
+      : null
+  );
+  const [isLoadingServerSummary, setIsLoadingServerSummary] = useState<boolean>(() =>
+    typeof fetchBuyerDashboardVendorSummary === 'function' &&
+    hasSessionToken &&
+    !(
+      typeof getCachedBuyerDashboardVendorSummary === 'function' &&
+      getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+    )
+  );
+  const summaryRequestIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (typeof fetchBuyerDashboardVendorSummary !== 'function') return;
+    const cached =
+      typeof getCachedBuyerDashboardVendorSummary === 'function'
+        ? getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+        : null;
+    if (cached) {
+      setServerVendorSummary(cached);
+      setLoadedSummaryScopeKey(summaryScopeKey);
+      setIsLoadingServerSummary(false);
+      return;
+    }
+    const controller = new AbortController();
+    const requestId = ++summaryRequestIdRef.current;
+    let cancelled = false;
+    if (hasSessionToken) {
+      setServerVendorSummary(null);
+      setIsLoadingServerSummary(true);
+    }
+    void Promise.resolve(
+      fetchBuyerDashboardVendorSummary({
+        dateRange: 'all',
+        category: 'All categories',
+        signal: controller.signal,
+      })
+    ).then((result) => {
+      if (cancelled || requestId !== summaryRequestIdRef.current) return;
+      if (result) {
+        setServerVendorSummary(result);
+      }
+      setLoadedSummaryScopeKey(summaryScopeKey);
+      setIsLoadingServerSummary(false);
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [buyerVendors.length, hasSessionToken, summaryScopeKey]);
 
   // Buyer's own registered pincode, fetched once — used to rank vendors with
   // a matching pincode first, same relevance-then-pincode rule the backend
@@ -362,12 +438,15 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     }
   }, [viewModalOpen, focusCategoryInView]);
 
-  const loadUploadHistory = useCallback(async () => {
+  const lastHistoryScopeRef = useRef<string>('');
+  const loadUploadHistory = useCallback(async (forceResetOnError = false) => {
     try {
       const batches = await fetchVendorUploadHistory();
       setUploadHistoryList(Array.isArray(batches) ? batches : []);
     } catch {
-      setUploadHistoryList([]);
+      if (forceResetOnError) {
+        setUploadHistoryList([]);
+      }
     } finally {
       setHasLoadedUploadHistory(true);
     }
@@ -375,9 +454,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const isUploadHistoryLoading = !hasLoadedUploadHistory;
 
   useEffect(() => {
-    void loadUploadHistory();
+    const nextScope = `${activeAccountScopeId}|${hasSessionToken ? '1' : '0'}`;
+    if (lastHistoryScopeRef.current && lastHistoryScopeRef.current !== nextScope) {
+      setUploadHistoryList([]);
+      setSelectedHistoryBatch(null);
+      setHasLoadedUploadHistory(false);
+    }
+    lastHistoryScopeRef.current = nextScope;
+    void loadUploadHistory(true);
     const handleHistoryUpdate = () => {
-      void loadUploadHistory();
+      void loadUploadHistory(false);
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('vendor_upload_history_updated', handleHistoryUpdate);
@@ -385,7 +471,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         window.removeEventListener('vendor_upload_history_updated', handleHistoryUpdate);
       };
     }
-  }, [loadUploadHistory]);
+  }, [activeAccountScopeId, hasSessionToken, loadUploadHistory]);
 
   const handleDownloadBatchCsv = (batch: any) => {
     if (!batch) return;
@@ -809,6 +895,51 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     });
     setFocusCategoryInView(Boolean(options?.focusCategory));
     setViewModalOpen(true);
+
+    const token = typeof authClient?.getToken === 'function' ? authClient.getToken() : null;
+    const lookupKey = String(richer.id || richer.email || vendor.id || vendor.email || '').trim();
+    if (token && lookupKey && typeof fetch === 'function') {
+      void fetch(`/api/vendors/${encodeURIComponent(lookupKey)}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      })
+        .then(async (res) => {
+          if (!res || !res.ok) return null;
+          const body = await res.json().catch(() => null);
+          return body?.success && body?.data && typeof body.data === 'object' ? body.data : null;
+        })
+        .then((detail) => {
+          if (!detail) return;
+          setSelectedVendorForCrud((prev: any) => {
+            if (!prev) return prev;
+            const prevId = String(prev.id || '');
+            const prevEmail = String(prev.email || '').trim().toLowerCase();
+            const targetId = String(richer.id || vendor.id || '');
+            const targetEmail = String(richer.email || vendor.email || '').trim().toLowerCase();
+            const matchesCurrent =
+              (targetId && prevId === targetId) ||
+              (targetEmail && prevEmail === targetEmail);
+            if (!matchesCurrent) return prev;
+            const merged = normalizeBuyerVendorEntry({ ...prev, ...detail });
+            const mergedGstin = String(
+              detail.gstin || detail.gst || detail.gstNumber || resolvedGstin || ''
+            )
+              .trim()
+              .toUpperCase();
+            return {
+              ...prev,
+              ...merged,
+              ...(resolvedRevision ? { latestRatingRevision: resolvedRevision } : {}),
+              ...(mergedGstin ? { gstin: mergedGstin, gst: mergedGstin } : {}),
+            };
+          });
+        })
+        .catch(() => null);
+    }
   };
 
   // Open Mark Inactive / Activate Vendor Confirmation Modal
@@ -1448,8 +1579,14 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     sortByPincodeMatch(buyerUploadedVendorsList.filter(filterVendorItem)),
     vendorTableSort
   );
-  // First load of the directory: nothing is listed yet, so the counters show a spinner instead of zeros.
+  // First load of the directory or awaiting canonical server count summary: show spinners instead of flickering stale counts.
   const isVendorListLoading = Boolean(isLoadingVendors) && buyerFilteredVendors.length === 0;
+  const isVendorCountsLoading =
+    isVendorListLoading ||
+    isLoadingServerSummary ||
+    (typeof fetchBuyerDashboardVendorSummary === 'function' &&
+      hasSessionToken &&
+      loadedSummaryScopeKey !== summaryScopeKey);
   const hasUploadedVendors = Boolean(
     initialSetupCompleted ||
     currentUserSession?.vendorMasterUploaded === true ||
@@ -1557,17 +1694,12 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     const isUploaded = isBuyerUploaded(vendor);
     const canManage = canBuyerManageVendor(vendor, activeBuyerAccount, currentUserSession);
     const originDetails = getVendorOriginDetails(vendor);
-    const sourceKey = String(vendor.source || '').toLowerCase().trim();
-    const sourceBadgeLabel = !isUploaded
-      ? 'Procucev Vendor'
-      : sourceKey === 'buyer_manual' || sourceKey === 'buyer'
-        ? 'Buyer Vendor'
-        : 'Internal Vendor';
-    const sourceBadgeClass = !isUploaded
-      ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
-      : sourceKey === 'buyer_manual' || sourceKey === 'buyer'
-        ? 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/60'
-        : 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60';
+    const sourceBadgeLabel = isUploaded
+      ? UI_STRINGS.vendorEvaluationSummary.tagBuyerUploaded
+      : UI_STRINGS.vendorEvaluationSummary.tagProcucevVendor;
+    const sourceBadgeClass = isUploaded
+      ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60'
+      : 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60';
     const inlineRating =
       normalizeVendorRating(vendor.latestRatingRevision?.newRating) ??
       normalizeVendorRating(vendor.rating, vendor.score);
@@ -1980,6 +2112,21 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     );
   };
 
+  const isDirectoryUnfiltered =
+    !searchQuery.trim() && selectedCategory === 'ALL' && selectedStatus === 'ALL';
+  const headlineTotalVendors =
+    isDirectoryUnfiltered && serverVendorSummary
+      ? serverVendorSummary.yourVendorsCount
+      : buyerFilteredVendors.length;
+  const headlineActiveVendors =
+    isDirectoryUnfiltered && serverVendorSummary?.yourVendorsActiveCount !== undefined
+      ? serverVendorSummary.yourVendorsActiveCount
+      : buyerFilteredVendors.filter((v) => isVendorActive(v)).length;
+  const headlineInactiveVendors =
+    isDirectoryUnfiltered && serverVendorSummary?.yourVendorsInactiveCount !== undefined
+      ? serverVendorSummary.yourVendorsInactiveCount
+      : buyerFilteredVendors.filter((v) => isVendorInactive(v)).length;
+
   return (
     <div className="space-y-2.5 animate-fade-in pb-4">
       {/* Top Action Bar */}
@@ -2016,7 +2163,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.totalVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-            <LoadingValue loading={isVendorListLoading} size={20}>{buyerFilteredVendors.length}</LoadingValue>
+            <LoadingValue loading={isVendorCountsLoading} size={20}>{headlineTotalVendors}</LoadingValue>
           </div>
         </div>
         <div className="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm text-center">
@@ -2024,8 +2171,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.activeVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-            <LoadingValue loading={isVendorListLoading} size={20}>
-              {buyerFilteredVendors.filter((v) => isVendorActive(v)).length}
+            <LoadingValue loading={isVendorCountsLoading} size={20}>
+              {headlineActiveVendors}
             </LoadingValue>
           </div>
         </div>
@@ -2034,8 +2181,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.inactiveVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-rose-600 dark:text-rose-400 mt-0.5">
-            <LoadingValue loading={isVendorListLoading} size={20}>
-              {buyerFilteredVendors.filter((v) => isVendorInactive(v)).length}
+            <LoadingValue loading={isVendorCountsLoading} size={20}>
+              {headlineInactiveVendors}
             </LoadingValue>
           </div>
         </div>
@@ -2097,7 +2244,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               className="h-4 w-4 rounded border-slate-300 dark:border-gray-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
             />
             <span>
-              Select All (<LoadingValue loading={isVendorListLoading} size={11}>{buyerFilteredVendors.length}</LoadingValue>{' '}
+              Select All (<LoadingValue loading={isVendorCountsLoading} size={11}>{headlineTotalVendors}</LoadingValue>{' '}
               suppliers)
             </span>
           </label>

@@ -15,6 +15,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import PasswordInput from '@/app/components/PasswordInput';
+import PincodeNotice from '@/app/components/PincodeNotice';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { PASSWORD_MIN_LENGTH, PLACEHOLDER_MOBILE_NUMBER, ROLE_LANDING_ROUTE } from '@/lib/constants';
@@ -96,6 +97,8 @@ function BuyerFirstLoginContent() {
 
   const [pincodeValidating, setPincodeValidating] = useState(false);
   const [pincodeError, setPincodeError] = useState<string | null>(null);
+  // Set when the postal records service could not check the PIN. A notice, not an error: it does not block onboarding.
+  const [pincodeNotice, setPincodeNotice] = useState<string | null>(null);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   const [error, setError] = useState('');
@@ -131,6 +134,7 @@ function BuyerFirstLoginContent() {
     if (pincodeDebounceRef.current) {
       clearTimeout(pincodeDebounceRef.current);
     }
+    setPincodeNotice(null);
 
     if (!val) {
       setPincodeError(null);
@@ -155,7 +159,11 @@ function BuyerFirstLoginContent() {
       pincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(val);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // Not checked by the postal service: City and State stay as typed, and onboarding is not blocked.
+            setPincodeError(null);
+            setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setPincodeError(res.message || 'Invalid PIN code');
           } else {
             setPincodeError(null);
@@ -598,7 +606,7 @@ function BuyerFirstLoginContent() {
                         <Loader2 size={10} className="animate-spin" /> Checking
                       </span>
                     )}
-                    {!pincodeValidating && pincode.length === 6 && !pincodeError && (
+                    {!pincodeValidating && pincode.length === 6 && !pincodeError && !pincodeNotice && (
                       <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
                         <CheckCircle2 size={10} /> Valid
                       </span>
@@ -619,6 +627,7 @@ function BuyerFirstLoginContent() {
                   {pincodeError && (
                     <p className="text-[10px] text-rose-500 font-medium">{pincodeError}</p>
                   )}
+                  <PincodeNotice message={pincodeError ? null : pincodeNotice} />
                 </div>
 
                 <div className="space-y-1">

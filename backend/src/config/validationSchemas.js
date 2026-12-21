@@ -151,6 +151,21 @@ const PASSWORD_MIN_LENGTH = 8;
 const EXTENSION_MIN_DAYS = 1;
 const EXTENSION_MAX_DAYS = 30;
 const EXTENSION_DAYS_MESSAGE = `Extension must be a whole number of days from ${EXTENSION_MIN_DAYS} to ${EXTENSION_MAX_DAYS}.`;
+const DECIMAL_TWO_PLACES_REGEX = /^\d+(?:\.\d{1,2})?$/;
+const PAYMENT_DECIMAL_AMOUNT_MESSAGE = 'Payment amount must be a positive number with up to 2 decimal places.';
+
+/**
+ * True for a finite numeric value strictly greater than 0 whose decimal expansion
+ * contains at most 2 digits after the decimal point (e.g. 855, 855.5, 855.55).
+ */
+function isValidTwoDecimalPositiveAmount(value) {
+  if (value === null || value === undefined || value === '') return false;
+  const rawStr = typeof value === 'string' ? value.trim() : String(value);
+  const num = Number(rawStr);
+  if (!Number.isFinite(num) || num <= 0) return false;
+  return DECIMAL_TWO_PLACES_REGEX.test(rawStr);
+}
+
 /** True for a whole number of days inside the extension range. Blank or non-numeric input is false. */
 function isWholeExtensionDays(value) {
   if (value === null || value === undefined || value === '') return false;
@@ -554,6 +569,21 @@ const VALIDATION_SCHEMAS = {
         'Trial Period',
         'Offline Payments',
       ],
+      custom: (val, data) => {
+        if (val !== 'Offline Payments') return null;
+        const { parseCanonicalSubscriptionMode } = require('./constants');
+        const candidate =
+          data?.targetMode ??
+          data?.subscriptionMode ??
+          data?.buyerSourceMode ??
+          data?.sellerSourceMode ??
+          data?.selectedMode ??
+          data?.mode;
+        if (!candidate || !String(candidate).trim() || !parseCanonicalSubscriptionMode(candidate)) {
+          return 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).';
+        }
+        return null;
+      },
     },
     approverId: {
       type: 'string',
@@ -580,7 +610,7 @@ const VALIDATION_SCHEMAS = {
         if ((data?.requestType === 'Trial Periods' || data?.requestType === 'Trial Period') && data?.durationDays) return null;
         if (data?.requestType === 'Offline Payments' && (data?.paymentAmount !== undefined || val !== undefined)) {
           const amt = data?.paymentAmount !== undefined ? data.paymentAmount : val;
-          if (typeof amt !== 'number' || isNaN(amt) || amt <= 0) return 'Payment amount must be a positive number.';
+          if (!isValidTwoDecimalPositiveAmount(amt)) return PAYMENT_DECIMAL_AMOUNT_MESSAGE;
           return null;
         }
         if (val === undefined || val === null || val === '') return 'Credit amount must be a positive integer.';
@@ -594,6 +624,11 @@ const VALIDATION_SCHEMAS = {
       required: false,
       min: 0,
       max: 100000000,
+      custom: (val) => {
+        if (val === undefined || val === null || val === '') return null;
+        if (!isValidTwoDecimalPositiveAmount(val)) return PAYMENT_DECIMAL_AMOUNT_MESSAGE;
+        return null;
+      },
     },
     paymentDate: {
       type: 'string',
@@ -611,6 +646,42 @@ const VALIDATION_SCHEMAS = {
       maxLength: 100,
     },
     buyerSourceMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+    },
+    sellerSourceMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+    },
+    targetMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+      custom: (val, data) => {
+        if (data?.requestType !== 'Offline Payments') return null;
+        const { parseCanonicalSubscriptionMode } = require('./constants');
+        if (!parseCanonicalSubscriptionMode(val)) {
+          return 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).';
+        }
+        return null;
+      },
+    },
+    subscriptionMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+      custom: (val, data) => {
+        if (data?.requestType !== 'Offline Payments') return null;
+        const { parseCanonicalSubscriptionMode } = require('./constants');
+        if (!parseCanonicalSubscriptionMode(val)) {
+          return 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).';
+        }
+        return null;
+      },
+    },
+    mode: {
       type: 'string',
       required: false,
       maxLength: 50,
@@ -807,6 +878,7 @@ const VALIDATION_SCHEMAS = {
     // one forced the buyer to invent a ceiling vendors would then quote against.
     budget: { type: 'number', required: false, min: 0 },
     currency: { type: 'string', required: false, maxLength: 16 },
+    currencyName: { type: 'string', required: false, maxLength: 64 },
     // Required, unlike budget. Vendors rate freight on the destination and its
     // pincode, so a quote raised without them cannot be compared against one
     // that has them. Enforced here as well as in the wizard so an RFQ posted
@@ -880,6 +952,7 @@ const VALIDATION_SCHEMAS = {
     sourcingMode: { type: 'string', required: false, minLength: 2, maxLength: 20 },
     budget: { type: 'number', required: false, min: 0 },
     currency: { type: 'string', required: false, maxLength: 16 },
+    currencyName: { type: 'string', required: false, maxLength: 64 },
     deliveryLocation: {
       type: 'string',
       required: false,
@@ -947,6 +1020,8 @@ const VALIDATION_SCHEMAS = {
     // Overall value stated on the document. Optional because most BOQs price only
     // the individual lines, which the ingestion service sums instead.
     estimatedBudget: { type: 'number', required: false, min: 0 },
+    currency: { type: 'string', required: false, maxLength: 16 },
+    currencyName: { type: 'string', required: false, maxLength: 64 },
     source: {
       type: 'string',
       required: false,
@@ -1603,6 +1678,18 @@ const VALIDATION_SCHEMAS = {
       enum: ['true', 'false', '1', '0'],
       message: 'buyerUploadedOnly must be true, false, 1, or 0.',
     },
+    accountFilter: {
+      type: 'string',
+      required: false,
+      enum: ['all', 'with_login', 'catalog_only'],
+      message: 'accountFilter must be all, with_login, or catalog_only.',
+    },
+    status: {
+      type: 'string',
+      required: false,
+      enum: ['ALL', 'ACTIVE', 'INACTIVE', 'PREFERRED', 'CONDITIONAL', 'all', 'active', 'inactive', 'preferred', 'conditional'],
+      message: 'status must be one of ALL, ACTIVE, INACTIVE, PREFERRED, or CONDITIONAL.',
+    },
   },
 
   transactionalEmailPreview: {
@@ -2124,6 +2211,74 @@ const VALIDATION_SCHEMAS = {
       maxLength: 8,
     },
   },
+
+  buyerAccountListQuery: {
+    paged: {
+      type: 'string',
+      required: false,
+      enum: ['0', '1', 'true', 'false'],
+    },
+    search: {
+      type: 'string',
+      required: false,
+      maxLength: 200,
+    },
+    mode: {
+      type: 'string',
+      required: false,
+      maxLength: 40,
+    },
+    status: {
+      type: 'string',
+      required: false,
+      maxLength: 60,
+    },
+    plan: {
+      type: 'string',
+      required: false,
+      maxLength: 60,
+    },
+    source: {
+      type: 'string',
+      required: false,
+      maxLength: 60,
+    },
+    sortBy: {
+      type: 'string',
+      required: false,
+      enum: [
+        'organizationName',
+        'contactPerson',
+        'corporateEmail',
+        'mobileNumber',
+        'city',
+        'sourcingMode',
+        'subscriptionPlan',
+        'totalRFQsCreated',
+        'remainingFreeRFQs',
+        'status',
+        'sourceType',
+        'createdAt',
+      ],
+    },
+    sortOrder: {
+      type: 'string',
+      required: false,
+      enum: ['asc', 'desc'],
+    },
+    limit: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 6,
+    },
+    offset: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 8,
+    },
+  },
 };
 
 
@@ -2182,7 +2337,7 @@ function validatePayload(schema, data = {}) {
           continue;
         }
         if (rules.custom && typeof rules.custom === 'function') {
-          const customError = rules.custom(str);
+          const customError = rules.custom(str, data);
           if (customError) {
             errors[field] = customError;
             continue;
@@ -2210,7 +2365,7 @@ function validatePayload(schema, data = {}) {
       }
 
       if (rules.custom && typeof rules.custom === 'function' && rules.type !== 'string') {
-        const customError = rules.custom(value);
+        const customError = rules.custom(value, data);
         if (customError) {
           errors[field] = customError;
         }

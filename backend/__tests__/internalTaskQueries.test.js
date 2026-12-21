@@ -1112,6 +1112,12 @@ describe('internalTaskQueries', () => {
         pool.pool = { connect: jest.fn().mockResolvedValue(clientDisc) };
         jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRowDisc] });
         await queries.approveCreditTask('tsk_v_disc', { id: 'admin-1', name: 'Admin Approver' });
+        const vDiscUpdate = clientDisc.query.mock.calls.find(([sql]) => String(sql).includes('UPDATE vendors SET raw ='));
+        expect(JSON.parse(vDiscUpdate[1][0])).toEqual(expect.objectContaining({
+          discountPercentage: 15,
+          subscriptionDiscount: '15%',
+          discountMode: 'Connect Model',
+        }));
         expect(updateVendorSpy).toHaveBeenCalledWith('ven_c', expect.objectContaining({
           discountPercentage: 15,
           subscriptionDiscount: '15%',
@@ -1132,6 +1138,14 @@ describe('internalTaskQueries', () => {
         pool.pool = { connect: jest.fn().mockResolvedValue(clientTrial) };
         jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRowTrial] });
         await queries.approveCreditTask('tsk_v_trial', { id: 'admin-1', name: 'Admin Approver' });
+        const vTrialUpdate = clientTrial.query.mock.calls.find(([sql]) => String(sql).includes('UPDATE vendors SET raw ='));
+        expect(JSON.parse(vTrialUpdate[1][0])).toEqual(expect.objectContaining({
+          isTrialActive: true,
+          trialPeriodDays: 90,
+          trialTier: 'Select Model',
+          trialStartDate: '2026-01-01',
+          trialEndDate: '2026-04-01',
+        }));
         expect(updateVendorSpy).toHaveBeenCalledWith('ven_c', expect.objectContaining({
           trialPeriodDays: 90,
           trialTier: 'Select Model',
@@ -1264,7 +1278,7 @@ describe('internalTaskQueries', () => {
         });
         const clientOffline = creditClient({
           lockedRow: [taskRowOffline],
-          buyerRow: [{ id: 'buy_offline', raw: JSON.stringify({ creditBalance: 10 }) }],
+          buyerRow: [{ id: 'buy_offline', raw: JSON.stringify({}) }],
         });
         pool.pool = { connect: jest.fn().mockResolvedValue(clientOffline) };
         jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRowOffline] });
@@ -1757,6 +1771,333 @@ describe('internalTaskQueries', () => {
       const count = await queries.reconcileStuckApprovalTasks();
       expect(count).toBe(0);
       expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Offline Payments subscription activation & sync (Postgres)', () => {
+    test('updates buyer sourcingMode & subscriptionPlan on Postgres Offline Payments approval without adding rupee credits', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const updateBuyerSpy = jest.spyOn(storeService, 'updateBuyerAccount').mockReturnValue({});
+      const recordBuyerTxSpy = jest.spyOn(domainQueries, 'recordBuyerCreditTransactionInDB').mockResolvedValue({ id: 'ctx-offline-1' });
+      const queriesExecuted = [];
+      const client = {
+        query: jest.fn(async (sql, params) => {
+          queriesExecuted.push({ sql, params });
+          if (sql.includes('FROM internal_tasks WHERE id = $1 FOR UPDATE')) {
+            return { rows: [{ id: 'tsk_b_mode2', status: 'Pending Approval', approval_status: 'PENDING' }] };
+          }
+          if (sql.includes('FROM buyer_accounts WHERE id = $1 FOR UPDATE')) {
+            return { rows: [{ id: 'buy_mode2', raw: JSON.stringify({ creditBalance: 5, sourcingMode: 'mode_0', subscriptionPlan: 'free_trial' }) }] };
+          }
+          return { rowCount: 1, rows: [] };
+        }),
+        release: jest.fn(),
+      };
+      const taskRow = {
+        id: 'tsk_b_mode2',
+        task_number: 'TSK-OFF-1',
+        task_category: 'PAYMENT',
+        task_type: 'Offline Payments',
+        credit_account_type: 'BUYER',
+        credit_account_id: 'buy_mode2',
+        credit_quantity: 8848.82,
+        status: 'Pending Approval',
+        approval_status: 'PENDING',
+        raw: JSON.stringify({
+          request_type: 'Offline Payments',
+          buyer_source_mode: 'Mode 2',
+          payment_amount: 8848.82,
+          transaction_id: 'TXN-884882',
+        }),
+      };
+      const originalPool = pool.pool;
+      pool.pool = { connect: jest.fn().mockResolvedValue(client) };
+      jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRow] });
+
+      try {
+        await queries.approveCreditTask('tsk_b_mode2', { id: 'admin-1', name: 'Sudheer Sir' }, 'Verified ₹8,848.82');
+        const buyerUpdate = queriesExecuted.find((q) => q.sql.includes('UPDATE buyer_accounts SET raw ='));
+        expect(buyerUpdate).toBeDefined();
+        const savedRaw = JSON.parse(buyerUpdate.params[0]);
+        expect(savedRaw).toMatchObject({
+          creditBalance: 5,
+          offlinePaymentStatus: 'VERIFIED',
+          lastPaymentStatus: 'VERIFIED',
+          sourcingMode: 'mode_2',
+          subscriptionPlan: 'version_2',
+        });
+        expect(recordBuyerTxSpy).toHaveBeenCalledWith(expect.objectContaining({
+          transactionType: 'OFFLINE_PAYMENT_VERIFIED',
+          creditsAdded: 0,
+          creditsConsumed: 0,
+          previousBalance: 5,
+          updatedBalance: 5,
+          paymentReference: 'TXN-884882',
+        }));
+        expect(updateBuyerSpy).toHaveBeenCalledWith('buy_mode2', expect.objectContaining({
+          offlinePaymentStatus: 'VERIFIED',
+          lastPaymentStatus: 'VERIFIED',
+          sourcingMode: 'mode_2',
+          subscriptionPlan: 'version_2',
+        }), { persist: false });
+
+        // Also cover alias credit_account_id !== resolved buyer id
+        queriesExecuted.length = 0;
+        updateBuyerSpy.mockClear();
+        const aliasClient = {
+          query: jest.fn(async (sql, params) => {
+            queriesExecuted.push({ sql, params });
+            if (sql.includes('FROM internal_tasks WHERE id = $1 FOR UPDATE')) {
+              return { rows: [{ id: 'tsk_b_mode1_alias', status: 'Pending Approval', approval_status: 'PENDING' }] };
+            }
+            if (sql.includes('WHERE id = $1 FOR UPDATE')) {
+              return { rows: [] };
+            }
+            if (sql.includes('FROM buyer_accounts')) {
+              return { rows: [{ id: 'buy_real_m1', raw: JSON.stringify({ creditBalance: 3 }) }] };
+            }
+            return { rowCount: 1, rows: [] };
+          }),
+          release: jest.fn(),
+        };
+        const aliasTaskRow = {
+          ...taskRow,
+          id: 'tsk_b_mode1_alias',
+          credit_account_id: 'buy_alias_m1',
+          raw: JSON.stringify({ request_type: 'Offline Payments', buyer_source_mode: 'Mode 1', payment_amount: 4999 }),
+        };
+        pool.pool = { connect: jest.fn().mockResolvedValue(aliasClient) };
+        jest.spyOn(pool, 'query').mockResolvedValue({ rows: [aliasTaskRow] });
+        await queries.approveCreditTask('tsk_b_mode1_alias', { id: 'admin-1', name: 'Sudheer Sir' });
+        expect(updateBuyerSpy).toHaveBeenCalledWith('buy_real_m1', expect.objectContaining({
+          sourcingMode: 'mode_1',
+          subscriptionPlan: 'version_1',
+        }), { persist: false });
+      } finally {
+        pool.pool = originalPool;
+      }
+    });
+
+    test('updates vendor subscriptionPlan on Postgres Offline Payments approval (Connect -> Select and direct Connect)', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const updateVendorSpy = jest.spyOn(storeService, 'updateVendor').mockReturnValue({});
+      const recordVendorTxSpy = jest.spyOn(domainQueries, 'recordCreditTransactionInDB').mockResolvedValue({ id: 'vtx-offline-1' });
+      const queriesExecuted = [];
+      const client = {
+        query: jest.fn(async (sql, params) => {
+          queriesExecuted.push({ sql, params });
+          if (sql.includes('FROM internal_tasks WHERE id = $1 FOR UPDATE')) {
+            return { rows: [{ id: 'tsk_v_sel', status: 'Pending Approval', approval_status: 'PENDING' }] };
+          }
+          if (sql.includes('FROM vendors WHERE id = $1 FOR UPDATE')) {
+            return { rows: [{ id: 'ven_sel', raw: JSON.stringify({ subscriptionPlan: 'connect', rfqDownloadsUsed: 12, bonusRfqCredits: 5, freeQuotationCredits: 5 }) }] };
+          }
+          return { rowCount: 1, rows: [] };
+        }),
+        release: jest.fn(),
+      };
+      const taskRow = {
+        id: 'tsk_v_sel',
+        task_number: 'TSK-OFF-2',
+        task_category: 'PAYMENT',
+        task_type: 'Offline Payments',
+        credit_account_type: 'SELLER',
+        credit_account_id: 'ven_sel',
+        credit_quantity: 855.55,
+        status: 'Pending Approval',
+        approval_status: 'PENDING',
+        raw: JSON.stringify({
+          request_type: 'Offline Payments',
+          seller_source_mode: 'Select Model',
+          payment_amount: 855.55,
+        }),
+      };
+      const originalPool = pool.pool;
+      pool.pool = { connect: jest.fn().mockResolvedValue(client) };
+      jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRow] });
+
+      try {
+        await queries.approveCreditTask('tsk_v_sel', { id: 'admin-1', name: 'Sudheer Sir' }, 'Verified Select upgrade');
+        const vendorUpdate = queriesExecuted.find((q) => q.sql.includes('UPDATE vendors SET raw ='));
+        expect(vendorUpdate).toBeDefined();
+        const savedRaw = JSON.parse(vendorUpdate.params[0]);
+        expect(savedRaw).toMatchObject({
+          subscriptionPlan: 'select',
+          offlinePaymentStatus: 'VERIFIED',
+          lastPaymentStatus: 'VERIFIED',
+          rfqDownloadsUsed: 12,
+          bonusRfqCredits: 5,
+        });
+        expect(recordVendorTxSpy).toHaveBeenCalledWith(expect.objectContaining({
+          transactionType: 'OFFLINE_PAYMENT_VERIFIED',
+          amount: 0,
+        }));
+        expect(updateVendorSpy).toHaveBeenCalledWith('ven_sel', expect.objectContaining({
+          offlinePaymentStatus: 'VERIFIED',
+          lastPaymentStatus: 'VERIFIED',
+          subscriptionPlan: 'select',
+        }), { persist: false });
+
+        // Also cover direct activation to Connect Model (non-connect -> connect carryover branch)
+        queriesExecuted.length = 0;
+        const connectClient = {
+          query: jest.fn(async (sql, params) => {
+            queriesExecuted.push({ sql, params });
+            if (sql.includes('FROM internal_tasks WHERE id = $1 FOR UPDATE')) {
+              return { rows: [{ id: 'tsk_v_conn', status: 'Pending Approval', approval_status: 'PENDING' }] };
+            }
+            if (sql.includes('FROM vendors WHERE id = $1 FOR UPDATE')) {
+              return { rows: [{ id: 'ven_conn', raw: JSON.stringify({ subscriptionPlan: 'select', rfqDownloadsUsed: 20, bonusRfqCredits: 0, freeQuotationCredits: 5 }) }] };
+            }
+            return { rowCount: 1, rows: [] };
+          }),
+          release: jest.fn(),
+        };
+        const connTaskRow = {
+          ...taskRow,
+          id: 'tsk_v_conn',
+          credit_account_id: 'ven_conn',
+          raw: JSON.stringify({ request_type: 'Offline Payments', seller_source_mode: 'Connect Model', payment_amount: 7499.5 }),
+        };
+        pool.pool = { connect: jest.fn().mockResolvedValue(connectClient) };
+        jest.spyOn(pool, 'query').mockResolvedValue({ rows: [connTaskRow] });
+        await queries.approveCreditTask('tsk_v_conn', { id: 'admin-1', name: 'Sudheer Sir' });
+        const connUpdate = queriesExecuted.find((q) => q.sql.includes('UPDATE vendors SET raw ='));
+        expect(JSON.parse(connUpdate.params[0])).toMatchObject({
+          subscriptionPlan: 'connect',
+          rfqDownloadsUsed: 0,
+          bonusRfqCredits: 80,
+          offlinePaymentStatus: 'VERIFIED',
+        });
+      } finally {
+        pool.pool = originalPool;
+      }
+    });
+
+    test('getOfflinePaymentTasksForAccount and mapOfflinePaymentTaskToHistoryItem return pending, approved, and rejected records using indexed lookup', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      expect(await queries.getOfflinePaymentTasksForAccount('BUYER', ['b-1'])).toEqual([]);
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      expect(await queries.getOfflinePaymentTasksForAccount('BUYER', [])).toEqual([]);
+
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [
+          {
+            id: 'tsk_off_pend',
+            task_number: 'TSK-OFF-P1',
+            task_type: 'Offline Payments',
+            status: 'Pending Approval',
+            approval_status: 'PENDING',
+            credit_quantity: 8848.82,
+            created_by_name: 'Category Manager',
+            approver_name: 'Sudheer Sir',
+            created_at: '2026-12-15T10:00:00Z',
+            raw: JSON.stringify({
+              buyer_source_mode: 'Mode 2',
+              payment_amount: 8848.82,
+              payment_type: 'NEFT / RTGS',
+              payment_date: '2026-12-15',
+              transaction_id: 'UTR-PEND-1',
+              proof_file_name: 'proof.png',
+              proof_file_url: 'data:image/png;base64,AAA',
+              initiator_name: 'Sudheer',
+              approver_name: 'Sudheer Sir',
+            }),
+          },
+          {
+            id: 'tsk_off_app',
+            task_number: 'TSK-OFF-A1',
+            task_type: 'Offline Payments',
+            status: 'Closed',
+            approval_status: 'APPROVED',
+            credit_quantity: 855.55,
+            raw: JSON.stringify({
+              seller_source_mode: 'Select Model',
+              payment_amount: 855.55,
+              payment_type: 'UPI',
+              payment_date: '2026-12-16',
+              payment_reference: 'UPI-85555',
+            }),
+          },
+          {
+            id: 'tsk_off_rej',
+            task_number: 'TSK-OFF-R1',
+            task_type: 'Offline Payment',
+            status: 'Closed',
+            approval_status: 'REJECTED',
+            credit_quantity: 0,
+            raw: JSON.stringify({}),
+          },
+        ],
+      });
+
+      const buyerTasks = await queries.getOfflinePaymentTasksForAccount('BUYER', ['b-1', 'b-1']);
+      expect(buyerTasks).toHaveLength(3);
+      expect(querySpy).toHaveBeenCalledWith(
+        expect.stringContaining('related_entity_type = ANY($1)'),
+        [['BUYER', 'BUYER_ACCOUNT'], ['b-1']],
+        expect.objectContaining({ d1: true, useCache: true, tag: 'internal_tasks' })
+      );
+
+      await queries.getOfflinePaymentTasksForAccount('SELLER', 'v-1');
+      expect(querySpy).toHaveBeenLastCalledWith(
+        expect.stringContaining('related_entity_id = ANY($2)'),
+        [['SELLER', 'VENDOR'], ['v-1']],
+        expect.objectContaining({
+          d1Text: expect.stringContaining('related_entity_id IN ($3)'),
+          d1Params: ['SELLER', 'VENDOR', 'v-1'],
+        })
+      );
+
+      const { resolveBuyerOfflinePaymentPlan, resolveSellerOfflinePaymentPlan } = require('../src/config/constants');
+      const mappedPend = queries.mapOfflinePaymentTaskToHistoryItem(buyerTasks[0], { resolvePlan: resolveBuyerOfflinePaymentPlan });
+      expect(mappedPend).toMatchObject({
+        id: 'tsk_off_pend',
+        invoiceNo: 'UTR-PEND-1',
+        status: 'PENDING',
+        amount: 8848.82,
+        currency: 'INR',
+        gateway: 'Offline Payment',
+        paymentMethod: 'NEFT / RTGS',
+        subscriptionPlan: 'version_2',
+        sourcingMode: 'Mode 2',
+        receiptUrl: 'data:image/png;base64,AAA',
+        initiatedBy: 'Sudheer',
+        approvedBy: 'Sudheer Sir',
+      });
+
+      const mappedApp = queries.mapOfflinePaymentTaskToHistoryItem(buyerTasks[1], { resolvePlan: resolveSellerOfflinePaymentPlan });
+      expect(mappedApp).toMatchObject({
+        id: 'tsk_off_app',
+        invoiceNo: 'UPI-85555',
+        status: 'PAID',
+        amount: 855.55,
+        subscriptionPlan: 'select',
+      });
+
+      const mappedRej = queries.mapOfflinePaymentTaskToHistoryItem(buyerTasks[2]);
+      expect(mappedRej).toMatchObject({
+        id: 'tsk_off_rej',
+        status: 'FAILED',
+        amount: null,
+      });
+
+      // Verify D1 query plan uses idx_internal_tasks_related index (no table scan)
+      const { hasSqlite, openD1Database } = require('./fixtures/d1SqliteDatabase');
+      if (hasSqlite) {
+        const d1Db = openD1Database();
+        try {
+          const planRows = d1Db.prepare(
+            "EXPLAIN QUERY PLAN SELECT * FROM internal_tasks WHERE related_entity_type IN ('BUYER', 'BUYER_ACCOUNT') AND related_entity_id IN ('b-1') AND task_type IN ('Offline Payments', 'Offline Payment') ORDER BY created_at DESC LIMIT 100"
+          ).all();
+          const planText = planRows.map((r) => r.detail).join(' | ');
+          expect(planText).toMatch(/SEARCH internal_tasks USING INDEX idx_internal_tasks_related/i);
+          expect(planText).not.toMatch(/SCAN internal_tasks/i);
+        } finally {
+          d1Db.close();
+        }
+      }
     });
   });
 });

@@ -315,6 +315,17 @@ async function getProfile(sessionUser) {
     logger.warn('Could not check buyer account fallback in getProfile', { error: syncErr.message }, LOG_CATEGORY);
   }
 
+  const { parseCanonicalSubscriptionMode } = require('../config/constants');
+  const parsedProfileMode = parseCanonicalSubscriptionMode(
+    profile?.subscriptionMode || profile?.mode
+  );
+  if (parsedProfileMode) {
+    profile.mode = parsedProfileMode.mode;
+    profile.subscriptionMode = parsedProfileMode.subscriptionMode;
+    profile.sourcingMode = parsedProfileMode.sourcingMode;
+    profile.subscriptionPlan = parsedProfileMode.buyerPlan;
+  }
+
   return profile;
 }
 

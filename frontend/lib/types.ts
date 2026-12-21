@@ -68,7 +68,7 @@ export interface LineItemBid {
   paymentTerms: string;
 }
 
-export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED';
+export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED' | (string & {});
 
 export interface CurrencyConfig {
   code: CurrencyCode;
@@ -76,6 +76,7 @@ export interface CurrencyConfig {
   symbol: string;
   locale: string;
   label: string;
+  isCustom?: boolean;
 }
 
 export interface LineItemQuote {
@@ -109,6 +110,7 @@ export interface QuoteComparison {
   vendorPhone?: string;
   vendorCategory: 'Client List' | 'Procucev - AI Rec' | 'Procucev Network';
   currency?: CurrencyCode;
+  currencyName?: string;
   unitPrice: number;
   totalPrice: number;
   subtotal?: number;
@@ -359,6 +361,7 @@ export interface ManualRFQForm {
   /** `null` while unanswered. Optional for dispatch: a buyer need not publish a ceiling. */
   estimatedBudget: number | null;
   currency?: CurrencyCode;
+  currencyName?: string;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -499,6 +502,8 @@ export interface FetchAllVendorsOptions {
   subscriptionOnly?: boolean;
   /** Filter to only buyer-uploaded vendors (across all buyers for CM/Admin; scoped to own for buyer). */
   buyerUploadedOnly?: boolean;
+  /** Filter by login linkage in Sellers Directory. */
+  accountFilter?: 'all' | 'with_login' | 'catalog_only';
 }
 
 /** Outcome of fetching one page of the full (unfiltered-by-category) vendor directory. */
@@ -537,6 +542,7 @@ export interface RFQEditFormState {
   status: RFQItem['status'];
   budget: number | null;
   currency?: CurrencyCode;
+  currencyName?: string;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -606,6 +612,7 @@ export interface RFQCreatePayload {
   targetGatewayEmail?: string;
   budget: number;
   currency?: CurrencyCode;
+  currencyName?: string;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -632,6 +639,7 @@ export type RFQUpdatePayload = Partial<
     | 'status'
     | 'budget'
     | 'currency'
+    | 'currencyName'
     | 'targetDeliveryDate'
     | 'deliveryLocation'
     | 'deliveryPincode'
@@ -734,8 +742,10 @@ export interface RFQItem {
    * fabricated ceiling in front of vendors.
    */
   budget: number;
-  /** 3-letter currency code (INR, USD, EUR, GBP, AED). Defaults to INR. */
+  /** 3-letter currency code (INR, USD, EUR, GBP, AED) or custom currency code. Defaults to INR. */
   currency?: CurrencyCode;
+  /** Custom currency name when non-preset currency is selected. */
+  currencyName?: string;
   /** Where the goods must be delivered, used by vendors to price freight. */
   deliveryLocation?: string;
   /** Postal code for the delivery location. Indian PIN or an international zip. */
@@ -990,6 +1000,7 @@ export interface VendorOpportunity {
   type: 'direct_invitation' | 'network_marketplace';
   estimatedValue?: string;
   currency?: CurrencyCode;
+  currencyName?: string;
   deliveryLocation: string;
   deliveryPincode?: string;
   pincode?: string;
@@ -2407,6 +2418,8 @@ export interface BuyerAccount {
   industrySector: string;
   sourcingMode: SourcingMode;
   subscriptionPlan: 'free_trial' | 'version_1' | 'version_2' | 'version_3' | 'unlimited';
+  mode?: string | null;
+  subscriptionMode?: string | null;
   billingDuration?: '6_months' | '12_months' | string | null;
   subscriptionTier?: string;
   remainingFreeRFQs: number;
@@ -2544,6 +2557,8 @@ export interface UserSession {
   authMethod?: 'PASSWORD' | 'EMAIL_OTP' | 'TEMP_PASSWORD' | 'INSTANT_DEMO';
   emailVerified?: boolean;
   verificationStatus?: string | null;
+  mode?: string | null;
+  subscriptionMode?: string | null;
 }
 
 export interface BuyerOnboardingPayload {
@@ -2595,6 +2610,7 @@ export interface RFQIngestionDraft {
    */
   estimatedBudget: number | null;
   currency?: CurrencyCode;
+  currencyName?: string;
   extractedEntities: ExtractedEntity[];
   source: RFQSource;
   sourceFileName?: string;
@@ -2777,7 +2793,14 @@ export interface RFQPortfolioSummary {
   totalRFQs: number;
   activeRFQs: number;
   awaitingQuotes: number;
+  quotedRFQs?: number;
+  readyRFQs?: number;
+  firstQuoteRFQs?: number;
+  multipleQuotesRFQs?: number;
   totalQuotesReceived: number;
+  yourQuotesReceived?: number;
+  procucevQuotesSourced?: number;
+  totalLineItems?: number;
   totalBudget: number;
   averageQuotesPerRFQ: number;
   byStatus: Record<string, number>;
@@ -2894,6 +2917,8 @@ export interface SidebarNavItem {
   icon: SidebarIconKey;
   /** Section heading key the item is grouped under */
   group: string;
+  /** Render directly at the top of the sidebar outside collapsible sections */
+  standalone?: boolean;
   /** Application URL this module is served at, e.g. "/buyer/command-center" */
   route: string;
 }
@@ -3716,6 +3741,8 @@ export interface BuyerPaymentTransaction {
   date?: string;
   description: string;
   subscriptionPlan: string;
+  sourcingMode?: string | null;
+  approvalStatus?: string;
   amount: number;
   currency: string;
   gateway: string;
@@ -3723,6 +3750,10 @@ export interface BuyerPaymentTransaction {
   status: string;
   gatewayRef?: string;
   receiptUrl?: string;
+  proofFileName?: string | null;
+  initiatedBy?: string | null;
+  approvedBy?: string | null;
+  remarks?: string | null;
 }
 
 export interface AccountDocument {
@@ -3777,6 +3808,7 @@ export interface SupplierCreditSummary {
   adjustedCredits: number;
   currentCreditBalance: number;
   isSubscribed: boolean;
+  isUnlimited?: boolean;
   subscriptionPlan: string;
 }
 
@@ -3838,6 +3870,8 @@ export interface SupplierPaymentTransaction {
   date?: string;
   description: string;
   subscriptionPlan: string;
+  sourcingMode?: string | null;
+  approvalStatus?: string;
   amount: number;
   currency: string;
   gateway: string;
@@ -3845,6 +3879,10 @@ export interface SupplierPaymentTransaction {
   status: string;
   gatewayRef?: string;
   receiptUrl?: string;
+  proofFileName?: string | null;
+  initiatedBy?: string | null;
+  approvedBy?: string | null;
+  remarks?: string | null;
 }
 
 export interface BuyerUploadedVendorItem {
@@ -4052,6 +4090,8 @@ export interface InternalTask {
   credit_quantity?: number;
   credit_reason?: string;
   current_account_credits?: number;
+  approval_previous_balance?: number | null;
+  approval_updated_balance?: number | null;
   onboarding_stage?: number;
   proposal_value?: number;
   proposal_url?: string;
@@ -4134,6 +4174,7 @@ export interface CategoryManagerDashboardKPI {
   vendorSubscriptions: number;
   totalBuyers: number;
   totalVendors: number;
+  vendorLogins?: number;
   buyerRegistration: number;
   vendorRegistration: number;
   totalLogins: number;
@@ -4301,6 +4342,54 @@ export interface PincodeAutoFillFieldProps {
   error: string | null;
   notice: string | null;
 }
+
+/** Props for PincodeNotice, the note shown when the postal records service could not check a PIN code. */
+export interface PincodeNoticeProps {
+  /** The notice text; nothing is rendered when it is empty. */
+  message?: string | null;
+}
+
+/** One post office in a bundled PIN directory file: [office name, district index, state index]. */
+export type PincodeDirectoryOfficeEntry = [string, number, number];
+
+/**
+ * One file of the India Post PIN directory bundled with the frontend (public/pincodes): every PIN that
+ * starts with the same three digits. Built by scripts/generate-pincode-directory.cjs.
+ */
+export interface PincodeDirectoryShard {
+  /** File layout version; a reader ignores a file in a layout it does not know. */
+  format: number;
+  /** Date of the India Post data snapshot (YYYY.MM.DD). */
+  dataVersion: string;
+  /** District names, referenced by index from the office entries. */
+  districts: string[];
+  /** State names, referenced by index from the office entries. */
+  states: string[];
+  /** PIN -> its post offices. An index of -1 marks a district or state the source data does not give. */
+  pins: Record<string, PincodeDirectoryOfficeEntry[]>;
+}
+
+/** The parts of a live postal service record (api.postalpincode.in answers with an array of them) the PIN check reads. */
+export interface PostalServiceRecord {
+  Status?: string;
+  PostOffice?: unknown[] | null;
+}
+
+/** A PIN code lookup source that answered; its result goes to the form. */
+export interface PincodeLookupSourceAnswered<TResult> {
+  answered: true;
+  result: TResult;
+}
+
+/** A PIN code lookup source that could not answer, and why (for the logs). */
+export interface PincodeLookupSourceFailure {
+  answered: false;
+  reason: string;
+  details?: Record<string, unknown>;
+}
+
+/** How one PIN code lookup source (the live postal service or the bundled directory) answered. */
+export type PincodeLookupSourceAnswer<TResult> = PincodeLookupSourceAnswered<TResult> | PincodeLookupSourceFailure;
 
 /** Props for the shared Division multi-select and 3-character Category search selector component. */
 export interface VendorDivisionCategorySelectorProps {
@@ -4692,6 +4781,8 @@ export interface BuyerDashboardSuppliersRfqMetrics {
 
 export interface BuyerDashboardVendorSummaryResponse {
   yourVendorsCount: number;
+  yourVendorsActiveCount?: number;
+  yourVendorsInactiveCount?: number;
   procucevNetworkVendorsCount: number;
   networkCategoryCounts: Record<string, number>;
   snapshotCutoffDate: string | null;
@@ -4732,4 +4823,34 @@ export interface BuyerDashboardSuppliersMetrics {
   rfqCategoryBreakdown: BuyerDashboardCategoryPieSlice[];
   availableVendorCategories: BuyerDashboardCategoryPieSlice[];
   invitedVendorCategories: BuyerDashboardCategoryPieSlice[];
+}
+
+/** A request that the database overload experiment answers with a mocked reply (see lib/mockDbOverload.ts). */
+export type MockDbOverloadOperationId =
+  | 'ADMIN_ACCOUNT_CREATE'
+  | 'ADMIN_ACCOUNT_CONVERT_ROLE'
+  | 'ADMIN_ACCOUNT_DELETE'
+  | 'BUYER_OFFLINE_PAYMENT_SUBMIT'
+  | 'SELLER_OFFLINE_PAYMENT_SUBMIT';
+
+export interface MockDbOverloadOperation {
+  id: MockDbOverloadOperationId;
+  method: 'POST' | 'PATCH' | 'DELETE';
+  /** Tested against the request path without its query string. */
+  pathPattern: RegExp;
+  /** When set, only requests whose JSON body carries this `requestType` match. */
+  requestType?: string;
+}
+
+/** Body of the mocked reply: the shape the backend sends when Cloudflare D1 is overloaded. */
+export interface MockDbOverloadResponseBody {
+  success: false;
+  error: string;
+  retryable: true;
+}
+
+/** Per-entry options for the frontend logger. */
+export interface FrontendLogOptions {
+  /** Keep the entry in the browser console and log buffer; never send it to the backend. */
+  localOnly?: boolean;
 }

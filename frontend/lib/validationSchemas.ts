@@ -4,6 +4,13 @@
  */
 
 import { UI_STRINGS, formatString } from './uiStrings';
+import { logger } from './logger';
+import type {
+  PincodeDirectoryShard,
+  PincodeLookupSourceAnswer,
+  PincodeLookupSourceFailure,
+  PostalServiceRecord,
+} from './types';
 
 /**
  * Shortest password accepted when an account holder changes their own password.
@@ -751,9 +758,11 @@ export interface PostOfficeDetail {
 export interface PincodeValidationResult {
   isValid: boolean;
   /**
-   * True when the postal records service could not be reached or returned an unusable answer.
-   * The PIN is then neither confirmed nor rejected. `isValid` is false, so it is not accepted,
-   * and `message` asks the user to try again.
+   * True when neither the live postal service nor the bundled India Post directory could check the PIN.
+   * The PIN has passed the format and dummy checks but is neither confirmed nor rejected:
+   * `isValid` is false, so no form shows it as verified or fills the location from it. Forms show
+   * `message` as a notice, not an error, and let the user continue with the location entered by
+   * hand, so an outage of that third-party service never blocks an RFQ, a registration or a profile.
    */
   unverified?: boolean;
   message?: string;
@@ -761,7 +770,168 @@ export interface PincodeValidationResult {
 }
 
 /**
- * Validates Indian PIN code format and performs live postal verification lookup via Postal PIN Code API
+ * Where the browser looks up an Indian PIN code. The live postal service (api.postalpincode.in) answers
+ * first. When it cannot be used, for example while its TLS certificate is expired, the copy of the India
+ * Post directory bundled with the frontend answers instead: public/pincodes, one JSON file per first three
+ * digits, built by scripts/generate-pincode-directory.cjs.
+ */
+const POSTAL_PINCODE_LOOKUP = {
+  baseUrl: 'https://api.postalpincode.in/pincode',
+  timeoutMs: 6000,
+  /** At most one warning per interval reaches the logs while the live service is failing (ms). */
+  warningIntervalMs: 60 * 1000,
+  directoryBaseUrl: '/pincodes',
+  /** Each directory file holds every PIN that starts with the same digits, this many of them. */
+  directoryPrefixLength: 3,
+  /** The directory file layout this code reads (the `format` field of each file). */
+  directoryFormat: 1,
+  directoryTimeoutMs: 5000,
+} as const;
+
+let lastPostalServiceWarningAt = 0;
+
+/** True for a bundled PIN directory file in the layout this code reads. */
+export function isPincodeDirectoryShard(value: unknown): value is PincodeDirectoryShard {
+  if (!value || typeof value !== 'object') return false;
+  const shard = value as Partial<PincodeDirectoryShard>;
+  return (
+    shard.format === POSTAL_PINCODE_LOOKUP.directoryFormat &&
+    Array.isArray(shard.districts) &&
+    Array.isArray(shard.states) &&
+    typeof shard.pins === 'object' &&
+    shard.pins !== null
+  );
+}
+
+/** Entry `index` of a name table in a directory file, or '' for an unknown (-1) or missing entry. */
+function directoryName(table: unknown[], index: unknown): string {
+  const name = typeof index === 'number' ? table[index] : undefined;
+  return typeof name === 'string' ? name : '';
+}
+
+/**
+ * The post offices a bundled directory file lists for `pin`, in the shape the live service returns them,
+ * or null when the file does not list the PIN. Malformed entries are skipped.
+ */
+export function readPincodeDirectoryShard(shard: PincodeDirectoryShard, pin: string): PostOfficeDetail[] | null {
+  const entries: unknown = Object.prototype.hasOwnProperty.call(shard.pins, pin) ? shard.pins[pin] : null;
+  if (!Array.isArray(entries)) return null;
+  return entries.flatMap((entry: unknown): PostOfficeDetail[] => {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !entry[0]) return [];
+    return [
+      {
+        Name: entry[0],
+        District: directoryName(shard.districts, entry[1]),
+        State: directoryName(shard.states, entry[2]),
+        Country: 'India',
+        Pincode: pin,
+      },
+    ];
+  });
+}
+
+/** GETs a JSON document. The time limit covers the request and the body; a failed request throws. */
+async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<{ ok: boolean; status: number; data?: unknown }> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const controller = new AbortController();
+    timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return { ok: false, status: response.status };
+    return { ok: true, status: response.status, data: await response.json() };
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+/** The error name and message of a failed request, for the logs. */
+function requestFailureDetails(error: unknown): Record<string, unknown> {
+  return {
+    errorName: error instanceof Error ? error.name : 'UnknownError',
+    errorMessage: error instanceof Error ? error.message : String(error),
+  };
+}
+
+/** Asks the live postal service. It answers unless it cannot be reached or replies with something unusable. */
+async function lookupLivePostalService(pin: string): Promise<PincodeLookupSourceAnswer<PincodeValidationResult>> {
+  try {
+    const reply = await fetchJsonWithTimeout(`${POSTAL_PINCODE_LOOKUP.baseUrl}/${pin}`, POSTAL_PINCODE_LOOKUP.timeoutMs);
+    if (!reply.ok) return { answered: false, reason: 'HTTP_ERROR', details: { status: reply.status } };
+    if (!Array.isArray(reply.data)) return { answered: false, reason: 'UNEXPECTED_RESPONSE' };
+    const [record] = reply.data as Array<PostalServiceRecord | null>;
+    if (record?.Status === 'Success') {
+      return { answered: true, result: { isValid: true, postOffices: (record.PostOffice || []) as PostOfficeDetail[] } };
+    }
+    return { answered: true, result: { isValid: false, message: UI_STRINGS.pincodeVerification.notFound } };
+  } catch (error) {
+    // An expired or untrusted TLS certificate, a blocked request, a timeout or no network at all:
+    // the browser reports each of them as a failed fetch.
+    return { answered: false, reason: 'REQUEST_FAILED', details: requestFailureDetails(error) };
+  }
+}
+
+/**
+ * Looks the PIN up in the bundled India Post directory. A file that does not list the PIN is a definite
+ * "not found"; a missing or unreadable file decides nothing.
+ */
+async function lookupPincodeDirectory(pin: string): Promise<PincodeLookupSourceAnswer<PincodeValidationResult>> {
+  const fileName = `${pin.slice(0, POSTAL_PINCODE_LOOKUP.directoryPrefixLength)}.json`;
+  try {
+    const reply = await fetchJsonWithTimeout(
+      `${POSTAL_PINCODE_LOOKUP.directoryBaseUrl}/${fileName}`,
+      POSTAL_PINCODE_LOOKUP.directoryTimeoutMs
+    );
+    if (!reply.ok) return { answered: false, reason: 'HTTP_ERROR', details: { status: reply.status } };
+    if (!isPincodeDirectoryShard(reply.data)) return { answered: false, reason: 'UNEXPECTED_RESPONSE' };
+    const postOffices = readPincodeDirectoryShard(reply.data, pin);
+    return postOffices
+      ? { answered: true, result: { isValid: true, postOffices } }
+      : { answered: true, result: { isValid: false, message: UI_STRINGS.pincodeVerification.notFound } };
+  } catch (error) {
+    return { answered: false, reason: 'REQUEST_FAILED', details: requestFailureDetails(error) };
+  }
+}
+
+/**
+ * Logs, at most once a minute, that the live postal service failed and what the bundled directory did
+ * instead. The browser calls the service directly, so the backend never sees these failures.
+ */
+function reportLivePostalServiceFailure(
+  live: PincodeLookupSourceFailure,
+  directory: PincodeLookupSourceAnswer<PincodeValidationResult>
+): void {
+  const now = Date.now();
+  if (now - lastPostalServiceWarningAt < POSTAL_PINCODE_LOOKUP.warningIntervalMs) return;
+  lastPostalServiceWarningAt = now;
+  logger.warn(
+    directory.answered
+      ? 'Postal PIN code service could not be used; the PIN was checked against the bundled India Post directory'
+      : 'Postal PIN code service could not be used; the PIN was checked for format only',
+    {
+      reason: live.reason,
+      service: POSTAL_PINCODE_LOOKUP.baseUrl,
+      ...live.details,
+      directory: directory.answered
+        ? { found: directory.result.isValid }
+        : { reason: directory.reason, ...directory.details },
+    },
+    'PINCODE_VERIFICATION'
+  );
+}
+
+/** The result when no source could check the PIN: forms show it as a notice and let the user continue. */
+function pincodeUnverified(): PincodeValidationResult {
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  return {
+    isValid: false,
+    unverified: true,
+    message: offline ? UI_STRINGS.pincodeVerification.unverifiedOffline : UI_STRINGS.pincodeVerification.unverified,
+  };
+}
+
+/**
+ * Validates an Indian PIN code's format, then looks it up: the live postal service first, and the bundled
+ * India Post directory when that service cannot be used.
  */
 export async function validatePincode(
   pincode: string,
@@ -796,37 +966,11 @@ export async function validatePincode(
     };
   }
 
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 6000);
-    const response = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      return { isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified };
-    }
-
-    const data = await response.json();
-    if (Array.isArray(data) && data.length > 0 && data[0].Status === 'Success') {
-      return {
-        isValid: true,
-        postOffices: data[0].PostOffice || [],
-      };
-    } else if (!Array.isArray(data)) {
-      return { isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified };
-    } else {
-      return {
-        isValid: false,
-        message: UI_STRINGS.pincodeVerification.notFound,
-      };
-    }
-  } catch (error) {
-    return { isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified };
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+  const live = await lookupLivePostalService(pin);
+  if (live.answered) return live.result;
+  const directory = await lookupPincodeDirectory(pin);
+  reportLivePostalServiceFailure(live, directory);
+  return directory.answered ? directory.result : pincodeUnverified();
 }
 
 /**
@@ -912,6 +1056,15 @@ export const VENDOR_DIRECTORY_QUERY_SCHEMA = {
   search: { maxLength: 2500 },
   page: { min: 1 },
   pageSize: { min: 1, max: 200 },
+} as const;
+
+/**
+ * Values the database overload experiment accepts from the MOCK_DB_OVERLOAD build variable and the
+ * `?MOCK_DB_OVERLOAD=` query parameter, compared after trimming and lower-casing. Other values are ignored.
+ */
+export const MOCK_DB_OVERLOAD_SWITCH_SCHEMA = {
+  enabledValues: ['true'],
+  disabledValues: ['false'],
 } as const;
 
 /** Indian states list for the public vendor directory state filter. */
@@ -1025,12 +1178,93 @@ export const BUYER_CREDIT_APPROVAL_REQUEST_SCHEMA = {
   reason: { maxLength: 1000 },
 } as const;
 
+/** Positive amount with at most 2 digits after the decimal point (e.g. 855, 855.5, 855.55) */
+export const TWO_DECIMAL_AMOUNT_PATTERN = /^\d+(?:\.\d{1,2})?$/;
+
+/** Returns true when value is a finite positive number with up to 2 decimal places. */
+export function isValidTwoDecimalPositiveAmount(value: string | number | null | undefined): boolean {
+  if (value === null || value === undefined) return false;
+  const trimmed = String(value).trim();
+  if (!trimmed) return false;
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric) || numeric <= 0) return false;
+  return TWO_DECIMAL_AMOUNT_PATTERN.test(trimmed);
+}
+
+/** Parses a validated two-decimal amount into a rounded numeric value, or 0 if invalid. */
+export function parseTwoDecimalAmount(value: string | number | null | undefined): number {
+  if (!isValidTwoDecimalPositiveAmount(value)) return 0;
+  return Math.round(Number(String(value).trim()) * 100) / 100;
+}
+
 /** Offline Payment Proof Upload validation schema */
 export const OFFLINE_PAYMENT_UPLOAD_SCHEMA = {
   maxFileSize: 10 * 1024 * 1024, // 10MB
   allowedMimeTypes: ['image/jpeg', 'image/png', 'image/jpg'],
   allowedExtensions: ['.jpg', '.jpeg', '.png'],
 } as const;
+
+/** Offline Payment Amount validation schema */
+export const OFFLINE_PAYMENT_REQUEST_SCHEMA = {
+  minAmount: 0.01,
+  maxAmount: 100000000,
+  maxDecimalPlaces: 2,
+  amountPattern: TWO_DECIMAL_AMOUNT_PATTERN,
+} as const;
+
+const OFFLINE_PAYMENT_MODE_MAP: Record<string, { targetMode: string; subscriptionMode: string }> = {
+  'mode 1': { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  mode_1: { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  version_1: { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  v1: { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  'mode 2': { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  mode_2: { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  version_2: { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  v2: { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  'mode 3': { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  mode_3: { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  version_3: { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  v3: { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  'connect model': { targetMode: 'Connect Model', subscriptionMode: 'connect' },
+  connect: { targetMode: 'Connect Model', subscriptionMode: 'connect' },
+  'select model': { targetMode: 'Select Model', subscriptionMode: 'select' },
+  select: { targetMode: 'Select Model', subscriptionMode: 'select' },
+};
+
+/**
+ * Resolves a UI target mode selection into canonical `{ targetMode, subscriptionMode }`
+ * or null when missing/invalid.
+ */
+export function resolveOfflineTargetMode(
+  rawMode?: string | null
+): { targetMode: string; subscriptionMode: string } | null {
+  if (!rawMode) return null;
+  const key = rawMode.trim().toLowerCase().replace(/\s+/g, ' ');
+  return OFFLINE_PAYMENT_MODE_MAP[key] || null;
+}
+
+const BUYER_PLAN_BY_SUBSCRIPTION_MODE: Record<string, 'free_trial' | 'version_1' | 'version_2' | 'version_3'> = {
+  mode_0: 'free_trial',
+  mode_1: 'version_1',
+  mode_2: 'version_2',
+  mode_3: 'version_3',
+};
+
+/**
+ * Maps a canonical subscriptionMode/mode string ('mode_3', 'Mode 3', 'version_3', etc.)
+ * to a buyer subscriptionPlan identifier, or null when not a recognized mode.
+ */
+export function resolveBuyerPlanFromSubscriptionMode(
+  rawMode?: string | null
+): 'free_trial' | 'version_1' | 'version_2' | 'version_3' | null {
+  if (!rawMode) return null;
+  const key = rawMode.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (key === 'free_trial' || key === 'mode 0' || key === 'mode_0') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_0;
+  if (key === 'version_1' || key === 'mode 1' || key === 'mode_1') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_1;
+  if (key === 'version_2' || key === 'mode 2' || key === 'mode_2') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_2;
+  if (key === 'version_3' || key === 'mode 3' || key === 'mode_3') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_3;
+  return null;
+}
 
 /** Request Vendor Evaluation validation schema */
 export const REQUEST_VENDOR_EVALUATION_SCHEMA = {

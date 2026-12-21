@@ -105,6 +105,12 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['rfqs_buyer_account_created', { table: 'rfqs', columns: ["(raw->>'buyeraccountid')", 'created_atdesc'] }],
     ['rfqs_buyer_id_created', { table: 'rfqs', columns: ["(raw->>'buyerid')", 'created_atdesc'] }],
     ['rfqs_buyer_acct_status_cat_created', { table: 'rfqs', columns: ["(raw->>'buyeraccountid')", 'status', 'category', 'created_atdesc'] }],
+    ['vmr_org_session_updated', { table: 'vendor_master_records', columns: ['organization_id', 'session_id', 'updated_atdesc'] }],
+    ['rfqs_buyer_id_status_cat_created', { table: 'rfqs', columns: ["(raw->>'buyerid')", 'status', 'category', 'created_atdesc'] }],
+    ['user_phone_digits', { table: 'user', columns: ['phone_digits'] }],
+    ['user_phone_last10', { table: 'user', columns: ['phone_last10'] }],
+    ['user_email_lower', { table: 'user', columns: ['lower(email)'] }],
+    ['org_name_lower', { table: 'organization', columns: ['lower(organization_name)'] }],
   ]);
   const d1Indexes = new Map([
     ['org_name_type', { table: 'organization', columns: ['organization_name', 'org_type_uuid'] }],
@@ -139,6 +145,12 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['rfqs_buyer_account_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyeraccountid')", 'created_atdesc'] }],
     ['rfqs_buyer_id_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyerid')", 'created_atdesc'] }],
     ['rfqs_buyer_acct_status_cat_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyeraccountid')", 'status', 'category', 'created_atdesc'] }],
+    ['vmr_org_session_updated', { table: 'vendor_master_records', columns: ['organization_id', 'session_id', 'updated_atdesc'] }],
+    ['rfqs_buyer_id_status_cat_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyerid')", 'status', 'category', 'created_atdesc'] }],
+    ['user_phone_digits', { table: 'user', columns: ['phone_digits'] }],
+    ['user_phone_last10', { table: 'user', columns: ['phone_last10'] }],
+    ['user_email_nocase', { table: 'user', columns: ['emailcollatenocase'] }],
+    ['org_name_nocase', { table: 'organization', columns: ['organization_namecollatenocase'] }],
   ]);
 
   assert.deepEqual(compareRequiredAccessPaths(postgresIndexes, d1Indexes), { postgres: [], d1: [] });

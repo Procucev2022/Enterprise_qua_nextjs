@@ -13,6 +13,12 @@ jest.mock('@/lib/rfqClient', () => ({
   classifyLineItems: jest.fn(),
 }));
 
+// The real PIN code validator runs (against the mocked fetch); wrapping it lets one test shape its answer.
+jest.mock('@/lib/validationSchemas', () => {
+  const actual = jest.requireActual('@/lib/validationSchemas');
+  return { ...actual, validatePincode: jest.fn(actual.validatePincode) };
+});
+
 const rfqClient = require('@/lib/rfqClient');
 
 const EDIT = UI_STRINGS.rfqEdit;
@@ -625,6 +631,43 @@ describe('RFQEditModal: commercial and delivery', () => {
     expect(fireEvent.keyDown(budgetInput, { key: '₹' })).toBe(false);
     expect(fireEvent.keyDown(budgetInput, { key: '$' })).toBe(false);
     expect(fireEvent.keyDown(budgetInput, { key: '1' })).toBe(true);
+  });
+});
+
+// The postal records service could not be used (for example its TLS certificate expired): the PIN is
+// neither confirmed nor rejected, so the buyer sees a notice and can still save the edit.
+describe('RFQEditModal: a PIN code the postal service cannot check', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('shows a notice instead of an error, keeps the location and still saves the new PIN', async () => {
+    // What the browser reports when it refuses the service's certificate.
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    renderEdit();
+
+    fireEvent.change(screen.getByLabelText(EDIT.deliveryPincodeLabel), { target: { value: '251002' } });
+
+    expect(await screen.findByText(UI_STRINGS.pincodeVerification.unverified)).toHaveAttribute('role', 'status');
+    expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+    expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(EDIT.deliveryLocationLabel)).toHaveValue('Navi Mumbai Plant, Gate 3');
+
+    clickSave();
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('RFQ260409000512', { deliveryPincode: '251002' }));
+  });
+
+  it('shows the default notice when the validator returns no message', async () => {
+    jest.mocked(validationSchemas.validatePincode).mockResolvedValueOnce({ isValid: false, unverified: true });
+    renderEdit();
+
+    fireEvent.change(screen.getByLabelText(EDIT.deliveryPincodeLabel), { target: { value: '251002' } });
+
+    expect(await screen.findByText(UI_STRINGS.pincodeVerification.unverified)).toHaveAttribute('role', 'status');
   });
 });
 
@@ -1544,6 +1587,53 @@ describe('RFQDeleteDialog', () => {
       });
       renderEdit(rfq);
       expect(screen.getByText('AI Extraction')).toBeInTheDocument();
+    });
+
+    it('supports Others custom currency (Name + Code only, no Symbol) and pre-fills custom RFQ currency', () => {
+      // Pre-existing custom currency auto-selects Others and pre-fills Name & Code
+      const customRfq = buildRFQ({ currency: 'JPY', currencyName: 'Japanese Yen' });
+      const initialForm = toFormState(customRfq);
+      expect(initialForm.currency).toBe('JPY');
+      expect(initialForm.currencyName).toBe('Japanese Yen');
+
+      renderEdit(customRfq);
+      const select = screen.getByLabelText(EDIT.currencyLabel) as HTMLSelectElement;
+      expect(select.value).toBe('OTHERS');
+      const nameInput = screen.getByLabelText(/Currency Name/i) as HTMLInputElement;
+      const codeInput = screen.getByLabelText(/Currency Code/i) as HTMLInputElement;
+      expect(nameInput.value).toBe('Japanese Yen');
+      expect(codeInput.value).toBe('JPY');
+      expect(screen.queryByLabelText(/Currency Symbol/i)).not.toBeInTheDocument();
+
+      // Switching back to preset EUR clears currencyName
+      fireEvent.change(select, { target: { value: 'EUR' } });
+      expect(screen.queryByLabelText(/Currency Name/i)).not.toBeInTheDocument();
+
+      // Switching to Others exposes only Name & Code, auto-uppercases Code
+      fireEvent.change(select, { target: { value: 'OTHERS' } });
+      const newNameInput = screen.getByLabelText(/Currency Name/i) as HTMLInputElement;
+      const newCodeInput = screen.getByLabelText(/Currency Code/i) as HTMLInputElement;
+      fireEvent.change(newNameInput, { target: { value: 'Singapore Dollar' } });
+      fireEvent.change(newCodeInput, { target: { value: 'sgd' } });
+      expect(newCodeInput.value).toBe('SGD');
+
+      // Validate changedFields for custom -> preset and preset -> custom
+      const presetRfq = buildRFQ({ currency: 'INR' });
+      const toCustomChanges = changedFields(presetRfq, {
+        ...toFormState(presetRfq),
+        currency: 'SGD',
+        currencyName: 'Singapore Dollar',
+      });
+      expect(toCustomChanges.currency).toBe('SGD');
+      expect(toCustomChanges.currencyName).toBe('Singapore Dollar');
+
+      const backToPresetChanges = changedFields(customRfq, {
+        ...initialForm,
+        currency: 'USD',
+        currencyName: '',
+      });
+      expect(backToPresetChanges.currency).toBe('USD');
+      expect(backToPresetChanges.currencyName).toBe('');
     });
   });
 });

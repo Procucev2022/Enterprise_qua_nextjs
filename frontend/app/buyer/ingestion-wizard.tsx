@@ -9,11 +9,13 @@ import {
   RFQ_MODES,
   RFQ_MODE_LABELS,
   CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
   DEFAULT_CURRENCY,
-  SUPPORTED_CURRENCIES,
   formatCurrency,
   getCurrencySymbol,
   normalizeCurrencyCode,
+  normalizeCurrencyName,
+  isPresetCurrencyCode,
   formatFileSize,
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
@@ -39,6 +41,7 @@ import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { buildExtractionRequest } from '@/lib/documentExtraction';
 import ExpandableCellInput from '@/app/components/ExpandableCellInput';
+import PincodeNotice from '@/app/components/PincodeNotice';
 import {
   addManualRFQLineItem,
   createEmptyManualRFQForm,
@@ -64,6 +67,7 @@ import {
 } from '@/lib/vendorMatching';
 import RfqUpgradePlanModal from './RfqUpgradePlanModal';
 import RequiredMarker from '@/app/components/RequiredMarker';
+import CurrencySelectorFields from '@/app/components/CurrencySelectorFields';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
 import type {
   ManualRFQForm,
@@ -513,11 +517,13 @@ export default function IngestionWizard({
   const [vendorFormPincodeError, setVendorFormPincodeError] = useState<string | null>(null);
   const [vendorFormPincodeValidating, setVendorFormPincodeValidating] = useState(false);
   const [vendorFormPincodePostOffices, setVendorFormPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  const [vendorFormPincodeNotice, setVendorFormPincodeNotice] = useState<string | null>(null);
   const vendorFormPincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     const raw = vendorFormPincode.trim();
     if (vendorFormPincodeDebounceRef.current) clearTimeout(vendorFormPincodeDebounceRef.current);
+    setVendorFormPincodeNotice(null);
     if (!raw) {
       setVendorFormPincodeError(null);
       setVendorFormPincodeValidating(false);
@@ -541,7 +547,12 @@ export default function IngestionWizard({
       vendorFormPincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(raw);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // Not checked by the postal service: a notice, so adding the vendor is not blocked.
+            setVendorFormPincodeError(null);
+            setVendorFormPincodePostOffices([]);
+            setVendorFormPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setVendorFormPincodeError(res.message || 'Invalid PIN code');
             setVendorFormPincodePostOffices([]);
           } else {
@@ -1052,20 +1063,14 @@ export default function IngestionWizard({
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  // Set when the postal records service could not check the PIN. A notice, not an error: it does not block the RFQ.
+  const [pincodeNotice, setPincodeNotice] = useState<string | null>(null);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const lineItemsSectionRef = useRef<HTMLElement | null>(null);
   const lineItemsTableContainerRef = useRef<HTMLDivElement | null>(null);
 
   const handleAddLineItem = useCallback(() => {
     setForm((prev) => addManualRFQLineItem(prev));
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        const container = lineItemsTableContainerRef.current;
-        if (container) {
-          container.scrollTop = container.scrollHeight;
-        }
-      });
-    }
   }, []);
 
   const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
@@ -1084,6 +1089,7 @@ export default function IngestionWizard({
     if (pincodeDebounceRef.current) {
       clearTimeout(pincodeDebounceRef.current);
     }
+    setPincodeNotice(null);
     if (!raw) {
       setPincodeError(null);
       setPincodeValidating(false);
@@ -1112,7 +1118,13 @@ export default function IngestionWizard({
       pincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(raw);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // The postal service could not check the PIN. It passed the format checks, so the buyer
+            // continues and types the delivery location; the PIN is not shown as valid and fills nothing.
+            setPincodeError(null);
+            setPincodePostOffices([]);
+            setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
             setPincodePostOffices([]);
             setForm((prev) => ({
@@ -1155,7 +1167,11 @@ export default function IngestionWizard({
     if (/^\d{6}$/.test(raw)) {
       try {
         const res = await validatePincode(raw);
-        if (res.isValid) {
+        if (res.unverified) {
+          setPincodeError(null);
+          setPincodePostOffices([]);
+          setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+        } else if (res.isValid) {
           setPincodeError(null);
           const offices = res.postOffices || [];
           setPincodePostOffices(offices);
@@ -1252,6 +1268,10 @@ export default function IngestionWizard({
         const derivedTitle = result.data.title || '';
         const derivedBudget = result.data.estimatedBudget ?? null;
         const derivedCurrency = result.data.currency ? normalizeCurrencyCode(result.data.currency) : null;
+        const derivedCurrencyName =
+          derivedCurrency && !isPresetCurrencyCode(derivedCurrency)
+            ? normalizeCurrencyName(result.data.currencyName)
+            : '';
         // Derive the RFQ header major from the dominant category across the
         // extracted line items (not just the first row), and only when the
         // document actually provided one — never a guess.
@@ -1285,6 +1305,7 @@ export default function IngestionWizard({
           ...prev,
           title: prev.title || derivedTitle,
           currency: prev.currency === DEFAULT_CURRENCY && derivedCurrency ? derivedCurrency : prev.currency,
+          currencyName: prev.currency === DEFAULT_CURRENCY && derivedCurrency ? derivedCurrencyName : prev.currencyName,
           estimatedBudget: prev.estimatedBudget ?? derivedBudget,
           majorCategory: prev.majorCategory || extractedMajor,
           minorCategory: prev.minorCategory || extractedMinor,
@@ -1548,6 +1569,8 @@ export default function IngestionWizard({
       const missing: string[] = [];
       if (validation.formErrors.sourcingMode) missing.push(MODAL.sourcingModeLabel);
       if (validation.formErrors.title) missing.push(MODAL.titleLabel);
+      if (validation.formErrors.currencyName) missing.push(MODAL.currencyNameLabel);
+      if (validation.formErrors.currency) missing.push(MODAL.currencyCodeLabel);
       if (validation.formErrors.deliveryLocation || !form.deliveryLocation.trim()) missing.push('Delivery Location');
       if (validation.formErrors.deliveryPincode || pincodeError) missing.push('Valid Delivery Pincode');
       if (validation.formErrors.targetDeliveryDate) missing.push(MODAL.targetDateMissingLabel);
@@ -1790,6 +1813,7 @@ export default function IngestionWizard({
     setSelectedVendorIds([]);
     setHasExplicitVendorSelection(false);
     setPincodeError(null);
+    setPincodeNotice(null);
     setPincodePostOffices([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (supportingDocsInputRef.current) supportingDocsInputRef.current.value = '';
@@ -2124,28 +2148,32 @@ export default function IngestionWizard({
                 <FieldError message={formErrors.title} />
               </div>
 
-              <div>
-                <label htmlFor="rfq-currency" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  {MODAL.currencyLabel}
-                </label>
-                <select
-                  id="rfq-currency"
-                  aria-label={MODAL.currencyLabel}
-                  value={form.currency || DEFAULT_CURRENCY}
-                  onChange={(e) => patchForm('currency', normalizeCurrencyCode(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-semibold focus:ring-2 focus:ring-indigo-500"
-                >
-                  {SUPPORTED_CURRENCIES.map((cur) => (
-                    <option key={cur.code} value={cur.code}>
-                      {`${cur.code} (${cur.symbol}) - ${cur.name}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <CurrencySelectorFields
+                selectId="rfq-currency"
+                currency={form.currency || DEFAULT_CURRENCY}
+                currencyName={form.currencyName}
+                label={MODAL.currencyLabel}
+                othersOptionLabel={MODAL.currencyOptionOthers}
+                nameLabel={MODAL.currencyNameLabel}
+                namePlaceholder={MODAL.currencyNamePlaceholder}
+                codeLabel={MODAL.currencyCodeLabel}
+                codePlaceholder={MODAL.currencyCodePlaceholder}
+                currencyError={formErrors.currency}
+                currencyNameError={formErrors.currencyName}
+                labelClassName="block font-semibold text-slate-700 dark:text-gray-300 mb-1"
+                selectClassName="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-semibold focus:ring-2 focus:ring-indigo-500"
+                onCurrencyChange={(nextCode) => patchForm('currency', nextCode)}
+                onCurrencyNameChange={(nextName) => patchForm('currencyName', nextName)}
+              />
 
               <div>
                 <label htmlFor="rfq-budget" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  {formatString(MODAL.budgetLabel, { symbol: getCurrencySymbol(form.currency) || CURRENCY.SYMBOL })}{' '}
+                  {formatString(MODAL.budgetLabel, {
+                    symbol:
+                      form.currency === CUSTOM_CURRENCY_OPTION
+                        ? CURRENCY.SYMBOL
+                        : getCurrencySymbol(form.currency) || CURRENCY.SYMBOL,
+                  })}{' '}
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
                 </label>
                 <input
@@ -2216,6 +2244,7 @@ export default function IngestionWizard({
                   </div>
                 </div>
                 <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
+                <PincodeNotice message={formErrors.deliveryPincode || pincodeError ? null : pincodeNotice} />
               </div>
 
               <div>
@@ -2353,7 +2382,7 @@ export default function IngestionWizard({
       {/* ROW 3 (100% FULL WIDTH): LINE ITEMS SPECIFICATION               */}
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* Card 2: 2. Line Items Specification + Pinned Bottom Action Bar */}
-      <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs min-w-0">
+      <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs min-w-0 overflow-visible">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
           <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <Sparkles size={16} className="text-indigo-600 dark:text-indigo-400" />
@@ -2396,7 +2425,7 @@ export default function IngestionWizard({
           <div
             ref={lineItemsTableContainerRef}
             data-testid="line-items-scroll-container"
-            className="max-h-[340px] overflow-y-auto overflow-x-visible border border-slate-200 dark:border-gray-800 rounded-lg"
+            className="overflow-visible border border-slate-200 dark:border-gray-800 rounded-lg"
           >
             <table className="w-full table-fixed text-left text-xs">
               <colgroup>
@@ -2465,7 +2494,8 @@ export default function IngestionWizard({
                             });
                           }}
                           placeholder={MODAL.qtyPlaceholder}
-                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                          style={{ textIndent: '0px' }}
+                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[#0F172A] dark:text-white caret-[#0F172A] dark:caret-white indent-0 mono font-semibold focus:ring-2 focus:ring-indigo-500"
                         />
                         <FieldError message={errors.quantity} />
                       </td>
@@ -2480,7 +2510,8 @@ export default function IngestionWizard({
                           value={item.unit}
                           onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                           placeholder={MODAL.unitPlaceholder}
-                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                          style={{ textIndent: '0px' }}
+                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[#0F172A] dark:text-white caret-[#0F172A] dark:caret-white indent-0 font-medium focus:ring-2 focus:ring-indigo-500"
                         />
                         <FieldError message={errors.unit} />
                       </td>
@@ -4140,6 +4171,7 @@ export default function IngestionWizard({
                   {vendorFormPincodeError && vendorFormPincode.trim().length >= 6 && (
                     <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{vendorFormPincodeError}</p>
                   )}
+                  <PincodeNotice message={vendorFormPincodeError ? null : vendorFormPincodeNotice} />
                 </div>
               </div>
 

@@ -1,3 +1,4 @@
+const { createD1SqliteDatabase } = require('./fixtures/d1SqliteDatabase');
 const pool = require('../src/db/pool');
 const d1Bridge = require('../src/db/d1Bridge');
 const queries = require('../src/db/vendorQuoteSubmissionQueries');
@@ -166,6 +167,8 @@ describe('atomic vendor quote submission queries', () => {
 
     expect(built.statements).toHaveLength(7);
     expect(event.text).toContain('INSERT OR IGNORE INTO event_outbox');
+    expect(event.text).toContain('SELECT $1, $2, json($3),');
+    expect(event.text.match(/\bSELECT\b/g)).toHaveLength(2);
     expect(event.text).toContain("json_each(CASE");
     expect(event.params).toEqual([
       'outbox-vendor-ack-1',
@@ -180,10 +183,6 @@ describe('atomic vendor quote submission queries', () => {
       }),
       RFQ_ID,
       'quote-vendor-ack-1',
-      'vendor@example.test',
-      'Vendor Org',
-      'buyer@example.test',
-      null,
     ]);
   });
 
@@ -846,5 +845,370 @@ describe('atomic vendor quote submission queries', () => {
     jest.spyOn(pool, 'withTransaction').mockImplementation((cb) => cb(client2));
     const res2 = await queries.submitVendorQuoteInDB(unlockedOpts);
     expect(res2.creditCharged).toBe(0);
+  });
+});
+
+let DatabaseSync;
+try {
+  ({ DatabaseSync } = require('node:sqlite'));
+} catch {
+  // node:sqlite requires Node 22+
+}
+const describeWithSqlite = DatabaseSync ? describe : describe.skip;
+
+describeWithSqlite('vendorQuoteSubmissionQueries D1 SQLite execution', () => {
+  let db;
+
+  beforeEach(() => {
+    db = createD1SqliteDatabase();
+    // Run statements directly without running EXPLAIN QUERY PLAN between batch statements,
+    // because SQLite resets changes() to 0 after EXPLAIN QUERY PLAN.
+    const run = (sql, args) => {
+      const returnsRows = /^\s*(SELECT|WITH)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
+      if (returnsRows) {
+        const results = db.prepare(sql).all(...args);
+        return { results, success: true, meta: { changes: results.length } };
+      }
+      const info = db.prepare(sql).run(...args);
+      return { results: [], success: true, meta: { changes: Number(info?.changes || 0) } };
+    };
+    globalThis.__CF_ENV__ = {
+      DB: {
+        prepare(sql) {
+          return {
+            bind: (...args) => ({ all: async () => run(sql, args) }),
+            all: async () => run(sql, []),
+          };
+        },
+        async batch(preparedStatements) {
+          const out = [];
+          for (const stmt of preparedStatements) {
+            out.push(await stmt.all());
+          }
+          return out;
+        },
+      },
+    };
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    delete globalThis.__CF_ENV__;
+    if (db) db.close();
+  });
+
+  test('executes D1 vendor quote submission with vendor quote acknowledgement and buyer notifications cleanly in SQLite', async () => {
+    const initialVendor = vendor({ email: 'sales@sharvielectronics.com', name: 'Sharvi Electronics' });
+    const initialRFQ = rfq();
+    const updatedRFQ = rfq({
+      status: 'In Evaluation',
+      quotes: [{ id: 'quote-sqlite-1', vendorId: VENDOR_ID, unitPrice: 250, currency: 'INR' }],
+      quotesCount: 1,
+    });
+    const vendorRaw = JSON.stringify(initialVendor);
+    const rfqRaw = JSON.stringify(initialRFQ);
+
+    db.prepare('INSERT INTO vendors (id, email, major_category, status, source, raw) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(VENDOR_ID, initialVendor.email, 'Pumps', 'Approved', 'manual', vendorRaw);
+    db.prepare('INSERT INTO rfqs (id, rfq_number, category, status, sourcing_mode, budget, raw) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(RFQ_ID, initialRFQ.rfqNumber, initialRFQ.category, initialRFQ.status, initialRFQ.sourcingMode, initialRFQ.budget, rfqRaw);
+
+    const result = await queries.submitVendorQuoteInDB(baseOptions({
+      quoteId: 'quote-sqlite-1',
+      expectedVendor: initialVendor,
+      expectedVendorRaw: vendorRaw,
+      expectedRFQ: initialRFQ,
+      expectedRFQRaw: rfqRaw,
+      updatedRFQ,
+      quoteNotificationEventId: 'outbox-buyer-sqlite-1',
+      quoteNotificationRecipient: 'buyer@example.test',
+      quoteNotificationRecipientName: 'Buyer Org',
+      vendorQuoteAcknowledgementEventId: 'outbox-ack-sqlite-1',
+      vendorQuoteAcknowledgementRecipient: 'sales@sharvielectronics.com',
+      vendorQuoteAcknowledgementRecipientName: 'Sharvi Electronics',
+      vendorQuoteAcknowledgementBuyerEmail: 'buyer@example.test',
+      vendorQuoteAcknowledgementCc: ' Ops@Vendor.test , sales@sharvielectronics.com , ops@vendor.test ',
+    }));
+
+    expect(result.creditCharged).toBe(1);
+    expect(result.vendor.freeQuotationCredits).toBe(1);
+    expect(result.rfq.quotes).toHaveLength(1);
+    expect(result.rfq.quotes[0].id).toBe('quote-sqlite-1');
+
+    const persistedRfq = JSON.parse(db.prepare('SELECT raw FROM rfqs WHERE id = ?').get(RFQ_ID).raw);
+    expect(persistedRfq.quotes).toHaveLength(1);
+    expect(persistedRfq.status).toBe('In Evaluation');
+
+    const ackRow = db.prepare('SELECT id, event_type, status, raw FROM event_outbox WHERE id = ?').get('outbox-ack-sqlite-1');
+    expect(ackRow).toMatchObject({
+      id: 'outbox-ack-sqlite-1',
+      event_type: 'rfq_vendor_quote_ack_email',
+      status: 'pending',
+    });
+    expect(JSON.parse(ackRow.raw)).toEqual({
+      rfqId: RFQ_ID,
+      quoteId: 'quote-sqlite-1',
+      recipientEmail: 'sales@sharvielectronics.com',
+      recipientName: 'Sharvi Electronics',
+      buyerEmail: 'buyer@example.test',
+      cc: 'ops@vendor.test, sales@sharvielectronics.com',
+    });
+
+    const buyerRow = db.prepare('SELECT id, event_type, status, raw FROM event_outbox WHERE id = ?').get('outbox-buyer-sqlite-1');
+    expect(buyerRow).toMatchObject({
+      id: 'outbox-buyer-sqlite-1',
+      event_type: 'rfq_quote_received_email',
+      status: 'pending',
+    });
+  });
+
+  test('executes D1 auto-closure outbox, profile reminder, and comparison queue statements cleanly in SQLite', async () => {
+    const initialVendor = vendor({ email: 'sales2@example.test', name: 'Closing Vendor' });
+    const initialRFQ = rfq({ status: 'In Evaluation' });
+    const closingRFQ = rfq({
+      status: 'Closed',
+      quotes: [{ id: 'quote-close-sqlite-1', vendorId: VENDOR_ID, unitPrice: 180, currency: 'INR' }],
+      quotesCount: 1,
+    });
+    const vendorRaw = JSON.stringify(initialVendor);
+    const rfqRaw = JSON.stringify(initialRFQ);
+
+    db.prepare('INSERT INTO vendors (id, email, major_category, status, source, raw) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(VENDOR_ID, initialVendor.email, 'Pumps', 'Approved', 'manual', vendorRaw);
+    db.prepare('INSERT INTO rfqs (id, rfq_number, category, status, sourcing_mode, budget, raw) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(RFQ_ID, initialRFQ.rfqNumber, initialRFQ.category, initialRFQ.status, initialRFQ.sourcingMode, initialRFQ.budget, rfqRaw);
+
+    const result = await queries.submitVendorQuoteInDB(baseOptions({
+      quoteId: 'quote-close-sqlite-1',
+      expectedVendor: initialVendor,
+      expectedVendorRaw: vendorRaw,
+      expectedRFQ: initialRFQ,
+      expectedRFQRaw: rfqRaw,
+      updatedRFQ: closingRFQ,
+      buyerProfileReminderEventId: 'outbox-profile-sqlite-1',
+      buyerProfileReminderRecipient: 'buyer@example.test',
+      buyerProfileReminderRecipientName: 'Buyer Org',
+      vendorQuoteAcknowledgementEventId: 'outbox-ack-close-sqlite-1',
+      vendorQuoteAcknowledgementRecipient: 'sales2@example.test',
+      vendorQuoteAcknowledgementRecipientName: 'Closing Vendor',
+      autoClosureEmailEventId: 'outbox-autoclose-sqlite-1',
+      autoClosureRecipientEmail: 'buyer@example.test',
+      autoClosureRecipientName: 'Buyer Org',
+      autoClosureComparisonJobId: 'comp-sqlite-1',
+      autoClosureComparisonFireAt: '2026-12-20T10:00:00.000Z',
+    }));
+
+    expect(result.rfq.status).toBe('Closed');
+    expect(db.prepare('SELECT id, event_type FROM event_outbox WHERE id = ?').get('outbox-profile-sqlite-1')).toMatchObject({
+      id: 'outbox-profile-sqlite-1',
+      event_type: 'buyer_profile_completion_reminder_email',
+    });
+    expect(db.prepare('SELECT id, event_type FROM event_outbox WHERE id = ?').get('outbox-autoclose-sqlite-1')).toMatchObject({
+      id: 'outbox-autoclose-sqlite-1',
+      event_type: 'rfq_auto_closure_ack_email',
+    });
+    expect(db.prepare('SELECT id, rfq_id, status FROM rfq_comparison_queue WHERE id = ?').get('comp-sqlite-1')).toMatchObject({
+      id: 'comp-sqlite-1',
+      rfq_id: RFQ_ID,
+      status: 'pending',
+    });
+  });
+
+  test('enforces mode_0 (-1 for all vendors & unlockedRfqIds write-back), mode_2/mode_3 network vs buyer-uploaded, anti-double-charge, and mode_1 parity in SQLite', async () => {
+    const insertPair = (vObj, rObj) => {
+      db.prepare('INSERT OR REPLACE INTO vendors (id, email, major_category, status, source, raw) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(vObj.id, vObj.email || `${vObj.id}@test.com`, 'Pumps', 'Approved', vObj.source || 'procucev_network', JSON.stringify(vObj));
+      db.prepare('INSERT OR REPLACE INTO rfqs (id, rfq_number, category, status, sourcing_mode, budget, raw) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(rObj.id, rObj.rfqNumber, rObj.category, rObj.status, rObj.sourcingMode, rObj.budget, JSON.stringify(rObj));
+    };
+
+    // 1. mode_0: buyer-uploaded internal vendor (1st time, not unlocked) deducts -1 & records rfq.id + rfq.rfqNumber in unlockedRfqIds
+    const vM0Internal = vendor({
+      id: 'v-m0-internal',
+      source: 'buyer_uploaded',
+      buyerId: 'buyer-1',
+      freeQuotationCredits: 4,
+      freeRfqDownloadCredits: 4,
+      rfqDownloadsUsed: 0,
+    });
+    const rM0 = rfq({ id: 'rfq-m0-1', rfqNumber: 'RFQ-M0-1', sourcingMode: 'mode_0', buyerAccountId: 'buyer-1' });
+    insertPair(vM0Internal, rM0);
+    const resM0Int = await queries.submitVendorQuoteInDB({
+      vendorId: vM0Internal.id,
+      rfqId: rM0.id,
+      rfqNumber: rM0.rfqNumber,
+      transactionId: 'tx-m0-int',
+      idempotencyKey: `rfq-quote:${vM0Internal.id}:${rM0.id}`,
+      isBuyerMapped: true, // ignored in mode_0
+      isResubmission: false,
+      quoteId: 'q-m0-int',
+      expectedVendor: vM0Internal,
+      expectedRFQ: rM0,
+      updatedRFQ: { ...rM0, status: 'In Evaluation', quotes: [{ id: 'q-m0-int', vendorId: vM0Internal.id, unitPrice: 100 }], quotesCount: 1 },
+    });
+    expect(resM0Int.creditCharged).toBe(1);
+    expect(resM0Int.vendor.freeQuotationCredits).toBe(3);
+    expect(resM0Int.vendor.rfqDownloadsUsed).toBe(1);
+    expect(resM0Int.vendor.unlockedRfqIds).toEqual(expect.arrayContaining([rM0.id, rM0.rfqNumber]));
+    expect(db.prepare('SELECT transaction_type, amount FROM vendor_credit_transactions WHERE id = ?').get('tx-m0-int')).toEqual({
+      transaction_type: 'RFQ_QUOTE',
+      amount: -1,
+    });
+
+    // 2. mode_0: subscribed Connect (case-normalized 'Connect') & UNLIMITED with 0 free credits both deduct -1 without blocking UNLIMITED
+    const vM0Connect = vendor({
+      id: 'v-m0-connect',
+      subscriptionPlan: 'Connect',
+      isSubscribed: true,
+      rfqDownloadsUsed: 49,
+    });
+    const rM0Sub = rfq({ id: 'rfq-m0-sub', rfqNumber: 'RFQ-M0-SUB', sourcingMode: 'mode_0' });
+    insertPair(vM0Connect, rM0Sub);
+    const resM0Conn = await queries.submitVendorQuoteInDB({
+      vendorId: vM0Connect.id,
+      rfqId: rM0Sub.id,
+      rfqNumber: rM0Sub.rfqNumber,
+      transactionId: 'tx-m0-conn',
+      idempotencyKey: `rfq-quote:${vM0Connect.id}:${rM0Sub.id}`,
+      isBuyerMapped: false,
+      isResubmission: false,
+      quoteId: 'q-m0-conn',
+      expectedVendor: vM0Connect,
+      expectedRFQ: rM0Sub,
+      updatedRFQ: { ...rM0Sub, status: 'In Evaluation', quotes: [{ id: 'q-m0-conn', vendorId: vM0Connect.id, unitPrice: 110 }], quotesCount: 1 },
+    });
+    expect(resM0Conn.creditCharged).toBe(1);
+    expect(resM0Conn.vendor.rfqDownloadsUsed).toBe(50);
+
+    // Exhausted Connect (50/50 used) in mode_0 is blocked with creditsExhausted
+    const rM0Sub2 = rfq({ id: 'rfq-m0-sub2', rfqNumber: 'RFQ-M0-SUB2', sourcingMode: 'mode_0' });
+    insertPair(resM0Conn.vendor, rM0Sub2);
+    const resM0ConnExh = await queries.submitVendorQuoteInDB({
+      vendorId: vM0Connect.id,
+      rfqId: rM0Sub2.id,
+      rfqNumber: rM0Sub2.rfqNumber,
+      transactionId: 'tx-m0-conn-exh',
+      idempotencyKey: `rfq-quote:${vM0Connect.id}:${rM0Sub2.id}`,
+      isBuyerMapped: false,
+      isResubmission: false,
+      quoteId: 'q-m0-conn-exh',
+      expectedVendor: resM0Conn.vendor,
+      expectedRFQ: rM0Sub2,
+      updatedRFQ: { ...rM0Sub2, quotes: [{ id: 'q-m0-conn-exh', vendorId: vM0Connect.id, unitPrice: 110 }], quotesCount: 1 },
+    });
+    expect(resM0ConnExh).toMatchObject({ creditsExhausted: true, freeCreditsRemaining: 0 });
+
+    // UNLIMITED with 0 freeQuotationCredits still records -1 and rfqDownloadsUsed + 1 without CREDITS_EXHAUSTED
+    const vM0Unlim = vendor({
+      id: 'v-m0-unlim',
+      subscriptionPlan: 'UNLIMITED',
+      isSubscribed: true,
+      freeQuotationCredits: 0,
+      freeRfqDownloadCredits: 0,
+      rfqDownloadsUsed: 2,
+    });
+    insertPair(vM0Unlim, rM0Sub2);
+    const resM0Unlim = await queries.submitVendorQuoteInDB({
+      vendorId: vM0Unlim.id,
+      rfqId: rM0Sub2.id,
+      rfqNumber: rM0Sub2.rfqNumber,
+      transactionId: 'tx-m0-unlim',
+      idempotencyKey: `rfq-quote:${vM0Unlim.id}:${rM0Sub2.id}`,
+      isBuyerMapped: false,
+      isResubmission: false,
+      quoteId: 'q-m0-unlim',
+      expectedVendor: vM0Unlim,
+      expectedRFQ: rM0Sub2,
+      updatedRFQ: { ...rM0Sub2, status: 'In Evaluation', quotes: [{ id: 'q-m0-unlim', vendorId: vM0Unlim.id, unitPrice: 120 }], quotesCount: 1 },
+    });
+    expect(resM0Unlim.creditCharged).toBe(1);
+    expect(resM0Unlim.vendor.rfqDownloadsUsed).toBe(3);
+    expect(resM0Unlim.vendor.freeQuotationCredits).toBe(0);
+
+    // 3. Anti-double-charge: unlocked via rfqNumber & resubmitted via rfqNumber even with 0 credits -> 0 deducted
+    const vZeroUnlocked = vendor({
+      id: 'v-zero-unlocked',
+      freeQuotationCredits: 0,
+      freeRfqDownloadCredits: 0,
+      unlockedRfqIds: [rM0Sub2.rfqNumber],
+    });
+    insertPair(vZeroUnlocked, rM0Sub2);
+    const resUnlockedZero = await queries.submitVendorQuoteInDB({
+      vendorId: vZeroUnlocked.id,
+      rfqId: rM0Sub2.id,
+      rfqNumber: rM0Sub2.rfqNumber,
+      transactionId: 'tx-zero-unl',
+      idempotencyKey: `rfq-quote:${vZeroUnlocked.id}:${rM0Sub2.id}`,
+      isBuyerMapped: false,
+      isResubmission: false,
+      quoteId: 'q-zero-unl',
+      expectedVendor: vZeroUnlocked,
+      expectedRFQ: rM0Sub2,
+      updatedRFQ: { ...rM0Sub2, status: 'In Evaluation', quotes: [{ id: 'q-zero-unl', vendorId: vZeroUnlocked.id, unitPrice: 130 }], quotesCount: 1 },
+    });
+    expect(resUnlockedZero.creditCharged).toBe(0);
+
+    const vZeroQuoted = vendor({
+      id: 'v-zero-quoted',
+      freeQuotationCredits: 0,
+      freeRfqDownloadCredits: 0,
+      quotedRfqIds: [rM0Sub2.rfqNumber],
+    });
+    insertPair(vZeroQuoted, rM0Sub2);
+    const resQuotedZero = await queries.submitVendorQuoteInDB({
+      vendorId: vZeroQuoted.id,
+      rfqId: rM0Sub2.id,
+      rfqNumber: rM0Sub2.rfqNumber,
+      transactionId: 'tx-zero-q',
+      idempotencyKey: `rfq-quote:${vZeroQuoted.id}:${rM0Sub2.id}`,
+      isBuyerMapped: false,
+      isResubmission: false,
+      quoteId: 'q-zero-q',
+      expectedVendor: vZeroQuoted,
+      expectedRFQ: rM0Sub2,
+      updatedRFQ: { ...rM0Sub2, status: 'In Evaluation', quotes: [{ id: 'q-zero-q', vendorId: vZeroQuoted.id, unitPrice: 140 }], quotesCount: 1 },
+    });
+    expect(resQuotedZero.creditCharged).toBe(0);
+
+    // 4. mode_2 & mode_3: Procucev Network subscribed deducts -1; buyer-uploaded internal deducts 0
+    for (const mode of ['mode_2', 'mode_3']) {
+      const rMode = rfq({ id: `rfq-${mode}-1`, rfqNumber: `RFQ-${mode.toUpperCase()}-1`, sourcingMode: mode });
+      const vNet = vendor({ id: `v-${mode}-net`, subscriptionPlan: 'SELECT', isSubscribed: true, rfqDownloadsUsed: 5 });
+      insertPair(vNet, rMode);
+      const resNet = await queries.submitVendorQuoteInDB({
+        vendorId: vNet.id,
+        rfqId: rMode.id,
+        rfqNumber: rMode.rfqNumber,
+        transactionId: `tx-${mode}-net`,
+        idempotencyKey: `rfq-quote:${vNet.id}:${rMode.id}`,
+        isBuyerMapped: false,
+        isResubmission: false,
+        quoteId: `q-${mode}-net`,
+        expectedVendor: vNet,
+        expectedRFQ: rMode,
+        updatedRFQ: { ...rMode, status: 'In Evaluation', quotes: [{ id: `q-${mode}-net`, vendorId: vNet.id, unitPrice: 200 }], quotesCount: 1 },
+      });
+      expect(resNet.creditCharged).toBe(1);
+      expect(resNet.vendor.rfqDownloadsUsed).toBe(6);
+
+      const vBuyerInt = vendor({ id: `v-${mode}-int`, source: 'buyer_uploaded', freeQuotationCredits: 5 });
+      insertPair(vBuyerInt, rMode);
+      const resInt = await queries.submitVendorQuoteInDB({
+        vendorId: vBuyerInt.id,
+        rfqId: rMode.id,
+        rfqNumber: rMode.rfqNumber,
+        transactionId: `tx-${mode}-int`,
+        idempotencyKey: `rfq-quote:${vBuyerInt.id}:${rMode.id}`,
+        isBuyerMapped: true,
+        isResubmission: false,
+        quoteId: `q-${mode}-int`,
+        expectedVendor: vBuyerInt,
+        expectedRFQ: rMode,
+        updatedRFQ: { ...rMode, status: 'In Evaluation', quotes: [{ id: `q-${mode}-int`, vendorId: vBuyerInt.id, unitPrice: 210 }], quotesCount: 1 },
+      });
+      expect(resInt.creditCharged).toBe(0);
+      expect(resInt.vendor.freeQuotationCredits).toBe(5);
+    }
   });
 });

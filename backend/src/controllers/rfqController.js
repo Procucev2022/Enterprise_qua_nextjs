@@ -57,6 +57,8 @@ const {
   VENDOR_RFQ_HIDDEN_FIELDS,
   VENDOR_RFQ_AWARD_FIELDS,
   normalizeCurrencyCode,
+  normalizeCurrencyName,
+  resolveCurrencyNameForCode,
 } = require('../config/constants');
 const { validateRFQLineItemsForCreate } = require('../config/validationSchemas');
 
@@ -172,8 +174,18 @@ async function resolveRfqReadScope(req) {
   if (req && req._resolvedRfqScope) return req._resolvedRfqScope;
   const role = req.user && req.user.role;
   if (role === 'buyer') {
-    const account = await storeService.ensureBuyerAccountForUser(req.user);
-    const scope = { role, restricted: true, buyerAccountId: account ? account.id : null, user: req.user || null };
+    const requestedBuyerId = typeof req?.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
+    const buyerScope = await buyerDashboardQueries.resolveBuyerScope(req.user, requestedBuyerId, {
+      resolveBuyerAccount: (u) => storeService.ensureBuyerAccountForUser(u),
+    });
+    const account = buyerScope ? buyerScope.buyerAccount : null;
+    const scope = {
+      role,
+      restricted: true,
+      buyerAccountId: account ? account.id : null,
+      buyerScope,
+      user: req.user || null,
+    };
     if (req) req._resolvedRfqScope = scope;
     return scope;
   }
@@ -373,10 +385,13 @@ function enrichQuoteVendorContact(quote, rfq) {
     '';
 
   const normalizedLineItems = normalizeQuoteLineItems(quote);
+  const resolvedCurrency = normalizeCurrencyCode(quote.currency || rfq?.currency);
+  const resolvedCurrencyName = resolveCurrencyNameForCode(resolvedCurrency, quote.currencyName || rfq?.currencyName);
 
   return {
     ...quote,
-    currency: normalizeCurrencyCode(quote.currency || rfq?.currency),
+    currency: resolvedCurrency,
+    ...(resolvedCurrencyName ? { currencyName: resolvedCurrencyName } : {}),
     vendorEmail,
     vendorPhone,
     ...(Array.isArray(normalizedLineItems) ? { lineItemQuotes: normalizedLineItems } : {}),
@@ -639,12 +654,24 @@ function isBuyerOwnedVendorEntry(entry, rfq, master) {
     const cat = String(entry.vendorCategory || entry.category || '').trim().toLowerCase();
     if (cat === 'client list') return true;
     if (cat === 'procucev network' || cat === 'procucev - ai rec') return false;
-    if (entry.isBuyerUploaded === true) return true;
+    if (entry.isOwnVendor === true || entry.isBuyerUploaded === true) return true;
     if (entry.isBuyerUploaded === false || entry.isProcucevNetwork === true) return false;
     if (entry.buyerId || entry.buyerAccountId || entry.addedByBuyerCompany) return true;
   }
   const src = String((entry && entry.source) || (master && master.source) || '').trim().toLowerCase();
-  if (['buyer_uploaded', 'buyer_excel', 'buyer_manual', 'vendor_master_ingestion'].includes(src)) {
+  if (
+    [
+      'buyer_uploaded',
+      'buyer_excel',
+      'buyer_manual',
+      'vendor_master_ingestion',
+      'historical_purchase_dump',
+      'buyer',
+      'buyer_vendor',
+      'private_roster',
+      'manual_buyer_upload',
+    ].includes(src)
+  ) {
     return true;
   }
   if (['procucev_network', 'category_manager_upload', 'self_onboarded', 'self_registration', 'platform_roster', 'excel'].includes(src)) {
@@ -1003,28 +1030,36 @@ function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
     rfq.sourcingMode === 'mode_0' ||
     rfq.sourcingMode === 'v0' ||
     rfq.sourcingMode === 'version_0';
+  const concluded = isRfqConcluded(rfq);
 
   if (isV0) {
-    // For V0: Quotes are not displayed in the buyer portal.
+    // Mode 0 quotes remain sealed while open and become visible on the buyer portal once closed/concluded.
     // External buyers also have assignedVendors stripped; verified @procucev.com buyers keep enriched vendor contacts.
-    const v0Base = hasUnmaskedContactAccess
-      ? {
-          ...rfq,
-          quotes: [],
-          quotesHidden: false,
-        }
-      : {
-          ...rfq,
-          quotes: [],
-          assignedVendors: [],
-          quotesHidden: false,
-        };
-    return applyBuyerVendorContactVisibility(v0Base, effectiveUser, dbVendorMap);
+    if (!concluded) {
+      return applyBuyerVendorContactVisibility({
+        ...rfq,
+        quotes: [],
+        ...(hasUnmaskedContactAccess ? {} : { assignedVendors: [] }),
+        ...(rfq.aiRecommendation !== undefined ? { aiRecommendation: null } : {}),
+        quotesHidden: true,
+        quotesHiddenReason: RFQ_QUOTES_SEALED_REASON,
+      }, effectiveUser, dbVendorMap);
+    }
+
+    const enrichedV0Quotes = Array.isArray(rfq.quotes)
+      ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
+      : rfq.quotes;
+
+    return applyBuyerVendorContactVisibility({
+      ...rfq,
+      ...(Array.isArray(enrichedV0Quotes) ? { quotes: enrichedV0Quotes } : {}),
+      ...(hasUnmaskedContactAccess ? {} : { assignedVendors: [] }),
+      quotesHidden: false,
+    }, effectiveUser, dbVendorMap);
   }
 
   const windowEndMs = resolveRfqBiddingWindowEndMs(rfq);
   const isWithinWindow = windowEndMs > 0 ? Date.now() < windowEndMs : Boolean(rfq.quotesHidden);
-  const concluded = isRfqConcluded(rfq);
 
   if (isWithinWindow && !concluded) {
     const unsealMs = windowEndMs > 0 ? windowEndMs : Date.now() + RFQ_AUTO_CLOSE_AFTER_MS;
@@ -1330,14 +1365,16 @@ function scopedRfqList(scope) {
       .filter((rfq) => canVendorViewRfq(scope.vendor, rfq))
       .map((rfq) => applyVendorBuyerPrivacy(rfq, scope.vendor));
   } else {
-    const buyerRfqs = all.filter((rfq) => {
-      if (!scope.buyerAccountId) return false;
-      if (rfq.buyerAccountId === scope.buyerAccountId) return true;
-      if (Array.isArray(rfq.sharedBuyerAccountIds) && rfq.sharedBuyerAccountIds.includes(scope.buyerAccountId)) {
-        return true;
-      }
-      return false;
-    });
+    const buyerRfqs = scope.buyerScope
+      ? all.filter((rfq) => buyerDashboardQueries.isBuyerOwnedRfqEntry(rfq, scope.buyerScope))
+      : all.filter((rfq) => {
+          if (!scope.buyerAccountId) return false;
+          if (rfq.buyerAccountId === scope.buyerAccountId) return true;
+          if (Array.isArray(rfq.sharedBuyerAccountIds) && rfq.sharedBuyerAccountIds.includes(scope.buyerAccountId)) {
+            return true;
+          }
+          return false;
+        });
     list = buyerRfqs.map((rfq) => applyQuotesVisibility(rfq, scope.role, scope.user || null));
   }
   return list.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
@@ -1361,6 +1398,7 @@ const RFQ_UPDATABLE_FIELDS = [
   'status',
   'budget',
   'currency',
+  'currencyName',
   'targetDeliveryDate',
   'deliveryLocation',
   'deliveryPincode',
@@ -1376,10 +1414,18 @@ function pickUpdatableRfqFields(body) {
   const updates = {};
   for (const field of RFQ_UPDATABLE_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(body, field)) {
-      updates[field] = field === 'currency' && body[field] !== undefined
-        ? normalizeCurrencyCode(body[field])
-        : body[field];
+      if (field === 'currency' && body[field] !== undefined) {
+        updates[field] = normalizeCurrencyCode(body[field]);
+      } else if (field === 'currencyName' && body[field] !== undefined) {
+        updates[field] = normalizeCurrencyName(body[field]);
+      } else {
+        updates[field] = body[field];
+      }
     }
+  }
+  if (updates.currency !== undefined) {
+    const resolvedName = resolveCurrencyNameForCode(updates.currency, updates.currencyName);
+    updates.currencyName = resolvedName;
   }
   return updates;
 }
@@ -1455,6 +1501,9 @@ async function getRFQs(req, res, next) {
           sourcingMode: r.sourcingMode,
           budget: r.budget,
           currency: normalizeCurrencyCode(r.currency),
+          ...(resolveCurrencyNameForCode(r.currency, r.currencyName)
+            ? { currencyName: resolveCurrencyNameForCode(r.currency, r.currencyName) }
+            : {}),
           createdAt: r.createdAt,
           deadline: r.deadline,
           targetDeliveryDate: r.targetDeliveryDate,
@@ -1522,6 +1571,9 @@ async function getAllRFQs(req, res, next) {
           sourcingMode: r.sourcingMode,
           budget: r.budget,
           currency: normalizeCurrencyCode(r.currency),
+          ...(resolveCurrencyNameForCode(r.currency, r.currencyName)
+            ? { currencyName: resolveCurrencyNameForCode(r.currency, r.currencyName) }
+            : {}),
           createdAt: r.createdAt,
           deadline: r.deadline,
           targetDeliveryDate: r.targetDeliveryDate,
@@ -1550,6 +1602,9 @@ async function getAllRFQs(req, res, next) {
               vendorPhone: enriched.vendorPhone,
               vendorCategory: enriched.vendorCategory,
               currency: normalizeCurrencyCode(enriched.currency || r.currency),
+              ...(resolveCurrencyNameForCode(enriched.currency || r.currency, enriched.currencyName || r.currencyName)
+                ? { currencyName: resolveCurrencyNameForCode(enriched.currency || r.currency, enriched.currencyName || r.currencyName) }
+                : {}),
               unitPrice: enriched.unitPrice,
               totalPrice: enriched.totalPrice || enriched.totalAmount || enriched.unitPrice,
               totalAmount: enriched.totalAmount || enriched.totalPrice || enriched.unitPrice,
@@ -2188,9 +2243,12 @@ async function createRFQ(req, res, next) {
       }
       : null;
     const shouldDeferAckUntilVendorPlan = Boolean(shouldSendBuyerAcknowledgement && pool.hasStorage());
+    const resolvedCreateCurrency = normalizeCurrencyCode(body.currency || body.currencyCode);
+    const resolvedCreateCurrencyName = resolveCurrencyNameForCode(resolvedCreateCurrency, body.currencyName);
     const created = await storeService.createRFQDurably({
       ...body,
-      currency: normalizeCurrencyCode(body.currency || body.currencyCode),
+      currency: resolvedCreateCurrency,
+      ...(resolvedCreateCurrencyName ? { currencyName: resolvedCreateCurrencyName } : {}),
       extractedEntities: lineItems,
       aiSummary,
       ...(buyerAcknowledgementRecipient ? { buyerEmail: buyerAcknowledgementRecipient } : {}),
@@ -2609,6 +2667,7 @@ async function extractRFQFromDocument(req, res, next) {
       minorCategory: extraction.minorCategory,
       estimatedBudget: extraction.estimatedBudget,
       currency: normalizeCurrencyCode(extraction.currency),
+      ...(extraction.currencyName ? { currencyName: extraction.currencyName } : {}),
       targetDeliveryDate: derivedDeliveryDate,
       source: 'ai_extraction',
       allowEmptyDeliveryDate: true,
@@ -2718,13 +2777,50 @@ async function stageExtractionDocument(req, res, next) {
 async function getRFQSummary(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
+    const role = scope.role || (req.user && req.user.role);
+    const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
+    const dateRange = typeof req.query?.dateRange === 'string' && req.query.dateRange.trim()
+      ? req.query.dateRange.trim()
+      : 'all';
+    const category = typeof req.query?.category === 'string' && req.query.category.trim()
+      ? req.query.category.trim()
+      : 'All categories';
+    const sourcingMode = typeof req.query?.sourcingMode === 'string' ? req.query.sourcingMode.trim() : '';
+    const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
+
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+      res.setHeader('Vary', 'Authorization');
+    }
+
+    if (pool.hasStorage() && role !== 'vendor') {
+      const aggregationScope = scope.buyerScope || await buyerDashboardQueries.resolveBuyerScope(req.user, requestedBuyerId, {
+        resolveBuyerAccount: (u) => storeService.ensureBuyerAccountForUser(u),
+      });
+      const summary = await buyerDashboardQueries.getBuyerPortfolioSummaryFromDB(aggregationScope, {
+        dateRange,
+        category,
+        sourcingMode,
+        startDate,
+        endDate,
+      });
+      logger.info('Building RFQ portfolio summary from shared DB aggregator', {
+        role: scope.role,
+        restricted: scope.restricted,
+        totalRFQs: summary.totalRFQs,
+        totalQuotesReceived: summary.totalQuotesReceived,
+      }, 'RFQ_CONTROLLER');
+      return res.json({ success: true, source: 'persisted', data: summary });
+    }
+
     await storeService.syncRFQsFromDB(true, scope.buyerAccountId);
     const rfqs = scopedRfqList(scope);
     logger.info('Building RFQ portfolio summary', { role: scope.role, restricted: scope.restricted, count: rfqs.length }, 'RFQ_CONTROLLER');
     if (typeof res.setHeader === 'function') {
       res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
     }
-    res.json({ success: true, data: rfqSummaryService.buildPortfolioSummary(rfqs) });
+    return res.json({ success: true, data: rfqSummaryService.buildPortfolioSummary(rfqs) });
   } catch (err) {
     logger.error('Error building RFQ summary', err, 'RFQ_CONTROLLER');
     next(err);
@@ -2862,7 +2958,9 @@ async function downloadQuoteAttachment(req, res, next) {
       return res.status(404).json({ success: false, error: 'Document not found.' });
     }
 
-    if (req.user?.role === 'buyer' && storeService.isWithin48HourWindow(rfq)) {
+    const quoteMode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const isV0Rfq = quoteMode === 'mode_0' || quoteMode === 'v0' || quoteMode === 'version_0';
+    if (req.user?.role === 'buyer' && (isV0Rfq ? !isRfqConcluded(rfq) : storeService.isWithin48HourWindow(rfq))) {
       return res.status(403).json({ success: false, error: 'Bid documents remain sealed during the bidding window.' });
     }
 
@@ -3252,19 +3350,21 @@ async function addQuote(req, res, next) {
       });
     }
 
+    const { listContainsRfq } = require('../db/vendorQuoteCreditQueries');
     const eligibility = storeService.checkVendorQuotationEligibility(vendorRecord, targetRfq);
     const isResubmission =
       (Array.isArray(targetRfq.quotes) && targetRfq.quotes.some((quote) => String(quote.vendorId) === String(vendorRecord.id))) ||
-      (Array.isArray(vendorRecord.quotedRfqIds) && vendorRecord.quotedRfqIds.some((quotedRfqId) => String(quotedRfqId) === String(targetRfq.id)));
+      listContainsRfq(vendorRecord.quotedRfqIds, targetRfq.id, targetRfq.rfqNumber);
     if (!eligibility.eligible && !isUnlimitedVendor && !isResubmission) {
       logger.warn(
         `Vendor ${vendorRecord.name} (${vendorRecord.id}) attempted to quote RFQ ${id} but quotation credits are exhausted`,
         { id, vendorId: vendorRecord.id, freeCreditsRemaining: eligibility.freeCreditsRemaining, subscriptionPlan: eligibility.subscriptionPlan },
         'RFQ_CONTROLLER'
       );
-      const isSubscribedPlan = eligibility.subscriptionPlan === 'connect' || eligibility.subscriptionPlan === 'select';
+      const normalizedPlan = String(eligibility.subscriptionPlan || '').trim().toLowerCase();
+      const isSubscribedPlan = normalizedPlan === 'connect' || normalizedPlan === 'select';
       const quotaMsg = isSubscribedPlan
-        ? `Your ${eligibility.subscriptionPlan === 'select' ? 100 : 50} RFQ quotation credits for the ${eligibility.subscriptionPlan} plan have been used. Please renew or upgrade your subscription plan to continue submitting quotations.`
+        ? `Your ${normalizedPlan === 'select' ? 100 : 50} RFQ quotation credits for the ${normalizedPlan} plan have been used. Please renew or upgrade your subscription plan to continue submitting quotations.`
         : `Your ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits have been used. Please upgrade your subscription plan to continue submitting quotations.`;
       return res.status(403).json({
         success: false,
@@ -3306,6 +3406,11 @@ async function addQuote(req, res, next) {
     const resolvedQuoteWarranty =
       optionalQuoteNumber(warrantyYears) ?? (itemWarranties.length > 0 ? Math.max(...itemWarranties) : null);
 
+    const resolvedQuoteCurrency = normalizeCurrencyCode(req.body?.currency || targetRfq.currency);
+    const resolvedQuoteCurrencyName = resolveCurrencyNameForCode(
+      resolvedQuoteCurrency,
+      req.body?.currencyName || targetRfq.currencyName
+    );
     const rawQuote = {
       id: req.body?.id || `quote-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
       vendorId: vendorRecord.id,
@@ -3313,7 +3418,8 @@ async function addQuote(req, res, next) {
       vendorEmail: vendorRecord.email,
       vendorPhone: vendorRecord.phone || vendorRecord.mobile || vendorRecord.mobileNumber || '',
       vendorCategory: vendorCategory || 'Client List',
-      currency: normalizeCurrencyCode(req.body?.currency || targetRfq.currency),
+      currency: resolvedQuoteCurrency,
+      ...(resolvedQuoteCurrencyName ? { currencyName: resolvedQuoteCurrencyName } : {}),
       unitPrice,
       totalPrice: totalPrice || unitPrice,
       totalAmount: totalPrice || unitPrice,
@@ -4224,6 +4330,9 @@ async function getBuyerDashboardOverview(req, res, next) {
     const category = typeof req.query?.category === 'string' && req.query.category.trim()
       ? req.query.category.trim()
       : 'All categories';
+    const sourcingMode = typeof req.query?.sourcingMode === 'string' ? req.query.sourcingMode.trim() : '';
+    const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
     const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
 
     const scope = await buyerDashboardQueries.resolveBuyerScope(user, requestedBuyerId, {
@@ -4234,6 +4343,9 @@ async function getBuyerDashboardOverview(req, res, next) {
       const payload = await buyerDashboardQueries.getBuyerDashboardOverviewFromDB(scope, {
         dateRange,
         category,
+        ...(sourcingMode ? { sourcingMode } : {}),
+        ...(startDate ? { startDate } : {}),
+        ...(endDate ? { endDate } : {}),
       });
       logger.info('Fetched buyer dashboard overview from DB', {
         role: user.role,
@@ -4241,12 +4353,18 @@ async function getBuyerDashboardOverview(req, res, next) {
         category,
         activeRfqs: payload.snapshot?.activeRfqs || 0,
       }, 'RFQ_CONTROLLER');
-      res.setHeader('Cache-Control', 'private, max-age=15');
+      res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+      res.setHeader('Vary', 'Authorization');
       return res.json({ success: true, source: 'persisted', ...payload });
     }
 
     const allRfqs = typeof storeService.getRFQs === 'function' ? storeService.getRFQs(null) : [];
-    const scopedRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope);
+    const scopedRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope, {
+      excludeCancelled: true,
+      sourcingMode,
+      startDate,
+      endDate,
+    });
 
     const catCountMap = new Map();
     for (const r of scopedRfqs) {
@@ -4255,11 +4373,18 @@ async function getBuyerDashboardOverview(req, res, next) {
     }
     const categoryRows = Array.from(catCountMap.entries()).map(([cat, cnt]) => ({ cat, cnt }));
 
-    const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(scopedRfqs, { isGlobal: true }, { category });
+    const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(scopedRfqs, { isGlobal: true }, {
+      excludeCancelled: true,
+      category,
+      sourcingMode,
+      startDate,
+      endDate,
+    });
     const mappedRows = filteredRfqs.map(buyerDashboardQueries.projectRfqObjectToDashboardRow);
 
     const payload = buyerDashboardQueries.buildOverviewSnapshotFromRows(mappedRows, categoryRows);
-    res.setHeader('Cache-Control', 'private, max-age=15');
+    res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+    res.setHeader('Vary', 'Authorization');
     return res.json({ success: true, source: 'in_memory', ...payload });
   } catch (err) {
     logger.error('Error fetching buyer dashboard overview', err, 'RFQ_CONTROLLER');

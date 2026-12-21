@@ -1,9 +1,20 @@
 const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
+const buyerDashboardQueries = require('../db/buyerDashboardQueries');
 const storeService = require('../services/storeService');
 const pool = require('../db/pool');
 const { logger } = require('../services/loggerService');
 const { VENDOR_UPLOAD_HISTORY_CONFIG } = require('../config/constants');
 const { VALIDATION_SCHEMAS, validatePayload } = require('../config/validationSchemas');
+
+function uniqueLowerStrings(values) {
+  return Array.from(
+    new Set(
+      (Array.isArray(values) ? values : [])
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+}
 
 async function resolveScopeForUser(user) {
   const email = String(user?.email || '').trim().toLowerCase();
@@ -14,19 +25,57 @@ async function resolveScopeForUser(user) {
   if (role === 'buyer') {
     let buyerAccount = null;
     if (email && typeof storeService.getBuyerAccountByEmail === 'function') {
-      buyerAccount = await storeService.getBuyerAccountByEmail(email, { user }).catch(() => null);
+      buyerAccount = await Promise.resolve(
+        storeService.getBuyerAccountByEmail(email, { user })
+      ).catch(() => null);
     }
-    const buyerId = buyerAccount?.id || orgId || userId || null;
+    let expandedScope = null;
+    if (role === 'buyer' && typeof buyerDashboardQueries.resolveBuyerScope === 'function') {
+      expandedScope = await Promise.resolve(
+        buyerDashboardQueries.resolveBuyerScope(user, '', {
+          resolveBuyerAccount: async () => buyerAccount,
+        })
+      ).catch(() => null);
+    }
+    const buyerId = buyerAccount?.id || expandedScope?.buyerAccount?.id || orgId || userId || null;
     const ownerKey = buyerId || userId || email;
-    const ownerKeys = buyerId || orgId || userId
-      ? [ownerKey, buyerId, orgId, userId].filter(Boolean)
-      : [email].filter(Boolean);
-    const buyerIds = [buyerId, orgId].filter(Boolean);
+    const corporateEmail = String(buyerAccount?.corporateEmail || '').trim().toLowerCase();
+    // Include email + corporateEmail + sibling buyer IDs/orgIds so batches created before
+    // buyer account provisioning (keyed by email/orgId/userId) are never orphaned or hidden.
+    const ownerKeys = uniqueLowerStrings([
+      ownerKey,
+      buyerId,
+      orgId,
+      userId,
+      email,
+      corporateEmail,
+      ...(expandedScope?.ownerIds || []),
+      ...(expandedScope?.orgIds || []),
+    ]);
+    const buyerIds = uniqueLowerStrings([
+      buyerId,
+      orgId,
+      userId,
+      ...(expandedScope?.rfqBuyerIds || []),
+      ...(expandedScope?.orgIds || []),
+    ]);
+    const orgIds = Array.from(
+      new Set(
+        [
+          buyerAccount?.organizationId,
+          orgId,
+          ...(expandedScope?.orgIds || []),
+        ]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      )
+    );
     return {
       ownerKey,
-      ownerKeys,
+      ownerKeys: ownerKeys.length > 0 ? ownerKeys : [email].filter(Boolean),
       buyerId,
       buyerIds,
+      orgIds,
       buyerEmail: buyerAccount?.corporateEmail || email || null,
       role,
     };
@@ -35,9 +84,10 @@ async function resolveScopeForUser(user) {
   const ownerKey = email || userId;
   return {
     ownerKey,
-    ownerKeys: [ownerKey, userId].filter(Boolean),
+    ownerKeys: uniqueLowerStrings([ownerKey, userId, orgId]),
     buyerId: null,
     buyerIds: [],
+    orgIds: [],
     buyerEmail: email || null,
     role,
   };
@@ -49,6 +99,10 @@ async function getUploadHistory(req, res, next) {
     if (!scope.ownerKey) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
     }
+    if (typeof res.set === 'function') {
+      res.set('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+      res.set('Vary', 'Authorization');
+    }
     if (!pool.hasStorage()) {
       return res.json({ success: true, data: [] });
     }
@@ -56,6 +110,7 @@ async function getUploadHistory(req, res, next) {
     const batches = await vendorUploadHistoryQueries.listUploadHistory({
       ownerKeys: scope.ownerKeys,
       buyerIds: scope.buyerIds,
+      orgIds: scope.orgIds,
       limit: rawLimit,
     });
     return res.json({ success: true, data: batches });

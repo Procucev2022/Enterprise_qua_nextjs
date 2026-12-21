@@ -50,6 +50,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { useOptionalApp } from '@/lib/store';
 import { LoadingValue } from '@/app/components/LoadingIndicators';
 import ActionCenterSummaryPopupModal from './ActionCenterSummaryPopupModal';
 
@@ -61,6 +62,7 @@ export interface ApprovalsDashboardProps {
 
 export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardProps = {}) {
   const strings = UI_STRINGS.actionCenter.approvals;
+  const appContext = useOptionalApp();
 
   // Primary Data State
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
@@ -426,6 +428,18 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
       }
       void loadSummary();
       void loadApprovals();
+      if (pendingAction === 'APPROVE') {
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
+        void appContext?.refreshFromDB?.();
+        if (typeof authClient.getSession === 'function') {
+          void authClient.getSession().then((freshUser) => {
+            if (freshUser) {
+              appContext?.setCurrentUserSession?.(freshUser);
+            }
+          });
+        }
+      }
     } else {
       setPasswordError(res.error || strings.invalidPasswordError);
       showToast(res.error || strings.databaseSyncError);
@@ -1459,9 +1473,9 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
                   <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
                     {strings.offlinePaymentDetailsHeading || 'Offline Payment Information'}
                   </span>
-                  {Boolean(detailsRequest.raw.buyer_source_mode) && (
+                  {Boolean(detailsRequest.raw.buyer_source_mode || detailsRequest.raw.seller_source_mode || detailsRequest.raw.selected_mode) && (
                     <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
-                      {String(detailsRequest.raw.buyer_source_mode)}
+                      {String(detailsRequest.raw.buyer_source_mode || detailsRequest.raw.seller_source_mode || detailsRequest.raw.selected_mode)}
                     </span>
                   )}
                 </div>
@@ -1483,7 +1497,14 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
                     )}
                     <div>
                       <span className="text-[10px] text-slate-400 block font-medium">Payment Amount</span>
-                      <span className="font-bold text-emerald-600 dark:text-emerald-400">₹{Number(detailsRequest.raw.payment_amount ?? detailsRequest.raw.amount ?? detailsRequest.amount ?? 0).toLocaleString('en-IN')}</span>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                        {(() => {
+                          const rawAmt = Number(detailsRequest.raw.payment_amount ?? detailsRequest.raw.amount ?? detailsRequest.amount ?? 0);
+                          const rounded = Number.isFinite(rawAmt) ? Math.round(rawAmt * 100) / 100 : 0;
+                          const isWhole = Math.abs(rounded - Math.trunc(rounded)) < 1e-9;
+                          return `₹${rounded.toLocaleString('en-IN', { minimumFractionDigits: isWhole ? 0 : 2, maximumFractionDigits: 2 })}`;
+                        })()}
+                      </span>
                     </div>
                   </div>
                   {Boolean(detailsRequest.raw.proof_file_name) && (

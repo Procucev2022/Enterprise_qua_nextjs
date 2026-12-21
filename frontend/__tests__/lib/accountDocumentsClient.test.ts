@@ -328,6 +328,29 @@ describe('accountDocumentsClient', () => {
       expect(result.error).toBe('Invalid approver');
     });
 
+    it('surfaces specific validation details from buyer credit approval rejection', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          success: false,
+          error: 'Validation failed on credit approval request.',
+          details: { amount: 'Payment amount must be a positive number with up to 2 decimal places.' },
+        }),
+      } as unknown as Response);
+
+      const result = await requestBuyerCreditApproval('buyer-1', {
+        requestType: 'Offline Payments',
+        amount: 855.555,
+        paymentAmount: 855.555,
+        approverName: 'Sudheer Sir',
+        initiatorName: 'Govardhan',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Payment amount must be a positive number with up to 2 decimal places.');
+    });
+
     it('handles network throw during credit request', async () => {
       global.fetch = jest.fn().mockRejectedValue(new Error('Server unavailable'));
       const result = await requestBuyerCreditApproval('buyer-1', {
@@ -384,6 +407,29 @@ describe('accountDocumentsClient', () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toBe('Invalid approver');
+    });
+
+    it('surfaces specific validation details from seller credit approval rejection', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          success: false,
+          error: 'Validation failed on credit approval request.',
+          details: { paymentAmount: 'Payment amount must be a positive number with up to 2 decimal places.' },
+        }),
+      } as unknown as Response);
+
+      const result = await requestSellerQuoteCreditApproval('vendor-1', {
+        requestType: 'Offline Payments',
+        amount: 855.555,
+        paymentAmount: 855.555,
+        approverName: 'Sudheer Sir',
+        initiatorName: 'Govardhan',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Payment amount must be a positive number with up to 2 decimal places.');
     });
 
     it('handles network throw during quote credit request', async () => {

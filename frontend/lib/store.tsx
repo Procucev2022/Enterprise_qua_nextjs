@@ -37,6 +37,9 @@ import { logger } from './logger';
 import { installApiFetchPatch } from './apiFetchPatch';
 import { isRouteDataFresh, startRouteDataLoad } from './apiMutationTracker';
 import { isAbortOrPageUnloadError } from './errorUtils';
+import { useStableCallback } from './useStableCallback';
+import { createCoalescedRunner } from './coalescedRunner';
+import { resolveBuyerPlanFromSubscriptionMode } from './validationSchemas';
 
 installApiFetchPatch();
 
@@ -50,6 +53,11 @@ import { fetchCategoryTaxonomy } from './buyerProfileClient';
 import { setCategoryTaxonomy, clearCategoryTaxonomy } from './categoryTaxonomy';
 import { UI_STRINGS, formatString } from './uiStrings';
 import {
+  clearBuyerDashboardOverviewCache,
+} from './buyerDashboardClient';
+import {
+  clearBuyerRfqSummaryCache,
+  clearBuyerVendorSummaryCache,
   createRFQ,
   fetchRFQList,
   fetchAllRFQs,
@@ -470,6 +478,7 @@ interface AppContextType {
   vendorFreeCreditsRemaining: number | null;
   vendorFreeCreditsAllocated: number | null;
   vendorFreeCreditsUsed: number | null;
+  vendorIsUnlimited?: boolean;
   vendorUnlockedRfqIds: string[];
   refreshVendorCredits: () => Promise<void>;
   unlockRFQForVendor: (rfqIdOrNumber: string) => Promise<{ success: boolean; error?: string; exhausted?: boolean; alreadyUnlocked?: boolean; data?: unknown }>;
@@ -530,6 +539,9 @@ export function setSessionCache<T>(_key: string, _data: T): void {
 
 export function clearSessionCache(): void {
   clearUserPreferencesCache();
+  clearBuyerDashboardOverviewCache();
+  clearBuyerVendorSummaryCache();
+  clearBuyerRfqSummaryCache();
   if (typeof window === 'undefined') return;
   try {
     const keys = ['vendors', 'evaluations', 'rfqs', 'activeBuyerAccount', 'aiFeed', 'taxonomy'];
@@ -673,17 +685,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return result.paymentUrl;
   };
 
-  const checkVendorPaymentLinkStatus = async (linkId: string): Promise<string | null> => {
+  const checkVendorPaymentLinkStatus = useStableCallback(async (linkId: string): Promise<string | null> => {
     const sessionEmail = authClient.getSessionUser()?.email?.toLowerCase();
     const vendorId = await resolveVendorId(sessionEmail);
     if (!vendorId) return null;
     return getVendorPaymentLinkStatus(vendorId, linkId);
-  };
+  });
 
-  const checkBuyerPaymentLinkStatus = async (linkId: string): Promise<string | null> => {
+  const checkBuyerPaymentLinkStatus = useStableCallback(async (linkId: string): Promise<string | null> => {
     if (!activeBuyerAccount?.id) return null;
     return getBuyerPaymentLinkStatus(activeBuyerAccount.id, linkId);
-  };
+  });
 
   const applyTheme = useCallback((next: 'light' | 'dark') => {
     setTheme(next);
@@ -826,6 +838,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [vendorFreeCreditsRemaining, setVendorFreeCreditsRemaining] = useState<number | null>(null);
   const [vendorFreeCreditsAllocated, setVendorFreeCreditsAllocated] = useState<number | null>(null);
   const [vendorFreeCreditsUsed, setVendorFreeCreditsUsed] = useState<number | null>(null);
+  const [vendorIsUnlimited, setVendorIsUnlimited] = useState<boolean>(false);
   const [vendorUnlockedRfqIds, setVendorUnlockedRfqIds] = useState<string[]>([]);
   // A restored vendor session fetches its balance on mount, so it starts as loading. Set again only
   // while no balance has loaded in this session, so a refresh keeps the figure on screen.
@@ -853,17 +866,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
           setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
           setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
+          const creditData = res.data as { subscriptionPlan?: string | null; isUnlimited?: boolean; hasUnlimitedDownloads?: boolean };
+          const planFromCredits = creditData.subscriptionPlan;
+          const unlimitedPlan = Boolean(
+            creditData.isUnlimited ||
+            creditData.hasUnlimitedDownloads ||
+            String(planFromCredits || '').trim().toLowerCase() === 'unlimited'
+          );
+          setVendorIsUnlimited(unlimitedPlan);
+          if (planFromCredits === 'connect' || planFromCredits === 'select' || planFromCredits === 'premium' || planFromCredits === 'unlimited') {
+            setVendorSubscription(planFromCredits as VendorSubscriptionPlan);
+          }
           loadedEntitiesRef.current.vendorCredits = true;
           routeDataLoadsRef.current.vendorCredits = load;
         } else {
           setVendorFreeCreditsRemaining(null);
           setVendorFreeCreditsAllocated(null);
           setVendorFreeCreditsUsed(null);
+          setVendorIsUnlimited(false);
         }
       } catch (err) {
         setVendorFreeCreditsRemaining(null);
         setVendorFreeCreditsAllocated(null);
         setVendorFreeCreditsUsed(null);
+        setVendorIsUnlimited(false);
         logger.log('ERROR', 'Failed to refresh vendor RFQ credits', { error: err }, 'VENDOR_CREDITS');
       } finally {
         setIsLoadingVendorCredits(false);
@@ -992,7 +1018,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [refreshRFQs]);
 
   // Hydrate reference data. RFQs come from refreshRFQs, not from here.
-  const refreshFromDB = async () => {
+  const refreshFromDB = useStableCallback(async () => {
     return dedupeRequest('bootstrap', async () => {
       setIsLoadingDB(true);
       if (buyerVendors.length === 0) {
@@ -1065,7 +1091,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setIsLoadingVendors(false);
       }
     });
-  };
+  });
 
   const ensureBootstrapData = async (force = false) => {
     if (!force && loadedEntitiesRef.current.bootstrap) {
@@ -1190,7 +1216,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const refreshAdminAccounts = async (params: FetchAdminAccountsParams = {}) => {
+  const refreshAdminAccounts = useStableCallback(async (params: FetchAdminAccountsParams = {}) => {
     setIsLoadingAdminAccounts(true);
     setAdminAccountsError(null);
     try {
@@ -1215,18 +1241,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoadingAdminAccounts(false);
     }
-  };
+  });
 
-  const ensureAdminAccounts = async (force = false) => {
+  const ensureAdminAccounts = useStableCallback(async (force: boolean = false) => {
     if (!force && loadedEntitiesRef.current.adminAccounts && adminAccounts.length > 0) {
       return;
     }
     return dedupeRequest('adminAccounts', async () => {
       await refreshAdminAccounts();
     });
-  };
+  });
 
-  const loadMoreAdminAccounts = async (params: FetchAdminAccountsParams = {}) => {
+  const loadMoreAdminAccounts = useStableCallback(async (params: FetchAdminAccountsParams = {}) => {
     if (isLoadingAdminAccounts || !adminAccountsHasMore) return;
     setIsLoadingAdminAccounts(true);
     try {
@@ -1248,7 +1274,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoadingAdminAccounts(false);
     }
-  };
+  });
 
   const applyAdminAccountMutation = (
     action: 'create' | 'convert' | 'delete',
@@ -1329,7 +1355,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     loadedEntitiesRef.current.activeBuyerAccount = false;
   };
 
-  const refreshActiveBuyerAccount = async () => {
+  const refreshActiveBuyerAccount = useStableCallback(async () => {
     const requestGeneration = activeBuyerAccountRequestGenerationRef.current;
     if (!authClient.getToken()) {
       clearActiveBuyerAccount();
@@ -1394,7 +1420,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // spinning. The newer request sets it again if its account has still not loaded.
       setIsLoadingActiveBuyerAccount(false);
     }
-  };
+  });
 
   const ensureActiveBuyerAccount = async (force = false) => {
     if (!force && loadedEntitiesRef.current.activeBuyerAccount && activeBuyerAccount) {
@@ -1441,14 +1467,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const ensureCategoryTaxonomy = async (force = false) => {
+  const ensureCategoryTaxonomy = useStableCallback(async (force: boolean = false) => {
     if (!force && loadedEntitiesRef.current.taxonomy && categoryTaxonomy.length > 0) {
       return;
     }
     return dedupeRequest('taxonomy', async () => {
       await refreshCategoryTaxonomy();
     });
-  };
+  });
 
   // The feed is not offered to every role. For a session that does not get it, an empty feed is the
   // settled answer and not a failure.
@@ -1526,18 +1552,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const ensureAIFeed = async (force = false) => {
+  const ensureAIFeed = useStableCallback(async (force: boolean = false) => {
     if (!force && loadedEntitiesRef.current.aiFeed) {
       return;
     }
     return dedupeRequest('aiFeed', async () => {
       await refreshAIFeed();
     });
-  };
+  });
 
-  const ensureVendors = async (force = false) => {
+  const ensureVendors = useStableCallback(async (force: boolean = false) => {
     return ensureBootstrapData(force);
-  };
+  });
 
   const ensureVendorEvaluations = async (force = false) => {
     return ensureBootstrapData(force);
@@ -1616,9 +1642,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else if (path.startsWith('/buyer/vendor-summary')) {
           tasks.push(loaders.ensureVendors(reload('bootstrap')));
           tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
-          // The directory's RFQ engagement badges are computed from the RFQ list. Without it every
-          // vendor read as "No RFQs" until another screen happened to load the RFQs.
-          tasks.push(loaders.ensureRFQs());
+          // The directory's RFQ engagement badges are computed from the RFQ list.
+          // Respect the 30s mutation-aware freshness window so page switches stay <= 2s.
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
           tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
           tasks.push(loaders.ensureVendors(reload('bootstrap')));
@@ -1663,17 +1689,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureCategoryTaxonomy());
       }
     } else if (r === 'category_manager' || r === 'admin') {
+      // The /admin pages below render the same screens as their /category-manager versions, which read
+      // their own data from the server, so they skip the route-level RFQ list and bootstrap reloads too.
       const isStandaloneDbDashboard = (
         path.startsWith('/category-manager/dashboard') ||
+        path.startsWith('/admin/dashboard') ||
         path.startsWith('/category-manager/category-summary') ||
         path.startsWith('/admin/category-summary') ||
         path.startsWith('/category-manager/all-rfqs') ||
+        path.startsWith('/admin/all-rfqs') ||
         path.startsWith('/category-manager/internal-tasks') ||
+        path.startsWith('/admin/internal-tasks') ||
         path.startsWith('/category-manager/login-logs') ||
+        path.startsWith('/admin/login-logs') ||
         path.startsWith('/category-manager/document-vault') ||
+        path.startsWith('/admin/document-vault') ||
         path.startsWith('/category-manager/daily-reports') ||
+        path.startsWith('/admin/daily-reports') ||
         path.startsWith('/category-manager/enterprise-inquiries') ||
+        path.startsWith('/admin/enterprise-inquiries') ||
         path.startsWith('/category-manager/whatsapp-analytics') ||
+        path.startsWith('/admin/whatsapp-analytics') ||
         path.startsWith('/category-manager/tickets') ||
         path.startsWith('/category-manager/approvals') ||
         path.startsWith('/category-manager/payment-dues') ||
@@ -1756,6 +1792,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeBuyerAccountRequestGenerationRef.current += 1;
       clearActiveBuyerAccount();
       clearSessionCache();
+      clearInFlightRequests();
       loadedEntitiesRef.current = {};
       routeDataLoadsRef.current = {};
       // Shared with the route loader's bootstrap read (WorkspaceShell runs it in the same commit),
@@ -1767,13 +1804,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else {
         setIsLoadingDB(false);
         setIsLoadingVendors(false);
+        if (isBuyerLeanDashboard) {
+          setIsLoadingRFQs(false);
+        }
       }
     }
     lastUserSessionIdRef.current = currentUserSession?.id || null;
 
     if (!requiresOnboardingGate) {
       if (currentRole === 'buyer') {
-        void loaders.ensureActiveBuyerAccount(true);
+        void loaders.ensureActiveBuyerAccount();
       }
 
       if (currentRole === 'vendor') {
@@ -1805,8 +1845,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeBuyerAccount.unlimitedAccess ||
       activeBuyerAccount.subscriptionPlan === 'unlimited'
     );
+    const mappedPlanFromMode = resolveBuyerPlanFromSubscriptionMode(
+      activeBuyerAccount.subscriptionMode || activeBuyerAccount.mode
+    );
     if (hasUnlimited) {
       setActiveSubscription('unlimited');
+    } else if (mappedPlanFromMode) {
+      setActiveSubscription(mappedPlanFromMode);
     } else if (activeBuyerAccount.subscriptionPlan) {
       setActiveSubscription(activeBuyerAccount.subscriptionPlan);
     }
@@ -3591,12 +3636,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [toastMessage, setToastMessage] = useState<{ title: string; description: string; type: 'success' | 'info' | 'warning' } | null>(null);
 
-  const showToast = (title: string, description: string, type: 'success' | 'info' | 'warning' = 'info') => {
+  const showToast = useStableCallback((title: string, description: string, type: 'success' | 'info' | 'warning' = 'info') => {
     setToastMessage({ title, description, type });
     setTimeout(() => {
       setToastMessage((prev) => (prev?.title === title ? null : prev));
     }, 4500);
-  };
+  });
 
   const dismissToast = () => {
     setToastMessage(null);
@@ -3605,9 +3650,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Audit events raised in the browser are not stored in the database and do not join the server audit chain.
   // They go to the structured frontend log, which the backend writes to the console. The backend stamps the
   // signed-in user on each log line from the session token, so the event keeps its actor.
-  const addAuditLog = async (action: string, rfqNumber?: string): Promise<void> => {
+  const addAuditLog = useStableCallback(async (action: string, rfqNumber?: string): Promise<void> => {
     logger.info(action, { rfqNumber: rfqNumber ?? null }, 'AUDIT_TRAIL');
-  };
+  });
 
   // Feed entries raised in the browser are kept for this session only. They are not written to the database,
   // so they are not listed again after a reload. The server writes its own feed entries for the events it handles.
@@ -3643,6 +3688,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // loaded; the server then makes the closed check on its own.
   const findRfqForCall = (rfqNumber: string): RFQItem | undefined =>
     rfqs.find((item) => item.rfqNumber === rfqNumber || item.id === rfqNumber);
+
+  // A chaser or call changes the RFQ's follow-up state and the feed on the server, so they are reloaded
+  // afterwards. The Kanban batch chaser sends one chaser per pending RFQ at once; each used to reload the
+  // 500-RFQ list and the feed itself. Coalesced, replies that settle during a reload share one more reload.
+  const followUpReloadsRef = useRef<{ rfqs: () => void; aiFeed: () => void } | null>(null);
+  if (!followUpReloadsRef.current) {
+    followUpReloadsRef.current = {
+      rfqs: createCoalescedRunner(() => dataLoadersRef.current.refreshRFQs()),
+      aiFeed: createCoalescedRunner(() => dataLoadersRef.current.refreshAIFeed()),
+    };
+  }
+  const followUpReloads = followUpReloadsRef.current;
 
   // Sends chasers through POST /api/rfqs/:id/batch-chaser (for all assigned vendors or a targeted vendor).
   // The server decides what reached a provider per vendor and channel, and records feed & audit entries itself.
@@ -3699,8 +3756,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const sentCount = typeof json?.sentCount === 'number' ? json.sentCount : results.filter((r) => r.success).length;
 
     // The server writes the RFQ follow-up outcome and the feed events, so both are reloaded from the server.
-    void refreshRFQs();
-    void refreshAIFeed();
+    followUpReloads.rfqs();
+    followUpReloads.aiFeed();
 
     if (!suppressToast) {
       if (sentCount > 0) {
@@ -3744,7 +3801,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return false;
     }
-    void refreshRFQs();
+    followUpReloads.rfqs();
     if (!suppressToast) {
       showToast(
         STORE_MESSAGES.callPlacedTitle,
@@ -4224,6 +4281,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         vendorFreeCreditsRemaining,
         vendorFreeCreditsAllocated,
         vendorFreeCreditsUsed,
+        vendorIsUnlimited,
         vendorUnlockedRfqIds,
         refreshVendorCredits,
         unlockRFQForVendor,

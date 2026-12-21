@@ -86,6 +86,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
+import { useOptionalApp } from '@/lib/store';
 import { LoadingValue } from '@/app/components/LoadingIndicators';
 import type {
   UserSession,
@@ -131,7 +132,15 @@ const DEFAULT_TASK_TABLE_COLUMNS: ColumnDef[] = [
 ];
 const TASK_COL_PREF_KEY = USER_PREFERENCE_KEYS.INTERNAL_TASK_COLUMNS;
 
+function getOfflinePaymentModeBadge(raw: Record<string, unknown>): string | null {
+  for (const key of ['buyer_source_mode', 'seller_source_mode', 'target_mode', 'selected_mode']) {
+    if (raw[key]) return String(raw[key]);
+  }
+  return null;
+}
+
 export default function InternalTasksDashboard() {
+  const appContext = useOptionalApp();
   // Data state
   const [tasks, setTasks] = useState<InternalTask[]>([]);
   const [totalTasks, setTotalTasks] = useState<number>(0);
@@ -507,9 +516,14 @@ export default function InternalTasksDashboard() {
   const [newDemoTime, setNewDemoTime] = useState('');
   const [newDemoStatus, setNewDemoStatus] = useState<DemoStatus>('Scheduled');
 
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3500);
+  }, []);
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
 
   // Calculate active filter count
@@ -620,8 +634,18 @@ export default function InternalTasksDashboard() {
       }
       void loadTasks();
       void loadSummary();
+      if (action === 'APPROVE') {
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
+        void appContext?.refreshFromDB?.();
+        void authClient.getSession?.().then((freshUser) => {
+          if (freshUser) {
+            appContext?.setCurrentUserSession?.(freshUser);
+          }
+        });
+      }
     },
-    [loadTasks, loadSummary]
+    [appContext, loadTasks, loadSummary]
   );
 
   useEffect(() => {
@@ -840,6 +864,14 @@ export default function InternalTasksDashboard() {
         loadSummary();
         setCreditApprovalRemarks('');
         showToast(res.message || 'Credit request approved and balances updated.');
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
+        void appContext?.refreshFromDB?.();
+        void authClient.getSession?.().then((freshUser) => {
+          if (freshUser) {
+            appContext?.setCurrentUserSession?.(freshUser);
+          }
+        });
       } else {
         showToast(res.error || 'Failed to approve credit task.');
       }
@@ -1097,21 +1129,13 @@ export default function InternalTasksDashboard() {
     setIsFilterDrawerOpen(true);
   };
 
+  // Setting the filters is enough: the loadTasks effect reloads the list for the new filters, and the
+  // loadSummary effect reloads the summary when the assignee or category changed. Fetching here as well
+  // sent each request twice.
   const handleApplyFilters = () => {
-    const nextFilters = { ...draftFilters };
-    setActiveFilters(nextFilters);
+    setActiveFilters({ ...draftFilters });
     setCurrentPage(1);
     setIsFilterDrawerOpen(false);
-    void fetchInternalTasks({
-      search: searchQuery,
-      ...nextFilters,
-      limit: pageSize,
-      offset: 0,
-    }).then((res) => {
-      setTasks(res.tasks);
-      setTotalTasks(res.total);
-    });
-    void loadSummary(nextFilters.assignedTo, nextFilters.taskCategory);
   };
 
   const handleResetFilters = () => {
@@ -1131,16 +1155,6 @@ export default function InternalTasksDashboard() {
     setActiveFilters(cleared);
     setCurrentPage(1);
     setIsFilterDrawerOpen(false);
-    void fetchInternalTasks({
-      search: searchQuery,
-      ...cleared,
-      limit: pageSize,
-      offset: 0,
-    }).then((res) => {
-      setTasks(res.tasks);
-      setTotalTasks(res.total);
-    });
-    void loadSummary('', 'all');
   };
 
   // Open Create Modal with clean blank values
@@ -2746,40 +2760,70 @@ export default function InternalTasksDashboard() {
                           </div>
                         )}
 
-                        {/* Live and Projected Balances */}
+                        {/* Live and Projected Balances (or Recorded Snapshot for Approved Tasks) */}
                         <div className="grid grid-cols-2 gap-2 text-[11px] p-2 bg-white/80 dark:bg-slate-900/80 rounded-lg border border-amber-200/60 dark:border-amber-800/50">
-                          <div>
-                            <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.currentCreditsLabel}:</span>
-                            <span className="font-bold text-slate-800 dark:text-slate-200" data-testid="drawer-current-credits">
-                              {selectedTaskDetails.current_account_credits !== undefined
-                                ? `${selectedTaskDetails.current_account_credits} Credits`
-                                : '—'}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.projectedCreditsLabel}:</span>
-                            {(() => {
-                              const curr = selectedTaskDetails.current_account_credits;
-                              const isDeduct =
-                                selectedTaskDetails.task_type_code === 'itt_delete_credits' ||
-                                (selectedTaskDetails.task_type || '').toLowerCase().includes('delete') ||
-                                (selectedTaskDetails.task_type || '').toLowerCase().includes('deduct');
-                              const qty = selectedTaskDetails.credit_quantity || 0;
-                              const projected = curr !== undefined ? curr + (isDeduct ? -qty : qty) : null;
+                          {(() => {
+                            const isApprovedTask = selectedTaskDetails.approval_status === 'APPROVED';
+                            const rawPre = selectedTaskDetails.approval_previous_balance ??
+                              (typeof selectedTaskDetails.raw?.approval_previous_balance === 'number'
+                                ? selectedTaskDetails.raw.approval_previous_balance
+                                : undefined);
+                            const rawPost = selectedTaskDetails.approval_updated_balance ??
+                              (typeof selectedTaskDetails.raw?.approval_updated_balance === 'number'
+                                ? selectedTaskDetails.raw.approval_updated_balance
+                                : undefined);
+                            const hasApprovalSnapshot = isApprovedTask && rawPre !== undefined && rawPost !== undefined;
+                            if (hasApprovalSnapshot) {
                               return (
-                                <span
-                                  className={`font-bold ${
-                                    projected !== null && projected < 0
-                                      ? 'text-rose-600'
-                                      : 'text-emerald-700 dark:text-emerald-400'
-                                  }`}
-                                  data-testid="drawer-projected-credits"
-                                >
-                                  {projected !== null ? `${projected} Credits` : '—'}
-                                </span>
+                                <>
+                                  <div>
+                                    <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.preApprovalCreditsLabel}:</span>
+                                    <span className="font-bold text-slate-800 dark:text-slate-200" data-testid="drawer-current-credits">
+                                      {`${rawPre} Credits`}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.postApprovalCreditsLabel}:</span>
+                                    <span className="font-bold text-emerald-700 dark:text-emerald-400" data-testid="drawer-projected-credits">
+                                      {`${rawPost} Credits`}
+                                    </span>
+                                  </div>
+                                </>
                               );
-                            })()}
-                          </div>
+                            }
+                            const curr = selectedTaskDetails.current_account_credits;
+                            const isDeduct =
+                              selectedTaskDetails.task_type_code === 'itt_delete_credits' ||
+                              (selectedTaskDetails.task_type || '').toLowerCase().includes('delete') ||
+                              (selectedTaskDetails.task_type || '').toLowerCase().includes('deduct');
+                            const qty = selectedTaskDetails.credit_quantity || 0;
+                            const projected = curr !== undefined ? curr + (isDeduct ? -qty : qty) : null;
+                            return (
+                              <>
+                                <div>
+                                  <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.currentCreditsLabel}:</span>
+                                  <span className="font-bold text-slate-800 dark:text-slate-200" data-testid="drawer-current-credits">
+                                    {curr !== undefined ? `${curr} Credits` : '—'}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.projectedCreditsLabel}:</span>
+                                  <span
+                                    className={`font-bold ${
+                                      projected !== null && projected < 0
+                                        ? 'text-rose-600'
+                                        : 'text-emerald-700 dark:text-emerald-400'
+                                    }`}
+                                    data-testid="drawer-projected-credits"
+                                  >
+                                    {isApprovedTask
+                                      ? (curr !== undefined ? `${curr} Credits` : '—')
+                                      : (projected !== null ? `${projected} Credits` : '—')}
+                                  </span>
+                                </div>
+                              </>
+                            );
+                          })()}
                         </div>
 
                         {/* Offline Payment Information (when task_type is Offline Payments) */}
@@ -2787,11 +2831,14 @@ export default function InternalTasksDashboard() {
                           <div className="space-y-1.5 text-[11px] p-2.5 bg-white/80 dark:bg-slate-900/80 rounded-lg border border-emerald-200/60 dark:border-emerald-800/50">
                             <div className="flex items-center justify-between font-semibold border-b border-slate-100 dark:border-slate-800 pb-1.5 mb-1.5">
                               <span className="text-slate-700 dark:text-slate-200 font-bold">Offline Payment Information</span>
-                              {Boolean(selectedTaskDetails.raw.buyer_source_mode) && (
-                                <span className="text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800 text-[10px]">
-                                  {String(selectedTaskDetails.raw.buyer_source_mode)}
-                                </span>
-                              )}
+                              {(() => {
+                                const modeBadge = getOfflinePaymentModeBadge(selectedTaskDetails.raw);
+                                return modeBadge ? (
+                                  <span className="text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800 text-[10px]">
+                                    {modeBadge}
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                             <div className="space-y-1">
                               <div className="flex justify-between">
@@ -2840,8 +2887,8 @@ export default function InternalTasksDashboard() {
                           </div>
                         )}
 
-                        {/* Trial Period Details (when task_type is Trial Periods) */}
-                        {selectedTaskDetails.raw && (selectedTaskDetails.task_type === 'Trial Periods' || selectedTaskDetails.raw.trial_days !== undefined || selectedTaskDetails.raw.start_date !== undefined) && (
+                        {/* Trial Period Details (when task_type is Trial Periods / Trial Period) */}
+                        {selectedTaskDetails.raw && (String(selectedTaskDetails.task_type || '').startsWith('Trial Period') || selectedTaskDetails.raw.trial_days !== undefined || selectedTaskDetails.raw.start_date !== undefined) && (
                           <div className="space-y-1 text-[11px] p-2 bg-white/80 dark:bg-slate-900/80 rounded-lg border border-amber-200/60 dark:border-amber-800/50">
                             <div className="flex items-center justify-between font-semibold">
                               <span className="text-slate-500 dark:text-slate-400">Trial Period Details:</span>

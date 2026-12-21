@@ -6,7 +6,7 @@ const geminiService = require('../src/services/geminiService');
 const mailerService = require('../src/services/mailerService');
 const storeService = require('../src/services/storeService');
 const pool = require('../src/db/pool');
-const { EMAIL_GATEWAY_CONFIG } = require('../src/config/constants');
+const { EMAIL_GATEWAY_CONFIG, GEMINI_CONFIG } = require('../src/config/constants');
 const { INGESTION_OUTCOME } = emailGatewayService;
 
 describe('Email-to-RFQ Missing Details Validation & Buyer Confirmation Workflow', () => {
@@ -288,5 +288,96 @@ describe('Email-to-RFQ Missing Details Validation & Buyer Confirmation Workflow'
     expect(replyRes.rfq.extractedEntities[0].quantity).toBe(1);
     expect(replyRes.rfq.extractedEntities[1].quantity).toBe(10);
     expect(assignDbSpy).toHaveBeenCalled();
+  });
+
+  test('processes Industrial Safety Gloves email without Qty/UOM/Spec end-to-end through geminiService email tier', async () => {
+    const prevKey = GEMINI_CONFIG.API_KEY;
+    GEMINI_CONFIG.API_KEY = 'test-gemini-key';
+    const originalFetch = global.fetch;
+    let capturedSystemPrompt = '';
+
+    global.fetch = jest.fn(async (_url, init) => {
+      const parsedBody = JSON.parse(init.body);
+      capturedSystemPrompt = parsedBody.system_instruction?.parts?.[0]?.text || '';
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      documentTitle: 'Industrial Safety Gloves',
+                      category: 'Safety Equipment & PPE',
+                      majorCategory: 'Safety Equipment & PPE',
+                      minorCategory: 'Personal Protective Equipment',
+                      deliveryLocation: 'Ahmedabad, Gujarat, 380001',
+                      deliveryCity: 'Ahmedabad',
+                      deliveryState: 'Gujarat',
+                      deliveryPincode: '380001',
+                      items: [['Industrial Safety Gloves', null, null, null, null, null, 'Personal Protective Equipment']],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      };
+    });
+
+    const notifySpy = jest.spyOn(storeService, 'notifyVendorsOfNewRFQ');
+    const emailVendorsSpy = jest.spyOn(storeService, 'emailRFQToMatchedVendors');
+
+    try {
+      const raw = buildRawEmail({
+        from: 'buyer@acme.com',
+        subject: 'RFQ – Industrial Safety Gloves',
+        body: [
+          'Hi Team,',
+          '',
+          'We need a quotation for the following product.',
+          '',
+          'Item Description: Industrial Safety Gloves',
+          '',
+          'Delivery Location: Ahmedabad, Gujarat, 380001',
+          '',
+          'Please share your best price.',
+          '',
+          'Regards,',
+          'Test Buyer',
+        ].join('\n'),
+      });
+
+      const result = await emailGatewayService.processMessage(raw, gatewayConfig);
+
+      expect(capturedSystemPrompt).toContain('even if quantity, unit of measure (UOM), or specification is missing');
+      expect(result.status).toBe(INGESTION_OUTCOME.INGESTED);
+      expect(result.rfq).toBeDefined();
+      expect(result.rfq.pendingBuyerConfirmation).toBe(true);
+      expect(result.rfq.buyerConfirmationStatus).toBe('pending');
+      expect(result.rfq.deliveryPincode).toBe('380001');
+
+      const entity = result.rfq.extractedEntities[0];
+      expect(entity.itemName).toBe('Industrial Safety Gloves');
+      expect(entity.quantity).toBe(1);
+      expect(entity.unit).toBe('Nos');
+      expect(entity.technicalSpecs).toBe('Industrial Safety Gloves');
+
+      expect(notifySpy).not.toHaveBeenCalled();
+      expect(emailVendorsSpy).not.toHaveBeenCalled();
+      expect(mailerService.sendRfqNotCreatedEmail).not.toHaveBeenCalled();
+      expect(mailerService.sendRfqAcknowledgementEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pendingBuyerConfirmation: true,
+          rfqNumber: result.rfq.rfqNumber,
+        })
+      );
+    } finally {
+      global.fetch = originalFetch;
+      GEMINI_CONFIG.API_KEY = prevKey;
+    }
   });
 });

@@ -24,6 +24,7 @@ import {
   formatFileSize,
   formatIndianDate,
   formatIndianDateTime,
+  getCurrencyHeaderTag,
   isBuyerQuotesSealed,
   resolveQuotesUnsealIso,
   createBackdropClickHandler,
@@ -706,7 +707,7 @@ export function generateRfqSpecHtml(rfq: RFQItem): string {
       <td style="padding: 8px; border: 1px solid #cbd5e1;"><strong>${item.itemName || (item as any).description || ''}</strong>${item.technicalSpecs ? `<br><small style="color: #64748b;">${item.technicalSpecs}</small>` : ''}</td>
       <td style="padding: 8px; border: 1px solid #cbd5e1;">${item.category || item.minorCategory || ''}</td>
       <td style="padding: 8px; border: 1px solid #cbd5e1;">${item.quantity || ''} ${item.unit || ''}</td>
-      <td style="padding: 8px; border: 1px solid #cbd5e1;">${(item as any).targetPrice ? `₹${(item as any).targetPrice.toLocaleString('en-IN')}` : 'Not provided'}</td>
+      <td style="padding: 8px; border: 1px solid #cbd5e1;">${(item as any).targetPrice ? formatCurrency(Number((item as any).targetPrice), rfq.currency) : 'Not provided'}</td>
     </tr>`
     )
     .join('');
@@ -844,6 +845,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     (activeRfq?.sourcingMode as any) === 'v2' ||
     (activeRfq?.sourcingMode as any) === 'version_2';
   const quotesSealed = !isVendor && isBuyerQuotesSealed(activeRfq, currentRole);
+  const isBuyerMode0 = isV0 && currentRole === 'buyer' && !isVendor;
   const unsealIso = resolveQuotesUnsealIso(activeRfq);
 
   const isPublic = useMemo(() => {
@@ -1212,10 +1214,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           if (typeof v === 'string') {
             return (vendorId && v === vendorId) || (vendorName && v === vendorName);
           }
+          const aId = v.id || v.vendorId;
+          const aName = v.name || v.companyName || v.vendorName;
           return (
-            (vendorId && v.id && String(v.id).toLowerCase() === String(vendorId).toLowerCase()) ||
+            (vendorId && aId && String(aId).toLowerCase() === String(vendorId).toLowerCase()) ||
             (vendorEmail && v.email && String(v.email).toLowerCase() === String(vendorEmail).toLowerCase()) ||
-            (vendorName && v.name && String(v.name).toLowerCase().trim() === String(vendorName).toLowerCase().trim())
+            (vendorName && aName && String(aName).toLowerCase().trim() === String(vendorName).toLowerCase().trim())
           );
         });
         if (matchedAssigned && typeof matchedAssigned === 'object') {
@@ -1228,11 +1232,15 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           }
           if (
             isBuyerUploaded({
+              id: (matchedAssigned as any).id || (matchedAssigned as any).vendorId || undefined,
               source: matchedAssigned.source ?? undefined,
               buyerId: matchedAssigned.buyerId ?? undefined,
               buyerAccountId: matchedAssigned.buyerAccountId ?? undefined,
               addedByBuyerCompany: matchedAssigned.addedByBuyerCompany ?? undefined,
-            })
+              isBuyerUploaded: (matchedAssigned as any).isBuyerUploaded,
+              isProcucevNetwork: (matchedAssigned as any).isProcucevNetwork,
+              isOwnVendor: (matchedAssigned as any).isOwnVendor,
+            } as any)
           ) {
             return false;
           }
@@ -1936,7 +1944,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
   const mode = SOURCING_MODES.find((m) => m.id === activeRfq.sourcingMode);
   const attachments = activeRfq.attachments || [];
-  const quotes = quotesSealed || (isV0 && currentRole === 'buyer' && !isVendor) ? [] : (activeRfq.quotes || []);
+  const quotes = quotesSealed ? [] : (activeRfq.quotes || []);
   const resolvedTargetDeliveryDate =
     activeRfq.targetDeliveryDate ||
     (activeRfq as any).target_delivery_date ||
@@ -2280,18 +2288,20 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              const matrixRoute = (currentRole === 'category_manager' || currentRole === 'admin')
-                ? `${oversightBasePath}/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
-                : `/buyer/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
-              router.push(matrixRoute);
-            }}
-            className="btn btn-emerald btn-xs px-3.5 py-1.5 font-bold shrink-0 inline-flex items-center gap-1.5"
-          >
-            <Sparkles size={12} /> View Finalised Matrix &amp; PO ↗
-          </button>
+          {!isBuyerMode0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const matrixRoute = (currentRole === 'category_manager' || currentRole === 'admin')
+                  ? `${oversightBasePath}/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
+                  : `/buyer/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
+                router.push(matrixRoute);
+              }}
+              className="btn btn-emerald btn-xs px-3.5 py-1.5 font-bold shrink-0 inline-flex items-center gap-1.5"
+            >
+              <Sparkles size={12} /> View Finalised Matrix &amp; PO ↗
+            </button>
+          )}
         </div>
       )}
 
@@ -3227,7 +3237,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           title={DETAILS.quotesHeading}
           count={quotes.length}
         toolbar={
-          quotes.length > 0 && activeRfq && (!isV0 || currentRole !== 'buyer') ? (
+          quotes.length > 0 && activeRfq && !isBuyerMode0 ? (
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
@@ -3263,34 +3273,36 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           ) : undefined
         }
       >
-        {isV0 && currentRole === 'buyer' && !isVendor ? (
-          <div className="px-4 pb-10 pt-4 flex flex-col items-center text-center max-w-xl mx-auto space-y-3">
-            <span className="w-16 h-16 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center shadow-inner">
-              <Mail size={26} />
-            </span>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Quotes Delivered Directly to Email</h3>
-            <p className="text-xs text-slate-600 dark:text-gray-300 max-w-md">
-              In the V0 flow, when a matched vendor submits a quote, you will receive the complete quotation details directly in your registered email. Quotes are not displayed in the portal for comparison.
-            </p>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-blue-300 bg-blue-100/70 dark:bg-blue-900/40 px-3.5 py-1.5 rounded-full border border-blue-200 dark:border-blue-800 shadow-sm">
-              <CheckCircle2 size={13} />
-              When vendor submits quote, you will receive quote details in your email
-            </span>
-          </div>
-        ) : quotesSealed ? (
-          <div className="px-4 pb-10 pt-4 flex flex-col items-center text-center max-w-xl mx-auto space-y-3">
-            <span className="w-16 h-16 rounded-2xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shadow-inner">
-              <Lock size={26} />
-            </span>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Quotes Sealed (48-Hour Bidding Period)</h3>
-            <p className="text-xs text-slate-600 dark:text-gray-300 max-w-md">
-              {activeRfq.quotesHiddenReason || 'Received quotations remain hidden from the buyer for 48 hours after release to preserve bidding integrity.'}
-            </p>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-900/40 px-3 py-1 rounded-full border border-amber-200 dark:border-amber-800 shadow-sm">
-              <Clock size={12} />
-              Unseals: {unsealIso ? new Date(unsealIso).toLocaleString() : 'After 48 hours'} (or when closed)
-            </span>
-          </div>
+        {quotesSealed ? (
+          isBuyerMode0 ? (
+            <div className="px-4 pb-10 pt-4 flex flex-col items-center text-center max-w-xl mx-auto space-y-3">
+              <span className="w-16 h-16 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center shadow-inner">
+                <Mail size={26} />
+              </span>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">{DETAILS.mode0EmailQuotesTitle}</h3>
+              <p className="text-xs text-slate-600 dark:text-gray-300 max-w-md">
+                {DETAILS.mode0EmailQuotesBody}
+              </p>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-blue-300 bg-blue-100/70 dark:bg-blue-900/40 px-3.5 py-1.5 rounded-full border border-blue-200 dark:border-blue-800 shadow-sm">
+                <CheckCircle2 size={13} />
+                {DETAILS.mode0EmailQuotesPill}
+              </span>
+            </div>
+          ) : (
+            <div className="px-4 pb-10 pt-4 flex flex-col items-center text-center max-w-xl mx-auto space-y-3">
+              <span className="w-16 h-16 rounded-2xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shadow-inner">
+                <Lock size={26} />
+              </span>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Quotes Sealed (48-Hour Bidding Period)</h3>
+              <p className="text-xs text-slate-600 dark:text-gray-300 max-w-md">
+                {activeRfq.quotesHiddenReason || 'Received quotations remain hidden from the buyer for 48 hours after release to preserve bidding integrity.'}
+              </p>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-900/40 px-3 py-1 rounded-full border border-amber-200 dark:border-amber-800 shadow-sm">
+                <Clock size={12} />
+                Unseals: {unsealIso ? new Date(unsealIso).toLocaleString() : 'After 48 hours'} (or when closed)
+              </span>
+            </div>
+          )
         ) : quotes.length === 0 ? (
           <div className="px-4 pb-10 pt-4 flex flex-col items-center text-center max-w-xl mx-auto space-y-3">
             <span className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-gray-800 flex items-center justify-center">
@@ -3312,8 +3324,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                     <th className="px-4 py-2.5 text-right">{DETAILS.colUnitPrice}</th>
                     <th className="px-4 py-2.5 text-right">{DETAILS.colTotalPrice}</th>
                     <th className="px-4 py-2.5">{DETAILS.colLeadTime}</th>
-                    <th className="px-4 py-2.5">{DETAILS.colCompliance}</th>
-                    <th className="px-4 py-2.5 text-center">{DETAILS.colMatchScore}</th>
+                    {!isBuyerMode0 && <th className="px-4 py-2.5">{DETAILS.colCompliance}</th>}
+                    {!isBuyerMode0 && <th className="px-4 py-2.5 text-center">{DETAILS.colMatchScore}</th>}
                     <th className="px-4 py-2.5">Bid Documents & Terms</th>
                   </tr>
                 </thead>
@@ -3361,10 +3373,14 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                           <td className="px-4 py-2.5 text-right mono">{formatCurrency(quote.unitPrice, activeRfq.currency)}</td>
                           <td className="px-4 py-2.5 text-right mono font-bold">{formatCurrency(quote.totalPrice, activeRfq.currency)}</td>
                           <td className="px-4 py-2.5">{formatString(DETAILS.leadTimeDays, { days: quote.leadTimeDays })}</td>
-                          <td className="px-4 py-2.5 text-slate-500 dark:text-gray-400">{quote.complianceStatus}</td>
-                          <td className="px-4 py-2.5 text-center mono font-bold text-emerald-700 dark:text-emerald-400">
-                            {displayScore}%
-                          </td>
+                          {!isBuyerMode0 && (
+                            <td className="px-4 py-2.5 text-slate-500 dark:text-gray-400">{quote.complianceStatus}</td>
+                          )}
+                          {!isBuyerMode0 && (
+                            <td className="px-4 py-2.5 text-center mono font-bold text-emerald-700 dark:text-emerald-400">
+                              {displayScore}%
+                            </td>
+                          )}
                           <td className="px-4 py-2.5 min-w-56">
                             <div className="space-y-1.5">
                               <div className="text-[10px] text-slate-500 dark:text-gray-400">
@@ -3379,36 +3395,40 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                                   attachment={attachment}
                                 />
                               ))}
-                              <div className="pt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => downloadSingleVendorQuoteExcel(activeRfq!, quote)}
-                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
-                                  title="Download this vendor quote as Excel"
-                                >
-                                  <Download size={11} />
-                                  <span>Download Quote (Excel)</span>
-                                </button>
-                              </div>
+                              {!isBuyerMode0 && (
+                                <div className="pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => downloadSingleVendorQuoteExcel(activeRfq!, quote)}
+                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
+                                    title="Download this vendor quote as Excel"
+                                  >
+                                    <Download size={11} />
+                                    <span>Download Quote (Excel)</span>
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           </td>
                         </tr>
                         {hasLineItems && isExpanded && (
                           <tr className="bg-slate-50/80 dark:bg-gray-950/60 border-t border-slate-100 dark:border-gray-800">
-                            <td colSpan={9} className="px-6 py-3">
+                            <td colSpan={isBuyerMode0 ? 7 : 9} className="px-6 py-3">
                               <div className="rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3 shadow-inner">
                                 <div className="text-[11px] font-bold text-slate-700 dark:text-gray-300 mb-2 flex items-center justify-between">
                                   <div className="flex items-center gap-1.5">
                                     <Package className="w-3.5 h-3.5 text-blue-500" />
                                     <span>Line Item Breakdown ({quote.lineItemQuotes!.length} items)</span>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => downloadSingleVendorQuoteExcel(activeRfq!, quote)}
-                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                                  >
-                                    <Download size={11} /> Export Items Excel
-                                  </button>
+                                  {!isBuyerMode0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => downloadSingleVendorQuoteExcel(activeRfq!, quote)}
+                                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                                    >
+                                      <Download size={11} /> Export Items Excel
+                                    </button>
+                                  )}
                                 </div>
                                 <div className="overflow-x-auto">
                                   <table className="w-full text-[11px] text-left">
@@ -3416,8 +3436,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                                       <tr>
                                         <th className="py-1.5 px-2.5">Item Name</th>
                                         <th className="py-1.5 px-2.5 text-right">Quantity</th>
-                                        <th className="py-1.5 px-2.5 text-right">Unit Price</th>
-                                        <th className="py-1.5 px-2.5 text-right">Total Price</th>
+                                        <th className="py-1.5 px-2.5 text-right">{`Unit Price (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
+                                        <th className="py-1.5 px-2.5 text-right">{`Total Amount (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800/60">
@@ -3463,9 +3483,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   <div key={quote.vendorId} className="p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">{quote.vendorName}</span>
-                      <span className="mono font-bold text-emerald-700 dark:text-emerald-400 text-xs shrink-0">
-                        {displayScore}% {DETAILS.colMatchScore}
-                      </span>
+                      {!isBuyerMode0 && (
+                        <span className="mono font-bold text-emerald-700 dark:text-emerald-400 text-xs shrink-0">
+                          {displayScore}% {DETAILS.colMatchScore}
+                        </span>
+                      )}
                     </div>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
                     <CardField label={DETAILS.colVendorEmail}>
@@ -3483,7 +3505,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                     <CardField label={DETAILS.colLeadTime}>
                       {formatString(DETAILS.leadTimeDays, { days: quote.leadTimeDays })}
                     </CardField>
-                    <CardField label={DETAILS.colCompliance}>{quote.complianceStatus}</CardField>
+                    {!isBuyerMode0 && <CardField label={DETAILS.colCompliance}>{quote.complianceStatus}</CardField>}
                     <div className="col-span-2 rounded-lg bg-slate-50 dark:bg-gray-950/50 p-2.5 space-y-1.5">
                       <p className="text-[10px] text-slate-600 dark:text-gray-300">
                         {quote.paymentTerms || 'Payment terms not specified'}
@@ -3497,15 +3519,17 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                           attachment={attachment}
                         />
                       ))}
-                      <div className="pt-1 border-t border-slate-200 dark:border-gray-800">
-                        <button
-                          type="button"
-                          onClick={() => downloadSingleVendorQuoteExcel(activeRfq!, quote)}
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                        >
-                          <Download size={11} /> Download Vendor Quote (Excel)
-                        </button>
-                      </div>
+                      {!isBuyerMode0 && (
+                        <div className="pt-1 border-t border-slate-200 dark:border-gray-800">
+                          <button
+                            type="button"
+                            onClick={() => downloadSingleVendorQuoteExcel(activeRfq!, quote)}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                          >
+                            <Download size={11} /> Download Vendor Quote (Excel)
+                          </button>
+                        </div>
+                      )}
                     </div>
                     {hasLineItems && (
                       <div className="col-span-2 pt-1">
@@ -4545,8 +4569,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                       <thead className="bg-slate-50 dark:bg-gray-950 text-[10px] uppercase text-slate-500 font-bold">
                         <tr>
                           <th className="px-3 py-2">Item Name</th>
-                          <th className="px-3 py-2 text-right">Unit Rate</th>
-                          <th className="px-3 py-2 text-right">Line Total</th>
+                          <th className="px-3 py-2 text-right">{`Unit Price (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
+                          <th className="px-3 py-2 text-right">{`Total Amount (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-gray-800">

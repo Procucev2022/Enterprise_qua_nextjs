@@ -12,8 +12,11 @@ const {
 } = require('../config/constants');
 const {
   quoteCreditState,
+  evaluateQuoteCreditState,
   parseVendorRaw,
   buildQuotedVendor,
+  resolveModeCreditPolicy,
+  listContainsRfq,
 } = require('./vendorQuoteCreditQueries');
 
 function parseRaw(raw) {
@@ -38,27 +41,27 @@ function serializeExpectedRaw(record, explicitRaw) {
   return JSON.stringify(record || {});
 }
 
-function isAlreadyQuoted(vendor, rfqId, existingLedger) {
-  return Boolean(existingLedger) || (Array.isArray(vendor.quotedRfqIds) && vendor.quotedRfqIds.some((id) => String(id) === String(rfqId)));
+function isAlreadyQuoted(vendor, rfqId, existingLedger, rfqNumber = null) {
+  return Boolean(existingLedger) || listContainsRfq(vendor.quotedRfqIds, rfqId, rfqNumber);
 }
 
-function isAlreadyUnlocked(vendor, rfqId, rfqNumber) {
-  const ids = Array.isArray(vendor.unlockedRfqIds) ? vendor.unlockedRfqIds : [];
-  return (Array.isArray(ids) && (
-    ids.some((id) => String(id) === String(rfqId)) ||
-    (rfqNumber && ids.some((id) => String(id) === String(rfqNumber)))
-  ));
+function isAlreadyUnlocked(vendor, rfqId, rfqNumber = null) {
+  return listContainsRfq(vendor.unlockedRfqIds, rfqId, rfqNumber);
 }
 
 function getCreditDecision(vendor, options, existingLedger) {
-  const alreadyQuoted = isAlreadyQuoted(vendor, options.rfqId, existingLedger);
-  const alreadyUnlocked = isAlreadyUnlocked(vendor, options.rfqId, options.rfqNumber);
-  const state = quoteCreditState(vendor, options.isBuyerMapped, options.isResubmission || alreadyQuoted);
-  const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
-  const planQuota = VENDOR_PLAN_RFQ_QUOTA[plan];
-  const shouldCharge = planQuota !== undefined
-    ? (!options.isBuyerMapped && !options.isResubmission && !alreadyQuoted && !alreadyUnlocked)
-    : (state.shouldCharge && !alreadyQuoted);
+  const alreadyQuoted = isAlreadyQuoted(vendor, options.rfqId, existingLedger, options.rfqNumber || options.expectedRFQ?.rfqNumber);
+  const alreadyUnlocked = isAlreadyUnlocked(vendor, options.rfqId, options.rfqNumber || options.expectedRFQ?.rfqNumber);
+  const sourcingMode = options.sourcingMode || options.expectedRFQ?.sourcingMode || options.updatedRFQ?.sourcingMode;
+  const state = evaluateQuoteCreditState(vendor, options.isBuyerMapped, options.isResubmission || alreadyQuoted, alreadyUnlocked, {
+    sourcingMode,
+    alreadyQuoted,
+    rfqId: options.rfqId,
+    rfqNumber: options.rfqNumber || options.expectedRFQ?.rfqNumber,
+  });
+  const plan = String(vendor.subscriptionPlan || 'premium').trim().toLowerCase();
+  const planQuota = vendor.effectivePlanQuota ?? VENDOR_PLAN_RFQ_QUOTA[plan];
+  const shouldCharge = Boolean(state.shouldCharge);
   return {
     alreadyQuoted,
     alreadyUnlocked,
@@ -84,17 +87,26 @@ function sanitizeAcknowledgementCc(rawCc) {
 
 function makeD1VendorQuoteSubmissionStatements(options) {
   const expectedVendor = parseVendorRaw(options.expectedVendor);
+  const expectedRFQ = parseRaw(options.expectedRFQ);
+  const sourcingMode = options.sourcingMode || expectedRFQ.sourcingMode || options.updatedRFQ?.sourcingMode;
+  const policy = resolveModeCreditPolicy(sourcingMode);
   const { state, alreadyQuoted, creditCharged } = getCreditDecision(expectedVendor, options, null);
   const updatedVendor = buildQuotedVendor(expectedVendor, {
     rfqId: options.rfqId,
     rfqNumber: options.rfqNumber,
     charged: creditCharged,
+    sourcingMode,
   });
+  const effectiveBuyerMappedFlag = policy.ignoreBuyerMapping ? 0 : (options.isBuyerMapped ? 1 : 0);
+  const chargeSubscribedFlag = policy.chargeSubscribedVendors ? 1 : 0;
+  const alreadyQuotedFlag = options.isResubmission || alreadyQuoted ? 1 : 0;
+
   const vendorUnlimited = `(
     COALESCE(json_extract(raw, '$.unlimitedQuoteSubmissions'), 0) = 1 OR
     COALESCE(json_extract(raw, '$.unlimitedQuotes'), 0) = 1 OR
     COALESCE(json_extract(raw, '$.unlimitedAccess'), 0) = 1 OR
-    COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1
+    COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1 OR
+    lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'unlimited'
   )`;
   const vendorGenericSubscribed = `(
     lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') AND (
@@ -102,6 +114,7 @@ function makeD1VendorQuoteSubmissionStatements(options) {
       lower(COALESCE(json_extract(raw, '$.subscriptionStatus'), '')) = 'active'
     )
   )`;
+  const vendorNonCapped = `(${vendorUnlimited} OR ${vendorGenericSubscribed})`;
   const currentBalance = `MAX(0, CAST(COALESCE(
     json_extract(raw, '$.freeQuotationCredits'),
     json_extract(raw, '$.freeRfqDownloadCredits'),
@@ -111,15 +124,15 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     SELECT 1 FROM json_each(CASE
       WHEN json_type(raw, '$.quotedRfqIds') = 'array' THEN json_extract(raw, '$.quotedRfqIds')
       ELSE '[]'
-    END) quoted WHERE CAST(quoted.value AS TEXT) = CAST($3 AS TEXT)
+    END) quoted WHERE lower(trim(CAST(quoted.value AS TEXT))) = lower(trim(CAST($3 AS TEXT))) OR ($4 IS NOT NULL AND lower(trim(CAST(quoted.value AS TEXT))) = lower(trim(CAST($4 AS TEXT))))
   )`;
   const vendorAlreadyUnlocked = `EXISTS (
     SELECT 1 FROM json_each(CASE
       WHEN json_type(raw, '$.unlockedRfqIds') = 'array' THEN json_extract(raw, '$.unlockedRfqIds')
       ELSE '[]'
-    END) unlocked WHERE CAST(unlocked.value AS TEXT) = CAST($3 AS TEXT) OR ($4 IS NOT NULL AND CAST(unlocked.value AS TEXT) = CAST($4 AS TEXT))
+    END) unlocked WHERE lower(trim(CAST(unlocked.value AS TEXT))) = lower(trim(CAST($3 AS TEXT))) OR ($4 IS NOT NULL AND lower(trim(CAST(unlocked.value AS TEXT))) = lower(trim(CAST($4 AS TEXT))))
   )`;
-  const chargeOnVendorUpdate = `(CASE WHEN $6 = 1 OR $7 = 1 OR ${vendorUnlimited} OR ${vendorGenericSubscribed} OR ${vendorAlreadyQuoted} OR ${vendorAlreadyUnlocked} OR
+  const chargeOnVendorUpdate = `(CASE WHEN $6 = 1 OR $7 = 1 OR ($8 = 0 AND ${vendorNonCapped}) OR ${vendorAlreadyQuoted} OR ${vendorAlreadyUnlocked} OR
     EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE idempotency_key = $5)
     THEN 0 ELSE 1 END)`;
   const quotedIdsJson = `json(CASE
@@ -188,7 +201,6 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     throw error;
   }
 
-  const expectedRFQ = parseRaw(options.expectedRFQ);
   return {
     expectedVendor,
     updatedVendor,
@@ -213,25 +225,34 @@ function makeD1VendorQuoteSubmissionStatements(options) {
             SELECT 1 FROM vendors v
             WHERE v.id = $2 AND (v.raw = $10 OR json(v.raw) = json($10) OR json_extract(v.raw, '$.freeQuotationCredits') IS json_extract($10, '$.freeQuotationCredits'))
               AND (
-                $12 = 1 OR $13 = 1 OR 
+                $12 = 1 OR $13 = 1 OR
                 (
-                  lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) IN ('connect', 'select') OR
-                  COALESCE(json_extract(v.raw, '$.isSubscribed'), 0) = 1 OR
-                  lower(COALESCE(json_extract(v.raw, '$.subscriptionStatus'), '')) = 'active' OR
+                  (
+                    lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') AND (
+                      COALESCE(json_extract(v.raw, '$.isSubscribed'), 0) = 1 OR
+                      lower(COALESCE(json_extract(v.raw, '$.subscriptionStatus'), '')) = 'active'
+                    )
+                  ) OR
                   COALESCE(json_extract(v.raw, '$.unlimitedQuoteSubmissions'), 0) = 1 OR
                   COALESCE(json_extract(v.raw, '$.unlimitedQuotes'), 0) = 1 OR
                   COALESCE(json_extract(v.raw, '$.unlimitedAccess'), 0) = 1 OR
-                  COALESCE(json_extract(v.raw, '$.isUnlimited'), 0) = 1
+                  COALESCE(json_extract(v.raw, '$.isUnlimited'), 0) = 1 OR
+                  lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) = 'unlimited'
                 ) OR EXISTS (
                   SELECT 1 FROM json_each(CASE
                     WHEN json_type(v.raw, '$.quotedRfqIds') = 'array' THEN json_extract(v.raw, '$.quotedRfqIds')
                     ELSE '[]'
-                  END) AS quoted WHERE CAST(quoted.value AS TEXT) = CAST($1 AS TEXT)
+                  END) AS quoted WHERE lower(trim(CAST(quoted.value AS TEXT))) = lower(trim(CAST($1 AS TEXT))) OR ($3 IS NOT NULL AND lower(trim(CAST(quoted.value AS TEXT))) = lower(trim(CAST($3 AS TEXT))))
+                ) OR EXISTS (
+                  SELECT 1 FROM json_each(CASE
+                    WHEN json_type(v.raw, '$.unlockedRfqIds') = 'array' THEN json_extract(v.raw, '$.unlockedRfqIds')
+                    ELSE '[]'
+                  END) AS unlocked WHERE lower(trim(CAST(unlocked.value AS TEXT))) = lower(trim(CAST($1 AS TEXT))) OR ($3 IS NOT NULL AND lower(trim(CAST(unlocked.value AS TEXT))) = lower(trim(CAST($3 AS TEXT))))
                 ) OR
-                EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE idempotency_key = $11) OR 
+                EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE idempotency_key = $11) OR
                 CASE
-                  WHEN lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 - CAST(COALESCE(json_extract(v.raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
-                  WHEN lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 - CAST(COALESCE(json_extract(v.raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+                  WHEN lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 + COALESCE(CAST(json_extract(v.raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(v.raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+                  WHEN lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 + COALESCE(CAST(json_extract(v.raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(v.raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
                   ELSE MAX(0, CAST(COALESCE(
                     json_extract(v.raw, '$.freeQuotationCredits'),
                     json_extract(v.raw, '$.freeRfqDownloadCredits'),
@@ -253,16 +274,34 @@ function makeD1VendorQuoteSubmissionStatements(options) {
           serializeExpectedRaw(options.expectedRFQ, options.expectedRFQRaw),
           serializeExpectedRaw(options.expectedVendor, options.expectedVendorRaw),
           options.idempotencyKey,
-          options.isBuyerMapped ? 1 : 0,
-          options.isResubmission || alreadyQuoted ? 1 : 0,
+          effectiveBuyerMappedFlag,
+          alreadyQuotedFlag,
           expectedRFQ.status || null,
         ],
       },
       {
         text: `UPDATE vendors SET raw = json_set(
           raw,
-          '$.freeQuotationCredits', CASE WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${currentBalance} - 1 ELSE ${currentBalance} END,
-          '$.freeRfqDownloadCredits', CASE WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${currentBalance} - 1 ELSE ${currentBalance} END,
+          '$.freeQuotationCredits', CASE
+            WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN
+              CASE
+                WHEN ${vendorNonCapped} AND json_extract(raw, '$.freeQuotationCredits') IS NULL AND json_extract(raw, '$.freeRfqDownloadCredits') IS NULL THEN json_extract(raw, '$.freeQuotationCredits')
+                WHEN ${vendorNonCapped} THEN MAX(0, CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), 0) AS INTEGER) - 1)
+                ELSE MAX(0, ${currentBalance} - 1)
+              END
+            WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') AND NOT ${vendorNonCapped} THEN ${currentBalance}
+            ELSE json_extract(raw, '$.freeQuotationCredits')
+          END,
+          '$.freeRfqDownloadCredits', CASE
+            WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN
+              CASE
+                WHEN ${vendorNonCapped} AND json_extract(raw, '$.freeQuotationCredits') IS NULL AND json_extract(raw, '$.freeRfqDownloadCredits') IS NULL THEN json_extract(raw, '$.freeRfqDownloadCredits')
+                WHEN ${vendorNonCapped} THEN MAX(0, CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), 0) AS INTEGER) - 1)
+                ELSE MAX(0, ${currentBalance} - 1)
+              END
+            WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') AND NOT ${vendorNonCapped} THEN ${currentBalance}
+            ELSE json_extract(raw, '$.freeRfqDownloadCredits')
+          END,
           '$.rfqDownloadsUsed', COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0) + CASE WHEN ${chargeOnVendorUpdate} = 1 THEN 1 ELSE 0 END,
           '$.quotedRfqIds', ${quotedIdsJson},
           '$.unlockedRfqIds', ${unlockedIdsJson}
@@ -275,8 +314,9 @@ function makeD1VendorQuoteSubmissionStatements(options) {
           options.rfqId,
           options.rfqNumber || null,
           options.idempotencyKey,
-          options.isBuyerMapped ? 1 : 0,
-          options.isResubmission || alreadyQuoted ? 1 : 0,
+          effectiveBuyerMappedFlag,
+          alreadyQuotedFlag,
+          chargeSubscribedFlag,
         ],
       },
       {
@@ -285,9 +325,9 @@ function makeD1VendorQuoteSubmissionStatements(options) {
          SELECT $1, $2, $3, 'RFQ_QUOTE',
            CASE WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE idempotency_key = $4) THEN 0 ELSE -$5 END,
            CASE
-             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
-             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
-             ELSE CAST(json_extract(raw, '$.freeQuotationCredits') AS INTEGER)
+             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+             ELSE MAX(0, CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), 0) AS INTEGER))
            END, $4, CURRENT_TIMESTAMP
          FROM vendors WHERE id = $2 AND changes() > 0
          ON CONFLICT (idempotency_key) DO NOTHING
@@ -346,7 +386,6 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     }] : []).concat(options.vendorQuoteAcknowledgementEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
         (id, event_type, raw, status, available_at, created_at, updated_at)
-        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7, 'cc', $8), 'pending',
         SELECT $1, $2, json($3), 'pending',
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         FROM rfqs r
@@ -370,10 +409,6 @@ function makeD1VendorQuoteSubmissionStatements(options) {
         }),
         options.rfqId,
         options.quoteId,
-        options.vendorQuoteAcknowledgementRecipient,
-        options.vendorQuoteAcknowledgementRecipientName || null,
-        options.vendorQuoteAcknowledgementBuyerEmail || null,
-        sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
       ],
     }] : []).concat(options.buyerProfileReminderEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
@@ -437,7 +472,7 @@ async function submitVendorQuoteOnPostgres(options) {
     );
     const ledger = ledgerResult.rows?.[0];
     const decision = getCreditDecision(vendor, options, ledger);
-    if (decision.state.shouldCharge && decision.state.balance <= 0 && !decision.alreadyQuoted && !decision.alreadyUnlocked) {
+    if (!decision.state.eligible) {
       return { creditsExhausted: true, freeCreditsRemaining: decision.state.balance };
     }
 
@@ -445,6 +480,7 @@ async function submitVendorQuoteOnPostgres(options) {
       rfqId: options.rfqId,
       rfqNumber: options.rfqNumber,
       charged: decision.creditCharged,
+      sourcingMode: options.sourcingMode || rfq.sourcingMode || options.updatedRFQ?.sourcingMode,
     });
     const savedVendorResult = await client.query(
       'UPDATE vendors SET raw = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING raw',
@@ -468,9 +504,9 @@ async function submitVendorQuoteOnPostgres(options) {
       throw new Error('Vendor quote transaction updated no persisted vendor or RFQ row.');
     }
     const savedVendor = parseVendorRaw(savedVendorResult.rows[0].raw);
-    const balanceAfter = decision.state.isSubscribedPlan
-      ? Math.max(0, decision.state.planQuota - updatedVendor.rfqDownloadsUsed)
-      : savedVendor.freeQuotationCredits;
+    const balanceAfter = decision.state.planQuota !== undefined
+      ? Math.max(0, decision.state.planQuota - (Number(updatedVendor.rfqDownloadsUsed) || 0))
+      : Math.max(0, Number(savedVendor.freeQuotationCredits) || 0);
     const ledgerWrite = await client.query(
       `INSERT INTO vendor_credit_transactions
         (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
@@ -630,7 +666,7 @@ async function submitVendorQuoteOnD1(options, binding) {
 
   const existingLedger = results[2]?.rows?.[0];
   const decision = getCreditDecision(currentVendor, options, existingLedger);
-  if (decision.state.shouldCharge && decision.state.balance <= 0 && !decision.alreadyQuoted && !decision.alreadyUnlocked) {
+  if (!decision.state.eligible) {
     return { creditsExhausted: true, freeCreditsRemaining: decision.state.balance };
   }
 

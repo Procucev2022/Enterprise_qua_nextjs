@@ -23,7 +23,12 @@ import {
   fetchVendorRfqCredits,
   downloadAndUnlockRFQ,
   fetchBuyerDashboardVendorSummary,
+  getCachedBuyerDashboardVendorSummary,
+  fetchBuyerRfqSummary,
+  clearBuyerVendorSummaryCache,
+  clearBuyerRfqSummaryCache,
 } from '@/lib/rfqClient';
+import { recordApiMutation } from '@/lib/apiMutationTracker';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -1457,6 +1462,17 @@ describe('rfqClient RFQ persistence', () => {
       const url = new URL(lastPath(), 'http://localhost');
       expect(url.searchParams.get('buyerUploadedOnly')).toBe('true');
       expect(url.searchParams.get('buyerId')).toBe('all');
+    });
+
+    test('forwards accountFilter when requested and omits default all', async () => {
+      global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
+
+      await fetchAllVendors({ page: 1, pageSize: 50, accountFilter: 'with_login' });
+      expect(new URL(lastPath(), 'http://localhost').searchParams.get('accountFilter')).toBe('with_login');
+
+      global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
+      await fetchAllVendors({ page: 1, pageSize: 50, accountFilter: 'all' });
+      expect(new URL(lastPath(), 'http://localhost').searchParams.get('accountFilter')).toBeNull();
     });
 
     test('attaches the session token when one is held', async () => {
@@ -2935,11 +2951,169 @@ describe('rfqClient.requestVendorCategoryUpdateEmail', () => {
 
       const abortErr = new Error('aborted');
       abortErr.name = 'AbortError';
+      clearBuyerVendorSummaryCache();
       global.fetch = jest.fn().mockRejectedValue(abortErr);
       expect(await fetchBuyerDashboardVendorSummary()).toBeNull();
 
+      clearBuyerVendorSummaryCache();
       global.fetch = jest.fn().mockRejectedValue(new Error('Network down'));
       expect(await fetchBuyerDashboardVendorSummary()).toBeNull();
+    });
+
+    test('deduplicates concurrent vendor summary requests, invalidates on mutation, and returns active/inactive counts', async () => {
+      clearBuyerVendorSummaryCache();
+      jest.spyOn(authClient, 'getToken').mockReturnValue('token-vendor-sum');
+      let resolveFetch!: (val: unknown) => void;
+      global.fetch = jest.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          })
+      ) as unknown as typeof fetch;
+
+      const opts = {
+        dateRange: '7d' as const,
+        category: 'IT',
+        status: 'ACTIVE',
+        search: 'Apex',
+        sourcingMode: 'mode_1',
+        startDate: '2026-12-01',
+        endDate: '2026-12-15',
+      };
+      expect(getCachedBuyerDashboardVendorSummary(opts)).toBeNull();
+      const p1 = fetchBuyerDashboardVendorSummary(opts);
+      const p2 = fetchBuyerDashboardVendorSummary(opts);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          yourVendorsCount: 42,
+          yourVendorsActiveCount: 39,
+          yourVendorsInactiveCount: 3,
+          procucevNetworkVendorsCount: 633801,
+          networkCategoryCounts: { it: 100 },
+        }),
+      });
+      const [res1, res2] = await Promise.all([p1, p2]);
+      expect(res1?.yourVendorsActiveCount).toBe(39);
+      expect(res1?.yourVendorsInactiveCount).toBe(3);
+      expect(res2?.yourVendorsCount).toBe(42);
+      expect(getCachedBuyerDashboardVendorSummary(opts)?.yourVendorsCount).toBe(42);
+
+      // Cached hit within TTL
+      await fetchBuyerDashboardVendorSummary(opts);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      // Mutation busts cache
+      recordApiMutation();
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ yourVendorsCount: 43, procucevNetworkVendorsCount: 633801, networkCategoryCounts: {} }),
+      }) as unknown as typeof fetch;
+      const updated = await fetchBuyerDashboardVendorSummary(opts);
+      expect(updated?.yourVendorsCount).toBe(43);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('rfqClient.fetchBuyerRfqSummary', () => {
+    const originalFetch = global.fetch;
+
+    beforeEach(() => {
+      clearBuyerRfqSummaryCache();
+    });
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+      clearBuyerRfqSummaryCache();
+      jest.restoreAllMocks();
+    });
+
+    test('returns null without auth token or when HTTP/network fails', async () => {
+      jest.spyOn(authClient, 'getToken').mockReturnValue(null);
+      expect(await fetchBuyerRfqSummary()).toBeNull();
+
+      jest.spyOn(authClient, 'getToken').mockReturnValue('token-rfq-summary');
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500 }) as unknown as typeof fetch;
+      expect(await fetchBuyerRfqSummary({ dateRange: 'all' })).toBeNull();
+
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) }) as unknown as typeof fetch;
+      expect(await fetchBuyerRfqSummary({ dateRange: 'all' })).toBeNull();
+
+      const abortErr = new Error('aborted');
+      abortErr.name = 'AbortError';
+      global.fetch = jest.fn().mockRejectedValue(abortErr) as unknown as typeof fetch;
+      expect(await fetchBuyerRfqSummary({ bypassCache: true })).toBeNull();
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('Network down')) as unknown as typeof fetch;
+      expect(await fetchBuyerRfqSummary({ bypassCache: true })).toBeNull();
+    });
+
+    test('fetches /api/rfqs/summary with filter params, deduplicates concurrent calls, and busts cache on mutation', async () => {
+      jest.spyOn(authClient, 'getToken').mockReturnValue('token-rfq-summary');
+      let resolveFetch!: (val: unknown) => void;
+      global.fetch = jest.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          })
+      ) as unknown as typeof fetch;
+
+      const opts = { dateRange: 'all' as const, category: 'IT', sourcingMode: 'mode_0', startDate: '2026-12-01', endDate: '2026-12-15' };
+      const p1 = fetchBuyerRfqSummary(opts);
+      const p2 = fetchBuyerRfqSummary(opts);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            totalRFQs: 16,
+            activeRFQs: 16,
+            awaitingQuotes: 10,
+            totalQuotesReceived: 11,
+            totalBudget: 900000,
+            averageQuotesPerRFQ: 0.7,
+            byStatus: { CLOSED: 16 },
+            bySourcingMode: { mode_0: 7, mode_1: 8, mode_2: 1 },
+            bySource: {},
+            followUps: { vendorsInvited: 2001, vendorsResponded: 6, calls: 0, callsConnected: 0, whatsapp: 0, whatsappRead: 0, sms: 0 },
+          },
+        }),
+      });
+      const [s1, s2] = await Promise.all([p1, p2]);
+      expect(s1?.totalQuotesReceived).toBe(11);
+      expect(s2?.totalRFQs).toBe(16);
+
+      // Cached hit within TTL
+      await fetchBuyerRfqSummary(opts);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      // Mutation busts cache
+      recordApiMutation();
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            totalRFQs: 17,
+            activeRFQs: 17,
+            awaitingQuotes: 11,
+            totalQuotesReceived: 11,
+            totalBudget: 950000,
+            averageQuotesPerRFQ: 0.6,
+            byStatus: {},
+            bySourcingMode: {},
+            bySource: {},
+            followUps: { vendorsInvited: 2001, vendorsResponded: 6, calls: 0, callsConnected: 0, whatsapp: 0, whatsappRead: 0, sms: 0 },
+          },
+        }),
+      }) as unknown as typeof fetch;
+      const updated = await fetchBuyerRfqSummary(opts);
+      expect(updated?.totalRFQs).toBe(17);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
     });
   });
 });

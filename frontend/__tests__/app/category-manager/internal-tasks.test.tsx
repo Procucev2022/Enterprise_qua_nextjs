@@ -374,6 +374,44 @@ describe('Action Center & Internal Tasks Redesign', () => {
     });
   });
 
+  test('Apply Filters and Reset each load the list once, and the summary only when the assignee or category changes', async () => {
+    render(<InternalTasksDashboard />);
+    await waitFor(() => {
+      expect(screen.getByText('Audit Mechanical Spares RFQ Quotes')).toBeInTheDocument();
+    });
+    const listCalls = () => (internalTaskClient.fetchInternalTasks as jest.Mock).mock.calls.length;
+    const summaryCalls = () => (internalTaskClient.fetchTaskSummary as jest.Mock).mock.calls.length;
+
+    // Priority alone: one list request, and the summary (assignee and category only) is not re-read.
+    let listBefore = listCalls();
+    let summaryBefore = summaryCalls();
+    fireEvent.click(screen.getByTestId('toolbar-filter-btn'));
+    fireEvent.change(screen.getByTestId('drawer-filter-priority'), { target: { value: 'High' } });
+    fireEvent.click(screen.getByTestId('drawer-apply-filters-btn'));
+    await waitFor(() => expect(listCalls()).toBe(listBefore + 1));
+    expect(internalTaskClient.fetchInternalTasks).toHaveBeenLastCalledWith(expect.objectContaining({ priority: 'High', offset: 0 }));
+    expect(summaryCalls()).toBe(summaryBefore);
+
+    // A category change re-reads the summary once.
+    listBefore = listCalls();
+    summaryBefore = summaryCalls();
+    fireEvent.click(screen.getByTestId('toolbar-filter-btn'));
+    fireEvent.change(screen.getByTestId('drawer-filter-category'), { target: { value: 'CALL_TASK' } });
+    fireEvent.click(screen.getByTestId('drawer-apply-filters-btn'));
+    await waitFor(() => expect(summaryCalls()).toBe(summaryBefore + 1));
+    expect(listCalls()).toBe(listBefore + 1);
+    expect(internalTaskClient.fetchTaskSummary).toHaveBeenLastCalledWith(expect.objectContaining({ taskCategory: 'CALL_TASK' }));
+
+    // Reset: one list request with the cleared filters, one summary request for the cleared category.
+    listBefore = listCalls();
+    summaryBefore = summaryCalls();
+    fireEvent.click(screen.getByTestId('toolbar-filter-btn'));
+    fireEvent.click(screen.getByTestId('drawer-reset-filters-btn'));
+    await waitFor(() => expect(listCalls()).toBe(listBefore + 1));
+    expect(internalTaskClient.fetchInternalTasks).toHaveBeenLastCalledWith(expect.objectContaining({ priority: 'all', status: 'all' }));
+    expect(summaryCalls()).toBe(summaryBefore + 1);
+  });
+
   test('opens right-side filter drawer, configures all filters, applies and resets them', async () => {
     render(<InternalTasksDashboard />);
 
@@ -2406,6 +2444,63 @@ describe('Action Center & Internal Tasks Redesign', () => {
     fireEvent.click(screen.getByTestId('task-details-close-x'));
   });
 
+  test('renders recorded pre/post approval balances for approved credit tasks without recomputing live + quantity', async () => {
+    const approvedWithRawSnapshot: internalTaskClient.InternalTask = {
+      ...mockTasks[0],
+      id: 'tsk_cred_app_raw',
+      task_number: 'TASK-APP-RAW',
+      task_category: 'CREDIT_MANAGEMENT',
+      task_type: 'Add Credits',
+      status: 'Closed',
+      approval_status: 'APPROVED',
+      credit_account_type: 'SELLER',
+      credit_account_name: 'Procucev Supplier Network',
+      credit_quantity: 1000,
+      current_account_credits: 1081,
+      raw: { approval_previous_balance: 81, approval_updated_balance: 1081 },
+    };
+    const approvedLegacyNoSnapshot: internalTaskClient.InternalTask = {
+      ...mockTasks[0],
+      id: 'tsk_cred_app_legacy',
+      task_number: 'TASK-APP-LEG',
+      task_category: 'CREDIT_MANAGEMENT',
+      task_type: 'Add Credits',
+      status: 'Closed',
+      approval_status: 'APPROVED',
+      credit_account_type: 'SELLER',
+      credit_account_name: 'Legacy Vendor',
+      credit_quantity: 100,
+      current_account_credits: 1081,
+      raw: {},
+    };
+
+    (internalTaskClient.fetchInternalTasks as jest.Mock).mockResolvedValue({
+      tasks: [approvedWithRawSnapshot, approvedLegacyNoSnapshot],
+      total: 2,
+    });
+    (internalTaskClient.fetchTaskById as jest.Mock).mockResolvedValue(null);
+
+    render(<InternalTasksDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('task-row-tsk_cred_app_raw')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('task-row-tsk_cred_app_raw'));
+    await waitFor(() => {
+      expect(screen.getByTestId('drawer-current-credits')).toHaveTextContent('81 Credits');
+      expect(screen.getByTestId('drawer-projected-credits')).toHaveTextContent('1081 Credits');
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+
+    fireEvent.click(screen.getByTestId('task-row-tsk_cred_app_legacy'));
+    await waitFor(() => {
+      expect(screen.getByTestId('drawer-current-credits')).toHaveTextContent('1081 Credits');
+      expect(screen.getByTestId('drawer-projected-credits')).toHaveTextContent('1081 Credits');
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+  });
+
   test('handles communication suite: phone call logging, outcome selection, tel link, and failure/error branches', async () => {
     const commTask: internalTaskClient.InternalTask = {
       ...mockTasks[0],
@@ -3265,7 +3360,7 @@ describe('Action Center & Internal Tasks Redesign', () => {
         related_entity_type: 'BUYER',
         related_entity_id: 'buyer-pay',
         raw: {
-          buyer_source_mode: 'Annual',
+          seller_source_mode: 'Select Model',
           payment_date: '2026-11-01',
           payment_type: 'NEFT',
           transaction_id: 'TXN123456',
@@ -3397,6 +3492,7 @@ describe('Action Center & Internal Tasks Redesign', () => {
     fireEvent.click(screen.getByTestId('task-row-tsk_offline_pay'));
     await waitFor(() => {
       expect(screen.getByText('Offline Payment Information')).toBeInTheDocument();
+      expect(screen.getByText('Select Model')).toBeInTheDocument();
       expect(screen.getByText('TXN123456')).toBeInTheDocument();
       expect(screen.getByText('receipt.pdf')).toBeInTheDocument();
     });
@@ -3407,6 +3503,33 @@ describe('Action Center & Internal Tasks Redesign', () => {
     await waitFor(() => {
       expect(screen.getByText('Trial Period Details:')).toBeInTheDocument();
       expect(screen.getAllByText('Full Sourcing').length).toBeGreaterThanOrEqual(1);
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+
+    // Open singular Trial Period task without mode/days/dates + Offline Payment without mode badge
+    (internalTaskClient.fetchTaskById as jest.Mock).mockResolvedValueOnce({
+      ...tasksWithDetails[1],
+      id: 'tsk_trial_singular',
+      task_type: 'Trial Period',
+      credit_quantity: 14,
+      raw: {},
+    });
+    fireEvent.click(screen.getByTestId('task-row-tsk_trial_period'));
+    await waitFor(() => {
+      expect(screen.getByText('Trial Period Details:')).toBeInTheDocument();
+      expect(screen.getByText('14 Days')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+
+    (internalTaskClient.fetchTaskById as jest.Mock).mockResolvedValueOnce({
+      ...tasksWithDetails[0],
+      id: 'tsk_offline_nomode',
+      raw: { payment_type: 'Cash', payment_amount: 1000 },
+    });
+    fireEvent.click(screen.getByTestId('task-row-tsk_offline_pay'));
+    await waitFor(() => {
+      expect(screen.getByText('Offline Payment Information')).toBeInTheDocument();
+      expect(screen.getByText('Cash')).toBeInTheDocument();
     });
     fireEvent.click(screen.getByTestId('task-details-close-x'));
 

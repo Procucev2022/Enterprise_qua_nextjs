@@ -15,11 +15,14 @@ const {
   ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
   VENDOR_INVITE_ORIGINS,
   VENDOR_FREE_CREDITS_LIMIT,
+  RFQ_MODES,
+  normalizeSourcingMode,
   EMAIL_REGEX,
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
   formatMessage,
   getConfiguredNotificationsMailbox,
+  getCurrencyHeaderTag,
   getCurrencySymbol,
   formatCurrencyValue,
   normalizeCurrencyCode,
@@ -1426,6 +1429,8 @@ function buildRfqInviteEmail(to, context = {}) {
 
   const rfqCurrency = normalizeCurrencyCode(rfq.currency);
   const rfqCurrencySymbol = getCurrencySymbol(rfqCurrency);
+  const rfqCurrencyTag = getCurrencyHeaderTag(rfqCurrency, rfq.currencyName);
+  const rfqCurrencyZeroPrefix = rfqCurrencySymbol !== rfqCurrency ? rfqCurrencySymbol : `${rfqCurrency} `;
   const budgetFormatted = rfq.budget != null && rfq.budget !== '' ? formatCurrencyValue(Number(rfq.budget), rfqCurrency) : null;
 
   const replyItems = items.length > 0
@@ -1495,10 +1500,10 @@ function buildRfqInviteEmail(to, context = {}) {
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #334155;">Specs</th>
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">Qty</th>
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">UOM</th>
-            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Unit Rate (${rfqCurrencySymbol})*</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Unit Price (${rfqCurrencyTag})*</th>
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">Discount (%)</th>
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">GST (%)*</th>
-            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Amount (${rfqCurrencySymbol})</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Total Amount (${rfqCurrencyTag})</th>
           </tr>
         </thead>
         <tbody>
@@ -1509,7 +1514,7 @@ function buildRfqInviteEmail(to, context = {}) {
     </div>`;
 
   const replyPipeTableText = [
-    `S.No | Item Description | Specs | Qty | UOM | Unit Rate (${rfqCurrencySymbol})* | Discount (%) | GST (%)* | Amount (${rfqCurrencySymbol})`,
+    `S.No | Item Description | Specs | Qty | UOM | Unit Price (${rfqCurrencyTag})* | Discount (%) | GST (%)* | Total Amount (${rfqCurrencyTag})`,
     ...replyItems.map(
       (rowItem) =>
         `${rowItem.sNo} | ${rowItem.desc} | ${rowItem.specs} | ${rowItem.qty} | ${rowItem.uom} | [Enter Rate] | [0] | [18] | [Amount]`
@@ -1553,7 +1558,7 @@ function buildRfqInviteEmail(to, context = {}) {
 
       <p style="margin: 12px 0 6px 0; font-size: 13px; font-weight: 700; color: #1e293b;">Mandatory Quotation Information Required:</p>
       <ul style="margin: 0 0 12px 0; padding-left: 20px; font-size: 13px; color: #334155; line-height: 1.6;">
-        <li><strong>Unit Rate (${rfqCurrencySymbol})*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Quoted unit price (must be greater than ${rfqCurrencySymbol}0) for each line item.</li>
+        <li><strong>Unit Price (${rfqCurrencyTag})*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Quoted unit price (must be greater than ${rfqCurrencyZeroPrefix}0) for each line item.</li>
         <li><strong>Discount (%)</strong> — Optional: Discount percentage offered per item (enter <code>0</code> if none).</li>
         <li><strong>GST (%)*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Applicable GST percentage per item (e.g., <code>5</code>, <code>12</code>, <code>18</code>, <code>28</code>).</li>
         <li><strong>Lead Time (Days)</strong> — Expected delivery timeline from PO issuance.</li>
@@ -1660,7 +1665,7 @@ function buildRfqInviteEmail(to, context = {}) {
             `Reply directly to ${gatewayEmail} (keep #${rfq.rfqNumber || ''} in the subject line) or submit online at ${quotationFormUrl}.`,
             '',
             'Mandatory Quotation Information Required:',
-            `- Unit Rate (${rfqCurrencySymbol})* — Mandatory: Quoted unit price (must be greater than ${rfqCurrencySymbol}0) for each line item.`,
+            `- Unit Price (${rfqCurrencyTag})* — Mandatory: Quoted unit price (must be greater than ${rfqCurrencyZeroPrefix}0) for each line item.`,
             '- Discount (%) — Optional: Discount percentage offered per item (enter 0 if none).',
             '- GST (%)* — Mandatory: Applicable GST percentage per item (e.g., 5, 12, 18, 28).',
             '- Lead Time (Days) — Expected delivery timeline from PO issuance.',
@@ -1822,8 +1827,8 @@ async function sendQuoteAcknowledgementEmail(toOrParams, maybeContext) {
 
 function buildQuoteFailureEmail(toOrParams, maybeContext) {
   const { to, context } = normalizeToAndContext(toOrParams, maybeContext);
-  const { rfqNumber, rfqTitle, rfq, currency, vendorName, reason, missingFields, cc } = context;
-  const failCurrencySymbol = getCurrencySymbol(currency || rfq?.currency);
+  const { rfqNumber, rfqTitle, rfq, currency, currencyName, vendorName, reason, missingFields, cc } = context;
+  const failCurrencyTag = getCurrencyHeaderTag(currency || rfq?.currency, currencyName || rfq?.currencyName);
   const subject = `Action Required – Quotation Could Not Be Processed for RFQ ${rfqNumber}`;
   const inner = `
     <p>${vendorName ? `Dear <strong>${vendorName}</strong>,` : 'Hello,'}</p>
@@ -1833,7 +1838,7 @@ function buildQuoteFailureEmail(toOrParams, maybeContext) {
     </div>
     <p><strong>Required Information:</strong></p>
     <ul style="color: #334155; line-height: 1.6;">
-      <li><strong>Unit Price (${failCurrencySymbol})*:</strong> A valid unit price greater than 0 is mandatory.</li>
+      <li><strong>Unit Price (${failCurrencyTag})*:</strong> A valid unit price greater than 0 is mandatory.</li>
       <li><strong>Lead Time (Days):</strong> Expected delivery timeline.</li>
       <li><strong>Warranty (Years):</strong> Warranty period if applicable.</li>
       <li><strong>Payment Terms:</strong> Accepted commercial payment terms.</li>
@@ -1890,6 +1895,8 @@ function buildVendorCreditsExhaustedEmail(toOrParams, maybeContext) {
 
   const rfqCurrency = normalizeCurrencyCode(rfq.currency);
   const rfqCurrencySymbol = getCurrencySymbol(rfqCurrency);
+  const rfqCurrencyTag = getCurrencyHeaderTag(rfqCurrency, rfq.currencyName);
+  const rfqCurrencyZeroPrefix = rfqCurrencySymbol !== rfqCurrency ? rfqCurrencySymbol : `${rfqCurrency} `;
   const budgetFormatted = rfq.budget != null && rfq.budget !== '' ? formatCurrencyValue(Number(rfq.budget), rfqCurrency) : null;
   const subject = `Action Required – ${VENDOR_FREE_CREDITS_LIMIT} Free Quotation Credits Exhausted for RFQ #${targetRfqNumber}`;
 
@@ -1930,7 +1937,7 @@ function buildVendorCreditsExhaustedEmail(toOrParams, maybeContext) {
       <h4 style="margin: 0 0 8px 0; color: #0f172a; font-size: 13px;">Mandatory Information Required for Quotation</h4>
       <p style="margin: 0 0 8px 0; font-size: 12px; color: #475569;">When you upgrade and submit your quotation, please ensure the following mandatory details are provided:</p>
       <ul style="margin: 0; padding-left: 20px; font-size: 12px; color: #334155; line-height: 1.6;">
-        <li><strong>Unit Price (${rfqCurrencySymbol})*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Quoted unit rate (must be greater than ${rfqCurrencySymbol}0) for each line item.</li>
+        <li><strong>Unit Price (${rfqCurrencyTag})*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Quoted unit rate (must be greater than ${rfqCurrencyZeroPrefix}0) for each line item.</li>
         <li><strong>Lead Time (Days)</strong> — Expected delivery timeline from PO issuance.</li>
         <li><strong>Warranty (Years)</strong> — Product/service warranty coverage.</li>
         <li><strong>Payment Terms</strong> — Commercial terms (e.g., Net 30, Advance).</li>
@@ -2261,9 +2268,58 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
   const rfqNumber = requireMailText(rfq.rfqNumber, 'rfq.rfqNumber', 'RFQ comparison notice');
   const rfqTitle = rfq.title || MAILER_NOT_SPECIFIED;
   const rfqCurrency = normalizeCurrencyCode(rfq.currency);
-  const rfqCurrencySymbol = getCurrencySymbol(rfqCurrency);
+  const rfqCurrencyTag = getCurrencyHeaderTag(rfqCurrency, rfq.currencyName);
   const quotesList = Array.isArray(quotes) && quotes.length > 0 ? quotes : (Array.isArray(rfq.quotes) ? rfq.quotes : []);
   const base = getPublicFrontendUrl();
+  const isMode0 = normalizeSourcingMode(rfq.sourcingMode) === RFQ_MODES.MODE_0;
+  const mode0DirectFrom = isMode0 ? vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT }) : '';
+  const mode0BuyerReplyTo = isMode0 ? (emailGatewayAddress() || fromAddress() || undefined) : undefined;
+
+  if (isMode0) {
+    const portalDetailsUrl = `${base}/buyer/rfq-details?rfq=${encodeURIComponent(rfqNumber)}`;
+    const quoteCount = quotesList.length;
+    const mode0Subject = `RFQ Closure & Quotation Summary – RFQ #${rfqNumber}`;
+    const mode0Inner = `
+      <p>${recipientName ? `Dear <strong>${escapeHtml(recipientName)}</strong>,` : 'Hello,'}</p>
+      <p>The bidding window for RFQ <strong>#${escapeHtml(rfqNumber)}</strong> (${escapeHtml(rfqTitle)}) has completed, and the sourcing requisition is officially closed.</p>
+
+      <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px; margin: 16px 0;">
+        <table style="width: 100%; border-collapse: collapse;">
+          ${row('RFQ Number', rfqNumber)}
+          ${row('Requirement', rfqTitle)}
+          ${row('Category', rfq.category || '-')}
+          ${row('Currency', rfqCurrencyTag)}
+          ${row('Delivery Location', rfq.deliveryLocation || '-')}
+          ${row('Status', 'Closed')}
+          ${row('Number of Quotations', `${quoteCount}`)}
+        </table>
+      </div>
+
+      ${quoteCount > 0 ? `
+        <div style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; padding: 14px 16px; border-radius: 6px; margin: 16px 0; font-size: 13px; line-height: 1.5;">
+          <strong>${quoteCount} quotation${quoteCount === 1 ? '' : 's'} received.</strong> Please log in to the Procucev Buyer Portal to see the vendor details.
+        </div>
+      ` : `
+        <div style="background: #fffbeb; border: 1px solid #fef3c7; color: #92400e; padding: 12px; border-radius: 6px; margin: 16px 0;">
+          No vendor quotations were submitted during the bidding window for this RFQ.
+        </div>
+      `}
+
+      <div style="text-align: center; margin: 24px 0;">
+        <a href="${portalDetailsUrl}" style="background: #0284c7; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; display: inline-block; font-size: 14px;">Log in to Portal to See Vendor Details</a>
+      </div>
+      <p style="font-size: 12px; color: #64748b; text-align: center;">Please sign in to your Procucev Buyer Portal to view the vendor details for this RFQ.</p>
+    `;
+
+    return {
+      from: mode0DirectFrom || fromAddress(),
+      to,
+      ...(mode0BuyerReplyTo ? { replyTo: mode0BuyerReplyTo } : {}),
+      subject: mode0Subject,
+      html: wrapEmail('PROCUCEV ENTERPRISE', 'RFQ Closure Summary', mode0Inner),
+    };
+  }
+
   const resolvedUrl = comparisonUrl || `${base}/buyer/quote-matrix?rfq=${encodeURIComponent(rfqNumber)}`;
 
   const sortedQuotes = quotesList.slice().sort((a, b) => (Number(a.totalPrice) || Number(a.unitPrice) || 0) - (Number(b.totalPrice) || Number(b.unitPrice) || 0));
@@ -2298,7 +2354,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
         ${row('RFQ Number', rfqNumber)}
         ${row('Requirement', rfqTitle)}
         ${row('Category', rfq.category || '-')}
-        ${row('Currency', `${rfqCurrency} (${rfqCurrencySymbol})`)}
+        ${row('Currency', rfqCurrencyTag)}
         ${row('Delivery Location', rfq.deliveryLocation || '-')}
         ${row('Status', 'Closed / Ready for Evaluation')}
         ${row('Total Quotes Received', `${quotesList.length} quote(s)`)}
@@ -2311,7 +2367,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
         <thead>
           <tr style="background: #f1f5f9; text-align: left; font-size: 11px; text-transform: uppercase; color: #475569;">
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Vendor</th>
-            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Unit Price (${rfqCurrencySymbol})</th>
+            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Unit Price (${rfqCurrencyTag})</th>
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Lead Time</th>
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Warranty</th>
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">AI Match</th>
@@ -2354,7 +2410,15 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
 }
 
 async function sendRfqFinalComparisonEmail(toOrParams, maybeContext) {
-  return deliver(buildRfqFinalComparisonEmail(toOrParams, maybeContext), 'RFQ final comparison email');
+  const message = buildRfqFinalComparisonEmail(toOrParams, maybeContext);
+  const { context } = normalizeToAndContext(toOrParams, maybeContext);
+  const isMode0 = normalizeSourcingMode(context?.rfq?.sourcingMode) === RFQ_MODES.MODE_0;
+  if (isMode0 && vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT })) {
+    return deliverVendor(message, 'RFQ final comparison email', {
+      vendorChannel: VENDOR_MAILBOX_CHANNELS.DIRECT,
+    });
+  }
+  return deliver(message, 'RFQ final comparison email');
 }
 
 // ── RFQ Auto-Closure Immediate Acknowledgement email → owning buyer ─────────

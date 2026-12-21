@@ -37,6 +37,8 @@ const wranglerVars = isTest ? {} : getWranglerVars();
 // then wranglerVars (for Cloudflare deployments), with a local fallback to http://localhost:4000.
 const nodeBackendUrl = process.env.NODE_BACKEND_URL || wranglerVars.NODE_BACKEND_URL || 'http://localhost:4000';
 const nextPublicBackendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || wranglerVars.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:4000';
+// Database overload experiment switch (lib/mockDbOverload.ts). Only "true" turns it on.
+const mockDbOverload = process.env.MOCK_DB_OVERLOAD || wranglerVars.MOCK_DB_OVERLOAD || '';
 
 if (!isTest) {
   if (nodeBackendUrl && !process.env.NODE_BACKEND_URL) {
@@ -52,6 +54,8 @@ const nextConfig = {
   ...(isTest ? {} : {
     env: {
       NEXT_PUBLIC_BACKEND_URL: nextPublicBackendUrl || '',
+      // Not NEXT_PUBLIC_-prefixed, so it reaches browser code only through this entry.
+      MOCK_DB_OVERLOAD: mockDbOverload,
     },
   }),
   reactStrictMode: true,

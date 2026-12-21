@@ -30,7 +30,8 @@
 ---
 
 ## 3. Logs Storage & Detailed Application Logging
-- **Centralized Structured Logging**: Persist logs in local file system under `backend/logs/` (`app.log`, `error.log`, `audit.log`) with automatic purging policies and searchability.
+- **Centralized Structured Logging**: Persist backend logs in local file system under `backend/logs/` (`app.log`, `error.log`, `audit.log`) with automatic purging policies and searchability.
+- **Frontend Logs**: Entries the browser logger sends to `POST /api/logs` are written to the backend console only, which Cloudflare Workers Logs keeps. Never store them in D1, `backend/logs/` or the backend's in-memory log buffer.
 - **Detailed Logs**: Log detailed contextual information (actions, parameters, state changes, errors) across backend controllers, services, database middleware, and frontend store actions.
 
 ---

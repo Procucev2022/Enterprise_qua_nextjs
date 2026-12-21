@@ -56,6 +56,7 @@ import type {
 } from '@/lib/types';
 import {
   formatCurrency,
+  formatCurrencyValue,
   formatIndianDateTime,
   RFQ_MODE_LABELS,
   CALL_OUTCOMES,
@@ -85,7 +86,12 @@ import {
   type ApprovalApproverOption,
   type ApprovalUserOption,
 } from '@/lib/approvalClient';
-import { OFFLINE_PAYMENT_UPLOAD_SCHEMA } from '@/lib/validationSchemas';
+import {
+  OFFLINE_PAYMENT_UPLOAD_SCHEMA,
+  isValidTwoDecimalPositiveAmount,
+  parseTwoDecimalAmount,
+  resolveOfflineTargetMode,
+} from '@/lib/validationSchemas';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
@@ -643,7 +649,7 @@ export default function BuyerDossierDrawer({
   const [offlinePaymentDate, setOfflinePaymentDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [offlinePaymentType, setOfflinePaymentType] = useState<OfflinePaymentType>('NEFT / RTGS');
   const [offlineTransactionId, setOfflineTransactionId] = useState<string>('');
-  const [offlinePaymentAmount, setOfflinePaymentAmount] = useState<number>(0);
+  const [offlinePaymentAmount, setOfflinePaymentAmount] = useState<string>('');
   const [offlineBuyerSourceMode, setOfflineBuyerSourceMode] = useState<string>(() => RFQ_MODE_LABELS[buyer.sourcingMode] || 'Mode 2');
   const [offlineProofFile, setOfflineProofFile] = useState<File | null>(null);
   const [offlineProofPreviewUrl, setOfflineProofPreviewUrl] = useState<string | null>(null);
@@ -656,7 +662,17 @@ export default function BuyerDossierDrawer({
   const [offlineApproverName, setOfflineApproverName] = useState<string>(APPROVER_CONFIG[0]?.name || 'Srinu Sir');
   const [offlineApproverId, setOfflineApproverId] = useState<string>(APPROVER_CONFIG[0]?.id || 'srinu_sir');
   const [offlineRemarks, setOfflineRemarks] = useState<string>('');
+  const [offlinePaymentRefreshCount, setOfflinePaymentRefreshCount] = useState<number>(0);
   const offlineFileInputRef = useRef<HTMLInputElement>(null);
+
+  const formatPaymentCurrency = useCallback((amount: number, currency?: string) => {
+    const rounded = Math.round(amount * 100) / 100;
+    const isWhole = Math.abs(rounded - Math.trunc(rounded)) < 1e-9;
+    return formatCurrencyValue(rounded, currency || 'INR', {
+      minimumFractionDigits: isWhole ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+  }, []);
 
   const buyerApproverSelectOptions = useMemo(() => {
     return ['Srinu Sir', 'Rao Sir', 'Sudheer Sir'];
@@ -979,10 +995,20 @@ export default function BuyerDossierDrawer({
       );
       return;
     }
-    if (offlinePaymentAmount <= 0) {
-      showToast(offlinePaymentStrings?.validationAmountRequired || 'Please enter a valid payment amount greater than 0.', 'error');
+    if (!isValidTwoDecimalPositiveAmount(offlinePaymentAmount)) {
+      showToast(offlinePaymentStrings?.validationAmountRequired || 'Please enter a valid positive payment amount with up to 2 decimal places.', 'error');
       return;
     }
+    const resolvedTargetMode = resolveOfflineTargetMode(offlineBuyerSourceMode);
+    if (!resolvedTargetMode) {
+      showToast(
+        offlinePaymentStrings?.validationTargetModeRequired ||
+          'Target subscription mode is mandatory (select a valid plan mode).',
+        'error'
+      );
+      return;
+    }
+    const parsedPaymentAmount = parseTwoDecimalAmount(offlinePaymentAmount);
     if (!offlineInitiatorName.trim()) {
       showToast(offlinePaymentStrings?.validationInitiatorRequired || 'Initiated by user is mandatory.', 'error');
       return;
@@ -997,11 +1023,11 @@ export default function BuyerDossierDrawer({
       buyer.id,
       buyer.organizationName,
       'Offline Payments',
-      offlinePaymentAmount,
+      parsedPaymentAmount,
       offlinePaymentDate,
       offlinePaymentType,
       offlineTransactionId,
-      offlineBuyerSourceMode,
+      resolvedTargetMode.targetMode,
       offlineProofFileName,
       offlineRemarks,
       offlineApproverName,
@@ -1014,13 +1040,17 @@ export default function BuyerDossierDrawer({
     try {
       const payload: RequestBuyerCreditApprovalPayload = {
         requestType: 'Offline Payments',
-        amount: offlinePaymentAmount,
-        paymentAmount: offlinePaymentAmount,
+        amount: parsedPaymentAmount,
+        paymentAmount: parsedPaymentAmount,
         paymentDate: offlinePaymentDate,
         paymentType: offlinePaymentType,
         transactionId: offlinePaymentType !== 'Cash' ? offlineTransactionId.trim() : undefined,
         paymentReference: offlinePaymentType !== 'Cash' ? offlineTransactionId.trim() : undefined,
-        buyerSourceMode: offlineBuyerSourceMode,
+        buyerSourceMode: resolvedTargetMode.targetMode,
+        targetMode: resolvedTargetMode.targetMode,
+        subscriptionMode: resolvedTargetMode.subscriptionMode,
+        selectedMode: resolvedTargetMode.targetMode,
+        mode: resolvedTargetMode.targetMode,
         proofFileName: offlineProofFileName || undefined,
         proofFileUrl: offlineProofFileDataUrl || undefined,
         proofFileType: offlineProofFileType || undefined,
@@ -1045,10 +1075,11 @@ export default function BuyerDossierDrawer({
           'success'
         );
         setIsAddCreditModalOpen(false);
-        setOfflinePaymentAmount(0);
+        setOfflinePaymentAmount('');
         setOfflineTransactionId('');
         handleRemoveOfflineProof();
         setOfflineRemarks('');
+        setOfflinePaymentRefreshCount((prev) => prev + 1);
       } else {
         showToast(
           res.error || offlinePaymentStrings?.toastError || 'Failed to submit offline payment approval request.',
@@ -1247,20 +1278,21 @@ export default function BuyerDossierDrawer({
   }, [canonicalBuyerId, strings.payments.loadFailure]);
 
   useEffect(() => {
-    if (dossierTab === 'payments') {
+    if (dossierTab === 'payments' || offlinePaymentRefreshCount > 0) {
       loadPayments();
     }
-  }, [dossierTab, loadPayments]);
+  }, [dossierTab, loadPayments, offlinePaymentRefreshCount]);
 
   const filteredPayments = useMemo(() => {
     return payments
       .filter((p) => {
+        const q = paymentSearch.toLowerCase();
         const matchSearch =
-          !paymentSearch ||
-          p.invoiceNo.toLowerCase().includes(paymentSearch.toLowerCase()) ||
-          p.description.toLowerCase().includes(paymentSearch.toLowerCase()) ||
-          p.paymentId.toLowerCase().includes(paymentSearch.toLowerCase());
-        const matchStatus = paymentStatusFilter === 'all' || p.status.toUpperCase() === paymentStatusFilter.toUpperCase();
+          !q ||
+          (p.invoiceNo || '').toLowerCase().includes(q) ||
+          (p.description || '').toLowerCase().includes(q) ||
+          (p.paymentId || '').toLowerCase().includes(q);
+        const matchStatus = paymentStatusFilter === 'all' || (p.status || '').toUpperCase() === paymentStatusFilter.toUpperCase();
         return matchSearch && matchStatus;
       })
       .sort((a, b) => {
@@ -1454,7 +1486,7 @@ export default function BuyerDossierDrawer({
                               setOfflinePaymentDate(new Date().toISOString().split('T')[0]);
                               setOfflinePaymentType('NEFT / RTGS');
                               setOfflineTransactionId('');
-                              setOfflinePaymentAmount(0);
+                              setOfflinePaymentAmount('');
                               setOfflineBuyerSourceMode(RFQ_MODE_LABELS[buyer.sourcingMode] || 'Mode 2');
                               handleRemoveOfflineProof();
                               setOfflineRemarks('');
@@ -2150,7 +2182,7 @@ export default function BuyerDossierDrawer({
                   <p className="text-[10px] font-medium text-slate-500 uppercase">{strings.payments.totalPaid}</p>
                   <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
                     <LoadingValue loading={loadingPayments} size={FIGURE_SPINNER_SIZE}>
-                      {paymentSummary?.totalAmountPaid != null ? formatCurrency(paymentSummary.totalAmountPaid) : EMPTY_VALUE}
+                      {paymentSummary?.totalAmountPaid != null ? formatPaymentCurrency(paymentSummary.totalAmountPaid) : EMPTY_VALUE}
                     </LoadingValue>
                   </p>
                 </div>
@@ -2277,7 +2309,7 @@ export default function BuyerDossierDrawer({
                           </td>
                           <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300">{p.description}</td>
                           <td className="px-3.5 py-2.5 font-bold text-slate-900 dark:text-white">
-                            {typeof p.amount === 'number' && Number.isFinite(p.amount) ? formatCurrency(p.amount) : EMPTY_VALUE}
+                            {typeof p.amount === 'number' && Number.isFinite(p.amount) ? formatPaymentCurrency(p.amount, p.currency) : EMPTY_VALUE}
                           </td>
                           <td className="px-3.5 py-2.5 text-slate-500">
                             <span>{p.gateway}</span>
@@ -3339,17 +3371,19 @@ export default function BuyerDossierDrawer({
                         <input
                           id="offline-payment-amount"
                           type="number"
-                          min="1"
-                          step="any"
-                          value={offlinePaymentAmount || ''}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value);
-                            setOfflinePaymentAmount(isNaN(val) ? 0 : val);
-                          }}
+                          min="0.01"
+                          step="0.01"
+                          value={offlinePaymentAmount}
+                          onChange={(e) => setOfflinePaymentAmount(e.target.value)}
                           placeholder={offlinePaymentStrings.paymentAmountPlaceholder}
                           className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-xs"
                           required
                         />
+                        {offlinePaymentAmount.trim() !== '' && !isValidTwoDecimalPositiveAmount(offlinePaymentAmount) && (
+                          <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            {offlinePaymentStrings.validationAmountRequired}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -3488,7 +3522,7 @@ export default function BuyerDossierDrawer({
                     </button>
                     <button
                       type="submit"
-                      disabled={isSubmittingCredit || offlinePaymentAmount <= 0 || !offlinePaymentDate || !offlineApproverName || !offlineInitiatorName || (offlinePaymentType !== 'Cash' && !offlineTransactionId.trim())}
+                      disabled={isSubmittingCredit || !isValidTwoDecimalPositiveAmount(offlinePaymentAmount) || !offlinePaymentDate || !offlineApproverName || !offlineInitiatorName || (offlinePaymentType !== 'Cash' && !offlineTransactionId.trim())}
                       className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition disabled:opacity-50 cursor-pointer"
                     >
                       {isSubmittingCredit
@@ -4544,16 +4578,25 @@ export default function BuyerDossierDrawer({
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Amount</span>
                   <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
-                    {typeof selectedPaymentModal.amount === 'number' && Number.isFinite(selectedPaymentModal.amount) ? formatCurrency(selectedPaymentModal.amount) : EMPTY_VALUE}
+                    {typeof selectedPaymentModal.amount === 'number' && Number.isFinite(selectedPaymentModal.amount) ? formatPaymentCurrency(selectedPaymentModal.amount, selectedPaymentModal.currency) : EMPTY_VALUE}
                   </span>
                 </div>
               </div>
 
               <p><strong>Description:</strong> {selectedPaymentModal.description}</p>
-              <p><strong>Subscription Plan:</strong> {selectedPaymentModal.subscriptionPlan}</p>
+              <p><strong>Subscription Plan:</strong> {selectedPaymentModal.subscriptionPlan || EMPTY_VALUE}</p>
+              {selectedPaymentModal.sourcingMode && (
+                <p><strong>Sourcing Mode:</strong> {selectedPaymentModal.sourcingMode}</p>
+              )}
               <p><strong>Gateway:</strong> {selectedPaymentModal.gateway}</p>
-              <p><strong>Channel / Method:</strong> {selectedPaymentModal.paymentMethod}</p>
-              <p><strong>Status:</strong> <span className="font-semibold text-emerald-600">{selectedPaymentModal.status}</span></p>
+              <p><strong>Channel / Method:</strong> {selectedPaymentModal.paymentMethod || EMPTY_VALUE}</p>
+              <p><strong>Status:</strong> <span className={`font-semibold ${selectedPaymentModal.status === 'PAID' || selectedPaymentModal.status === 'COMPLETED' ? 'text-emerald-600' : selectedPaymentModal.status === 'PENDING' ? 'text-amber-600' : 'text-rose-600'}`}>{selectedPaymentModal.status}</span></p>
+              {selectedPaymentModal.initiatedBy && (
+                <p><strong>Initiated By:</strong> {selectedPaymentModal.initiatedBy}</p>
+              )}
+              {selectedPaymentModal.approvedBy && (
+                <p><strong>Approver:</strong> {selectedPaymentModal.approvedBy}</p>
+              )}
               <p><strong>Date:</strong> {formatIndianDateTime(selectedPaymentModal.transactionDate || selectedPaymentModal.date)}</p>
             </div>
 

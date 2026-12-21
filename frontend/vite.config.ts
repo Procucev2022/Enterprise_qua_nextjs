@@ -42,6 +42,8 @@ if (wranglerVars.NODE_BACKEND_URL && !process.env.NODE_BACKEND_URL) {
 }
 
 const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || wranglerVars.NEXT_PUBLIC_BACKEND_URL || "";
+// Database overload experiment switch (lib/mockDbOverload.ts). Only "true" turns it on.
+const mockDbOverload = process.env.MOCK_DB_OVERLOAD || wranglerVars.MOCK_DB_OVERLOAD || "";
 
 export default defineConfig({
   plugins: [
@@ -57,5 +59,6 @@ export default defineConfig({
   ],
   define: {
     "process.env.NEXT_PUBLIC_BACKEND_URL": JSON.stringify(backendUrl),
+    "process.env.MOCK_DB_OVERLOAD": JSON.stringify(mockDbOverload),
   },
 });

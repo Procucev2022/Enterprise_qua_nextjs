@@ -517,6 +517,11 @@ describe('QuoteMatrix Component Tests', () => {
 
     const downloadFullBtn = screen.getByText('Download Full Quotes (Excel)');
     fireEvent.click(downloadFullBtn);
+    expect(screen.getByRole('menuitem', { name: UI_STRINGS.screens.quoteMatrix.downloadExcelItemWise })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: UI_STRINGS.screens.quoteMatrix.downloadExcelRfqLevel })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: UI_STRINGS.screens.quoteMatrix.downloadExcelItemWise }));
+    fireEvent.click(downloadFullBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: UI_STRINGS.screens.quoteMatrix.downloadExcelRfqLevel }));
 
     const selectAlphaBtn = screen.getByRole('button', { name: 'Select Alpha' });
     fireEvent.click(selectAlphaBtn);
@@ -1069,10 +1074,10 @@ describe('QuoteMatrix Component Tests', () => {
 
       // Two-tier headers & merged vendor columns
       const qm = UI_STRINGS.screens.quoteMatrix;
-      const expectedInitialUnit = formatString(qm.colInitialUnitPrice, { symbol: '₹' });
-      const expectedFinalUnit = formatString(qm.colFinalUnitPrice, { symbol: '₹' });
-      const expectedInitialTotal = formatString(qm.colInitialTotalAmount, { symbol: '₹' });
-      const expectedFinalTotal = formatString(qm.colFinalTotalAmount, { symbol: '₹' });
+      const expectedInitialUnit = formatString(qm.colInitialUnitPrice, { tag: 'INR, ₹' });
+      const expectedFinalUnit = formatString(qm.colFinalUnitPrice, { tag: 'INR, ₹' });
+      const expectedInitialTotal = formatString(qm.colInitialTotalAmount, { tag: 'INR, ₹' });
+      const expectedFinalTotal = formatString(qm.colFinalTotalAmount, { tag: 'INR, ₹' });
 
       expect(screen.getByText(qm.colSno)).toBeInTheDocument();
       expect(screen.getByText(qm.colItemDescription)).toBeInTheDocument();
@@ -1818,10 +1823,10 @@ describe('QuoteMatrix Component Tests', () => {
         const rows = within(table).getAllByRole('row');
         const subHeaderLabels = within(rows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim());
         const qm = UI_STRINGS.screens.quoteMatrix;
-        const expectedInitUnit = formatString(qm.colInitialUnitPrice, { symbol: '₹' });
-        const expectedFinUnit = formatString(qm.colFinalUnitPrice, { symbol: '₹' });
-        const expectedInitTotal = formatString(qm.colInitialTotalAmount, { symbol: '₹' });
-        const expectedFinTotal = formatString(qm.colFinalTotalAmount, { symbol: '₹' });
+        const expectedInitUnit = formatString(qm.colInitialUnitPrice, { tag: 'INR, ₹' });
+        const expectedFinUnit = formatString(qm.colFinalUnitPrice, { tag: 'INR, ₹' });
+        const expectedInitTotal = formatString(qm.colInitialTotalAmount, { tag: 'INR, ₹' });
+        const expectedFinTotal = formatString(qm.colFinalTotalAmount, { tag: 'INR, ₹' });
         expect(subHeaderLabels).toEqual([
           expectedInitUnit,
           expectedFinUnit,
@@ -2018,10 +2023,10 @@ describe('QuoteMatrix Component Tests', () => {
         expect(vendorTopHeaders[5]).toHaveAttribute('colSpan', '8');
 
         const qmExpanded = UI_STRINGS.screens.quoteMatrix;
-        const initUnitHdr = formatString(qmExpanded.colInitialUnitPrice, { symbol: '₹' });
-        const finUnitHdr = formatString(qmExpanded.colFinalUnitPrice, { symbol: '₹' });
-        const initTotalHdr = formatString(qmExpanded.colInitialTotalAmount, { symbol: '₹' });
-        const finTotalHdr = formatString(qmExpanded.colFinalTotalAmount, { symbol: '₹' });
+        const initUnitHdr = formatString(qmExpanded.colInitialUnitPrice, { tag: 'INR, ₹' });
+        const finUnitHdr = formatString(qmExpanded.colFinalUnitPrice, { tag: 'INR, ₹' });
+        const initTotalHdr = formatString(qmExpanded.colInitialTotalAmount, { tag: 'INR, ₹' });
+        const finTotalHdr = formatString(qmExpanded.colFinalTotalAmount, { tag: 'INR, ₹' });
         expect(within(expandedRows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim())).toEqual([
           initUnitHdr,
           finUnitHdr,
@@ -2142,10 +2147,10 @@ describe('QuoteMatrix Component Tests', () => {
       });
 
       render(<SharedBidComparisonMatrix portal="category_manager" rfq={usdRfq} />);
-      expect(screen.getAllByText('Initial Unit Price ($)')).toHaveLength(2);
-      expect(screen.getAllByText('Final Unit Price ($)')).toHaveLength(2);
-      expect(screen.getAllByText('Initial Total Amount ($)')).toHaveLength(2);
-      expect(screen.getAllByText('Final Total Amount ($)')).toHaveLength(2);
+      expect(screen.getAllByText('Initial Unit Price (USD, $)')).toHaveLength(2);
+      expect(screen.getAllByText('Final Unit Price (USD, $)')).toHaveLength(2);
+      expect(screen.getAllByText('Initial Total Amount (USD, $)')).toHaveLength(2);
+      expect(screen.getAllByText('Final Total Amount (USD, $)')).toHaveLength(2);
       // Budget & totals formatted in USD
       expect(screen.getByText('$50,000')).toBeInTheDocument();
       // First-submission vendor shows NA in Final Unit Price and Final Total Amount
@@ -2155,6 +2160,47 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.getByText('800')).toBeInTheDocument();
       expect(screen.getByText('1,900')).toBeInTheDocument();
       expect(screen.getByText('1,600')).toBeInTheDocument();
+    });
+
+    it('renders Others custom currency header tags (<Currency Name>, <CODE>) without symbol', () => {
+      const customRfq = {
+        ...mockRFQs[0],
+        id: 'rfq-jpy-matrix',
+        rfqNumber: 'RFQ-JPY-01',
+        currency: 'JPY',
+        currencyName: 'Japanese Yen',
+        budget: 100000,
+        extractedEntities: [
+          { id: 'li-jpy', itemName: 'Servo Controller', quantity: 2, unit: 'Nos', targetDate: '', technicalSpecs: '', confidence: 1, category: 'Electrical', majorCategory: 'Electrical', minorCategory: 'Controls' },
+        ],
+        quotes: [
+          {
+            ...mockRFQs[0].quotes[0],
+            vendorId: 'v-jpy',
+            vendorName: 'Osaka Precision',
+            submissionCount: 1,
+            hasResubmitted: false,
+            unitPrice: 5000,
+            totalPrice: 10000,
+            lineItemQuotes: [{ lineItemId: 'li-jpy', itemName: 'Servo Controller', quantity: 2, unitPrice: 5000, totalPrice: 10000 }],
+          },
+        ],
+      } as unknown as RFQItem;
+
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        rfqs: [customRfq],
+        selectedRFQForMatrix: customRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      render(<SharedBidComparisonMatrix portal="buyer" rfq={customRfq} />);
+      expect(screen.getByText('Initial Unit Price (Japanese Yen, JPY)')).toBeInTheDocument();
+      expect(screen.getByText('Final Unit Price (Japanese Yen, JPY)')).toBeInTheDocument();
+      expect(screen.getByText('Initial Total Amount (Japanese Yen, JPY)')).toBeInTheDocument();
+      expect(screen.getByText('Final Total Amount (Japanese Yen, JPY)')).toBeInTheDocument();
+      expect(screen.getByText('JPY 100,000')).toBeInTheDocument();
     });
   });
 });

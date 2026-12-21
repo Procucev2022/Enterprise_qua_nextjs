@@ -18,13 +18,26 @@ const { logger } = require('../services/loggerService');
  * quotation entry, email extraction, bid comparison, and Excel exports.
  */
 const DEFAULT_CURRENCY = 'INR';
+const CUSTOM_CURRENCY_OPTION = 'OTHERS';
+const CUSTOM_CURRENCY_CODE_PATTERN = /^[A-Z]{2,6}$/;
+const INVALID_CURRENCY_TOKENS = new Set([
+  'UNKNOWN',
+  'INVALID',
+  'NONE',
+  'NULL',
+  'UNDEFINED',
+  'NA',
+  'N/A',
+  'OTHER',
+  'OTHERS',
+]);
 
 const SUPPORTED_CURRENCIES = Object.freeze([
   Object.freeze({ code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en-IN', label: 'INR (₹) - Indian Rupee' }),
   Object.freeze({ code: 'USD', name: 'US Dollar', symbol: '$', locale: 'en-US', label: 'USD ($) - US Dollar' }),
   Object.freeze({ code: 'EUR', name: 'Euro', symbol: '€', locale: 'en-IE', label: 'EUR (€) - Euro' }),
   Object.freeze({ code: 'GBP', name: 'British Pound Sterling', symbol: '£', locale: 'en-GB', label: 'GBP (£) - British Pound Sterling' }),
-  Object.freeze({ code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED (AED) - UAE Dirham' }),
+  Object.freeze({ code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED - UAE Dirham' }),
 ]);
 
 const SUPPORTED_CURRENCY_MAP = Object.freeze(
@@ -54,9 +67,23 @@ const CURRENCY_SYMBOL_TO_CODE = Object.freeze({
   dirhams: 'AED',
 });
 
+function isPresetCurrencyCode(code) {
+  if (code === null || code === undefined) return false;
+  const raw = String(code).trim();
+  if (!raw) return false;
+  const upper = raw.toUpperCase();
+  if (SUPPORTED_CURRENCY_MAP[upper]) return true;
+  return Boolean(CURRENCY_SYMBOL_TO_CODE[raw.toLowerCase()]);
+}
+
+function normalizeCurrencyName(name) {
+  if (typeof name !== 'string') return '';
+  return name.trim().replace(/\s+/g, ' ').slice(0, 64);
+}
+
 /**
  * Normalizes any currency code or symbol to a supported 3-letter currency code,
- * falling back to DEFAULT_CURRENCY ('INR') when missing or unrecognized.
+ * or valid 2-6 letter custom currency code, falling back to DEFAULT_CURRENCY ('INR').
  */
 function normalizeCurrencyCode(code) {
   if (code === null || code === undefined) return DEFAULT_CURRENCY;
@@ -65,18 +92,52 @@ function normalizeCurrencyCode(code) {
   const upper = raw.toUpperCase();
   if (SUPPORTED_CURRENCY_MAP[upper]) return upper;
   const alias = CURRENCY_SYMBOL_TO_CODE[raw.toLowerCase()];
-  return alias || DEFAULT_CURRENCY;
+  if (alias) return alias;
+  if (!INVALID_CURRENCY_TOKENS.has(upper) && CUSTOM_CURRENCY_CODE_PATTERN.test(upper)) {
+    return upper;
+  }
+  return DEFAULT_CURRENCY;
 }
 
 /** Returns the currency descriptor object for a currency code, defaulting to INR. */
-function getCurrencyConfig(code) {
+function getCurrencyConfig(code, currencyName) {
   const normalized = normalizeCurrencyCode(code);
-  return SUPPORTED_CURRENCY_MAP[normalized] || SUPPORTED_CURRENCY_MAP[DEFAULT_CURRENCY];
+  const preset = SUPPORTED_CURRENCY_MAP[normalized];
+  if (preset) return preset;
+  const cleanName = normalizeCurrencyName(currencyName);
+  return {
+    code: normalized,
+    name: cleanName || normalized,
+    symbol: normalized,
+    locale: 'en-US',
+    label: cleanName ? `${cleanName} (${normalized})` : normalized,
+    isCustom: true,
+  };
 }
 
-/** Returns the display symbol ('₹', '$', '€', '£', or 'AED') for a currency code. */
+/** Resolves stored currencyName: returns '' for presets or normalized name for custom currencies. */
+function resolveCurrencyNameForCode(code, currencyName) {
+  const normalizedCode = normalizeCurrencyCode(code);
+  if (isPresetCurrencyCode(normalizedCode)) return '';
+  return normalizeCurrencyName(currencyName);
+}
+
+/** Returns the display symbol ('₹', '$', '€', '£', 'AED', or custom code) for a currency code. */
 function getCurrencySymbol(code) {
   return getCurrencyConfig(code).symbol;
+}
+
+/** Returns the header tag ('<CODE>, <SYMBOL>', 'AED', or '<Currency Name>, <CODE>' for Others). */
+function getCurrencyHeaderTag(code = DEFAULT_CURRENCY, currencyName) {
+  const cfg = getCurrencyConfig(code, currencyName);
+  if (cfg.isCustom) {
+    const cleanName = normalizeCurrencyName(currencyName);
+    if (cleanName && cleanName.toUpperCase() !== cfg.code) {
+      return `${cleanName}, ${cfg.code}`;
+    }
+    return cfg.code;
+  }
+  return cfg.symbol && cfg.symbol !== cfg.code ? `${cfg.code}, ${cfg.symbol}` : cfg.code;
 }
 
 /** Formats a numeric value using the currency's locale grouping without symbol. */
@@ -116,7 +177,7 @@ function formatCurrencyValue(amount, code = DEFAULT_CURRENCY, options = {}) {
   const cfg = getCurrencyConfig(code);
   const isNegative = num < 0;
   const formatted = formatCurrencyNumber(Math.abs(num), cfg.code, options);
-  const prefix = cfg.code === 'AED' ? `${cfg.symbol} ` : cfg.symbol;
+  const prefix = cfg.isCustom || cfg.code === 'AED' ? `${cfg.code} ` : cfg.symbol;
   return `${isNegative ? '-' : ''}${prefix}${formatted}`;
 }
 
@@ -161,6 +222,330 @@ const RFQ_MODE_MAP = Object.freeze({
  * Normalizes any sourcing mode value or alias (e.g. '0', 'mode_0', 'Mode 1')
  * to one of the canonical RFQ_MODES values, or null when unrecognized.
  */
+const BUYER_MODE_TO_SUBSCRIPTION_PLAN = Object.freeze({
+  [RFQ_MODES.MODE_0]: 'free_trial',
+  [RFQ_MODES.MODE_1]: 'version_1',
+  [RFQ_MODES.MODE_2]: 'version_2',
+  [RFQ_MODES.MODE_3]: 'version_3',
+});
+
+const BUYER_PLAN_ALIAS_MAP = Object.freeze({
+  free_trial: { sourcingMode: RFQ_MODES.MODE_0, subscriptionPlan: 'free_trial' },
+  'free trial': { sourcingMode: RFQ_MODES.MODE_0, subscriptionPlan: 'free_trial' },
+  v0: { sourcingMode: RFQ_MODES.MODE_0, subscriptionPlan: 'free_trial' },
+  v1: { sourcingMode: RFQ_MODES.MODE_1, subscriptionPlan: 'version_1' },
+  v2: { sourcingMode: RFQ_MODES.MODE_2, subscriptionPlan: 'version_2' },
+  v3: { sourcingMode: RFQ_MODES.MODE_3, subscriptionPlan: 'version_3' },
+});
+
+/**
+ * Resolves a buyer offline-payment mode label or identifier (e.g. 'Mode 2',
+ * 'mode_1', 'version_2') into canonical { sourcingMode, subscriptionPlan }.
+ */
+function resolveBuyerOfflinePaymentPlan(mode) {
+  if (mode === null || mode === undefined || mode === '') return null;
+  const normalizedMode = normalizeSourcingMode(mode);
+  if (normalizedMode && BUYER_MODE_TO_SUBSCRIPTION_PLAN[normalizedMode]) {
+    return {
+      sourcingMode: normalizedMode,
+      subscriptionPlan: BUYER_MODE_TO_SUBSCRIPTION_PLAN[normalizedMode],
+    };
+  }
+  const key = String(mode).trim().toLowerCase();
+  return BUYER_PLAN_ALIAS_MAP[key] || null;
+}
+
+const SELLER_MODE_TO_SUBSCRIPTION_PLAN = Object.freeze({
+  'connect model': 'connect',
+  connect: 'connect',
+  [RFQ_MODES.MODE_1]: 'connect',
+  'mode 1': 'connect',
+  version_1: 'connect',
+  v1: 'connect',
+  'select model': 'select',
+  select: 'select',
+  [RFQ_MODES.MODE_2]: 'select',
+  'mode 2': 'select',
+  version_2: 'select',
+  v2: 'select',
+  [RFQ_MODES.MODE_3]: 'select',
+  'mode 3': 'select',
+  version_3: 'select',
+  v3: 'select',
+  'premium model': 'premium',
+  premium: 'premium',
+  [RFQ_MODES.MODE_0]: 'premium',
+  'mode 0': 'premium',
+  free: 'premium',
+  free_trial: 'premium',
+});
+
+/**
+ * Resolves a seller offline-payment mode label (e.g. 'Connect Model', 'Select Model',
+ * 'Mode 1', 'Mode 2', 'Mode 3') into the canonical vendor subscriptionPlan ID, or null.
+ */
+function resolveSellerOfflinePaymentPlan(mode) {
+  if (mode === null || mode === undefined || mode === '') return null;
+  const key = String(mode).trim().toLowerCase();
+  return SELLER_MODE_TO_SUBSCRIPTION_PLAN[key] || null;
+}
+
+const CANONICAL_SUBSCRIPTION_MODES = Object.freeze({
+  mode_0: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_0],
+    subscriptionMode: RFQ_MODES.MODE_0,
+    sourcingMode: RFQ_MODES.MODE_0,
+    buyerPlan: 'free_trial',
+    sellerPlan: 'premium',
+  }),
+  mode_1: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_1],
+    subscriptionMode: RFQ_MODES.MODE_1,
+    sourcingMode: RFQ_MODES.MODE_1,
+    buyerPlan: 'version_1',
+    sellerPlan: 'connect',
+  }),
+  mode_2: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_2],
+    subscriptionMode: RFQ_MODES.MODE_2,
+    sourcingMode: RFQ_MODES.MODE_2,
+    buyerPlan: 'version_2',
+    sellerPlan: 'select',
+  }),
+  mode_3: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_3],
+    subscriptionMode: RFQ_MODES.MODE_3,
+    sourcingMode: RFQ_MODES.MODE_3,
+    buyerPlan: 'version_3',
+    sellerPlan: 'select',
+  }),
+  connect: Object.freeze({
+    mode: 'Connect Model',
+    subscriptionMode: 'connect',
+    sourcingMode: RFQ_MODES.MODE_1,
+    buyerPlan: 'version_1',
+    sellerPlan: 'connect',
+  }),
+  select: Object.freeze({
+    mode: 'Select Model',
+    subscriptionMode: 'select',
+    sourcingMode: RFQ_MODES.MODE_2,
+    buyerPlan: 'version_2',
+    sellerPlan: 'select',
+  }),
+  premium: Object.freeze({
+    mode: 'Premium Model',
+    subscriptionMode: 'premium',
+    sourcingMode: RFQ_MODES.MODE_0,
+    buyerPlan: 'free_trial',
+    sellerPlan: 'premium',
+  }),
+});
+
+const CANONICAL_SUBSCRIPTION_MODE_ALIASES = Object.freeze({
+  '0': 'mode_0',
+  v0: 'mode_0',
+  version_0: 'mode_0',
+  free_trial: 'mode_0',
+  'free trial': 'mode_0',
+  free: 'mode_0',
+  'mode 0': 'mode_0',
+  mode_0: 'mode_0',
+  mode0: 'mode_0',
+  '1': 'mode_1',
+  v1: 'mode_1',
+  version_1: 'mode_1',
+  'mode 1': 'mode_1',
+  mode_1: 'mode_1',
+  mode1: 'mode_1',
+  '2': 'mode_2',
+  v2: 'mode_2',
+  version_2: 'mode_2',
+  'mode 2': 'mode_2',
+  mode_2: 'mode_2',
+  mode2: 'mode_2',
+  '3': 'mode_3',
+  v3: 'mode_3',
+  version_3: 'mode_3',
+  'mode 3': 'mode_3',
+  mode_3: 'mode_3',
+  mode3: 'mode_3',
+  'connect model': 'connect',
+  connect: 'connect',
+  'select model': 'select',
+  select: 'select',
+  'premium model': 'premium',
+  premium: 'premium',
+});
+
+/**
+ * Parses any mode or plan label/key into canonical descriptor
+ * `{ rawMode, mode, subscriptionMode, sourcingMode, buyerPlan, sellerPlan, source }`,
+ * or null when unrecognized.
+ */
+function parseCanonicalSubscriptionMode(value, source = 'structured') {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const normalizedKey = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  const canonicalKey = CANONICAL_SUBSCRIPTION_MODE_ALIASES[normalizedKey];
+  if (!canonicalKey || !CANONICAL_SUBSCRIPTION_MODES[canonicalKey]) {
+    return null;
+  }
+  return {
+    rawMode: trimmed,
+    ...CANONICAL_SUBSCRIPTION_MODES[canonicalKey],
+    source,
+  };
+}
+
+/**
+ * Extracts canonical subscription mode details from a task/approval record.
+ * Structured fields (`target_mode`, `subscription_mode`, `buyer_source_mode`,
+ * `seller_source_mode`, `selected_mode`, `mode`, including legacy nested `raw.raw`)
+ * always take priority; bracketed or inline `[Mode X • ...]` justification text is
+ * used as fallback.
+ */
+function resolveCanonicalSubscriptionMode(task) {
+  if (!task || typeof task !== 'object') return null;
+  const raw = task.raw && typeof task.raw === 'object' ? task.raw : {};
+  const nestedRaw = raw.raw && typeof raw.raw === 'object' ? raw.raw : {};
+
+  const structuredCandidates = [
+    raw.target_mode,
+    raw.targetMode,
+    task.target_mode,
+    task.targetMode,
+    raw.subscription_mode,
+    raw.subscriptionMode,
+    task.subscription_mode,
+    task.subscriptionMode,
+    raw.buyer_source_mode,
+    raw.buyerSourceMode,
+    task.buyer_source_mode,
+    task.buyerSourceMode,
+    raw.seller_source_mode,
+    raw.sellerSourceMode,
+    task.seller_source_mode,
+    task.sellerSourceMode,
+    raw.selected_mode,
+    raw.selectedMode,
+    task.selected_mode,
+    task.selectedMode,
+    raw.mode,
+    task.mode,
+    nestedRaw.target_mode,
+    nestedRaw.targetMode,
+    nestedRaw.subscription_mode,
+    nestedRaw.subscriptionMode,
+    nestedRaw.buyer_source_mode,
+    nestedRaw.buyerSourceMode,
+    nestedRaw.seller_source_mode,
+    nestedRaw.sellerSourceMode,
+    nestedRaw.selected_mode,
+    nestedRaw.selectedMode,
+    nestedRaw.mode,
+  ];
+
+  for (const candidate of structuredCandidates) {
+    const parsed = parseCanonicalSubscriptionMode(candidate, 'structured');
+    if (parsed) return parsed;
+  }
+
+  const textCandidates = [
+    task.details,
+    task.description,
+    task.credit_reason,
+    task.reason,
+    task.notes,
+    raw.details,
+    raw.reason,
+    raw.value_impact,
+    nestedRaw.details,
+    nestedRaw.reason,
+    nestedRaw.value_impact,
+  ];
+
+  const tokenPattern = /\b(Mode\s*[0-3]|Connect\s+Model|Select\s+Model|Premium\s+Model|mode_[0-3]|version_[0-3]|free_trial)\b/i;
+  for (const text of textCandidates) {
+    if (typeof text !== 'string' || !text.trim()) continue;
+    const bracketed = text.match(/\[([^\]]+)\]/);
+    if (bracketed && bracketed[1]) {
+      const bracketMatch = bracketed[1].match(tokenPattern);
+      if (bracketMatch && bracketMatch[1]) {
+        const parsed = parseCanonicalSubscriptionMode(bracketMatch[1], 'justification');
+        if (parsed) return parsed;
+      }
+      const headSegment = bracketed[1].split('•')[0].trim();
+      const parsedHead = parseCanonicalSubscriptionMode(headSegment, 'justification');
+      if (parsedHead) return parsedHead;
+    }
+    const inlineMatch = text.match(tokenPattern);
+    if (inlineMatch && inlineMatch[1]) {
+      const parsed = parseCanonicalSubscriptionMode(inlineMatch[1], 'justification');
+      if (parsed) return parsed;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns true if the task carries explicit mode/plan metadata or a bracketed/mode hint
+ * (used to fail closed when a mode-bearing offline payment cannot be resolved).
+ */
+function hasExplicitSubscriptionModeHint(task) {
+  if (!task || typeof task !== 'object') return false;
+  const raw = task.raw && typeof task.raw === 'object' ? task.raw : {};
+  const nestedRaw = raw.raw && typeof raw.raw === 'object' ? raw.raw : {};
+  if (raw.require_mode_activation === true || nestedRaw.require_mode_activation === true) {
+    return true;
+  }
+  const structuredCandidates = [
+    raw.target_mode,
+    raw.targetMode,
+    task.target_mode,
+    task.targetMode,
+    raw.subscription_mode,
+    raw.subscriptionMode,
+    task.subscription_mode,
+    task.subscriptionMode,
+    raw.buyer_source_mode,
+    raw.buyerSourceMode,
+    raw.seller_source_mode,
+    raw.sellerSourceMode,
+    raw.selected_mode,
+    raw.selectedMode,
+    raw.mode,
+    nestedRaw.target_mode,
+    nestedRaw.subscription_mode,
+    nestedRaw.buyer_source_mode,
+    nestedRaw.seller_source_mode,
+    nestedRaw.selected_mode,
+    nestedRaw.mode,
+  ];
+  if (structuredCandidates.some((v) => v !== null && v !== undefined && String(v).trim() !== '')) {
+    return true;
+  }
+  const textCandidates = [task.details, task.description, task.credit_reason, task.reason, raw.details, raw.reason];
+  return textCandidates.some((t) => typeof t === 'string' && /\[[^\]]+\]|\bMode\s+\w+|\b(?:Connect|Select|Premium)\s+Model\b/i.test(t));
+}
+
+/**
+ * Formats an INR currency amount in en-IN locale while preserving fractional rupees
+ * up to 2 decimal places (e.g. 8848.82 -> "8,848.82", 855.5 -> "855.50", 25000 -> "25,000").
+ */
+function formatCurrencyAmount(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return '0';
+  const rounded = Math.round(numeric * 100) / 100;
+  const isWhole = Math.abs(rounded - Math.trunc(rounded)) < 1e-9;
+  return rounded.toLocaleString('en-IN', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 function normalizeSourcingMode(mode) {
   if (mode === null || mode === undefined || mode === '') return null;
   const key = String(mode).trim().toLowerCase();
@@ -792,6 +1177,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/pincode',
     '/api/rfqs/buyer-dashboard-overview',
     '/api/rfqs/call-webhook',
+    '/api/rfqs/summary',
     '/api/scorecard',
     '/api/subscriptions',
     '/api/tickets',
@@ -2513,6 +2899,13 @@ const NON_BUYER_MAILBOX_BLOCKLIST = Object.freeze([
   'gmtrfq@procucev.com',
 ]);
 const V0_QUOTES_DISPATCH_WINDOW_MS = 48 * 60 * 60 * 1000;
+const MODE_0_QUOTE_EMAIL_INTERVAL_MS =
+  process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS !== undefined &&
+  process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS !== '' &&
+  Number.isFinite(Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS)) &&
+  Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS) >= 0
+    ? Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS)
+    : 60 * 60 * 1000;
 
 // ==============================================================================
 // RFQ MULTI-CHANNEL CHASER TIMING (Version 1 / mode_1 flow)
@@ -2753,7 +3146,8 @@ function hasUnlimitedQuoteAccess(vendor) {
     data.unlimitedQuoteSubmissions === true ||
     data.unlimitedQuotes === true ||
     data.unlimitedAccess === true ||
-    data.isUnlimited === true
+    data.isUnlimited === true ||
+    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
   );
 }
 
@@ -2768,7 +3162,8 @@ function hasUnlimitedDownloadAccess(vendor) {
     data.unlimitedRfqDownloads === true ||
     data.unlimitedDownloads === true ||
     data.unlimitedAccess === true ||
-    data.isUnlimited === true
+    data.isUnlimited === true ||
+    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
   );
 }
 
@@ -5402,6 +5797,7 @@ module.exports = {
   STRICT_VENDOR_INVITATION_MAILBOX,
   NON_BUYER_MAILBOX_BLOCKLIST,
   V0_QUOTES_DISPATCH_WINDOW_MS,
+  MODE_0_QUOTE_EMAIL_INTERVAL_MS,
   RFQ_COMPARISON_NOTIFICATION_DELAY_MS,
   RFQ_COMPARISON_RETRY_DELAY_MS,
   RFQ_COMPARISON_MAX_ATTEMPTS,
@@ -5459,13 +5855,28 @@ module.exports = {
   normalizeSourcingMode,
   isDirectVendorAddSupportedRfqMode,
   DEFAULT_CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
+  CUSTOM_CURRENCY_CODE_PATTERN,
   SUPPORTED_CURRENCIES,
   SUPPORTED_CURRENCY_MAP,
   SUPPORTED_CURRENCY_CODES,
+  isPresetCurrencyCode,
+  normalizeCurrencyName,
+  resolveCurrencyNameForCode,
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,
+  getCurrencyHeaderTag,
   formatCurrencyNumber,
   formatCurrencyValue,
+  BUYER_MODE_TO_SUBSCRIPTION_PLAN,
+  SELLER_MODE_TO_SUBSCRIPTION_PLAN,
+  CANONICAL_SUBSCRIPTION_MODES,
+  parseCanonicalSubscriptionMode,
+  resolveCanonicalSubscriptionMode,
+  hasExplicitSubscriptionModeHint,
+  resolveBuyerOfflinePaymentPlan,
+  resolveSellerOfflinePaymentPlan,
+  formatCurrencyAmount,
 };
 

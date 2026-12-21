@@ -421,7 +421,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     expect(onComplete).toHaveBeenCalled();
   });
 
-  it('keeps Add Line Item button in header and supports scrolling 50+ line items in bounded container', () => {
+  it('keeps Add Line Item button in header and renders 50+ line items in main page flow with overflow-visible and no inner scrollbar', () => {
     renderWizard();
 
     // Initial state: 1 line item, Add Line Item button is in header
@@ -437,10 +437,13 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     expect(items.length).toBe(50);
     expect(screen.getByText(/2\. Line Items Specification \(50\)/i)).toBeInTheDocument();
 
-    // Scrollable container stays bounded with sticky table header
-    const scrollContainer = screen.getByTestId('line-items-scroll-container');
-    expect(scrollContainer.className).toContain('max-h-[340px]');
-    expect(scrollContainer.className).toContain('overflow-y-auto');
+    // Table wrapper renders all rows in main page flow with overflow-visible and no inner scrollbar
+    const tableWrapper = screen.getByTestId('line-items-scroll-container');
+    expect(tableWrapper.className).toContain('overflow-visible');
+    expect(tableWrapper.className).not.toMatch(/\bmax-h-/);
+    expect(tableWrapper.className).not.toContain('overflow-y-auto');
+    expect(tableWrapper.className).not.toContain('overflow-y-scroll');
+    expect(tableWrapper.className).not.toContain('overflow-hidden');
 
     // Footer submit button remains accessible without Cancel button
     expect(screen.getByRole('button', { name: /Create RFQ/i })).toBeInTheDocument();
@@ -805,7 +808,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     // location to "City, State". That race made this test pass or fail with
     // machine load; it is about re-extraction, so the lookup is held off here.
     const realValidatePincode = (validatePincode as jest.Mock).getMockImplementation();
-    (validatePincode as jest.Mock).mockImplementation(async () => ({ isValid: false, message: '' }));
+    (validatePincode as jest.Mock).mockImplementation(async () => ({ isValid: false, unverified: true, message: '' }));
     try {
       await runReExtractionScenario();
     } finally {

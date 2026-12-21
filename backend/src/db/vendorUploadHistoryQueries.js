@@ -135,50 +135,207 @@ function normalizeScopeList(values) {
   );
 }
 
-async function listUploadHistory({ ownerKeys = [], buyerIds = [], limit = VENDOR_UPLOAD_HISTORY_CONFIG.DEFAULT_LIMIT } = {}) {
+async function fetchMasterRecordsForSession(sessionId, organizationId) {
+  if (!sessionId || !organizationId) return [];
+  try {
+    const sql = `SELECT vendor_code, company_name, contact_person, email, phone, address, gstin, rating, raw
+                   FROM vendor_master_records
+                  WHERE session_id = $1 AND organization_id = $2
+                  ORDER BY source_row_number ASC, created_at ASC
+                  LIMIT $3`;
+    const res = await pool.query(
+      sql,
+      [sessionId, organizationId, VENDOR_UPLOAD_HISTORY_CONFIG.MAX_RECORDS_PER_BATCH],
+      { d1: true, useCache: true, tag: 'vendor_upload_history', ttlMs: 30000 }
+    );
+    return (res?.rows || []).map((r) => {
+      let meta = {};
+      if (r.raw && typeof r.raw === 'object') {
+        meta = r.raw;
+      } else if (typeof r.raw === 'string' && r.raw.trim()) {
+        try {
+          meta = JSON.parse(r.raw);
+        } catch {
+          meta = {};
+        }
+      }
+      const minors = Array.isArray(meta.minorCategories)
+        ? meta.minorCategories.filter(Boolean).join(', ')
+        : '';
+      return {
+        vendorCode: r.vendor_code || meta.vendorCode || '',
+        name: r.company_name || meta.companyName || meta.name || '',
+        contactPerson: r.contact_person || meta.contactPerson || '',
+        email: r.email || meta.email || '',
+        phone: r.phone || meta.phone || '',
+        city: meta.city || r.address || '',
+        state: meta.state || '',
+        pincode: meta.pincode || '',
+        gstin: r.gstin || meta.gstin || meta.gstNumber || '',
+        category: minors || meta.majorCategory || '',
+        rating: r.rating ?? meta.rating ?? null,
+        status: meta.status || 'IMPORTED',
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function listSessionUploadFallbacks(orgIds = [], existingEntries = [], limit = 20) {
+  const cleanOrgIds = Array.from(
+    new Set((Array.isArray(orgIds) ? orgIds : []).map((v) => String(v || '').trim()).filter(Boolean))
+  );
+  if (cleanOrgIds.length === 0) return [];
+  try {
+    const placeholders = cleanOrgIds.map((_, idx) => `$${idx + 1}`).join(', ');
+    const limitParam = `$${cleanOrgIds.length + 1}`;
+    const sql = `SELECT id, organization_id, created_by_email, status,
+                        vendor_master_file_name, vendor_master_row_count,
+                        po_file_name, po_row_count, matched_vendor_count,
+                        unmatched_vendor_count, created_at, updated_at
+                   FROM vendor_ingestion_sessions
+                  WHERE organization_id IN (${placeholders})
+                    AND (vendor_master_file_name IS NOT NULL OR po_file_name IS NOT NULL)
+                  ORDER BY created_at DESC
+                  LIMIT ${limitParam}`;
+    const res = await pool.query(sql, [...cleanOrgIds, Math.min(Math.max(Number(limit) || 10, 1), 30)], {
+      d1: true,
+      useCache: true,
+      tag: 'vendor_upload_history',
+      ttlMs: 30000,
+    });
+    const sessionRows = Array.isArray(res?.rows) ? res.rows : [];
+    if (sessionRows.length === 0) return [];
+
+    const existingNames = new Set(
+      existingEntries
+        .map((e) => String(e?.fileName || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const results = [];
+    for (const s of sessionRows) {
+      const createdAt = s.created_at instanceof Date ? s.created_at.toISOString() : String(s.created_at || '');
+      const vmFile = String(s.vendor_master_file_name || '').trim();
+      const vmCount = Number(s.vendor_master_row_count) || 0;
+      if (vmFile && !existingNames.has(vmFile.toLowerCase())) {
+        existingNames.add(vmFile.toLowerCase());
+        const records = await fetchMasterRecordsForSession(s.id, s.organization_id);
+        const count = vmCount || records.length;
+        results.push({
+          id: `vis-${s.id}-master`,
+          fileName: vmFile,
+          timestamp: createdAt,
+          createdAt,
+          total: count,
+          imported: count,
+          duplicates: 0,
+          failed: 0,
+          onboardingFailed: 0,
+          onboardingSkipped: 0,
+          status: 'COMPLETED',
+          buyerId: s.organization_id,
+          ...(s.created_by_email ? { buyerEmail: s.created_by_email } : {}),
+          role: 'buyer',
+          records,
+        });
+      }
+      const poFile = String(s.po_file_name || '').trim();
+      const poCount = Number(s.po_row_count) || 0;
+      if (poFile && !existingNames.has(poFile.toLowerCase())) {
+        existingNames.add(poFile.toLowerCase());
+        const matched = Number(s.matched_vendor_count) || 0;
+        results.push({
+          id: `vis-${s.id}-po`,
+          fileName: poFile,
+          timestamp: createdAt,
+          createdAt,
+          total: poCount,
+          imported: matched || poCount,
+          duplicates: 0,
+          failed: 0,
+          onboardingFailed: 0,
+          onboardingSkipped: Number(s.unmatched_vendor_count) || 0,
+          status: 'COMPLETED',
+          buyerId: s.organization_id,
+          ...(s.created_by_email ? { buyerEmail: s.created_by_email } : {}),
+          role: 'buyer',
+          records: [],
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function listUploadHistory({
+  ownerKeys = [],
+  buyerIds = [],
+  orgIds = [],
+  limit = VENDOR_UPLOAD_HISTORY_CONFIG.DEFAULT_LIMIT,
+} = {}) {
   if (!pool.hasStorage()) return [];
   const normalizedOwners = normalizeScopeList(ownerKeys);
   const normalizedBuyers = normalizeScopeList(buyerIds);
-  if (normalizedOwners.length === 0 && normalizedBuyers.length === 0) return [];
+  const cleanOrgIds = Array.from(
+    new Set((Array.isArray(orgIds) ? orgIds : []).map((v) => String(v || '').trim()).filter(Boolean))
+  );
+  if (normalizedOwners.length === 0 && normalizedBuyers.length === 0 && cleanOrgIds.length === 0) return [];
 
   const safeLimit = Math.min(
     Math.max(Number(limit) || VENDOR_UPLOAD_HISTORY_CONFIG.DEFAULT_LIMIT, 1),
     VENDOR_UPLOAD_HISTORY_CONFIG.MAX_LIMIT
   );
 
-  const params = [];
-  const predicates = [];
-  if (normalizedOwners.length > 0) {
-    const start = params.length + 1;
-    params.push(...normalizedOwners);
-    const placeholders = normalizedOwners.map((_, idx) => `$${start + idx}`).join(', ');
-    predicates.push(`lower(owner_key) IN (${placeholders})`);
-  }
-  if (normalizedBuyers.length > 0) {
-    const start = params.length + 1;
-    params.push(...normalizedBuyers);
-    const placeholders = normalizedBuyers.map((_, idx) => `$${start + idx}`).join(', ');
-    predicates.push(`lower(buyer_id) IN (${placeholders})`);
-  }
-  const limitParam = `$${params.length + 1}`;
-  params.push(safeLimit);
+  let entries = [];
+  if (normalizedOwners.length > 0 || normalizedBuyers.length > 0) {
+    const params = [];
+    const predicates = [];
+    if (normalizedOwners.length > 0) {
+      const start = params.length + 1;
+      params.push(...normalizedOwners);
+      const placeholders = normalizedOwners.map((_, idx) => `$${start + idx}`).join(', ');
+      predicates.push(`lower(owner_key) IN (${placeholders})`);
+    }
+    if (normalizedBuyers.length > 0) {
+      const start = params.length + 1;
+      params.push(...normalizedBuyers);
+      const placeholders = normalizedBuyers.map((_, idx) => `$${start + idx}`).join(', ');
+      predicates.push(`lower(buyer_id) IN (${placeholders})`);
+    }
+    const limitParam = `$${params.length + 1}`;
+    params.push(safeLimit);
 
-  const sql = `SELECT id, owner_key, buyer_id, buyer_email, role, file_name,
-                      total_count, imported_count, duplicate_count, failed_count,
-                      onboarding_failed_count, onboarding_skipped_count, status,
-                      records_json, created_at, updated_at
-                 FROM vendor_upload_history
-                WHERE ${predicates.join(' OR ')}
-                ORDER BY created_at DESC
-                LIMIT ${limitParam}`;
+    const sql = `SELECT id, owner_key, buyer_id, buyer_email, role, file_name,
+                        total_count, imported_count, duplicate_count, failed_count,
+                        onboarding_failed_count, onboarding_skipped_count, status,
+                        records_json, created_at, updated_at
+                   FROM vendor_upload_history
+                  WHERE ${predicates.join(' OR ')}
+                  ORDER BY created_at DESC
+                  LIMIT ${limitParam}`;
 
-  const result = await runWithTableRetry(() => pool.query(sql, params, {
-    d1: true,
-    useCache: true,
-    tag: 'vendor_upload_history',
-    ttlMs: 30000,
-  }));
-  return (result?.rows || []).map(mapRowToHistoryEntry);
+    const result = await runWithTableRetry(() => pool.query(sql, params, {
+      d1: true,
+      useCache: true,
+      tag: 'vendor_upload_history',
+      ttlMs: 30000,
+    }));
+    entries = (result?.rows || []).map(mapRowToHistoryEntry);
+  }
+
+  if (cleanOrgIds.length > 0 && entries.length < safeLimit) {
+    const sessionEntries = await listSessionUploadFallbacks(cleanOrgIds, entries, safeLimit - entries.length);
+    if (sessionEntries.length > 0) {
+      entries = [...entries, ...sessionEntries]
+        .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')))
+        .slice(0, safeLimit);
+    }
+  }
+
+  return entries;
 }
 
 async function upsertUploadHistory(entry) {

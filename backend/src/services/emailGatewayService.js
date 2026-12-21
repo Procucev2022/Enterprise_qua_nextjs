@@ -68,8 +68,9 @@ const {
   BUYER_FREE_TRIAL_RFQ_CREDITS,
   PLACEHOLDER_MOBILE_NUMBER,
   resolveAttachmentContentType,
-  getCurrencySymbol,
+  getCurrencyHeaderTag,
   normalizeCurrencyCode,
+  resolveCurrencyNameForCode,
 } = require('../config/constants');
 
 const { INGESTION_OUTCOME } = emailGatewayQueries;
@@ -3151,6 +3152,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   );
 
   const isV1OrV3 = isV1OrV3Rfq(targetRfq);
+  const replyToAddress = String(replyRecipients.to || message.fromAddress || '').trim().toLowerCase();
   const incomingCc = Array.isArray(message.cc) ? message.cc : (message.cc ? [message.cc] : []);
 
   // Sanitize incoming CC: strip excluded addresses and, if not V1 or V3, exclude buyer from CC
@@ -3167,15 +3169,23 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   });
 
   // General failure notifications (credits exhausted, portal redirect, issue/clarification):
-  // V1/V3 include buyer CC; V0/V2 omit buyer CC.
-  const failureCcList = Array.from(
-    new Set([
-      isV1OrV3 ? buyerEmail : null,
-      ...(isCcAttributed ? replyRecipients.ccList : []),
-      ...sanitizedIncomingCc,
-      VENDOR_QUOTE_SUPPORT_CC,
-    ].filter(Boolean))
-  );
+  // V1/V3 include buyer CC; V0/V2 omit buyer CC. For CC-attributed replies, keep vendor + inbound CCs deduplicated.
+  const failureCcSeen = new Set();
+  const failureCcList = [];
+  for (const candidate of [
+    isV1OrV3 ? buyerEmail : null,
+    ...(isCcAttributed ? replyRecipients.ccList : []),
+    ...sanitizedIncomingCc,
+    VENDOR_QUOTE_SUPPORT_CC,
+  ]) {
+    const clean = String(candidate || '').trim();
+    const norm = clean.toLowerCase();
+    if (!norm || norm === replyToAddress || EXCLUDED_NOTIFICATION_RECIPIENTS.includes(norm) || failureCcSeen.has(norm)) {
+      continue;
+    }
+    failureCcSeen.add(norm);
+    failureCcList.push(norm);
+  }
   const failureCc = failureCcList.length > 0 ? failureCcList.join(', ') : undefined;
 
   // "Action Required – Quotation Could Not Be Processed" goes To the replying sender and CCs only the
@@ -3184,19 +3194,16 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     ? Array.from(new Set([...QUOTE_FAILURE_ALERT.CC_RECIPIENTS, ...replyRecipients.ccList].filter(Boolean))).join(', ')
     : QUOTE_FAILURE_ALERT.CC_RECIPIENTS.join(', ');
 
-  // Validate vendor quotation eligibility: buyer-mapped vendors get unlimited quotations on their buyer's RFQs;
-  // otherwise 5 free quotation credits, then active subscription required
-  const eligibility = storeService.checkVendorQuotationEligibility(vendorRecord, targetRfq);
-  if (!eligibility.eligible) {
+  const handleCreditsExhausted = async (subscriptionPlanLabel = 'free_trial') => {
     logger.warn(
-      `Vendor quote reply from ${vendorRecord.name} for RFQ ${targetRfq.rfqNumber} rejected: 5 free quotation credits exhausted (subscriptionPlan: ${eligibility.subscriptionPlan})`,
+      `Vendor quote reply from ${vendorRecord.name} for RFQ ${targetRfq.rfqNumber} rejected: quotation credits exhausted (subscriptionPlan: ${subscriptionPlanLabel})`,
       { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id, fromAddress: message.fromAddress },
       'EMAIL_GATEWAY'
     );
 
     storeService.addAuditLog({
       userEmail: message.fromAddress || SYSTEM_ACTOR_EMAIL,
-      action: `Quotation email from ${vendorRecord.name} for ${targetRfq.rfqNumber} rejected: 5 free quotation credits exhausted (subscription required)`,
+      action: `Quotation email from ${vendorRecord.name} for ${targetRfq.rfqNumber} rejected: quotation credits exhausted (subscription required)`,
       rfqNumber: targetRfq.rfqNumber,
     });
 
@@ -3204,7 +3211,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       message,
       AUTO_REPLY_KIND.CREDITS_EXHAUSTED,
       () =>
-        mailerService.sendVendorCreditsExhaustedEmail(message.fromAddress, {
+        mailerService.sendVendorCreditsExhaustedEmail(replyRecipients.to || message.fromAddress, {
           rfq: targetRfq,
           rfqNumber: targetRfq.rfqNumber,
           rfqTitle: targetRfq.title,
@@ -3235,6 +3242,13 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       message,
       rfq: targetRfq,
     };
+  };
+
+  // Validate vendor quotation eligibility: buyer-mapped vendors get unlimited quotations on their buyer's RFQs;
+  // otherwise 5 free quotation credits, then active subscription required
+  const eligibility = storeService.checkVendorQuotationEligibility(vendorRecord, targetRfq);
+  if (!eligibility.eligible) {
+    return handleCreditsExhausted(eligibility.subscriptionPlan);
   }
 
   const rfqItems =
@@ -3464,7 +3478,10 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   }
 
   if (!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) {
-    const rfqCurrencySymbol = getCurrencySymbol(targetRfq.currency);
+    const rfqCurrencyCode = normalizeCurrencyCode(targetRfq.currency);
+    const rfqCurrencyName = resolveCurrencyNameForCode(rfqCurrencyCode, targetRfq.currencyName);
+    const rfqCurrencyTag = getCurrencyHeaderTag(rfqCurrencyCode, rfqCurrencyName);
+    const currencyPayload = rfqCurrencyName ? { currencyName: rfqCurrencyName } : {};
     logger.warn(
       `Vendor quote from ${vendorRecord.name} for RFQ ${targetRfq.rfqNumber} failed validation: missing or invalid unit price (${extraction.unitPrice})`,
       { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id, fromAddress: message.fromAddress },
@@ -3479,9 +3496,10 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
           rfqNumber: targetRfq.rfqNumber,
           rfqTitle: targetRfq.title,
           vendorName: vendorRecord.name,
-          currency: normalizeCurrencyCode(targetRfq.currency),
-          reason: `Unit Price (${rfqCurrencySymbol}) is mandatory and must be greater than 0.`,
-          missingFields: [`Unit Price (${rfqCurrencySymbol})`],
+          currency: rfqCurrencyCode,
+          ...currencyPayload,
+          reason: `Unit Price (${rfqCurrencyTag}) is mandatory and must be greater than 0.`,
+          missingFields: [`Unit Price (${rfqCurrencyTag})`],
           cc: quoteFailureCc,
         }),
       {
@@ -3492,10 +3510,11 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
           payload: {
             rfqNumber: targetRfq.rfqNumber,
             rfqTitle: targetRfq.title,
-            currency: normalizeCurrencyCode(targetRfq.currency),
+            currency: rfqCurrencyCode,
+            ...currencyPayload,
             vendorName: vendorRecord.name,
-            reason: `Unit Price (${rfqCurrencySymbol}) is mandatory and must be greater than 0.`,
-            missingFields: [`Unit Price (${rfqCurrencySymbol})`],
+            reason: `Unit Price (${rfqCurrencyTag}) is mandatory and must be greater than 0.`,
+            missingFields: [`Unit Price (${rfqCurrencyTag})`],
             cc: quoteFailureCc,
           },
         },
@@ -3521,11 +3540,14 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       })
       : [];
 
+  const quoteCurrency = normalizeCurrencyCode(extraction.currency || targetRfq.currency);
+  const quoteCurrencyName = resolveCurrencyNameForCode(quoteCurrency, extraction.currencyName || targetRfq.currencyName);
   const quote = {
     vendorId: vendorRecord.id,
     vendorName: vendorRecord.name,
     vendorCategory: vendorRecord.category || 'Client List',
-    currency: normalizeCurrencyCode(extraction.currency || targetRfq.currency),
+    currency: quoteCurrency,
+    ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
     unitPrice: extraction.unitPrice,
     totalPrice: extraction.totalPrice ?? null,
     leadTimeDays: extraction.leadTimeDays ?? null,
@@ -3565,19 +3587,27 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     AUTO_REPLY_KIND.QUOTE_ACK,
     { rfqNumber: targetRfq.rfqNumber }
   );
-  const quoteSubmission = await storeService.submitVendorQuoteDurably(targetRfq.id, quote, {
-    includeDeliveryState: true,
-    deferV0BuyerDispatch: isV0Target,
-    ...(quoteAckDecision.allowed ? {
-      vendorQuoteAcknowledgement: {
-        idempotencyKey: emailGatewayNoticeKey(message, 'VENDOR_QUOTE_ACK'),
-        recipientEmail: replyRecipients.to,
-        recipientName: vendorRecord.name,
-        buyerEmail,
-        cc: replyRecipients.cc,
-      },
-    } : {}),
-  });
+  let quoteSubmission;
+  try {
+    quoteSubmission = await storeService.submitVendorQuoteDurably(targetRfq.id, quote, {
+      includeDeliveryState: true,
+      deferV0BuyerDispatch: isV0Target,
+      ...(quoteAckDecision.allowed ? {
+        vendorQuoteAcknowledgement: {
+          idempotencyKey: emailGatewayNoticeKey(message, 'VENDOR_QUOTE_ACK'),
+          recipientEmail: replyRecipients.to,
+          recipientName: vendorRecord.name,
+          buyerEmail,
+          cc: replyRecipients.cc,
+        },
+      } : {}),
+    });
+  } catch (submitErr) {
+    if (submitErr?.code === 'VENDOR_QUOTE_CREDITS_EXHAUSTED') {
+      return handleCreditsExhausted(vendorRecord.subscriptionPlan || eligibility.subscriptionPlan);
+    }
+    throw submitErr;
+  }
   const updatedRFQ = quoteSubmission?.rfq;
   if (!updatedRFQ && pool.hasStorage()) {
     const submissionError = new Error(`RFQ ${targetRfq.rfqNumber} could not be found in storage while saving its quote.`);
@@ -4394,11 +4424,14 @@ async function processMessage(rawSource, config = resolveConfig()) {
 
     const { hasMissingQuantity, items: normalizedGroupItems } = applyMissingQuantityDefaults(group.items);
 
+    const extractedCurrency = normalizeCurrencyCode(extraction.currency);
+    const extractedCurrencyName = resolveCurrencyNameForCode(extractedCurrency, extraction.currencyName);
     const { draft, classification } = await rfqIngestionService.buildRFQDraft({
       lineItems: normalizedGroupItems,
       category: extraction.category,
       estimatedBudget: extraction.estimatedBudget,
-      currency: normalizeCurrencyCode(extraction.currency),
+      currency: extractedCurrency,
+      ...(extractedCurrencyName ? { currencyName: extractedCurrencyName } : {}),
       source: 'email_gateway',
       sourceEmail: effectiveBuyerEmail,
       deliveryLocation: group.deliveryLocation,
@@ -4446,6 +4479,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
       ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
       budget: draft.estimatedBudget ?? null,
       currency: draft.currency,
+      ...(draft.currencyName ? { currencyName: draft.currencyName } : {}),
       targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
       extractedEntities: draft.extractedEntities,
       hasExplicitLocation: Boolean(group.hasExplicitLocation),

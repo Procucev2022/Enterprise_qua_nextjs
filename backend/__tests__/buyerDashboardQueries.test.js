@@ -146,6 +146,7 @@ describe('buyerDashboardQueries unit tests', () => {
     expect(isBuyerOwnedRfqEntry({}, 'mode_1')).toBe(true);
 
     expect(isRfqQuotesSealedForBuyer({ sourcing_mode: 'mode_0' })).toBe(true);
+    expect(isRfqQuotesSealedForBuyer({ sourcing_mode: 'mode_0', status: 'Closed' })).toBe(false);
     expect(
       isRfqQuotesSealedForBuyer({
         sourcing_mode: 'mode_2',
@@ -277,6 +278,200 @@ describe('buyerDashboardQueries unit tests', () => {
     await expect(
       getBuyerVendorSummaryMetricsFromDB({ ...scope, scopeKey: 'rethrow-case' })
     ).rejects.toThrow('fatal connection drop');
+
+    // Global scope with filters + canonical page edge cases (empty scope, status filters, master error recovery)
+    const filteredGlobal = await (async () => {
+      querySpy.mockResolvedValue({ rows: [{ total: 4, inactive_count: 1 }] });
+      return getBuyerVendorSummaryMetricsFromDB(
+        { isGlobal: true, ownerIds: [], rfqBuyerIds: [], orgIds: [], orgNames: [], scopeKey: 'global-filtered' },
+        { status: 'PREFERRED', category: 'IT', search: 'Acme' }
+      );
+    })();
+    expect(filteredGlobal.yourVendorsCount).toBe(4);
+    expect(filteredGlobal.yourVendorsActiveCount).toBe(3);
+
+    const { getCanonicalBuyerUploadedVendorsPageFromDB } = require('../src/db/buyerDashboardQueries');
+    expect(await getCanonicalBuyerUploadedVendorsPageFromDB(emptyScope)).toEqual({
+      rows: [],
+      total: 0,
+      activeCount: 0,
+      inactiveCount: 0,
+    });
+
+    querySpy.mockImplementation(async (sql) => {
+      if (String(sql).includes('FROM vendor_master_records')) {
+        throw new Error('vendor_master_records unavailable');
+      }
+      if (String(sql).includes('inactive_count')) {
+        return { rows: [{ total: 1, inactive_count: 0 }] };
+      }
+      return {
+        rows: [
+          {
+            id: 'v-fallback-parse',
+            status: 'ACTIVE',
+            source: 'buyer_uploaded',
+            major_category: 'IT',
+            created_at: '2026-12-01T00:00:00.000Z',
+            updated_at: '2026-12-01T00:00:00.000Z',
+            raw: JSON.stringify({ name: 'Fallback Parsed Vendor', tempPassword: 'secret' }),
+          },
+        ],
+      };
+    });
+    const canonicalRecovered = await getCanonicalBuyerUploadedVendorsPageFromDB(scope, {
+      status: 'CONDITIONAL',
+      search: 'Fallback',
+    });
+    expect(canonicalRecovered.rows).toHaveLength(1);
+    expect(canonicalRecovered.rows[0].tempPassword).toBeUndefined();
+    const canonicalActive = await getCanonicalBuyerUploadedVendorsPageFromDB(scope, { status: 'ACTIVE', skipCount: true });
+    expect(canonicalActive.rows).toHaveLength(1);
+
+    // Master row mapping branches + duplicate own row deduplication + fatal error rethrow + global canonical page
+    querySpy.mockImplementation(async (sql) => {
+      if (String(sql).includes('FROM vendor_master_records')) {
+        return {
+          rows: [
+            {
+              id: 'vmr-inactive-meta',
+              organization_id: 'org-1',
+              vendor_code: 'VC-001',
+              company_name: '',
+              email: '',
+              rating: '4.2',
+              created_at: '2026-12-01T00:00:00.000Z',
+              updated_at: '2026-12-02T00:00:00.000Z',
+              raw: JSON.stringify({
+                majorCategory: 'NA',
+                clientMappedCategories: ['Pipes'],
+                status: 'INACTIVE',
+                previousStatus: 'ACTIVE',
+                disabledAt: '2026-12-02T00:00:00.000Z',
+                disabledBy: 'buyer@acme.test',
+                gstNumber: '29AABCT1234F1Z5',
+                country: 'India',
+                factoryAddress: 'Plot 12, Peenya',
+                website: 'https://vendor.example.com',
+                contactDesignation: 'Director',
+                products: ['Seamless Pipes'],
+                panNumber: 'AABCT1234F',
+                msme: 'UDYAM-KA-01-0001234',
+                annualTurnover: '₹15 Cr',
+                latestRatingRevision: { newRating: 4.4 },
+              }),
+            },
+            {
+              id: 'vmr-inactive-bare',
+              organization_id: 'org-1',
+              vendor_code: 'VC-002',
+              company_name: 'Bare Inactive Co',
+              email: 'bare@sup.test',
+              created_at: '2026-12-02T00:00:00.000Z',
+              updated_at: '2026-12-02T00:00:00.000Z',
+              raw: JSON.stringify({
+                status: 'INACTIVE',
+              }),
+            },
+            {
+              id: 'vmr-eval-req',
+              organization_id: 'org-1',
+              company_name: '',
+              email: 'eval@sup.test',
+              rating: '',
+              created_at: '2026-12-03T00:00:00.000Z',
+              updated_at: '2026-12-03T00:00:00.000Z',
+              raw: JSON.stringify({
+                evaluationRequested: true,
+                minorCategories: ['Valves'],
+              }),
+            },
+            {
+              id: 'vmr-pref',
+              organization_id: 'org-1',
+              vendor_code: '',
+              company_name: '',
+              email: '',
+              created_at: '',
+              updated_at: '',
+              raw: JSON.stringify({
+                status: 'PREFERRED ENTERPRISE SUPPLIER',
+                minorCategories: ['Motors'],
+              }),
+            },
+          ],
+        };
+      }
+      if (String(sql).includes('inactive_count')) {
+        return { rows: [{ total: 2, inactive_count: 1 }] };
+      }
+      return {
+        rows: [
+          {
+            id: 'v-dup',
+            status: 'ACTIVE',
+            source: 'buyer_uploaded',
+            major_category: 'IT',
+            created_at: '2026-12-04T00:00:00.000Z',
+            updated_at: '2026-12-04T00:00:00.000Z',
+            raw: JSON.stringify({ id: 'v-dup', name: 'Dup Row' }),
+          },
+          {
+            id: 'v-dup',
+            raw: JSON.stringify({ id: 'v-dup', name: 'Dup Row Second' }),
+          },
+        ],
+      };
+    });
+    const fullPage = await getCanonicalBuyerUploadedVendorsPageFromDB(scope, { limit: 10, offset: 0 });
+    expect(fullPage.rows.length).toBe(5);
+    expect(fullPage.rows.some((r) => r.status === 'PENDING EVALUATION')).toBe(true);
+    expect(fullPage.rows.some((r) => r.previousStatus === 'ACTIVE')).toBe(true);
+    expect(fullPage.rows.some((r) => r.website === 'https://vendor.example.com' && r.pan === 'AABCT1234F')).toBe(true);
+
+    const globalPage = await getCanonicalBuyerUploadedVendorsPageFromDB(
+      { isGlobal: true, ownerIds: [], rfqBuyerIds: [], orgIds: [], orgNames: [], scopeKey: 'global-p' },
+      { skipCount: true }
+    );
+    expect(globalPage.rows).toHaveLength(1);
+
+    querySpy.mockRejectedValueOnce(new Error('core vendors failure'));
+    await expect(
+      getCanonicalBuyerUploadedVendorsPageFromDB(
+        { isGlobal: true, ownerIds: [], rfqBuyerIds: [], orgIds: [], orgNames: [], scopeKey: 'global-err' },
+        { skipCount: true }
+      )
+    ).rejects.toThrow('core vendors failure');
+
+    // Summary error rethrows when no unpromotedMaster statement was skipped (line 694)
+    querySpy.mockRejectedValueOnce(new Error('global summary fatal'));
+    await expect(
+      getBuyerVendorSummaryMetricsFromDB(
+        { isGlobal: true, ownerIds: [], rfqBuyerIds: [], orgIds: [], orgNames: [], scopeKey: 'global-sum-err' },
+        { status: 'ACTIVE' }
+      )
+    ).rejects.toThrow('global summary fatal');
+
+    // Fallback JSON parser when domainQueries.parseVendorRaw is temporarily absent (lines 969-972)
+    const domainQueries = require('../src/db/domainQueries');
+    const origParseVendorRaw = domainQueries.parseVendorRaw;
+    domainQueries.parseVendorRaw = null;
+    try {
+      querySpy.mockResolvedValueOnce({
+        rows: [
+          { id: 'v-bad-json', raw: 'not-json' },
+          { id: 'v-ok-fallback', raw: JSON.stringify({ id: 'v-ok-fallback', name: 'Ok', tempPassword: 'x' }) },
+        ],
+      });
+      const fallbackParsed = await getCanonicalBuyerUploadedVendorsPageFromDB(
+        { isGlobal: true, ownerIds: [], rfqBuyerIds: [], orgIds: [], orgNames: [], scopeKey: 'global-parse-fallback' },
+        { skipCount: true }
+      );
+      expect(fallbackParsed.rows).toHaveLength(1);
+      expect(fallbackParsed.rows[0].tempPassword).toBeUndefined();
+    } finally {
+      domainQueries.parseVendorRaw = origParseVendorRaw;
+    }
   });
 
   test('in-memory helpers project and filter RFQ objects consistently', async () => {

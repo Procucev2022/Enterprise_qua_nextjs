@@ -910,6 +910,13 @@ describe('BuyerDossierDrawer branch coverage', () => {
       fireEvent.change(approverInput, { target: { value: 'Srinu Sir' } });
       fireEvent.change(remarksTextarea, { target: { value: 'Direct cash deposit at counter' } });
 
+      // Invalid target mode blocks submission before API call
+      const modeSelect = document.getElementById('offline-sourcing-mode-select') as HTMLSelectElement;
+      fireEvent.change(modeSelect, { target: { value: '' } });
+      fireEvent.submit(form);
+      expect(screen.getByText(/Target subscription mode is mandatory/i)).toBeInTheDocument();
+      fireEvent.change(modeSelect, { target: { value: 'Mode 3' } });
+
       // Mock API error response
       (accountDocsClient.requestBuyerCreditApproval as jest.Mock).mockResolvedValueOnce({
         success: false,
@@ -1061,7 +1068,10 @@ describe('BuyerDossierDrawer branch coverage', () => {
       // 3. Amount <= 0
       fireEvent.change(amountInput, { target: { value: '0' } });
       fireEvent.submit(form);
-      expect(screen.getByText('Please enter a valid payment amount greater than 0.')).toBeInTheDocument();
+      expect(
+        screen.getAllByText(UI_STRINGS.buyerDirectory.dossier.creditApproval.offlinePaymentWorkflow.validationAmountRequired)
+          .length,
+      ).toBeGreaterThan(0);
       fireEvent.change(amountInput, { target: { value: '25000' } });
 
       // 4. Missing initiator
@@ -2120,7 +2130,10 @@ describe('BuyerDossierDrawer branch coverage', () => {
       const paymentAmountInput = screen.getByLabelText(/Payment Amount/i);
       fireEvent.change(paymentAmountInput, { target: { value: '0' } });
       fireEvent.submit(offlineForm);
-      expect(screen.getByText('Please enter a valid payment amount greater than 0.')).toBeInTheDocument();
+      expect(
+        screen.getAllByText(UI_STRINGS.buyerDirectory.dossier.creditApproval.offlinePaymentWorkflow.validationAmountRequired)
+          .length,
+      ).toBeGreaterThan(0);
       fireEvent.change(paymentAmountInput, { target: { value: '45000' } });
 
       // 5. Submit with empty initiator

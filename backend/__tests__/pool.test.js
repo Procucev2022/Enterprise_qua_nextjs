@@ -672,6 +672,35 @@ describe('Database pool (Neon PostgreSQL)', () => {
 
       invalidateSpy.mockRestore();
     });
+
+    test('isolates platform vendors cache from master ingestion and category mapping writes', async () => {
+      dbPool.pool = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+      const invalidateSpy = jest.spyOn(dbPool.queryCache, 'invalidate');
+
+      await dbPool.query('INSERT INTO vendor_master_records (id, organization_id) VALUES ($1, $2)', ['m1', 'org-1']);
+      expect(invalidateSpy).toHaveBeenCalledWith('buyer_vendors');
+      expect(invalidateSpy).toHaveBeenCalledWith('vendor_upload_history');
+      expect(invalidateSpy).not.toHaveBeenCalledWith('vendors');
+
+      invalidateSpy.mockClear();
+      await dbPool.query('INSERT INTO vendor_category_mappings (id, organization_id) VALUES ($1, $2)', ['cm1', 'org-1']);
+      expect(invalidateSpy).toHaveBeenCalledWith('buyer_vendors');
+      expect(invalidateSpy).toHaveBeenCalledWith('vendor_upload_history');
+      expect(invalidateSpy).not.toHaveBeenCalledWith('vendors');
+
+      invalidateSpy.mockClear();
+      await dbPool.query('UPDATE vendor_ingestion_sessions SET status = $1 WHERE id = $2', ['COMPLETED', 's1']);
+      expect(invalidateSpy).toHaveBeenCalledWith('vendor_upload_history');
+      expect(invalidateSpy).not.toHaveBeenCalledWith('buyer_vendors');
+      expect(invalidateSpy).not.toHaveBeenCalledWith('vendors');
+
+      invalidateSpy.mockClear();
+      await dbPool.query('INSERT INTO vendors (id, name) VALUES ($1, $2)', ['v2', 'Beta']);
+      expect(invalidateSpy).toHaveBeenCalledWith('vendors');
+      expect(invalidateSpy).toHaveBeenCalledWith('buyer_vendors');
+
+      invalidateSpy.mockRestore();
+    });
   });
 
   // ── Health reporting ──────────────────────────────────────────────────────

@@ -11562,688 +11562,929 @@ Strict Code-Reuse & Architecture Constraints:
 ---
 
 ... [truncated for diff preview]
-```
-
-
----
-
-### Prompt 558
-
-**Timestamp**: 2026-12-11T11:58:31+05:30
-
-```text
-Keep all completed single-line Excel table and 4-row View Profile modal changes in frontend/src/components/buyer/vendor-summary.tsx intact, and apply this exact toolbar + modal alignment update:
-
-1. Icon-Only Gear Button at the Far Right Corner (No "Column Settings" Visible Text):
-   - Remove the visible "Column Settings" text label so the trigger renders as a compact square/rounded Gear icon-only button (Settings icon), keeping aria-label="Column Settings" and title="Column Settings".
-   - Place Select All (<N> suppliers) (and any active bulk action controls) on the left of the toolbar row and position the Gear icon button at the far right corner (flex items-center justify-between, flush with the right edge of the table).
-
-2. Keep Column Settings Modal Centered in the Middle of the Page:
-   - Ensure clicking the far-right Gear icon button continues opening the Column Settings dialog centered in the middle of the viewport (fixed inset-0 z-50 flex items-center justify-center overlay — do not convert it into a corner-anchored dropdown), with outside-click backdrop dismissal, Escape key closing, drag-and-drop column reordering, visibility checkboxes, Reset to Default, and Done working identically.
-
-3. Update Unit Tests & Re-Verify:
-   - Update any test selectors in vendor-summary.test.tsx, vendor-summary.loading.test.tsx, and vendor-summaryBranches.test.tsx to query the trigger by accessible role/label (getByRole('button', { name: /column settings/i })) instead of visible button text, and re-run the vendor-summary Jest test suites (>= 90% coverage), tsc --noEmit, and next lint.
-
-Create the pr and pass all the coverages and ready to merge in test-v3
-```
-
----
-
-### Prompt — 2026-12-11T12:17:31+05:30
-
-```text
-Give me the description for buyer CreateRFQ(AI) page description and behaviour backend connections
-```
-
----
-
-### Prompt 560
-
-**Timestamp**: 2026-12-11T13:36:01+05:30
-
-```text
-Refine the UI text, dropdown labels, and compact vertical spacing on the **Buyer RFQ Summary** page (`/buyer/rfq-summary`) while strictly reusing all existing backend API connections, filter state, sorting logic, column customization modal, `View Details`, and `Quotes →` navigation without duplicating code.
-
-### 1. Strict Code Reuse & Backend API Preservation
-- **Zero Backend or Filter-Logic Changes:** Keep all existing backend API calls (`GET /api/rfqs` / store RFQ list fetch), filter state values, status/mode/source enum mappings, sorting handlers, `View Details` modal, `Quotes →` navigation, and `+ Create New RFQ` button intact—only update the UI display labels and tighten vertical padding/margins.
-- **Reuse Existing Column Settings Modal:** Keep the existing centered Column Settings modal, outside-click/Escape dismissal, visibility toggles, and column order state completely unchanged.
-
----
-
-### 2. Compact Vertical Layout (Reduce Extra Whitespace Above the Table)
-1. **Tighten Top KPI Cards & Mode Distribution Strip:**
-   - Reduce excess vertical padding and gaps across the top 4 KPI cards (`TOTAL RFQS RAISED`, `AWAITING FIRST QUOTE`, `PORTFOLIO VALUE`, `VENDORS INVITED`) and the 4 mode progress cards (`Mode 0`–`Mode 3`) so more RFQ rows fit above the fold.
-   - **Remove `Sourcing Mode Distribution` Heading:** Remove the `Sourcing Mode Distribution` icon and section title above the `Mode 0`–`Mode 3` progress cards so those 4 cards sit cleanly with minimal vertical height.
-
-2. **Compact Single-Row Filter Toolbar (No Tall Toolbar Box or Extra Footer Line):**
-   - Keep the filter card slim and compact on **one single horizontal row** (`py-2.5 px-4`, standard closed `<select>` height—do not expand the toolbar container height) with these exact controls side-by-side:
-     - **Search Input (Wide Left):** Change the label above the input from `SEARCH PORTFOLIO` to **`SEARCH {filteredRfqs.length} OF {totalRfqs.length} RFQS`** (e.g., `SEARCH 13 OF 13 RFQS`), keeping the existing search placeholder and filter handler.
-     - **Remove Bottom Count Line:** Delete the redundant `Showing X of Y RFQs` text row underneath the search input so the filter card ends right below the inputs.
-     - **`STATUS` Dropdown:** Keep existing status options (`All Statuses`, etc.).
-     - **`SOURCING MODE` Dropdown:** Fix duplicated mode labels (`Mode 0 — Mode 0`) to clean single labels while keeping the exact underlying filter values (`mode_0`–`mode_3`):
-       - `All Modes`
-       - `Mode 0`
-       - `Mode 1`
-       - `Mode 2`
-       - `Mode 3`
-     - **`INTAKE SOURCE` Dropdown:** Update display labels to unnumbered source names while keeping the exact underlying backend source filter values (`email`, `ai_extraction`, `manual_entry`):
-       - `All Sources`
-       - `Email`
-       - `Upload RFQ`
-       - `Manual RFQ`
-     - **Inline Icon-Only Gear Button (Far Right of Filter Row):** Remove the visible `"Column Settings"` text label and place the compact square **Gear icon-only button** (`Settings` icon, keeping `aria-label="Column Settings"` and `title="Column Settings"`) inline on the right end of the same filter row directly after `INTAKE SOURCE`, eliminating the extra toolbar row underneath.
-
----
-
-### 3. Table `SOURCE` Pill Labels (Match Dropdown Text)
-- Update the display label formatter for the **`SOURCE`** column badge in the RFQ table (without altering backend `source` values) so badges match the dropdown names:
-  - Email-ingested RFQs → **`Email`**
-  - Document/AI-extracted RFQs → **`Upload RFQ`**
-  - Manual RFQs → **`Manual RFQ`**
-
----
-
-### 4. Verification
-- Verify `/buyer/rfq-summary` renders with reduced vertical height on the KPI/mode strip and a single compact filter toolbar row (`SEARCH X OF Y RFQS` | `STATUS` | `SOURCING MODE` | `INTAKE SOURCE` | Gear icon), displaying more RFQ rows immediately on screen.
-- Verify filtering by `Status`, `Sourcing Mode` (`Mode 0`–`Mode 3`), `Intake Source` (`Email`, `Upload RFQ`, `Manual RFQ`), and search query still hits/filters the existing backend data accurately, and clicking the Gear icon opens the centered Column Settings modal.
-- Update any affected UI text assertions in the `rfq-summary` Jest unit tests (e.g., `SEARCH 13 OF 13 RFQS`, `Upload RFQ`, `Manual RFQ`, `Email`, and `getByRole('button', { name: /column settings/i })`), then run `tsc --noEmit`, `next lint`, Jest tests (`>= 90%` per-file coverage), and `next build`.
-
-Create the pr  and pass all the covergaes and ready to merge in test-v3
-```
----
-
-### Prompt — 2026-12-11T12:41:14+05:30
-
-```text
-Redesign the layout of `/buyer/create-rfq` (`frontend/src/components/buyer/ingestion-wizard.tsx` and its route wrapper `frontend/src/app/buyer/ingestion-wizard/page.tsx`) into a **Single-Viewport Two-Column Split Workspace (`lg:grid-cols-[1fr_340px] gap-6`)** while reusing 100% of existing state, validation, AI extraction, auto-categorization, vendor selection, modals, and API calls without duplicating code.
-
-### 1. Strict Code Reuse & Zero Backend/Logic Duplication
-- **Do NOT modify any backend routes, controllers, or `rfqClient.ts` / `store.tsx` functions.** Keep all existing connections intact:
-  - `stageDocumentForExtraction` (`POST /api/rfqs/extract/stage`) & `extractLineItemsFromDocument` (`POST /api/rfqs/extract`)
-  - `classifyLineItems` (`POST /api/rfqs/ingest`)
-  - `uploadRFQAttachment` (`POST /api/rfqs/attachments`)
-  - `fetchAllVendors` (`GET /api/vendors`), `addBuyerVendor` (`POST /api/vendors`), and `requestVendorCategoryUpdateEmail` (`POST /api/rfqs/request-vendor-category-update`)
-  - `validatePincode` (`GET /api/pincode/validate/:pincode`)
-  - `createRFQ` (`POST /api/rfqs`) and `adoptCreatedRFQ`
-- **Reuse All Existing Handlers & Modals:** Keep `isQuotaExhausted` banner (`patchForm('sourcingMode', 'mode_0')` + `RfqUpgradePlanModal`), `handleFilesSelected`, `handleExtractFromFiles`, `handleEnterManually`, `handleSupportingDocsSelected`, `handlePincodeBlur`, `handleClearForm`, `handleAutoCategorizeAll`, `handleAddVendorSubmit`, `handleSendCategoryUpdateEmail`, `handleSubmit`, `Add Approved Vendor` modal, `RfqUpgradePlanModal`, and the post-dispatch Confirmation Modal completely functional.
-
----
-
-### 2. Page Header & Top Banner Behavior
-- **Remove Redundant Page Title/Subtitle Block:** Remove the standalone page heading/subtitle above the form cards so the workspace starts directly below the portal top bar (`PROCUCEV / QUA AI 2.0`), maximizing vertical viewport height.
-- **Preserve `isQuotaExhausted` Banner:** When `isQuotaExhausted` is true, render the existing quota exhausted alert banner full-width across the top of the workspace above the two-column grid.
-
----
-
-### 3. Left Column (~70% Width — Core RFQ Form, Scrollable Line Items & Action Bar)
-1. **Card 1 — `1. RFQ Details & Delivery Terms`:**
-   - Card header with `1. RFQ Details & Delivery Terms` on the left and the `Clear Form` (`handleClearForm`) button on the top right.
-   - **Row 1 (75% / 25% Split — `grid-cols-1 md:grid-cols-[3fr_1fr] gap-4`):**
-     - Left (75%): `RFQ Title *` (`maxLength={200}`)
-     - Right (25%): `Estimated Budget (₹) (OPTIONAL)`
-   - **Row 2 (3 Equal Columns — `grid-cols-1 md:grid-cols-3 gap-4`):**
-     - `Pincode / Zipcode *` (wired to `handlePincodeBlur` 6-digit lookup)
-     - `Delivery Location *`
-     - `Target Delivery Date *`
-
-2. **Card 2 — `2. Line Items Specification (<lineItems.length>)`:**
-   - Card header showing live count `2. Line Items Specification ({lineItems.length})` on the left, and `Auto-Categorize All (AI)` (`handleAutoCategorizeAll`) + primary blue `+ Add Line Item` on the right.
-   - **Internally Scrollable Table Container (Handles 50+ Line Items on One Screen):**
-     - Wrap the line-item table in a bounded vertical scroll container (`max-h-[340px] overflow-y-auto border border-slate-200 rounded-lg`) so adding or extracting 50+ line items never stretches the page downward or pushes the bottom submit button off-screen.
-     - Keep the table header row (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, plus optional target date if configured, and `ACTION` delete button) sticky at the top (`sticky top-0 z-10 bg-slate-50`).
-     - Keep all existing inline inputs, `All Categories` option, and row delete handlers intact. When `+ Add Line Item` is clicked, auto-scroll the table container to the newly appended row.
-   - **Pinned Bottom Action Bar (No `Cancel` Button):**
-     - Directly below the scrollable line-items table inside Card 2, render a clean footer row (`flex items-center justify-between pt-4 border-t border-slate-100`):
-       - Left: `Clear Form` button (`handleClearForm`).
-       - Right: Primary blue **`Create RFQ →`** button (`handleSubmit`) — remove any `Cancel` button from this footer.
-
----
-
-### 4. Right Column (`340px` Width — AI Document Import, Supporting Docs & 2×2 Sourcing Mode)
-1. **Top Card — `Upload Source Documents & Forwarded Emails`:**
-   - Compact drag-and-drop / file-picker dropzone (`handleFilesSelected`, supporting `.xlsx, .xls, .csv, .pdf, .docx, .doc, .txt, .eml, .msg` up to 15 MB) with `Select Document` button inside and full-width primary blue `Extract Line Items with AI` (`handleExtractFromFiles`) button below.
-   - Render the existing extraction summary badge (model, accepted/needs-review counts, duration) or error/warning banner with `Enter Manually` (`handleEnterManually`) cleanly inside this card when active.
-
-2. **Middle Card — `Supporting Documents (OPTIONAL)`:**
-   - Compact upload card with `Upload Supporting Documents` (`handleSupportingDocsSelected`) button, helper text, and uploaded attachment chips/remove actions.
-
-3. **Bottom-Right Card — `3. Select Sourcing Mode` (2×2 Equal Rectangular Matrix):**
-   - Render the 4 sourcing modes (`mode_0` to `mode_3`) in a **`grid-cols-2 gap-2.5`** 2×2 matrix of **equal-height rectangular selectable cards (`min-h-[68px]`) with NO descriptive sub-text**—displaying only the radio indicator and mode label:
-     - Top-Left: `Mode 0 – Procucev Network Vendors`
-     - Top-Right: `Mode 1 – Internal Vendors`
-     - Bottom-Left: `Mode 2 – Internal + Procucev Vetted Vendors`
-     - Bottom-Right: `Mode 3 – Autonomous AI + 360 Qualification` (with inline amber `COMING SOON` badge)
-   - Preserve `entitledSourcingModes` gating (opening `RfqUpgradePlanModal` when an unentitled mode is clicked).
-   - Keep the existing **Vendor Selection / Matching Pool** (`fetchAllVendors` with 350 ms debounced `allVendorsSearch` + `AbortController`, `preferredPincode` ranking, `Add Approved Vendor` modal, `Request Vendor Category Update`, and double-blind contact masking when `canViewVendorContacts` is false) accessible directly below the 2×2 matrix when vendors are filtered/selected (such as `mode_1` private vendor assignment or network vendor review).
-
----
-
-### 5. Verification
-- Verify on a standard desktop viewport (`1440×900`) that the entire Create RFQ (AI) page fits on one screen without top heading clutter, with a 75%/25% `RFQ Title` / `Estimated Budget` split, `Clear Form` + `Create RFQ →` (no `Cancel` button) below the line items, and the 2×2 equal-rectangle `3. Select Sourcing Mode` matrix on the bottom right.
-- Test uploading/adding **50 line items** and verify the line-items table scrolls internally with a sticky header while `Create RFQ →` remains visible without page scrolling.
-- Verify AI extraction, `Auto-Categorize All (AI)`, PIN code blur lookup, sourcing mode entitlement checks, vendor search/selection/add-vendor, and RFQ dispatch + confirmation modal work end-to-end.
-- Update any affected selectors in `ingestion-wizard` Jest unit tests (e.g., button text `Create RFQ` and removal of `Cancel`), then run `tsc --noEmit`, `next lint`, Jest tests (`>= 90%` per-file coverage), and `next build`.
-
-Create the pr and pass all the coverages annd ready to merge in test-v3
-```
-
-
----
-
-### Prompt 559
-
-**Timestamp**: 2026-12-11T13:08:57+05:30
-
-```text
-Fix the Vendor Directory table, toolbar, and View Profile (View Details) modal in frontend/src/components/buyer/vendor-summary.tsx (and /buyer/vendor-summary/page.tsx) so post-review rating revisions persist into the View Profile modal, the Gear icon is visible and opens the centered Column Settings modal, unassigned categories show a compact + Add Category trigger that opens the View Profile modal with category editing ready, the View Profile button is labeled Profile, and horizontal scrolling is hidden on the default columns while appearing automatically when extra columns are enabled.
-```
-
-
----
-
-### Prompt 559
-
-**Timestamp**: 2026-12-11T13:08:57+05:30
-
-```text
-Fix the Vendor Directory table, toolbar, and View Profile (View Details) modal in frontend/src/components/buyer/vendor-summary.tsx (and /buyer/vendor-summary/page.tsx) so post-review rating revisions persist into the View Profile modal, the Gear icon is visible and opens the centered Column Settings modal, unassigned categories show a compact + Add Category trigger that opens the View Profile modal with category editing ready, the View Profile button is labeled Profile, and horizontal scrolling is hidden on the default columns while appearing automatically when extra columns are enabled.
-```
-
----
-
-### Prompt 560
-
-**Timestamp**: 2026-12-11T15:41:25+05:30
-
-```text
-is the code is merge or not i am not seeing the changes in dev
-```
-
----
-
-### Prompt 561
-
-**Timestamp**: 2026-12-11T16:13:36+05:30
-
-```text
-i want that changes in dev 
-```
-
-
----
-
-### Prompt 562
-
-**Timestamp**: 2026-12-11T17:50:53+05:30
-
-```text
-PR #656 CI check failed: Frontend unit tests 5595 passed, 1 failed. Fix the failing test.
-```
-
----
-
-### Prompt — 2026-12-11T16:49:07+05:30
-
-```text
-Tell both createrfq page and  rfq summary page UI checks are in which pr ?
-```
-
----
-
-### Prompt — 2026-12-11T17:29:58+05:30
-
-```text
-Keep the exact existing UI design, colors, fonts, borders, card styles, and component appearance across `/buyer/rfq-summary` and `/buyer/ingestion-wizard`. Do NOT change the visual theme—only apply the layout, sizing, toolbar, mode/vendor, and footer adjustments below:
-
-====================================================================
-PART 1: GLOBAL FULL-WIDTH WORKSPACE & ZERO HORIZONTAL OVERFLOW
-====================================================================
-- Remove any fixed `max-width` caps (such as `max-w-6xl` or `max-w-7xl`) and `mx-auto` centering on the main content wrapper so there is no wasted side margin between the left sidebar and the cards or between the right cards and the right viewport edge.
-- Set the main workspace container to `width: 100%; max-width: 100%; padding: 12px 16px; box-sizing: border-box;` and prevent horizontal page overflow (`overflow-x: clip` or `overflow-x: hidden` at the page/table wrapper level).
-
-====================================================================
-PART 2: RFQ SUMMARY PAGE (/buyer/rfq-summary)
-====================================================================
-- Remove the `Sourcing Mode Distribution` heading text while keeping the Mode 0–3 metric cards intact.
-- Update the portfolio search label/placeholder to `Search {filtered} of {total} RFQ` (for example, `Search 13 of 13 RFQ`) and remove the `Showing 13 of 13 RFQs` subtext below the search input.
-- Update the `Intake Source` dropdown options to: `All Sources`, `Email`, `Upload RFQ`, `Manual RFQ`.
-- In the filter toolbar next to `INTAKE SOURCE`, remove the `Column Settings` text and render a clear, high-contrast, visible Gear (`⚙️`) icon centered inside that button.
-- Ensure the RFQ table fits 100% within the viewport width (`width: 100%; table-layout: fixed;`) with zero horizontal scrolling and zero clipping on `RFQ NUMBER` (left) or `ACTIONS` (`View Details`, `Quotes ->`, eye icon on the right).
-
-====================================================================
-PART 3: CREATE RFQ PAGE (/buyer/ingestion-wizard) — LAYOUT & SYNC
-====================================================================
-- Use a full-width two-column CSS Grid (`display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(320px, 1fr); gap: 16px; align-items: stretch;`) so both columns stay in parallel sync as `n` line items are added or extracted.
-- Left Column: `1. RFQ Details & Delivery Terms` stacked above `2. Line Items Specification (n)`, followed by the active vendor selection section below line items when applicable.
-- Right Column: `Upload Source Documents & Forwarded Emails`, `Supporting Documents (OPTIONAL)`, and `3. Select Sourcing Mode` arranged vertically (`display: flex; flex-direction: column; gap: 16px; height: 100%;`) with flexible spacing so both columns end at the same parallel horizontal level.
-- Place `Clear Form` on the left and `Create RFQ ->` on the right together on a single horizontal row at the very bottom end of the page directly below both parallel columns (`display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 16px;`).
-
-====================================================================
-PART 4: LINE ITEMS TABLE (n ITEMS) & DYNAMIC MODE 1 / 2 / 3 VENDOR DISPLAY
-====================================================================
-- In `2. Line Items Specification (n)`, render ONLY the clean column header labels (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, `ACTION`) with NO percentage numbers shown underneath any column header.
-- Set `table-layout: fixed; width: 100%;` with proportional column widths adding up to 100% (e.g., `ITEM DESCRIPTION *`: 24%, `SPECIFICATION *`: 20%, `QUANTITY *`: 9%, `UNIT *`: 9%, `DIVISION *`: 16%, `CATEGORY *`: 16%, `ACTION`: 6%) and `width: 100%; min-width: 0; box-sizing: border-box;` on cell inputs/selects so all 7 columns fit without horizontal scrolling.
-- Use smooth vertical scrolling (`overflow-y: auto`) inside the line-items table body and vendor list container when `n` line items or many vendors are loaded so the page stays balanced and does not stretch awkwardly out of sync.
-- When `Mode 1`, `Mode 2`, or `Mode 3` (when active/showing vendors) is selected in `3. Select Sourcing Mode`, display the vendor details inline below `2. Line Items Specification (n)` across the full available width (not as a popup and not squeezed into the narrow right column), using a 4-row / single-column stacked layout (`grid-template-columns: 1fr;`) when vendor cards are shown, and a compact 2x2 grid (`grid-template-columns: repeat(2, minmax(0, 1fr));`) when `Mode 0` is selected or no vendor list is displayed. Keep `Mode 3` clearly marked as `COMING SOON` when unavailable.
-- Sync `selectedMode` and `selectedVendorIds` with form state and `Clear Form`.
-```
-
----
-
-### Prompt — 2026-12-11T17:52:01+05:30
-
-```text
-this 655 pr already merge now are u raising new pr for this code or what is the scenario?
-```
-
-
----
-
-### Prompt 563
-
-**Timestamp**: 2026-12-11T18:11:44+05:30
-
-```text
-Resolve merge conflicts on PR #656 (frontend/app/buyer/ingestion-wizard.tsx and frontend/app/buyer/rfq-summary.tsx) against test-v3.
-```
-
-
----
-
-### Prompt 564
-
-**Timestamp**: 2026-12-11T18:46:28+05:30
-
-```text
-Fix Direct Gemini PR Review finding on PR #656: Rating fallback precedence inverted for review revisions in frontend/app/buyer/vendor-summary.tsx.
-```
-
----
-
-### Prompt — 2026-12-11T17:00:00+05:30
-
-```text
-Implement dynamic, database-driven login tracking, Buyer/Vendor deduplication, live dashboard chart hover tooltips, and date-filtered immutable Admin audit logging by reusing existing modules—with ZERO hardcoded email addresses, credentials, or duplicated code.
-
-### Core Constraint: Zero Hardcoding & Zero Duplication
-- Do NOT hardcode any email addresses (no hardcoded production emails or dev emails like `admin@procucev.com` / `categorymanager@procucev.com`) anywhere in frontend or backend code.
-- Derive all role checks, login tracking, and audit filters dynamically from the authenticated user's database `role` (`'category_manager'` vs. `'admin'`) resolved by existing `identityQueries` / `constants.js`.
-- Reuse existing services, queries, and UI components (`authController.js`, `loginLogs.js`, `auditService.js`, `adminAccountsQueries.js`, `categoryManager.js`, `DashboardView.tsx`, `audit-log.tsx`) rather than creating duplicate helpers or endpoints.
-
----
-
-### 1. Dynamic Role-Based Login Separation & CM `TOTAL LOGINS` Tracking
-- **Backend (`authController.js`, `loginLogs.js` / `loginLogQueries.js`)**:
-  - Ensure `/api/auth/login` records `user_id`, `email`, `full_name`, `role` (`'category_manager'` or `'admin'`), `portal`, `ip_address`, `user_agent`, and `login_ts` on every successful authentication using the existing login-log writer.
-  - Ensure `GET /api/login-logs` (and the Category Manager `TOTAL LOGINS` KPI + modal query) accepts/applies a dynamic `role` filter:
-    - When queried from the Category Manager portal (`req.user.role === 'category_manager'` or `role=category_manager`), return ONLY login records where the user's DB role is `'category_manager'` (excluding `'admin'`, `'buyer'`, and `'vendor'` logins). This automatically tracks only your 4 production CM users in prod and `categorymanager@procucev.com` in dev without hardcoding emails.
-  - Keep existing `ROLE_LANDING_ROUTE` and `WorkspaceShell` role guards so `'category_manager'` users stay scoped to `/category-manager/*` and `'admin'` users stay scoped to `/admin/*`.
-
----
-
-### 2. Fix Duplicate Account Display Across Buyers & Vendors (DB + Portal)
-- **Root Cause & Reuse (`adminAccountsQueries.js`, `buyerAccounts.js`, `vendors.js`)**:
-  - Reuse a single shared phone/email normalization helper (canonical 10-digit suffix for phone numbers + `LOWER(TRIM(email))`) across `"user"`, `buyer_accounts`, and `vendors` so formatting differences (`9773750485`, `+919773750485`, `+91919773750485`) never create or match duplicate profiles.
-  - In `createAccount`, `convertAccountRole` (using `db.batch([...])` on Cloudflare D1), and a one-time idempotent startup/migration cleanup:
-    - If a user's authoritative role in `"user"` is `'vendor'`, remove any stale/inactive duplicate row matching that `user_id`, normalized email, or canonical 10-digit phone from `buyer_accounts`.
-    - If a user's authoritative role in `"user"` is `'buyer'`, remove any stale/inactive duplicate row matching that `user_id`, normalized email, or canonical 10-digit phone from `vendors`.
-  - Update existing Category Manager `Buyers` (`GET /api/buyer-accounts`) and `Sellers/Vendors` (`GET /api/vendors`) queries so:
-    - Buyers exclude any account whose active `"user"` role is `'vendor'` (and exclude orphaned inactive duplicates).
-    - Vendors exclude any account whose active `"user"` role is `'buyer'` and deduplicate by normalized email / 10-digit phone.
-  - Align `TOTAL BUYERS`, `TOTAL VENDORS`, `BUYER REGISTRATION`, and `VENDOR REGISTRATION` KPI counts on `/category-manager/dashboard` with the same live D1 counts used by `/admin/infra-control`.
-
----
-
-### 3. Category Manager Dashboard Graphs: Live DB Numbers + Interactive Hover Tooltips
-- **Backend (`categoryManager.js` / `categoryManagerQueries.js`)**:
-  - Reuse the existing dashboard metrics query to return exact live D1 counts and monthly time-series buckets (`strftime('%Y-%m', created_ts)`) across `rfqs`, `buyer_accounts`, `vendors`, `rfq_quotes` / `quotes`, and `subscriptions` (with short-TTL cache invalidated on mutations).
-- **Frontend (`DashboardView.tsx`)**:
-  - Add interactive cursor hover tooltips (`onMouseMove` / `onMouseLeave` or existing chart tooltip component) to all three monthly graphs:
-    1. `Total RFQs & Subscriptions (Monthly)` -> hover tooltip displays exact `Month`, `RFQs`, `Buyer Subs`, and `Vendor Subs` from DB.
-    2. `New Registrations (Monthly)` -> hover tooltip displays exact `Month`, `New Buyers`, and `New Vendors` from DB.
-    3. `Activity: RFQs Raised vs. Quotes (Monthly)` -> hover tooltip displays exact `Month`, `RFQs Raised by Clients`, and `No. of Vendor Quotes` from DB.
-  - Highlight the hovered data point on the line and display the exact formatted numbers cleanly inside a floating tooltip card.
-
----
-
-### 4. Admin `Immutable Audit Log`: Dynamic Admin Tracking, Date-Wise Filter & Non-Deletable Guard
-- **Backend (`auditService.js`, `auditLogQueries.js`, `audit.js`, `authController.js`, `adminAccountsController.js`)**:
-  - Reuse existing `auditService` SHA-256 hash chaining (`previous_hash` -> `hash`) to log every login, logout, and mutation performed by any user with DB `role === 'admin'` (works dynamically for all 5 production Admin accounts and dev `admin@procucev.com` without hardcoded emails).
-  - **Enforce Immutability (No Delete):** Confirm there are zero `DELETE` / purge routes or UI buttons for `audit_logs`, and add a SQLite `BEFORE DELETE ON audit_logs` trigger (`SELECT RAISE(ABORT, 'Audit logs are immutable and cannot be deleted')`) plus controller-level rejection.
-  - Fix `GET /api/audit/verify` so persisted D1 rows verify accurately (`Total Recorded Events` and verified count reflect actual persisted rows instead of `All 0 persisted records verified`).
-  - Extend existing `GET /api/audit` to support optional `startDate`, `endDate`, and `actor` (Admin user email/id) query parameters using indexed timestamp comparisons.
-- **Frontend (`frontend/app/admin/audit-log/audit-log.tsx` & `auditClient.ts`)**:
-  - Reuse the existing `Enterprise Audit Trail` table and modal; add `Start Date` and `End Date` date pickers, quick date presets (`All Dates`, `Today`, `Last 7 Days`, `Last 30 Days`), and a dynamic `Admin User` filter dropdown populated from the distinct Admin actors present in the logs.
-
----
-
-### 5. Unit Tests & Quality Gate
-- Update and add Jest tests in `backend/__tests__/` and `frontend/__tests__/` covering:
-  - Dynamic `role === 'category_manager'` vs. `role === 'admin'` login separation and CM `TOTAL LOGINS` filtering (with zero hardcoded email checks),
-  - Phone/email normalization and Buyer/Vendor cross-role deduplication,
-  - Live DB monthly series and cursor hover tooltips on `DashboardView.tsx`,
-  - Append-only non-deletable `audit_logs` and date-wise filtering in `audit-log.tsx`.
-- Run `npm run qc` and ensure >= 90% coverage across statements, branches, functions, and lines.
-```
-
----
-
-### Prompt 561
-
-**Timestamp**: 2026-12-11T21:27:56+05:30
-
-```text
-An exact UI edit of input_742371_2.jpg redesigned for 100% full-screen page utilization, eliminating empty blank space, and maximizing the entire viewport:
-
-1. 100% Full Page & Vertical Utilization:
-- The RFQ summary table is expanded to occupy the entire remaining vertical and horizontal canvas, extending all the way down to the bottom pagination bar with a dense, comprehensive, high-capacity table showing many rows (approximately 15–18 visible data rows, fully utilizing the page height without empty whitespace).
-- Main container and table extend edge-to-edge across the content area, matching SaaS enterprise web app design systems.
-
-2. New "DATE CREATED" Column:
-- Insert a dedicated column labeled "DATE CREATED :" immediately between "RFQ NUMBER :" and "TITLE :".
-- Column header: "DATE CREATED :"
-- Each row contains clear, fully visible dates with uniform spacing (e.g., "10 Jan 2027", "08 Jan 2027", "05 Jan 2027", "01 Jan 2027", "28 Dec 2026", "27 Dec 2026", "26 Dec 2026").
-- All columns have ample, rigid minimum-width padding and clear column borders/gutters so columns never merge, overlap, or squish when zoomed in or out.
-
-3. Horizontal Scroll & No Merging:
-- At the bottom of the table container, right above the pagination bar, a prominent, clearly defined horizontal scrollbar with a styled scroll track, draggable scroll thumb, and left/right navigation arrow buttons is clearly visible.
-- Columns are kept spacious, wide, and fully separated with an explicit horizontal scroll container, ensuring column content is always distinct and unmerged even at high zoom levels.
-
-4. 100-Page Pagination Bar (Rows Per Page: 100):
-- Full-width pagination bar pinned to the bottom of the table container:
-  - Left side: "Showing 1-100 of 10,000 RFQs" and a dropdown menu selector reading "Rows per page: 100 [v]".
-  - Right side: Clean navigation controls displaying "< 1 2 3 4 5 ... 100 >" with page "1" active, showing 100 total pages.
-
-5. Top & Sidebar Consistency:
-- Left sidebar: Dashboard, Create RFQ(AI), RFQ Summary (selected with active state), Vendor Directory, Evaluation Summary, Sourcing Subscriptions, Buyer Profile, Sign Out.
-- Top metrics cards: "TOTAL RFQS RAISED 13" (or 10,000 to match pagination), "AWAITING FIRST QUOTE 7", "PORTFOLIO VALUE ₹1,38,124", "VENDORS INVITED 2000", with Mode badges.
-- Filter bar: "SEARCH RFQS", "STATUS All Statuses", "SOURCING MODE All Modes", "INTAKE SOURCE All Sources".
-- Top bar: Chrome browser frame with URL "qua.procucev.shop/buyer/rfq-summary", "PROCUCEV" logo, "QUA AI 2.0", Active Plan, Light Mode toggle, notification bell, user avatar "VE Veera".
-- Crisp typography, consistent spacing, and 100% viewport utilization.
-
-
-
-Don't create Pr after implement run locally
-```
-
----
-
-### Prompt — 2026-12-11T21:42:35+05:30
-
-```text
-Keep the exact existing UI design, colors, fonts, borders, card styles, and component appearance of the Create RFQ page (/buyer/ingestion-wizard), with 100% viewport width utilization, zero `max-width` caps, no wasted side margins, and zero horizontal scrolling:
-
-1. Full-Width Top-to-Bottom Section Hierarchy:
-- Row 1 (100% Full Width): `Upload Source Documents & Forwarded Emails` spanning the full content width with drag-and-drop, `Select Document` / `Replace Document`, uploaded file summary, `Extract Line Items with AI`, and a single-instance dismissible extraction completion notification (shown once after extraction with a close `×` control so it can be dismissed and does not repeat/stack).
-- Row 2 (~80% / ~20% Split Row): Side-by-side grid (`grid-template-columns: minmax(0, 4fr) minmax(260px, 1fr); gap: 16px;`) with `1. RFQ Details & Delivery Terms` occupying roughly 80% on the left and `Supporting Documents (OPTIONAL)` occupying roughly 20% on the right.
-- Row 3 (100% Full Width): `2. Line Items Specification (n)` spanning the full width with `table-layout: fixed; width: 100%;`, clean column headers (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, `ACTION`) with no percentage numbers underneath, and smooth vertical scrolling (`overflow-y: auto`) when `n` line items increase so the page stays balanced and synchronized.
-- Row 4 (100% Full Width): `3. Select Sourcing Mode` below the line items table, expanding vendor selection inline across the full width when Mode 1, Mode 2, or active Mode 3 is selected (never in a popup or squeezed into a narrow column), using a compact 2x2 layout when no vendor list is shown (e.g., Mode 0) and a 4-row / stacked layout when vendor cards are shown, with `Mode 3` marked `COMING SOON` when unavailable.
-
-2. Supporting Documents Icon-Only Display, Hover Tooltip & Click-to-Open:
-- When supporting documents are uploaded, display compact document icon(s) rather than inline filename text.
-- Show the document name (and open hint) in a tooltip/pop-up when hovering over the icon, and open/preview the document when clicked.
-
-3. Bottom Action Row at Page End:
-- Place `Clear Form` on the left and `Create RFQ ->` on the right together on a single horizontal row at the bottom end of the page (`display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 16px;`), synced with form state and reset.
-
-Don't create the pr onces done run locally
-```
-
----
-
-### Prompt — 2026-12-12T11:19:52+05:30
-
-```text
-Keep the exact existing UI design, colors, fonts, borders, card styles, and 100% full-width two-column layout of the Create RFQ page (/buyer/ingestion-wizard), with no wasted side margins, no horizontal table scrolling, and `Clear Form` (left) and `Create RFQ ->` (right) aligned together on a single horizontal row at the bottom end of the page:
-
-1. Upload Source Documents & Forwarded Emails Row (75% Left / 25% Right):
-- Make the top `Upload Source Documents & Forwarded Emails` card compact in vertical height and split horizontally into ~75% left and ~25% right.
-- Left (~75%):
-  - Before a document is uploaded: display the drag-and-drop message and the `Select Document` button together on a single horizontal line.
-  - After a document is uploaded: display the uploaded document name on a single row alongside only 2 action buttons (`Replace` and a remove/delete icon button), with no extra sub-rows or stacked text.
-- Right (~25%):
-  - Place the `Extract Line Items with AI` button cleanly in the 25% right-hand area.
-
-2. Auto-Dismissing Extraction Message (5 Seconds):
-- When line items are extracted from the uploaded document, show the extraction completion message once and automatically close/dismiss it after 5 seconds (also allowing manual close `×` if clicked earlier, and never duplicating/stacking across repeated extractions).
-
-3. Supporting Documents, Line Items Table, Sourcing Modes & Bottom Bar:
-- Keep the ~80% / ~20% row below with `1. RFQ Details & Delivery Terms` on the left and `Supporting Documents (OPTIONAL)` on the right (showing icon-only previews with hover tooltip showing the document name and click-to-open).
-- Keep `2. Line Items Specification (n)` full-width with clean column headers (no percentage numbers underneath) and zero horizontal scrolling.
-- Keep `3. Select Sourcing Mode` below the line items table with inline vendor selection when active (4-row / stacked layout when vendor cards are displayed; compact 2x2 layout when no vendor list is shown such as Mode 0; `Mode 3` marked `COMING SOON` when unavailable).
-- Keep `Clear Form` on the left and `Create RFQ ->` on the right on a single horizontal row at the bottom end of the page.
-
-after implement run locally
-```
-
----
-
-### Prompt — 2026-12-12T11:29:09+05:30
-
-```text
-Redesign the Buyer Dashboard (/buyer/dashboard) as a clean, modern analytical workspace while preserving the exact existing navigation shell (left dark navy sidebar with RFQ Management, Vendor Management, and Account & Data groups; top utility bar with brand marks, QUA AI 2.0 badge, Active Plan / Sourcing Credits pills, theme toggle, notifications, and profile) and 100% full-width utilization with zero wasted side margins or horizontal scrolling:
-
-1. Header, Filters & Sub-Navigation Tabs:
-- Display the `Buyer Dashboard` page title with a subtle `Sample data` pill and subtitle (`Sourcing health across all RFQs • Last 30 days`) on the left, paired with a date-range dropdown (`Last 30 days`), category filter dropdown (`All categories`), and primary `+ AI RFQ Generator` button on the right.
-- Include clean horizontal sub-navigation tabs below the header: `Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, and `AI activity`.
-
-2. Top KPI Metric Strip:
-- Render a full-width horizontal row of KPI cards (`Active RFQs`, `Supplier response rate`, `Avg quotes per RFQ`, `Time to first quote`, `Avg RFQ cycle time`) with bold primary figures, concise sub-labels/deltas, and a high-contrast cobalt blue `Needs my action` card with a `View action queue ->` link on the right.
-
-3. Structured Multi-Row Analytical Grid (100% Full Width, Zero Overflow):
-- Row 1 (Two Columns): `RFQ funnel` on the left (horizontal progress bars from `Created` down to `Comparison downloaded` with a callout note on the biggest drop-off) and `Action queue` on the right (`See all 17` link and actionable status rows with `COMPARE`, `ESCALATE`, `WEAK`, and `EXPIRING` badges).
-- Row 2 (Two Columns): `Quote intelligence: price spread` table/list on the left (`RFQ`, `QUOTES`, `L1 QUOTE`, `HIGHEST`, `SPREAD` with `₹` amounts and percentage spread) and `Your vendors vs Procucev network` comparison card on the right (`Your vendors` vs `Procucev network` response rates, quotes received, L1 count, new vendors discovered, and a summary callout strip).
-- Row 3 (Two Columns): `RFQs by category` on the left (horizontal category bars with count and `₹` quoted value) and `Aging & deadlines` on the right (4 bucket tiles for `0-3 days`, `4-7 days`, `8-14 days`, and `15+ days` plus deadline and single-source summary rows).
-- Bottom Strip: A compact `Qua AI` activity summary bar at the bottom with a `View AI activity ->` link.
-
-
-run locally after implemantatiojn
-```
-
----
-
-### Prompt — 2026-12-12T20:09:53+05:30
-
-```text
-Keep the main Buyer Dashboard (/buyer/dashboard) layout, visual hierarchy, cards, colors, fonts, and sections unchanged. Apply only the following targeted feature and control changes:
-
-1. Top Horizontal Toolbar & Compact Controls:
-- Keep the main dashboard layout structure intact, place `Last 30 days`, `All categories`, and `+ Create RFQ` cleanly in the horizontal toolbar, and reduce button/pill padding, height, and font size so controls look compact and crisp.
-
-2. Quote Intelligence — RFQ Creation Date:
-- Add the RFQ creation date (`CREATED DATE`) to the Quote Intelligence price spread rows so each entry displays when the RFQ was created alongside its quote and spread figures.
-
-3. RFQs Source Filters:
-- Provide `All sources`, `Email`, `Upload RFQ`, and `Manual RFQ` filter controls for filtering RFQs by intake source.
-
-4. AI Activity Channel Filters & Follow-Up Data Fix:
-- Remove `System` from the AI Activity channel filters, keeping `All`, `Call`, `Whatsapp`, `Sms`, and `Email`.
-- Fix missing SMS and Email follow-up records so SMS and Email outreach entries fetched from the backend/database display properly instead of showing no data.
-
-5. Database-Backed Counts:
-- Ensure displayed counts and metrics match live database fetch results accurately rather than stale or hardcoded numbers.
-```
-
-## 2026-12-12T21:03:16+05:30
-
-Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the application (/buyer/dashboard and /buyer/rfq-summary) with minimal side margins and zero horizontal scrolling, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
-
-1. Buyer Dashboard (/buyer/dashboard):
-- Single-Row Header Toolbar: Remove the `Buyer Dashboard` title, `Live data` / `Sample data` badge, and subtitle text above the tabs. Align the sub-navigation tabs (`Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, `AI activity`) on the left in the same single horizontal row as `Last 30 days`, `All categories`, and `+ Create RFQ` on the right, keeping all filter labels and dropdown chevrons clearly visible without clipping or wrapping.
-- Live Database Counts: Bind KPI cards (`Active RFQs`, `Supplier response rate`, `Avg quotes per RFQ`, `Time to first quote`, `Avg RFQ cycle time`, and `Needs my action`), funnel numbers, and summary counters directly to live database fetch results (showing accurate counts or `0` when empty).
-- Quote Intelligence Created Date: Include each RFQ's creation date/timestamp (`CREATED DATE`) alongside the RFQ number and price spread metrics (`QUOTES`, `L1 QUOTE`, `HIGHEST`, `SPREAD`).
-- RFQs Source Filters: Provide compact `All sources`, `Email`, `Upload RFQ`, and `Manual RFQ` filter controls for filtering RFQs accurately.
-- AI Activity Channel Filters & Follow-Up Fix: Remove `System` from the AI Activity channel filters, keeping `All`, `Call`, `Whatsapp`, `Sms`, and `Email`, and ensure SMS and Email outreach/follow-up records from the database display properly instead of showing empty/no-data states.
-
-2. RFQ Summary (/buyer/rfq-summary):
-- Zero Horizontal Scrollbars & Viewport Fit: Make the RFQ Summary table container fill 100% of the available workspace width (`width: 100%; max-width: 100%; overflow-x: visible;`) with `table-layout: fixed; width: 100%;` and compact cell padding/font sizing so every column (`RFQ NUMBER`, `DATE CREATED`, `TITLE`, `DIVISION`, `MODE`, `SOURCE`, `STATUS`, `ITEMS`, `QUOTES`, and action controls) fits cleanly inside the viewport without horizontal overflow.
-- Remove Duplicate Scrollbars: Completely remove the double/duplicate horizontal scrollbars and bottom scroll tracks below the table so no horizontal scrollbar appears on the page or inside any table wrapper, while keeping the top filter bar (`SEARCH ... OF ... RFQS`, `STATUS`, `SOURCING MODE`, `INTAKE SOURCE`, and gear icon) and bottom pagination bar (`Showing ...`, `Rows per page`, and page controls) aligned cleanly.
-
-## 2026-12-12T21:58:13+05:30
-
-Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the RFQ Summary page (/buyer/rfq-summary) with minimal side margins and zero horizontal scrolling, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
-
-1. Zoom & Viewport Dynamic Adaptation Without Scrollbars:
-- Make the RFQ Summary page, KPI cards (`TOTAL RFQS RAISED`, `AWAITING FIRST QUOTE`, `PORTFOLIO VALUE`, `VENDORS INVITED`), sourcing mode progress cards (`Mode 0`, `Mode 1`, `Mode 2`, `Mode 3`), filter bar (`SEARCH ... OF ... RFQS`, `STATUS`, `SOURCING MODE`, `INTAKE SOURCE`, and column customization gear icon), and data table adapt dynamically across browser zoom-in/zoom-out levels and viewport widths while maintaining 100% width utilization.
-- Prevent horizontal overflow on both the page and the table container (`width: 100%; max-width: 100%; overflow-x: hidden;` on outer/table wrappers with `table-layout: fixed; width: 100%;` and `scrollbar-width: none; -ms-overflow-style: none; &::-webkit-scrollbar { display: none; }`) so no horizontal scrollbar appears at any zoom level.
-
-2. Clean Table Columns & Pagination Footer:
-- Keep all columns (`RFQ NUMBER`, `DATE CREATED`, `TITLE`, `DIVISION`, `MODE`, `SOURCE`, `STATUS`, `ITEMS`, `QUOTES`, `BUDGET`, `TARGET DELIVERY`, and `ACTIONS` with `View Details` and `Quotes ->`) cleanly proportioned to fit inside the container without clipping or horizontal scrollbars.
-- Keep the bottom pagination footer (`Showing ...`, `Rows per page`, and page controls) aligned cleanly at the bottom of the card.
-
-## 2026-12-12T22:18:54+05:30
-
-Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the RFQ Summary page (/buyer/rfq-summary) with minimal side margins, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
-
-1. Dynamic Table Structure & Hidden Horizontal Scrollbar:
-- Keep the RFQ Summary table's dynamic column sizing, structure, and horizontal scroll/panning behavior across zoom-in and zoom-out levels (`overflow-x: auto;` on the table scroll wrapper while keeping outer page/card containers free of unwanted horizontal overflow).
-- Hide the visible horizontal scrollbar track and thumb on the table scroll container (`scrollbar-width: none; -ms-overflow-style: none;` and `&::-webkit-scrollbar { display: none; }`) so the table structure remains intact and scrollable horizontally across zoom levels without showing any scrollbar on screen.
-
-2. KPI Cards, Sourcing Mode Cards, Filter Bar & Pagination:
-- Keep the top summary KPI row (`TOTAL RFQS RAISED`, `AWAITING FIRST QUOTE`, `PORTFOLIO VALUE`, `VENDORS INVITED`), the 4 sourcing mode cards (`Mode 0`, `Mode 1`, `Mode 2`, `Mode 3`), the filter bar (`SEARCH ... OF ... RFQS`, `STATUS`, `SOURCING MODE`, `INTAKE SOURCE`, and column customization gear icon), all table columns (`RFQ NUMBER`, `DATE CREATED`, `TITLE`, `DIVISION`, `MODE`, `SOURCE`, `STATUS`, `ITEMS`, `QUOTES`, `BUDGET`, `TARGET DELIVERY`, and `ACTIONS` with `View Details` and `Quotes ->`), and the bottom pagination footer (`Showing ...`, `Rows per page`, and page controls) aligned cleanly.
-
-## 2026-12-12T22:52:16+05:30
-
-raise the pr for all the 13 files changes and passs all the covergaes , gemini pr check ai review ready to merge in test-v3
-
-## 2026-12-14T10:25:01+05:30
-
-Check in dev also this email template send gmtrfq@procucev.com or not?
-
-## 2026-12-14T10:31:04+05:30
-
-for  dev change from gmtrfq@procucev.com to gmtrfqprocucev@gmail.com
-
-## 2026-12-14T10:42:00+05:30
-
-create the pr and pass all the coverages to merge in test-v3
 
 
 ---
 
 ### Prompt 528
 
-**Timestamp**: 2026-12-14T17:15:01+05:30
+**Timestamp**: 2026-12-19T00:27:00+05:30
 
 ```text
-please check this issue and why it is not working?
+pass all the coverages and gemini pr and if any conversation
+continue
 ```
 
 ---
 
-### Prompt 529
-
-**Timestamp**: 2026-12-14T17:51:42+05:30
+## 2026-12-16T05:00:00+05:30
 
 ```text
-check if all the payment section document vvault all areworking or not in Action center if any DB error all this things?
+continue give me the pr
 ```
 
 ---
 
-### Prompt 530
-
-**Timestamp**: 2026-12-14T18:16:22+05:30
+## 2026-12-16T05:10:00+05:30
 
 ```text
-create the pr and merge in test-v3
+Why not update run locally the code is not pulled or not merged yet i want to run locally first with update ececl format
 ```
-## 2026-12-14T15:00:00+05:30
-
-Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the Buyer Dashboard (/buyer/dashboard) with minimal side margins and zero horizontal scrolling, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
-
-1. Default 7-Day Window & Fast Overview Load (5-6Seconds):
-- Change the default date range selector from `Last 30 days` to `Last 7 days` on initial load alongside `All categories`, `+ Create RFQ`, and the single-row tabs (`Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, `AI activity`).
-- Optimize initial Overview data fetching and rendering (parallel queries, indexed/scoped 7-day default query, lean payload projection, and instant skeleton/cached paint) so the `Overview` tab loads completely within 5–8 seconds without blocking on secondary tabs.
-
-2. KPI Metric Strip Updates:
-- Change `Supplier response rate` to `Total spend (in lakhs)`.
-- Change `Avg quotes per RFQ` to `Total Quotations`.
-
-3. RFQ Funnel & Action Queue Labels:
-- In `RFQ funnel`, rename `3+ quotes received` to `Multiple quotes received`.
-- In `Action queue`, change `ESCALATE` to `STEP IN` and `WEAK` to `FOLLOWUP`, while keeping `COMPARE` and `EXPIRING` intact.
-
-4. Quote Intelligence Columns:
-- In `Quote intelligence: price spread`, show `RFQ`, `CREATED DATE`, `QUOTES`, and `L1 QUOTE`, removing `HIGHEST` and `SPREAD`.
-
-## 2026-12-14T15:37:00+05:30
-
-Keep the exact existing UI design, colors, fonts, borders, card styles, and layout of the Vendor Follow-Up Details modal/page using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
-
-1. Actions Column with Email Button:
-- In each vendor row's `Actions` column, include `Call`, `WhatsApp`, `SMS`, and `Email` buttons aligned cleanly in a single row.
-
-2. Own-Vendor Contact Popup Only (Hide Procucev Network Vendor Details):
-- In Modes 1, 2, and 3 (and across RFQ vendor lists/follow-up views), make buyer-owned vendor names (`Buyer Vendors` / own roster) clickable to open a clean popup showing only that vendor's `Company Name`, `Email ID`, and `Phone Number`.
-- Do not open contact popups or display email IDs, phone numbers, or private contact details for Procucev network vendors; keep Procucev network vendor entries restricted to non-contact/anonymized display labels and quote/follow-up status.
-
-implemt and merge in the buyer-dashboard-7d-kpis branch only
-
-## 2026-12-14T16:32:09+05:30
-
-Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top header, and 100% full-width workspace of the Buyer Dashboard Suppliers tab with minimal side margins and zero horizontal scrollbars across all zoom levels, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
-
-1. Live Database Counts & Sub-5-Second Login / Overview / Suppliers Loading:
-- Fetch all vendor counts, invited vendor counts, and category breakdown figures directly from the database (no hardcoded static counts).
-- Optimize login, Overview, and Suppliers queries using indexed lookups, parallel query execution, lean column/aggregation projections, and server/client caching or pre-aggregation so login and page loads complete in under 5 seconds (strictly <= 5s).
-- Keep the top KPI strip (`Active RFQs`, `Total spend (in lakhs)`, `Total Quotations`, `Time to first quote`, `Avg RFQ cycle time`, and `Needs my action`) and single-row navigation/filter toolbar (`Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, `AI activity` on the left; `Last 7 days` default, `All categories`, and `+ Create RFQ` on the right) aligned cleanly.
-
-2. Equal 50/50 Vendor Count Cards (Row 1 — Counts Only, No Vendor Detail Tables or Response Rate):
-- Divide Row 1 into two equal 50/50 cards side by side:
-  - Left 50%: Heading `Your Vendors`, live DB vendor count (e.g., `11`), and subtext `Total Buyer Uploaded Vendors • [N] Quotes Received` (using `Total Buyer Uploaded Vendors` instead of `Total Registered Vendors`, with no response rate metric).
-  - Right 50%: Heading `Procucev Network Vendors`, live DB vendor count (e.g., `2,032`), and subtext `Total Network Vendors Available • [N] Quotes Sourced` (with no response rate metric).
-
-3. Equal 50/50 Clickable Invited Vendor Cards & Shared RFQ Popup (Row 2):
-- Divide Row 2 into two equal 50/50 clickable count cards without inline RFQ pill tags and without any `View RFQ Breakdown ->` buttons:
-  - Left 50%: `Your Vendors Invited` showing the live DB invited vendor count across active RFQs (e.g., `58` across `14 Active RFQs`).
-  - Right 50%: `Procucev Vendors Invited` showing the live DB invited vendor count across active RFQs (e.g., `1,747` across `14 Active RFQs`).
-- Clicking either card opens a single shared floating popup (`Invited Vendors by RFQ`) displaying the RFQ-wise invited vendor counts for both `Your Vendors` and `Procucev Network Vendors`.
-
-4. Two Toggle Buttons & Two Side-by-Side Category Pie Charts with Click Popup (Row 3):
-- Keep two toggle buttons (`1. Category-wise Available Vendors` and `2. Category-wise Invited Vendors per RFQ`) and two side-by-side pie charts (`RFQ Category-wise Breakdown` and `Category-wise Available Vendor Count`) fed by live DB category counts.
-- Clicking any pie chart slice opens a floating popup showing the category details and exact vendor count numbers.
-
-## 2026-12-14T16:42:00+05:30
-
-create the pr and pass all the coverges and ready to merge in test-v3
-
-
-## 2026-12-15T10:40:59+05:30
-
-Keep the exact existing UI design, colors, fonts, borders, card styles, and layout of the Vendor Follow-Up Details modal using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
-
-1. Enable Single-Vendor Email, WhatsApp, and SMS Chasers on the Frontend:
-- In `frontend/lib/store.tsx`, update `triggerChannelChaser(rfqNumber, channel, vendorName, customNote, vendorId)` so `'email'`, `'whatsapp'`, and `'sms'` are no longer blocked on the client or showing the `"Chaser Not Sent — Single-vendor chasers are not connected to the server..."` warning toast.
-- Dispatch a real backend request for `'email'` (as well as `'whatsapp'`, `'sms'`, and `'call'`) targeting the selected vendor (`vendorName` / `vendorId`) for that RFQ, and refresh/update the vendor's channel status and success toast upon confirmation in `MultiChannelChaserModal`.
-
-2. Support Single-Vendor `'email'` Channel on the Backend:
-- In `backend/src/config/constants.js` and `VALIDATION_SCHEMAS.batchChaserChannels`, add `'email'` to the allowed chaser channels alongside `'call'`, `'whatsapp'`, and `'sms'`.
-- In `rfqController.js` (and the chaser dispatch/scheduler service), support dispatching an immediate single-vendor `'email'` chaser when `{ channel: 'email', vendorName, vendorId, customNote }` is sent to the server, while keeping the background 24-hour scheduler (`rfqChaserScheduler.js`) working as before.
-
-3. Preserve Existing UI & Privacy Rules:
-- Keep the `Call`, `WhatsApp`, `SMS`, and `Email` action buttons in the Vendor Follow-Up Details table, show buyer-owned vendor contact popups (`Company Name`, `Email ID`, `Phone Number`) only for buyer-owned vendors, and keep Procucev network vendor contact details hidden.
-
 
 ---
 
-## 2026-12-15T18:15:12+05:30
+## 2026-12-16T05:25:00+05:30
 
 ```text
-# Task: Implement 5-Currency Support (INR Default) & Update Bid Comparison Matrix + Excel Exports (Initial/Final Pricing, NA on 1st Bid, Dual Email Excels)
+Tell me where is thid currency change option is there
+```
+
+---
+
+## 2026-12-16T10:30:00+05:30
+
+```text
+# Task: Update "Others" Currency to Currency Name + Currency Code (No Symbol), Apply Header Tags, Column Renames, and Dual Excel Formats
+
+## Strict Rules
+1. Preset vs. "Others" Currency Rules:
+   - 5 Presets: INR (₹) (Default), USD ($), EUR (€), GBP (£), AED — use <CODE>, <SYMBOL> in headers (e.g., INR, ₹, EUR, €, or AED).
+   - "Others" (Custom Currency): Ask only for Currency Name and Currency Code — do not show, ask for, or store a Currency Symbol for "Others".
+2. Reuse Existing Code: Update existing files (constants.js, constants.ts, types.ts, ManualRFQModal.tsx, ingestion-wizard.tsx, RFQEditModal.tsx, SharedBidComparisonMatrix.tsx, bidComparisonExport.ts, quotation-form.tsx, rfq-details.tsx, opportunity-feed.tsx, storeService.js, rfqController.js, mailerService.js, transactionalEmailTemplates.js, emailGatewayService.js).
+3. Quality Gate: Pass >= 90% per-file coverage (Statements, Branches, Functions, Lines) on all modified files, tsc --noEmit, and next lint.
+
+1. Currency Selector & "Others" Input Fields (Currency Name + Currency Code Only)
+2. Header Tag Format & Numeric Formatting
+3. Column Renames, NA on 1st Bid, and Dual Excel Formats
+4. Verification
+
+create the pr and pass all the checks
+```
+
+---
+
+## 2026-12-16T12:15:00+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T13:17:48+05:30
+
+```text
+is it done
+```
+
+---
+
+## 2026-12-16T13:06:17+05:30
+
+```text
+continue?
+```
+
+## 2026-12-16T12:58:19+05:30
+
+```text
+create the pr and pass all the coverages pr checks and gemini check and conversations also
+```
+
+## 2026-12-16T13:06:28+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T13:18:01+05:30
+## 2026-12-16T13:30:45+05:30
+
+\	ext
+continue
+\\n
+## 2026-12-16T15:47:42+05:30
+
+\	ext
+continu
+\\n
+## 2026-12-16T15:41:07+05:30
+
+\	ext
+if it possible create the new pr and ready to merge in test-v3
+\\n
+## 2026-12-16T15:47:49+05:30
+
+\	ext
+continuw
+\\n
+## 2026-12-16T18:03:55+05:30
+
+\	ext
+continue please completed this very fast
+\\n
+## 2026-12-16T15:51:29+05:30
+
+\	ext
+continue very fast as soon as ppossible still running from 12 hours
+\\n
+## 2026-12-16T18:43:47+05:30
+
+\	ext
+How much time it taken please completed it rasie pr and ready to merge in test-v3
+\\n
+## 2026-12-17T12:20:44+05:30
+```text
+We don't need to store any Frontend logs if any especially in the database. Add this feature to delete frontend logs from anywhere in the application to be deleted. Logs should only be stored in cloudflare default logs
+```
+---
+## 2026-12-17T13:15:18+05:30
+```text
+Don't we have any frontend env file setuped in this code for localhost running?
+```
+---
+## 2026-12-17T13:27:22+05:30
+```text
+Too many unnecessary API call hits are happening, Can you please check & optimize
+```
+---
+## 2026-12-17T14:08:31+05:30
+```text
+Some error in searching the pincode, Can you check logs & fix it [screenshot: RFQ Details & Delivery Terms, Pincode / Zipcode "251002" marked Invalid with "Could not verify this PIN code with the postal records service. Check your connection and try again."]
+```
+---
+
+## 2026-12-17T15:00:31+05:30
+
+```text
+Can we integrate or access this API without SSL certifcate as well. Any work around if possible
+```
+
+---
+
+## 2026-12-17T15:09:07+05:30
+
+```text
+Any other workaround we have?
+```
+
+---
+
+## 2026-12-17T15:40:20+05:30
+
+```text
+ok, i would propose, first existing solution "postalpincode.in" api , then as a backup, option 1 , then one more backup as option 3.
+```
+
+---
+## 2026-12-16T21:53:20+05:30
+
+```text
+Fix the post-deploy offline payment mode activation bug on branch fix/offline-payment-mode-and-history across ALL account types (Buyer, Seller/Vendor, Dual/Hybrid accounts, and Organization parent + sub-accounts/team members), and enforce an end-to-end upload-to-approval pipeline so EVERY future offline payment upload and approval automatically updates both `mode` and `subscription_mode` (`subscriptionMode`).
+
+Currently, uploading and approving an offline payment (e.g., ₹49,999.99 for Mode 3) records `PAID` in Billing History and shows `Mode 3` in the approval modal, but the account's `mode` and `subscription_mode` remain stuck on `Mode 1` ("Active Plan: Mode 1" on the dashboard).
+
+1. Upload / Submission Contract (Future Offline Payments):
+   - Inspect offline payment submission endpoints, `validationSchemas.js`, `BuyerDossierDrawer.tsx`, and `SupplierDossierDrawer.tsx`.
+   - Ensure every future offline payment upload saves the selected target mode (`Mode 1`, `Mode 2`, `Mode 3`) as a validated, first-class structured field (`target_mode` / `subscription_mode`) on the approval task record in addition to the `[Mode X • ...]` justification metadata.
+   - Reject offline payment uploads at submission time if the target mode is missing or invalid.
+
+2. Unified Approval & Multi-Account Activation (`internalTaskQueries.js`, `buyerAccountController.js`, `vendorDossierExtensions.js`, `constants.js`):
+   - Inspect `approveCreditTaskInD1`, all supplier/vendor approval queries, and all profile/dashboard/auth endpoints.
+   - Create one canonical mode resolver `resolveCanonicalSubscriptionMode(task)` that reads structured task fields (`subscription_mode`, `target_mode`, `mode`) first and falls back to parsing `[Mode X • ...]` from the justification string.
+   - Create one shared atomic activation helper `applySubscriptionModeToAllAccounts(...)` executed inside the SAME DB transaction/batch that inserts the `PAID` ledger transaction (`buyer_credit_transactions` / supplier ledger) and updates balance:
+     a) Buyer accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `buyers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     b) Seller / Vendor / Supplier accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `vendors`/`suppliers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     c) Dual / Hybrid accounts: update the targeted role record and linked organization/user subscription state consistently.
+     d) Organization / Company sub-accounts: propagate `mode` and `subscription_mode` to all child `users` / member accounts under the approved `organization_id` / `company_id`.
+   - Fail the approval transaction if a mode-bearing offline payment cannot resolve or persist the target mode—never allow a `PAID` ledger row to commit while leaving `mode` or `subscription_mode` unchanged.
+   - Run `check:db-schema-parity` and `test:db-schema-parity` to verify D1 and PostgreSQL column parity across all account tables.
+
+3. Live API Serialization & Frontend Cache Refresh:
+   - Ensure `/auth/me`, `/buyer/profile`, `/vendor/profile`, `/buyer/dashboard`, and `/vendor/dashboard` read `mode` and `subscriptionMode` from live DB columns (not stale JWT/session claims) and return synchronized values.
+   - Update the top navbar `Active Plan` pill, `BuyerDossierDrawer.tsx`, `SupplierDossierDrawer.tsx`, `ApprovalsDashboard.tsx`, and `internal-tasks.tsx` so approving an offline payment invalidates cached account/profile state and immediately displays the new plan mode across Buyer, Seller, Dual, and Sub-account views without requiring re-login.
+
+4. End-to-End Regression Tests for Future Uploads & All Account Types:
+   - Add parameterized unit and integration tests covering the full future workflow (`upload offline payment` -> `pending task with structured target_mode` -> `approve` -> `DB & API & UI verification`) across Buyer, Seller/Vendor, Dual/Hybrid, and Organization + Sub-account users, including sequential upgrades (Mode 1 -> Mode 2 -> Mode 3) and 2-decimal amounts (e.g., 49999.99).
+   - Assert in every test that: (a) Billing History shows `PAID`, (b) BOTH `mode` and `subscription_mode` update to the uploaded target mode across all relevant DB tables, (c) `/auth/me`, profile, and dashboard APIs return the updated `subscriptionMode` and `mode` for parent and sub-accounts, and (d) the UI `Active Plan` badge renders the new mode.
+
+
+After all done create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-17T13:14:45+05:30
+
+```text
+why it is showing DB Error please fix in 5 minutes because approve the credits are working?
+**Timestamp**: 2026-12-17T10:30:37+05:30
+
+```text
+identify the root cause of this issue first 
+Inspect the entire RFQ credit, billing, subscription tier, and credit-approval codebase (frontend components/hooks, backend APIs/services, database tables/migrations, and ledger/transaction logic) to find why vendor RFQ credit counts are out of sync (`1081` in navbar vs. `1078` in billing/usage summary, `83` balance after a `100` credit top-up, `22 USED` vs. visible ledger entries, stale `Current Available Balance` in credit approval tasks, and credit consumption on an `UNLIMITED` plan tier).
+
+Fix the root causes cleanly, reconcile existing records safely, and add strict safeguards so this issue cannot recur.
+
+### 1. Root-Cause Audit & Single Source of Truth
+- Trace every place where vendor RFQ credits are stored, read, credited, debited, or displayed:
+  - Top navigation bar credit badge (`RFQ Credits`)
+  - Vendor Billing & RFQ Credit History page (`/vendor/billing-history?tab=credits`, `Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`, and transaction table)
+  - Credit Management approval/task drawers (`Current Available Balance` and `Projected Post-Approval Balance`)
+  - Quotation unlock / submission / top-up handlers
+- Identify why top-ups, deductions, and summary counters diverge (e.g., direct balance column mutations not wrapped in a transaction with ledger inserts, duplicate/missing ledger entries, stale cached responses, or differing formulas between `allocated - consumed` and `availableBalance`).
+
+### 2. Fix Credit Accounting, Ledger Integrity & Unlimited Plan Behavior
+- **Atomic Ledger + Balance Updates:** Wrap all credit top-ups, reversals, and consumption deductions in a single database transaction that writes an immutable ledger entry (with `balanceBefore`, `delta`, `balanceAfter`, `idempotencyKey` / `taskId` / `referenceId`, and `status`) and updates the account balance atomically.
+- **Idempotency & Concurrency Protection:** Prevent duplicate credit additions or double deductions from retries, double-clicks, or concurrent approval task executions using unique idempotency/transaction keys and row-level locking (`SELECT ... FOR UPDATE` or atomic conditional updates).
+- **Consistent Read Model:** Ensure the top navbar badge, Billing & RFQ Credit History cards (`Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`), and Credit Management approval tasks read from the same authoritative reconciled source (and invalidate/refetch relevant client caches immediately after top-up approval or credit consumption).
+- **Verify `UNLIMITED` Plan Tier Rules:** Check how `UNLIMITED` (`Open Marketplace`) tier entitlements are supposed to behave—either bypass credit deductions/0-credit blocking when the account/plan is truly unlimited, or clarify/enforce plan tier vs. credit quota rules consistently across backend and UI.
+
+### 3. Safe Reconciliation & Automated Regression Tests
+- Provide a safe, idempotent reconciliation/backfill script or migration check (with dry-run support) to audit and reconcile inconsistent ledger/balance entries without corrupting valid `COMPLETED` transactions.
+- Add unit and integration tests covering:
+  - Top-up (`+100`, `+1000`) and deduction (`-1`, `0`) transactions keeping navbar, billing summary, ledger `balanceAfter`, and approval task balances strictly equal.
+  - Retry/duplicate top-up or unlock requests remaining idempotent.
+  - `UNLIMITED` tier accounts not getting stuck at `0` credits or unexpectedly losing credits.
+- Run type-checking, linting, and test suites, and summarize every root cause found, every file changed, and how future drift is prevented.
+
+
+Create the pr and pass all the coverages
+```
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-17T13:08:56+05:30
+
+```text
+pass all the covergaes very fast in 10minutes only
+```
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-17T13:23:28+05:30
+
+```text
+Solve gemini pr check and conversation resolve also pass all the coverages in 10 minutes
+```
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-17T15:15:28+05:30
+
+```text
+Fix the vendor count mismatch (e.g., 71 vs. 9 vs. 28) and initial login count flicker (e.g., flashing 72 before settling to 28) permanently by analyzing and reusing existing database tables only—do NOT create new tables or unnecessary shadow schemas:
+
+1. Reuse Existing DB Tables & Single Canonical Count Query:
+- Audit all backend endpoints and frontend helpers computing `Your Vendors` (`Total Buyer Uploaded Vendors`), Vendor Directory totals, invited vendor counts, quote counts, and category/RFQ breakdowns.
+- Replace separate or diverging queries with one shared, authoritative backend aggregation function querying the existing tables directly, strictly scoped by `buyer_id`/`tenant_id` and identical `status`/`source`/filter rules—no hidden pagination caps or mismatched `Buyer Vendor` vs. `Internal Vendor` filters.
+
+2. Eliminate Count Flickering & Post-Load Swaps:
+- Remove stale cached state, unfiltered fallback renders, and out-of-order request races that flash a wrong count on login before overwriting it later.
+- Show a clean loading skeleton on count cards until the authoritative backend response for the active scope arrives, and ignore stale responses from older request/filter keys.
+
+3. Sub-5s Login/Overview & <= 2s Tab/Page Load:
+- Add targeted composite indexes on existing tables (`buyer_id`/`tenant_id`, `status`, `source`, `category`, `created_at`), run independent queries in parallel with lean projections, and lazy-load non-active tabs (`Suppliers`, `Quote intelligence`, `RFQs`, `AI activity`) and individual pages so login/Overview renders in <= 5s and individual tabs/pages load in <= 2s.
+
+4. Prevent Regressions:
+- Add automated API/integration parity tests verifying that `Vendor Directory` totals and `Suppliers` (`Your Vendors`) return the exact same count for the same buyer and filter scope, and document the single-source-of-truth count contract.
+```
+
+### Prompt 536
+- **Timestamp**: 2026-12-17 15:47:17 IST
+- **User Prompt**:
+```text
+continue onces done run locally
+```
+
+### Prompt 537
+- **Timestamp**: 2026-12-17 16:45:06 IST
+- **User Prompt**:
+```text
+create the pr and pass all the covergaes in 10 min
+```
+
+### Prompt 538
+- **Timestamp**: 2026-12-17 21:20:52 IST
+- **User Prompt**:
+```text
+Find the root cause  of why the accou t account is not match and  while searching also the account not showing
+don't change the code just analsize and give me the desciption of the root cause
+```
+
+### Prompt 539
+- **Timestamp**: 2026-12-17 21:37:17 IST
+- **User Prompt**:
+```text
+Fix the Buyer/RFQ count mismatch, both search bugs (`/admin/internal-tasks?tab=buyers` and `/admin/infra-control`), and audit/harden `Buyer <-> Vendor` conversion across EVERY database table and cache layer—without re-introducing Cloudflare D1 overload (`SQLITE_BUSY`) and while reusing existing code.
+
+### 1. Reconcile Counts (`1936` vs `1921` Buyers, and `100` vs `341` RFQs)
+- Inspect `getBuyerDirectoryKPIStatsFromDB` (`directoryKPIQueries.js`), `getLiveAdminCounts` (`adminAccountsQueries.js`), and the `TOTAL RFQS` / `FREE RFQS` / `PAID RFQS` queries powering `/admin/internal-tasks?tab=buyers`.
+- **Single Source of Truth for Buyers & Vendors:**
+  - Report the exact count of active buyers in `"user"` JOIN `role` (and check the 15-row delta in `buyer_accounts`: run a diagnostic query listing `buyer_accounts` rows that have no matching buyer UUID in `"user"`, duplicate emails, or vendor role UUIDs; report those rows before deleting anything destructive).
+  - Update `getBuyerDirectoryKPIStatsFromDB` so `TOTAL BUYERS` matches `getLiveAdminCounts` by joining against active buyer identities in `"user"` (instead of only excluding matching vendor UUIDs via `buyer_accounts.id`), and align `TOTAL RFQS` (`FREE` / `PAID`) with the real live `rfqs` table count (`341`, not a capped `100`-row slice).
+- **Synchronized Cache Invalidation:**
+  - Whenever an account is created, converted, or deleted, invalidate ALL affected cache layers together: `queryCache` tags (`user`, `buyer_accounts`, `vendors`, `rfqs`) AND the R2 KPI snapshot used by `directoryKPIQueries.js`.
+
+### 2. Fix Search in Buyers Directory (`/admin/internal-tasks?tab=buyers`)
+- Replace client-side filtering over the 500-row capped `buyerAccounts` array in `buyers-directory.tsx` with **server-side debounced (`450 ms`) + `AbortController` search & pagination** backed by `GET /api/buyer-accounts` (while keeping `store.tsx` hydration caps intact so `/api/bootstrap` stays fast).
+- Add **phone number** search alongside company name, contact person, email, and city, and update the search placeholder to reflect phone search.
+- Return `totalCount` from the backend query so pagination covers all `1921+` buyers, not just the newest `500`.
+
+### 3. Fix Search in Azure Infrastructure & AI (`/admin/infra-control`) Without Overloading D1
+- Inspect `buildAdminAccountSearchFilter` (`adminAccountsQueries.js`) and `ADMIN_ACCOUNT_LIMITS.MIN_SEARCH_LENGTH`.
+- **Phone Search (handles `+91`, spaces, dashes, and non-`+91` prefixes like `+9876543234567`):**
+  - Do NOT rely solely on `u.phone >= '9808494950'`. Add a normalized digits column (`phone_digits` — digits only, indexed via `idx_user_phone_digits`, plus last-10-digit suffix index or query covering both exact digits and `+91` + digits) so searching `9808494950`, `+919808494950`, or `9381877098` uses an index and returns matching rows fast.
+- **Substring / Non-Email / Middle-Word Search (without unindexed full-table scans):**
+  - Notice `Email` can hold non-email legacy strings like `beherachandan` and `chandan solutions`, and users search middle words (`solutions`, `chandan`, `@procucev.com`).
+  - Use a D1-safe indexed approach (check whether SQLite FTS5 trigram/unicode61 is supported in this D1 environment; if supported, maintain a lightweight FTS index for `"user"`/`organization` search tokens synced on write; otherwise, combine indexed prefix/range queries on `u.email`, `u.username`, `u.full_name`, `o.organization_name`, and `phone_digits` with an indexed token/domain lookup or bounded fallback that stays under D1 CPU/row limits with `LIMIT 250`).
+  - Lower `MIN_SEARCH_LENGTH` only where safe (or show a clear helper hint if `< 2` chars).
+
+### 4. Audit & Verify `Buyer <-> Vendor` Conversion Across ALL Database Tables
+- Inspect the `convertAccountRole` controller/query AND list every table in the schema referencing users, buyers, vendors, or organizations (`"user"`, `role`, `organization`, `buyer_accounts`, `vendors` / `vendor_profiles` / `suppliers`, `rfqs`, `rfq_quotes` / `quotes`, `subscriptions`, `payment_dues`, `documents`, `internal_tasks`, `tickets`, `approvals`, `sessions`, `audit_logs`).
+- Verify and report in your summary whether conversion updates EVERY relevant table atomically (using `db.batch([...])` on Cloudflare D1 — no `BEGIN TRANSACTION`):
+  1. Updates `"user".role_uuid` (and `updated_ts`) to the target role's exact UUID from `role`.
+  2. Updates `organization` role/type columns if present—without overwriting shared organizations belonging to other users.
+  3. **CRITICAL:** Scope removals/upserts in `buyer_accounts` and `vendors`/supplier tables strictly by **`user.uuid` (never by phone number)**, because multiple distinct accounts share the same phone number (`+919808494950` across `test1..test5`, `+918984483769` across `cyz` and `Veera&Chandan Solutions`).
+  4. Handles historical foreign keys safely (e.g., `rfqs`, `quotes`, `payments`, `documents`) so converting a buyer/vendor never orphans or breaks existing records.
+  5. Revokes active JWT sessions for that `user.uuid`.
+  6. Writes an immutable SHA-256 entry to `audit_logs`.
+  7. Invalidates all cache tags (`user`, `buyer_accounts`, `vendors`, `rfqs`) + R2 KPI snapshot.
+- Fix any table or cache layer missed by the current conversion logic, and keep a diagnostic check/test proving round-trip `Buyer -> Vendor -> Buyer` leaves zero duplicate rows in `buyer_accounts` or `vendors`.
+
+### 5. Tests & Quality Gate
+- Add/update Jest tests in `backend/__tests__/` and `frontend/__tests__/` covering:
+  - Buyer count parity across `directoryKPIQueries` and `adminAccountsQueries`, plus `TOTAL RFQS` parity,
+  - Server-side search + phone search + pagination on `buyers-directory.tsx`,
+  - `+91` phone search, non-`+91` phone search, `@domain`, and middle-word search (`solutions`, `chandan`) on `infra-control`,
+  - Full multi-table `Buyer -> Vendor -> Buyer` round-trip verification ensuring sibling accounts sharing a phone number are untouched.
+- Run `npm run qc` and ensure >= 90% coverage across statements, branches, functions, and lines.
+```
+
+### Prompt 540
+- **Timestamp**: `2026-12-17T23:55:18+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 541
+- **Timestamp**: `2026-12-18T00:55:37+05:30`
+- **Prompt**:
+```text
+Pass all the conversations and conflicts also
+```
+
+### Prompt 542
+- **Timestamp**: `2026-12-18T09:12:46+05:30`
+- **Prompt**:
+```text
+gemini pr check failed please fix this
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-18T11:33:50+05:30
+
+```text
+Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), Inter typography, 100% full-width layout with minimal side margins, zero horizontal overflow across zoom levels, sidebar navigation, and existing database query logic:
+
+1. Buyer Dashboard — Suppliers Tab (`/buyer/dashboard`):
+- In both Row 1 vendor count cards (50/50 layout), remove only the subtext line displayed directly below the count:
+  - Under `Your Vendors`, remove `Total Buyer Uploaded Vendors • [N] Quotes Received`.
+  - Under `Procucev Network Vendors`, remove `Total Network Vendors Available • [N] Quotes Sourced`.
+- Keep headings, live numeric counts, card dimensions, top KPI strip, Row 2 invited vendor cards, and Row 3 category pie charts completely unchanged.
+
+2. Create RFQ Page — Line Items Specification (`/buyer/ingestion-wizard`):
+- Remove `max-h-*`, fixed `height`, `overflow-y: auto`, `overflow-y: scroll`, and `overflow: hidden` from the Section 2 ("2. Line Items Specification") card, table wrapper, and tbody/list container so all uploaded line items (49, 50, 100+ rows) render directly in the main page flow with NO inner vertical scrollbar, scrolling naturally down the full browser page to Section 3 ("3. Select Sourcing Mode") and the bottom action bar.
+- Keep `overflow: visible` on the table wrapper and render the expanded `ITEM DESCRIPTION` editor (plus Category/Division dropdowns) via a React portal to `document.body` using `position: fixed`, high `z-index`, and viewport-clamped positioning so the full box and `Done` control are never clipped by row or card borders.
+- Auto-focus the active input/textarea on open, enforce visible `caret-color: #0F172A` with no negative text indent or overlapping backdrop, and display typed text immediately as the buyer types.
+
+
+Create the pr and pass all the covergaes and gemini pr check and Conversation conflicts and run locally and ready to merge in test-v3
+```
+
+---
+
+### Prompt 539
+
+**Timestamp**: 2026-12-18T12:06:04+05:30
+
+```text
+continu
+```
+
+---
+
+### Prompt 540
+
+**Timestamp**: 2026-12-18T12:51:10+05:30
+
+```text
+continue All donr?
+```
+
+---
+
+### Prompt 541
+
+**Timestamp**: 2026-12-18T13:17:11+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 542
+
+**Timestamp**: 2026-12-18T13:30:37+05:30
+
+```text
+continue
+```
+
+### Prompt 543
+- **Timestamp**: `2026-12-18T10:28:23+05:30`
+- **Prompt**:
+```text
+check the account count is smae in Action center and admin dashboard
+```
+
+### Prompt 544
+- **Timestamp**: `2026-12-18T10:49:12+05:30`
+- **Prompt**:
+```text
+run locally
+```
+
+### Prompt 545
+- **Timestamp**: `2026-12-18T11:20:40+05:30`
+- **Prompt**:
+```text
+Run a read-only diagnostic on the Vendor count gap (`110,958` vs `633,874`) in dev Cloudflare D1 (`enterprise-qua-d1`), align the `Vendor Accounts (With Login)` count across all screens, and fix the remaining `+15` Buyer count gap in `categoryManagerDashboardController.js`. Do NOT delete any rows from `vendors` or `buyer_accounts`.
+
+### 1. Read-Only Diagnostic on Dev D1 (`vendors` vs `"user"` & `633,804 + 72 = 633,876`)
+Report exact counts from dev D1 (`3e7bf79b-c24d-406d-9d66-b42d56e4c5ad`):
+1. Total rows in `vendors` vs `vendor_stat_snapshots` (+ recent rows delta) vs `KPI_R2_KEYS.SELLER` cached value.
+2. How many `vendors` rows have a matching vendor login in `"user" u JOIN role r` (`VENDOR_ROLE_SQL_LIST`) vs how many `vendors` rows have NO matching `"user"` login (catalog-only), and how many `"user"` vendor logins have NO matching `vendors` row.
+3. Explain why `NETWORK SUPPLIERS (633,804) + BUYER UPLOADED (72) = 633,876` exceeds `TOTAL SUPPLIERS (633,874)` by `2` (overlap between flags vs stale snapshot/cache).
+4. List any duplicate `vendors` records sharing identical email/company (for example `cyz` entries) without modifying data.
+
+### 2. Reconcile Vendor Counts in UI & Queries (`directoryKPIQueries.js`, `vendors-directory`, `categoryManagerDashboardController.js`)
+- Keep all `633,874` catalog rows intact and searchable in `vendors`, while reusing `getLiveAdminCounts` / `VENDOR_ROLE_SQL_LIST` (`"user" JOIN role`) so every portal screen shows the EXACT same vendor login count (`110,958`):
+  - **Vendors Directory (`tab=sellers`)**: Clearly display **Registered Vendor Accounts (With Login)**: `110,958` (matching `/admin/infra-control` 1:1) alongside **Total Suppliers (Catalog)**: `633,874` (and catalog-only count), plus verify/fix the `2`-row overlap in `NETWORK SUPPLIERS` + `BUYER UPLOADED`. Add an optional account filter (`All Suppliers`, `With Login Account`, `Catalog Only`) if supported by the existing seller query path.
+  - **Infra Control (`/admin/infra-control`)**: Keep `110,958` labeled clearly as **Vendor Logins** (with **Buyer Logins: 1,921**), matching Vendors Directory's login count 1:1.
+  - **Admin & CM Dashboard (`/admin/dashboard`, `/category-manager/dashboard`)**: Label `633,874` as **Total Suppliers (Catalog)** and surface **Vendor Logins** (`110,958`) so dashboards and directories are unambiguous.
+
+### 3. Finish Buyer Count Parity on Dashboard (`categoryManagerDashboardController.js`)
+- Update `loadDashboardMetricsFromDB` and `loadDashboardRecordsFromDB` to count/fetch buyers from `"user" u JOIN role r` (`BUYER_ROLE_NAMES` / `BUYER_ROLE_SQL_LIST`), matching `directoryKPIQueries.js` (`1,921`), `Buyers Directory` (`1,921`), and `Infra Control` (`1,921`).
+
+### 4. Cache Sync & Tests
+- Verify `createAccount` / `convertAccountRole` / `deleteAccount` in `adminAccountsController.js` invalidate `KPI_R2_KEYS.SELLER` and `vendor_stat_snapshots` (or rebuild delta) alongside `user`, `buyer_accounts`, `vendors`, and `rfqs` cache tags.
+- Add real `node:sqlite` (`createD1SqliteDatabase`) tests in `backend/__tests__/` verifying:
+  - Vendor login count matches identically across `getLiveAdminCounts`, `getSellerDirectoryKPIStatsFromDB`, and Dashboard metrics even when catalog-only `vendors` rows exist.
+  - Buyer count matches identically across all three even when orphan `buyer_accounts` rows exist.
+- Update affected frontend Jest tests for the clarified KPI labels, then run `npm run qc` (>= 90% per-file coverage across statements, branches, functions, lines).
+
+
+check and fix this and merge the changes in the same pr 689
+```
+
+### Prompt 546
+- **Timestamp**: `2026-12-18T12:06:14+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 547
+- **Timestamp**: `2026-12-18T13:30:59+05:30`
+- **Prompt**:
+```text
+DO it fast it already running from 24 hours please completed?
+```
+
+### Prompt 548
+- **Timestamp**: `2026-12-18T14:40:31+05:30`
+- **Prompt**:
+```text
+How much time it take to completed this it is running from last night?
+```
+
+### Prompt 549
+- **Timestamp**: `2026-12-18T16:32:47+05:30`
+- **Prompt**:
+```text
+continu
+```
+
+### Prompt 550
+- **Timestamp**: `2026-12-18T17:40:41+05:30`
+- **Prompt**:
+```text
+All done? updated code is in this that pr
+```
+
+### Prompt 543
+- **Timestamp**: `2026-12-18T10:28:23+05:30`
+- **Prompt**:
+```text
+check the account count is smae in Action center and admin dashboard
+```
+
+### Prompt 544
+- **Timestamp**: `2026-12-18T10:49:12+05:30`
+- **Prompt**:
+```text
+run locally
+```
+
+### Prompt 545
+- **Timestamp**: `2026-12-18T11:20:40+05:30`
+- **Prompt**:
+```text
+Run a read-only diagnostic on the Vendor count gap (`110,958` vs `633,874`) in dev Cloudflare D1 (`enterprise-qua-d1`), align the `Vendor Accounts (With Login)` count across all screens, and fix the remaining `+15` Buyer count gap in `categoryManagerDashboardController.js`. Do NOT delete any rows from `vendors` or `buyer_accounts`.
+
+### 1. Read-Only Diagnostic on Dev D1 (`vendors` vs `"user"` & `633,804 + 72 = 633,876`)
+Report exact counts from dev D1 (`3e7bf79b-c24d-406d-9d66-b42d56e4c5ad`):
+1. Total rows in `vendors` vs `vendor_stat_snapshots` (+ recent rows delta) vs `KPI_R2_KEYS.SELLER` cached value.
+2. How many `vendors` rows have a matching vendor login in `"user" u JOIN role r` (`VENDOR_ROLE_SQL_LIST`) vs how many `vendors` rows have NO matching `"user"` login (catalog-only), and how many `"user"` vendor logins have NO matching `vendors` row.
+3. Explain why `NETWORK SUPPLIERS (633,804) + BUYER UPLOADED (72) = 633,876` exceeds `TOTAL SUPPLIERS (633,874)` by `2` (overlap between flags vs stale snapshot/cache).
+4. List any duplicate `vendors` records sharing identical email/company (for example `cyz` entries) without modifying data.
+
+### 2. Reconcile Vendor Counts in UI & Queries (`directoryKPIQueries.js`, `vendors-directory`, `categoryManagerDashboardController.js`)
+- Keep all `633,874` catalog rows intact and searchable in `vendors`, while reusing `getLiveAdminCounts` / `VENDOR_ROLE_SQL_LIST` (`"user" JOIN role`) so every portal screen shows the EXACT same vendor login count (`110,958`):
+  - **Vendors Directory (`tab=sellers`)**: Clearly display **Registered Vendor Accounts (With Login)**: `110,958` (matching `/admin/infra-control` 1:1) alongside **Total Suppliers (Catalog)**: `633,874` (and catalog-only count), plus verify/fix the `2`-row overlap in `NETWORK SUPPLIERS` + `BUYER UPLOADED`. Add an optional account filter (`All Suppliers`, `With Login Account`, `Catalog Only`) if supported by the existing seller query path.
+  - **Infra Control (`/admin/infra-control`)**: Keep `110,958` labeled clearly as **Vendor Logins** (with **Buyer Logins: 1,921**), matching Vendors Directory's login count 1:1.
+  - **Admin & CM Dashboard (`/admin/dashboard`, `/category-manager/dashboard`)**: Label `633,874` as **Total Suppliers (Catalog)** and surface **Vendor Logins** (`110,958`) so dashboards and directories are unambiguous.
+
+### 3. Finish Buyer Count Parity on Dashboard (`categoryManagerDashboardController.js`)
+- Update `loadDashboardMetricsFromDB` and `loadDashboardRecordsFromDB` to count/fetch buyers from `"user" u JOIN role r` (`BUYER_ROLE_NAMES` / `BUYER_ROLE_SQL_LIST`), matching `directoryKPIQueries.js` (`1,921`), `Buyers Directory` (`1,921`), and `Infra Control` (`1,921`).
+
+### 4. Cache Sync & Tests
+- Verify `createAccount` / `convertAccountRole` / `deleteAccount` in `adminAccountsController.js` invalidate `KPI_R2_KEYS.SELLER` and `vendor_stat_snapshots` (or rebuild delta) alongside `user`, `buyer_accounts`, `vendors`, and `rfqs` cache tags.
+- Add real `node:sqlite` (`createD1SqliteDatabase`) tests in `backend/__tests__/` verifying:
+  - Vendor login count matches identically across `getLiveAdminCounts`, `getSellerDirectoryKPIStatsFromDB`, and Dashboard metrics even when catalog-only `vendors` rows exist.
+  - Buyer count matches identically across all three even when orphan `buyer_accounts` rows exist.
+- Update affected frontend Jest tests for the clarified KPI labels, then run `npm run qc` (>= 90% per-file coverage across statements, branches, functions, lines).
+
+
+check and fix this and merge the changes in the same pr 689
+```
+
+### Prompt 546
+- **Timestamp**: `2026-12-18T12:06:14+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 547
+- **Timestamp**: `2026-12-18T13:30:59+05:30`
+- **Prompt**:
+```text
+DO it fast it already running from 24 hours please completed?
+```
+
+### Prompt 548
+- **Timestamp**: `2026-12-18T14:40:31+05:30`
+- **Prompt**:
+```text
+How much time it take to completed this it is running from last night?
+```
+
+### Prompt 549
+- **Timestamp**: `2026-12-18T16:32:47+05:30`
+- **Prompt**:
+```text
+continu
+```
+
+### Prompt 550
+- **Timestamp**: `2026-12-18T17:40:41+05:30`
+- **Prompt**:
+```text
+All done? updated code is in this that pr
+```
+
+### Prompt 551
+- **Timestamp**: `2026-12-18T18:15:00+05:30`
+- **Prompt**:
+```text
+continue merge the latest code in that pr and solve all the conversations
+```
+
+### Prompt 552
+- **Timestamp**: `2026-12-18T22:04:08+05:30`
+- **Prompt**:
+```text
+continue please do it fast
+```
+
+### Prompt 553
+- **Timestamp**: `2026-12-18T22:07:22+05:30`
+- **Prompt**:
+```text
+continue please do it fast 
+
+```
+
+### Prompt 554
+- **Timestamp**: `2026-12-18T23:01:54+05:30`
+- **Prompt**:
+
+### Prompt 543
+- **Timestamp**: 2026-12-18 15:58:39 IST
+- **User Prompt**:
+```text
+It is in category manager now tell me in mode0 after close  the rfq this details show for buyer side or not?
+```
+
+### Prompt 544
+- **Timestamp**: 2026-12-18 16:12:22 IST
+- **User Prompt**:
+```text
+No mode0 also the details should display like that only remove the AI Match column in mode 0 and downald execl, quote comparsion down quote comparsion not display in mode 0 strictly in mode0 only
+```
+
+### Prompt 545
+- **Timestamp**: 2026-12-18 16:33:11 IST
+- **User Prompt**:
+```text
+continuw
+```
+
+### Prompt 546
+- **Timestamp**: 2026-12-18 16:45:54 IST
+- **User Prompt**:
+```text
+Check in mode 0 rfq if click quotes don't open maintain previous what i there and only display vendor company name , email , phone number ,unit proce ,Total , lead time ,Bid DOcument&Terms
+```
+
+### Prompt 547
+- **Timestamp**: 2026-12-18 17:07:28 IST
+- **User Prompt**:
+```text
+IN mode 0 RFQ comparisom summary not mention Quotation Comparison Matrix
+and attachment and details also in email strictly for mode 0 not change the template to mode 1,2,3 
+number of quotation {n} and please login in portal to see the vendor details
+```
+
+### Prompt 548
+- **Timestamp**: 2026-12-18 17:40:17 IST
+- **User Prompt**:
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+### Prompt 549
+- **Timestamp**: 2026-12-18 18:15:29 IST
+- **User Prompt**:
+```text
+continue
+```
+
+
+### Prompt 555
+- **Timestamp**: `2026-12-19 10:57:57 IST`
+- **User Prompt**:
+```text
+Why the quotation  is not created and acknowledgment not send
+```
+
+
+### Prompt 556
+- **Timestamp**: `2026-12-19 11:29:40 IST`
+- **User Prompt**:
+```text
+Tell me how too delete this extra 6 brancges
+```
+
+
+### Prompt 557
+- **Timestamp**: `2026-12-19 11:36:47 IST`
+- **User Prompt**:
+```text
+i want to pull all the latest code and changes and change the branch to test-v3
+```
+
+
+### Prompt 558
+- **Timestamp**: `2026-12-19 11:43:30 IST`
+- **User Prompt**:
+```text
+[Cloudflare Workers JSON logs pasted: 2026-12-19T06:10:12.765Z -> 2026-12-19T06:11:11.072Z, truncated after 90KB (<truncated 101710 bytes>)]
+```
+
+
+### Prompt 559
+- **Timestamp**: `2026-12-19 11:47:00 IST`
+- **User Prompt**:
+```text
+[Cloudflare Workers JSON logs pasted again: 2026-12-19T06:10:12.765Z -> 2026-12-19T06:11:11.072Z, truncated after 90KB (<truncated 101562 bytes>)]
+```
+
+
+### Prompt 560
+- **Timestamp**: `2026-12-19 11:51:24 IST`
+- **User Prompt**:
+```text
+[User pasted previous summary/reply text starting with: "Why the quotation  is not created and acknowledgment not send"]
+```
+
+
+### Prompt 561
+- **Timestamp**: `2026-12-19 11:52:40 IST`
+- **User Prompt**:
+```text
+check there is no error in the vendor quotation via email side and raise the pr for this changes to prod-v4 branch
+```
+
+
+### Prompt 562
+- **Timestamp**: `2026-12-19 12:34:53 IST`
+- **User Prompt**:
+```text
+continue the pr branch is test-v3
+```
+
+
+### Prompt 563
+- **Timestamp**: `2026-12-19 14:27:22 IST`
+- **User Prompt**:
+```text
+check once if the vendor submit the quotation in email is the credit decrease -1 or not?
+```
+
+
+### Prompt 564
+- **Timestamp**: `2026-12-19 14:43:14 IST`
+- **User Prompt**:
+```text
+# Task: Enforce Updated Vendor Credit Deduction Rules (Modes 0, 2, 3) & Existing Zero-Credit Upgrade-Plan Email Acknowledgement
 
 ## Strict Constraints
-1. Strict Codebase Reuse: Reuse existing matrix math helpers, SharedBidComparisonMatrix.tsx, bidComparisonExport.ts, storeService.js, vendorQuoteSubmissionQueries.js, rfqController.js, emailGatewayService.js, mailerService.js, ingestion-wizard.tsx, and ManualRFQModal.tsx. Centralize the 5-currency registry in shared constants rather than duplicating currency maps or export pipelines.
-2. Backward Compatibility: Default all new RFQs, email-extracted RFQs, and existing records missing a currency field to 'INR' (₹). Preserve NA handling for single-submission quotes.
-3. Quality & Test Coverage Gate: Maintain >= 90% per-file test coverage across all four metrics (Statements, Branches, Functions, Lines) on all modified frontend and backend files, and pass tsc --noEmit and next lint.
+1. **Single Source of Truth & Strict Reuse:** Update the existing shared credit helpers (`_isBuyerMappedForRfq`, `isVendorMappedToRfqBuyer`, `checkVendorQuotationEligibility`, `getCreditDecision`, and `makeD1VendorQuoteSubmissionStatements` across `emailGatewayService.js` and `storeService.js` / `vendorQuoteSubmissionQueries.js`) so portal and email quote paths share the exact same decision logic. Do NOT duplicate credit logic.
+2. **Reuse Existing Email Templates Only:** When a vendor replies via email with `0` remaining credits, send the acknowledgement/upgrade-plan notice using the **already existing** credits-exhausted / upgrade-plan email template and sender helper in `mailerService.js` / `transactionalEmailTemplates.js`. Do NOT create a new template or hardcode email addresses.
+3. **Preserve Dual-Mailbox & Mode 1 Behavior:** Keep `mode_1` unchanged and keep `VENDOR_INVITE_EMAIL_ADDRESS` (`invitations...`) portal-redirect behavior unchanged.
+4. **Quality & Coverage Gate:** Pass `>= 90%` per-file coverage (Statements, Branches, Functions, Lines) on all modified files, `tsc --noEmit`, and `next lint`.
 
-Part 1: Centralized 5-Currency Registry & Helpers (Backend & Frontend) — DEFAULT_CURRENCY = 'INR', SUPPORTED_CURRENCIES (INR, USD, EUR, GBP, AED), normalizeCurrencyCode, getCurrencySymbol, formatCurrencyValue.
-Part 2: Multi-Currency Across RFQ Creation, Persistence, Vendor Bidding & Email Extraction.
-Part 3: Bid Comparison Matrix & Excel Column Restructuring (Dynamic Currency: Initial Unit Price, Final Unit Price, remove Amount, Initial Total Amount, Final Total Amount).
-Part 4: First Bid (NA) vs. Resubmitted Bid Pricing Logic (Item-Wise & Total Money-Wise).
-Part 5: UI Toggle vs. Portal Excel Download vs. Dual Email Excel Exports (*_ItemWise_Comparison.xlsx and *_RFQLevel_Comparison.xlsx).
-Part 6: Verification Checklist.
+---
 
-change this  in both catgeory manger , Admin and buyer side whenevery is this present
-and create the pr and pass all the coverages
+## 1. Credit Deduction Rules (`_isBuyerMappedForRfq`, `isVendorMappedToRfqBuyer`, `getCreditDecision`, `makeD1VendorQuoteSubmissionStatements`)
+
+Update exemption and charge evaluation across portal **and** email quote submission:
+
+1. **Mode 0 (`mode_0`) — Deduct `-1` for ALL Vendors:**
+   * Deduct **`-1`** credit/quota for **every** vendor submitting a first-time quote on a `mode_0` RFQ — including:
+     * Procucev Network vendors **and** buyer-uploaded internal vendors (ignore `isBuyerMapped` and invitation exemptions in `mode_0`).
+     * **Subscribed and unsubscribed** vendors alike (remove the `unlimited` / generic active-subscription `creditCharged = 0` bypass for `mode_0` so every vendor incurs `rfqDownloadsUsed + 1` and a `vendor_credit_transactions` row with `transaction_type = 'RFQ_QUOTE', amount = -1`).
+     * For free-trial / unsubscribed vendors, decrement `freeQuotationCredits` and `freeRfqDownloadCredits` by `1` and increment `rfqDownloadsUsed` by `1` (inserting `RFQ_QUOTE`, `amount = -1`).
+     * For paid quota plans (`connect`, `select`, case-normalized), increment `rfqDownloadsUsed` by `1` and insert `RFQ_QUOTE`, `amount = -1`.
+     * *Check `unlimited` / non-capped plan edge case:* confirm whether `subscriptionPlan === 'unlimited'` / `isUnlimited` should still record `rfqDownloadsUsed + 1` + `RFQ_QUOTE (-1)` in `mode_0` (and for Procucev vendors in `mode_2`/`mode_3`) without falsely triggering `CREDITS_EXHAUSTED` when there is no finite cap, or strictly require a finite balance.
+
+2. **Modes 2 & 3 (`mode_2`, `mode_3`) — Deduct `-1` for ALL Procucev Vendors; Keep Buyer-Uploaded Internal Exempt:**
+   * **Procucev Network vendors** (not genuinely buyer-uploaded internal vendors — set `ignoreInvitations: true` in **both** `mode_2` and `mode_3` so being listed in `rfq.assignedVendors` or `rfq.followUpData.vendors` alone does NOT exempt a Procucev vendor):
+     * Deduct **`-1`** (subscribed and unsubscribed alike, normalizing plan names case-insensitively and logging `transaction_type = 'RFQ_QUOTE', amount = -1`).
+   * **Buyer-uploaded internal vendors** (truly mapped to the RFQ's buyer via `buyerId`, `buyerAccountId`, `addedByBuyerCompany`, `buyerEmail`, or `mappedBuyerIds`/`buyerIds`):
+     * Do **NOT** deduct (`creditCharged = 0`).
+
+3. **Mode 1 (`mode_1`) — Unchanged:**
+   * Preserve existing `mode_1` behavior as-is (`ignoreInvitations: false`, `0` credit for buyer-uploaded / invited vendors).
+
+---
+
+## 2. Anti-Double-Charge & Portal Download Parity (All Modes)
+
+1. **Do NOT Deduct If Already Unlocked in Portal:**
+   * If `vendor.unlockedRfqIds` already contains `rfq.id` **or** `rfq.rfqNumber`, keep `creditCharged = 0` on both portal and email quotation submission (even in `mode_0`, and for Procucev vendors in `mode_2`/`mode_3`).
+2. **Do NOT Deduct on Resubmission / Duplicate Replay:**
+   * Check **both** `rfq.id` and `rfq.rfqNumber` against `vendor.quotedRfqIds` (fixing any `rfq.id`-only asymmetry), plus `vendor_credit_transactions.idempotency_key` scoped to `(vendorId, rfqId)` so legitimate email resubmissions stay `0`.
+3. **Write Back `unlockedRfqIds` When Email Quote Charges `-1`:**
+   * Inside `makeD1VendorQuoteSubmissionStatements`, whenever `creditCharged = -1` for an email quote, also append `rfq.id` (and keep `rfq.rfqNumber` matched) to `vendor.unlockedRfqIds` atomically in the same D1 batch so downloading the RFQ later in the portal does NOT charge a second `-1`.
+4. **Eligibility Parity:**
+   * Ensure `checkVendorQuotationEligibility` uses the exact same helper/rules as `getCreditDecision` so eligibility checks and deductions never disagree (and a `0`-credit vendor can still resubmit an already-quoted or already-unlocked RFQ).
+
+---
+
+## 3. Zero-Credit Email Reply Handling (`processVendorQuoteMessage`)
+
+When an email quote arrives on `VENDOR_DIRECT_RFQ_EMAIL_ADDRESS` for a vendor who requires `-1` credit deduction and has **`0` remaining credits/quota** (and has NOT already unlocked or quoted this RFQ):
+
+1. **Do NOT Create the Quotation:**
+   * Do not call `submitVendorQuoteDurably`, do not generate a `qid`, and do not push credits/quota negative.
+2. **Log `CREDITS_EXHAUSTED`:**
+   * Record `CREDITS_EXHAUSTED` in `email_ingestion_log` with the RFQ reference, vendor info, and reason, and move the email out of Inbox/Unread using the existing `CREDITS_EXHAUSTED` label handling (`Error` label) so it does not retry in a loop.
+3. **Send Existing Upgrade-Plan / Zero-Credit Acknowledgement Template:**
+   * Reuse the existing credits-exhausted / upgrade-plan acknowledgement template in `mailerService.js` / `transactionalEmailTemplates.js` (sent from `VENDOR_DIRECT_RFQ_EMAIL_ADDRESS`, no hardcoded addresses).
+   * Confirm the email informs the vendor their credits are `0`, their quotation was not submitted, and includes the existing plan-upgrade link/CTA. (If the email was CC-attributed, keep `To: fromAddress` with the vendor + inbound CCs deduplicated in `CC:`.)
+
+---
+
+## 4. Tests & Verification
+
+1. **Update / Add Unit Tests (backend Jest suites):**
+   * **`mode_0`:**
+     * Buyer-uploaded internal vendor (1st time, not unlocked) → deducts `-1` and logs `RFQ_QUOTE (-1)`.
+     * Procucev vendor (unsubscribed free-trial **and** subscribed `connect`/`select`/active plan) → deducts `-1` and logs `RFQ_QUOTE (-1)`.
+     * Vendor who already downloaded/unlocked the RFQ in the portal (`unlockedRfqIds` matches `rfq.id` or `rfq.rfqNumber`) → `0` deducted.
+     * Resubmission (`quotedRfqIds` matches `rfq.id` or `rfq.rfqNumber`) → `0` deducted.
+   * **`mode_2` & `mode_3`:**
+     * Procucev Network vendor (subscribed & unsubscribed, even if present in `assignedVendors`/`followUpData.vendors`) → deducts `-1` and logs `RFQ_QUOTE (-1)`.
+     * Buyer-uploaded internal vendor → `0` deducted.
+   * **Email quote with `0` credits remaining (`mode_0`, `mode_2`, `mode_3`):**
+     * Does NOT create a quotation (`qid`), logs `CREDITS_EXHAUSTED`, moves message out of Unread/Inbox, and triggers the **existing** zero-credit / upgrade-plan acknowledgement email template.
+   * **Download after email quote:**
+     * Charging `-1` on email quote records the RFQ in `unlockedRfqIds` so a later portal download does not double-charge.
+   * **`mode_1` regression:** Confirm `mode_1` behavior is unchanged.
+2. **Run Checks:**
+   * Run affected backend Jest suites with coverage (`>= 90%` per file across Statements, Branches, Functions, Lines), `tsc --noEmit`, and `next lint`.
+```
+
+
+### Prompt 565
+- **Timestamp**: `2026-12-19 14:45:08 IST`
+- **User Prompt**:
+```text
+continue
+```
+
+
+### Prompt 566
+- **Timestamp**: `2026-12-19 16:16:00 IST`
+- **User Prompt**:
+```text
+All this code merge in 695 pr
+```
+
+
+### Prompt 567
+- **Timestamp**: `2026-12-19 14:15:00 IST`
+- **User Prompt**:
+```text
+check in admin portal create buyer and vendor , switch account working in  dev but in prod it is showing internal error while creating vendor account and switch buuyer to vendor accouu t check why ?
+```
+
+
+### Prompt 568
+- **Timestamp**: `2026-12-19 14:40:00 IST`
+- **User Prompt**:
+```text
+check is there any error we have in admin portal and action center credit increase / decrease trail period offline payment all this things
+```
+
+
+### Prompt 569
+- **Timestamp**: `2026-12-19 14:55:00 IST`
+- **User Prompt**:
+```text
+continue
+```
+
+
+### Prompt 570
+- **Timestamp**: `2026-12-19 15:09:00 IST`
+- **User Prompt**:
+```text
+create the pr and pass all the coverages and double time check any issue is there in admin account and CM /admin action center
+```
+
+
+### Prompt 571
+- **Timestamp**: `2026-12-19 16:20:20 IST`
+- **User Prompt**:
+```text
+continue do it very fast
+```
+
+
+### Prompt 572
+- **Timestamp**: `2026-12-19 18:21:07 IST`
+- **User Prompt**:
+```text
+origin/fix/vendor-freemium-active-when-credits-zero
+
+Commit: ba312e0d — feat(evaluation): complete vendor evaluation workflow and Mode 3 top-10 ranking (13 files changed, 631 insertions(+), 47 deletions(-))
+
+
+Analsize this mode 3 code from this brach
+```
+
+
+### Prompt 572
+- **Timestamp**: `2026-12-19 18:22:11 IST`
+- **User Prompt**:
+```text
+pass all the covergaes
 ```

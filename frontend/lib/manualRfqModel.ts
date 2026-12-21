@@ -34,7 +34,13 @@ import {
   type PostOfficeDetail,
 } from './validationSchemas';
 import { UI_STRINGS, formatString } from './uiStrings';
-import { DEFAULT_CURRENCY, normalizeCurrencyCode } from './constants';
+import {
+  DEFAULT_CURRENCY,
+  isPresetCurrencyCode,
+  isValidCustomCurrencyCode,
+  normalizeCurrencyCode,
+  normalizeCurrencyName,
+} from './constants';
 import type {
   ExtractedEntity,
   ManualRFQForm,
@@ -215,6 +221,7 @@ export function createEmptyManualRFQForm(): ManualRFQForm {
     majorCategory: '',
     minorCategory: '',
     currency: DEFAULT_CURRENCY,
+    currencyName: '',
     estimatedBudget: null,
     targetDeliveryDate: '',
     deliveryLocation: '',
@@ -306,6 +313,24 @@ export function isManualRFQLineItemComplete(item: ManualRFQLineItem): boolean {
 }
 
 /**
+ * Validates Currency Name & Currency Code when a non-preset ("Others") currency is selected.
+ */
+export function validateCustomCurrencyFields(
+  currency?: unknown,
+  currencyName?: unknown
+): { currency?: string; currencyName?: string } {
+  if (isPresetCurrencyCode(currency)) return {};
+  const errors: { currency?: string; currencyName?: string } = {};
+  if (normalizeCurrencyName(currencyName).length < 2) {
+    errors.currencyName = UI_STRINGS.manualRfqModal.currencyNameRequired;
+  }
+  if (!isValidCustomCurrencyCode(currency)) {
+    errors.currency = UI_STRINGS.manualRfqModal.currencyCodeRequired;
+  }
+  return errors;
+}
+
+/**
  * Validate the whole form.
  *
  * Reports every problem at once rather than the first one, so the buyer can fix a
@@ -378,6 +403,9 @@ export function validateManualRFQForm(
   if (form.estimatedBudget !== null && Number(form.estimatedBudget) < 0) {
     formErrors.estimatedBudget = MANUAL.budgetNegative;
   }
+  const currencyErrors = validateCustomCurrencyFields(form.currency, form.currencyName);
+  if (currencyErrors.currencyName) formErrors.currencyName = currencyErrors.currencyName;
+  if (currencyErrors.currency) formErrors.currency = currencyErrors.currency;
 
   // Mandatory, and a date that has already passed cannot be the delivery target.
   if (clean(form.targetDeliveryDate) === '') {
@@ -537,6 +565,11 @@ export function toRFQCreatePayload(
   // Derived from the rows, never a stale header paired with a row's minor.
   const header = deriveHeaderCategory(form, items);
 
+  const normalizedCurrency = normalizeCurrencyCode(form.currency);
+  const normalizedCurrencyName = !isPresetCurrencyCode(normalizedCurrency)
+    ? normalizeCurrencyName(form.currencyName)
+    : '';
+
   return {
     title: clean(form.title),
     category: header.majorCategory,
@@ -548,7 +581,8 @@ export function toRFQCreatePayload(
     // Zero rather than null: the column is NOT NULL, and zero is rendered as
     // "not set" rather than as a real ceiling of nothing.
     budget: form.estimatedBudget === null ? 0 : Number(form.estimatedBudget),
-    currency: normalizeCurrencyCode(form.currency),
+    currency: normalizedCurrency,
+    ...(normalizedCurrencyName ? { currencyName: normalizedCurrencyName } : {}),
     targetDeliveryDate: clean(form.targetDeliveryDate),
     deliveryLocation: clean(form.deliveryLocation),
     deliveryPincode: clean(form.deliveryPincode),

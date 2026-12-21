@@ -93,6 +93,12 @@ describe('Backend Logs Controller & Endpoints Suite', () => {
     expect(resGood.body.data.category).toBe('BUYER_UI');
     expect(resGood.body.data.stackTrace).toContain('frontend/app.ts:22:1');
 
+    // Frontend entries go to the console only: the admin log list never holds them.
+    const frontendMessages = ['Default log test', 'User clicked dispatch RFQ button'];
+    expect(logger.inMemoryLogs.some((entry) => frontendMessages.includes(entry.message))).toBe(false);
+    const listed = await request(app).get('/api/logs?limit=500').set(authHeader('admin')).expect(200);
+    expect(listed.body.logs.some((entry) => frontendMessages.includes(entry.message))).toBe(false);
+
     const oversizedStack = await request(app)
       .post('/api/logs')
       .set(authHeader('admin'))
@@ -209,14 +215,14 @@ describe('Backend Logs Controller & Endpoints Suite', () => {
     logger.queryLogs = origQueryLogs;
 
     // 2. createLog error
-    const origLog = logger.log;
-    logger.log = () => {
+    const origLogToConsoleOnly = logger.logToConsoleOnly;
+    logger.logToConsoleOnly = () => {
       throw new Error('Unexpected Create Failure');
     };
     const resCreate = await request(app).post('/api/logs').set(authHeader('admin')).send({ message: 'Valid message' }).expect(500);
     expect(resCreate.body.success).toBe(false);
     expect(resCreate.body.error).toBe('Internal Server Error');
-    logger.log = origLog;
+    logger.logToConsoleOnly = origLogToConsoleOnly;
 
     // 3. purgeLogs error
     const origPurge = logger.purgeExpiredLogs;

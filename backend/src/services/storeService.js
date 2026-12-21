@@ -29,6 +29,7 @@ const {
   resolveRfqBiddingWindowEndMs,
   RFQ_CLOSURE_MESSAGES,
   V0_QUOTES_DISPATCH_WINDOW_MS,
+  MODE_0_QUOTE_EMAIL_INTERVAL_MS,
   RFQ_STATE_WRITE_RETRIES,
   PERSISTED_RECORD_WRITE_RETRIES,
   RFQ_NOTIFICATION_MESSAGES,
@@ -68,6 +69,7 @@ const {
   STORE_HYDRATION_READ_LIMITS,
   DEFAULT_CURRENCY,
   normalizeCurrencyCode,
+  resolveCurrencyNameForCode,
 } = require('../config/constants');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
 const crypto = require('crypto');
@@ -78,6 +80,11 @@ const auditLogQueries = require('../db/auditLogQueries');
 const paymentActivationQueries = require('../db/paymentActivationQueries');
 const identityQueries = require('../db/identityQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
+const {
+  evaluateQuoteCreditState,
+  resolveModeCreditPolicy,
+  listContainsRfq,
+} = require('../db/vendorQuoteCreditQueries');
 const { getWaitUntil, isD1Overloaded, isRetryableD1Error } = require('../db/d1Bridge');
 const { createAuditEntry, verifyAuditTrail } = require('./auditService');
 const { evaluateQuotes, calculate360Evaluation, calculateRevisedRating } = require('./evaluationService');
@@ -300,18 +307,44 @@ function vendorMajorKeys(vendor) {
 
 const deferredVendorPlanRfqs = new WeakSet();
 
+function applyUpdatedRfqCurrencyFields(merged, updates, previous = null) {
+  const nextCurrency = normalizeCurrencyCode(updates?.currency ?? previous?.currency ?? merged?.currency);
+  const rawName = updates && updates.currencyName !== undefined
+    ? updates.currencyName
+    : (updates && updates.currency !== undefined ? '' : (previous?.currencyName ?? merged?.currencyName));
+  const nextCurrencyName = resolveCurrencyNameForCode(nextCurrency, rawName);
+  const result = { ...merged, currency: nextCurrency };
+  if (nextCurrencyName) {
+    result.currencyName = nextCurrencyName;
+  } else {
+    delete result.currencyName;
+  }
+  return result;
+}
+
 function normalizeRFQForRead(rfq) {
   const normalized = { ...rfq };
   delete normalized.vendorInvitationTargets;
   delete normalized.gatewayNotificationTarget;
   delete normalized.vendorPlanPending;
   normalized.currency = normalizeCurrencyCode(normalized.currency);
+  const rfqCurrencyName = resolveCurrencyNameForCode(normalized.currency, normalized.currencyName);
+  if (rfqCurrencyName) {
+    normalized.currencyName = rfqCurrencyName;
+  } else {
+    delete normalized.currencyName;
+  }
   if (Array.isArray(normalized.quotes)) {
-    normalized.quotes = normalized.quotes.map((q) => (
-      q && typeof q === 'object'
-        ? { ...q, currency: normalizeCurrencyCode(q.currency || normalized.currency) }
-        : q
-    ));
+    normalized.quotes = normalized.quotes.map((q) => {
+      if (!q || typeof q !== 'object') return q;
+      const quoteCurrency = normalizeCurrencyCode(q.currency || normalized.currency);
+      const quoteCurrencyName = resolveCurrencyNameForCode(quoteCurrency, q.currencyName || rfqCurrencyName);
+      return {
+        ...q,
+        currency: quoteCurrency,
+        ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
+      };
+    });
   }
   if ((normalized.poFinalised || normalized.poNumber) && normalized.status === 'Closed') {
     normalized.status = 'PO Generated';
@@ -2018,7 +2051,7 @@ class StoreService {
     );
     if (!vendor) return undefined;
     if (scopedBuyerId === 'all') return vendor;
-    if (!vendor.buyerId && !vendor.buyerAccountId) return vendor;
+    if (!vendor.buyerId && !vendor.buyerAccountId && !vendor.organizationId && !vendor.orgId) return vendor;
     if (!scopedBuyerId) return undefined;
     const candidateIds = Array.isArray(scopedBuyerId)
       ? scopedBuyerId.map((id) => String(id).toLowerCase())
@@ -2027,6 +2060,8 @@ class StoreService {
       (sId) =>
         (vendor.buyerId && String(vendor.buyerId).toLowerCase() === sId) ||
         (vendor.buyerAccountId && String(vendor.buyerAccountId).toLowerCase() === sId) ||
+        (vendor.organizationId && String(vendor.organizationId).toLowerCase() === sId) ||
+        (vendor.orgId && String(vendor.orgId).toLowerCase() === sId) ||
         (vendor.buyerEmail && String(vendor.buyerEmail).toLowerCase() === sId) ||
         (vendor.email && String(vendor.email).toLowerCase() === sId) ||
         (vendor.addedByBuyerCompany && String(vendor.addedByBuyerCompany).toLowerCase() === sId)
@@ -3186,9 +3221,11 @@ class StoreService {
 
   _isBuyerMappedForRfq(vendor, rfq) {
     if (!vendor || !rfq) return false;
-    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-    const isMode2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
-    return this.isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations: isMode2 });
+    const policy = resolveModeCreditPolicy(rfq.sourcingMode);
+    if (policy.ignoreBuyerMapping) return false;
+    return this.isVendorMappedToRfqBuyer(vendor, rfq, {
+      ignoreInvitations: policy.ignoreInvitations,
+    });
   }
 
   checkVendorQuotationEligibility(vendorOrId, rfq = null) {
@@ -3204,61 +3241,40 @@ class StoreService {
       };
     }
 
-    const hasUnlimitedQuotes = hasUnlimitedQuoteAccess(vendor);
-    const isBuyerMapped = Boolean(rfq && this._isBuyerMappedForRfq(vendor, rfq));
-
-    const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
-    const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
-    const isGenericSubscribed = Boolean(
-      vendor.isSubscribed === true ||
-      vendor.subscriptionStatus === 'active' ||
-      hasUnlimitedQuotes
+    const rawBuyerMapped = Boolean(rfq && this._isBuyerMappedForRfq(vendor, rfq));
+    const alreadyUnlocked = Boolean(rfq && listContainsRfq(vendor.unlockedRfqIds, rfq.id, rfq.rfqNumber));
+    const alreadyQuoted = Boolean(
+      rfq && (
+        listContainsRfq(vendor.quotedRfqIds, rfq.id, rfq.rfqNumber) ||
+        (Array.isArray(rfq.quotes) && rfq.quotes.some((q) => String(q.vendorId) === String(vendor.id)))
+      )
     );
+    const state = evaluateQuoteCreditState(vendor, rawBuyerMapped, alreadyQuoted, alreadyUnlocked, {
+      sourcingMode: rfq ? rfq.sourcingMode : null,
+      rfqId: rfq?.id,
+      rfqNumber: rfq?.rfqNumber,
+      alreadyQuoted,
+    });
+
     const isSubscribed = Boolean(
-      plan === 'connect' ||
-      plan === 'select' ||
-      isGenericSubscribed
+      state.planQuota !== undefined ||
+      state.isGenericSubscribed ||
+      state.effectiveBuyerMapped ||
+      state.unlimited
     );
-
-    const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? vendor.unlockedRfqIds : [];
-    const quotedList = Array.isArray(vendor.quotedRfqIds) ? vendor.quotedRfqIds : [];
-    const rfqIdStr = rfq?.id ? String(rfq.id) : null;
-    const rfqNumStr = rfq?.rfqNumber ? String(rfq.rfqNumber) : null;
-    const isAlreadyUnlockedOrQuoted = Boolean(
-      (rfqIdStr && (unlockedList.includes(rfqIdStr) || quotedList.includes(rfqIdStr))) ||
-      (rfqNumStr && (unlockedList.includes(rfqNumStr) || quotedList.includes(rfqNumStr)))
-    );
-
-    let remainingCredits;
-    let eligible;
-
-    if (hasUnlimitedQuotes) {
-      remainingCredits = 999999;
-      eligible = true;
-    } else if (planQuota !== undefined) {
-      const planUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
-      remainingCredits = Math.max(0, planQuota - planUsed);
-      eligible = isBuyerMapped || isAlreadyUnlockedOrQuoted || remainingCredits > 0;
-    } else if (isGenericSubscribed) {
-      remainingCredits = 999999;
-      eligible = true;
-    } else {
-      const freeCredits = vendor.freeQuotationCredits !== undefined
-        ? Number(vendor.freeQuotationCredits)
-        : (vendor.freeRfqDownloadCredits !== undefined ? Number(vendor.freeRfqDownloadCredits) : VENDOR_FREE_CREDITS_LIMIT);
-      remainingCredits = Math.max(0, freeCredits);
-      eligible = isBuyerMapped || remainingCredits > 0;
-    }
 
     return {
-      eligible,
-      freeCreditsRemaining: remainingCredits,
-      isSubscribed: isSubscribed || isBuyerMapped || hasUnlimitedQuotes,
-      isBuyerMapped,
-      hasUnlimitedQuotes,
+      eligible: state.eligible,
+      freeCreditsRemaining: state.balance,
+      isSubscribed,
+      isBuyerMapped: state.effectiveBuyerMapped,
+      hasUnlimitedQuotes: state.unlimited,
+      shouldChargeCredit: state.shouldCharge,
+      alreadyUnlocked,
+      alreadyQuoted,
       subscriptionPlan: vendor.subscriptionPlan || 'premium',
-      planQuota,
-      rfqDownloadsUsed: Math.max(0, Number(vendor.rfqDownloadsUsed) || 0),
+      planQuota: state.planQuota,
+      rfqDownloadsUsed: state.downloadsUsed,
     };
   }
 
@@ -3690,68 +3706,56 @@ class StoreService {
     if (!vendor) return null;
 
     const rfq = rfqId ? this.getRFQById(rfqId) : null;
-    const mode = String(rfq?.sourcingMode || '').trim().toLowerCase();
-    const isNetworkMode =
-      mode === 'mode_0' ||
-      mode === 'v0' ||
-      mode === 'version_0' ||
-      mode === 'mode_3' ||
-      mode === 'v3' ||
-      mode === 'version_3' ||
-      mode === 'mode_2' ||
-      mode === 'v2' ||
-      mode === 'version_2';
-
-    const isBuyerMapped = Boolean(
-      rfq &&
-      this.isVendorMappedToRfqBuyer(vendor, rfq)
-    );
-
-    const eligibility = this.checkVendorQuotationEligibility(vendor, rfq);
+    const rawBuyerMapped = Boolean(rfq && this._isBuyerMappedForRfq(vendor, rfq));
     const quotedRfqIds = Array.isArray(vendor.quotedRfqIds) ? [...vendor.quotedRfqIds] : [];
     const canonicalId = rfq?.id ? String(rfq.id).trim() : (rfqId ? String(rfqId).trim() : null);
     const canonicalRfqNumber = rfq?.rfqNumber ? String(rfq.rfqNumber).trim() : null;
     const alreadyQuoted = Boolean(
-      (canonicalId && quotedRfqIds.includes(canonicalId)) ||
-      (canonicalRfqNumber && quotedRfqIds.includes(canonicalRfqNumber)) ||
-      (rfqId && quotedRfqIds.includes(String(rfqId).trim()))
+      listContainsRfq(quotedRfqIds, canonicalId || rfqId, canonicalRfqNumber)
     );
 
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const alreadyUnlocked = Boolean(
-      (canonicalId && unlockedList.includes(canonicalId)) ||
-      (canonicalRfqNumber && unlockedList.includes(canonicalRfqNumber))
+      listContainsRfq(unlockedList, canonicalId || rfqId, canonicalRfqNumber)
     );
 
-    const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
-    const planQuota = this.effectiveVendorPlanQuota(vendor, eligibility.hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
-    const shouldDeductCredit = planQuota !== undefined
-      ? (!alreadyQuoted && !alreadyUnlocked && !isBuyerMapped && !eligibility.hasUnlimitedQuotes)
-      : (!alreadyQuoted && !isBuyerMapped && !eligibility.hasUnlimitedQuotes);
+    const state = evaluateQuoteCreditState(vendor, rawBuyerMapped, alreadyQuoted, alreadyUnlocked, {
+      sourcingMode: rfq ? rfq.sourcingMode : null,
+      rfqId: canonicalId || rfqId,
+      rfqNumber: canonicalRfqNumber,
+      alreadyQuoted,
+    });
+    const isBuyerMapped = state.effectiveBuyerMapped;
+    const shouldDeductCredit = state.shouldCharge;
 
-    let nextDownloadsUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
-    let newCredits = eligibility.freeCreditsRemaining;
+    let nextDownloadsUsed = state.downloadsUsed;
+    let newCredits = state.balance;
 
     if (shouldDeductCredit) {
-      if (planQuota !== undefined) {
-        nextDownloadsUsed += 1;
-        newCredits = Math.max(0, planQuota - nextDownloadsUsed);
+      nextDownloadsUsed += 1;
+      if (state.planQuota !== undefined) {
+        newCredits = Math.max(0, state.planQuota - nextDownloadsUsed);
+      } else if (state.isNonCapped) {
+        newCredits = vendor.freeQuotationCredits !== undefined || vendor.freeRfqDownloadCredits !== undefined
+          ? Math.max(0, state.freeBalance - 1)
+          : state.freeBalance;
       } else {
-        nextDownloadsUsed += 1;
-        newCredits = Math.max(0, eligibility.freeCreditsRemaining - 1);
+        newCredits = Math.max(0, state.freeBalance - 1);
       }
     }
 
     if (!alreadyQuoted) {
-      if (canonicalId) quotedRfqIds.push(canonicalId);
-      if (canonicalRfqNumber && canonicalRfqNumber !== canonicalId) quotedRfqIds.push(canonicalRfqNumber);
+      if (canonicalId && !listContainsRfq(quotedRfqIds, canonicalId)) quotedRfqIds.push(canonicalId);
+      if (canonicalRfqNumber && canonicalRfqNumber !== canonicalId && !listContainsRfq(quotedRfqIds, canonicalRfqNumber)) {
+        quotedRfqIds.push(canonicalRfqNumber);
+      }
     }
 
-    // Also ensure RFQ is marked in unlockedRfqIds
-    if (canonicalId && !unlockedList.includes(canonicalId)) {
+    // Also ensure RFQ is marked in unlockedRfqIds (store both canonicalId and canonicalRfqNumber)
+    if (canonicalId && !unlockedList.some((x) => String(x) === canonicalId)) {
       unlockedList.push(canonicalId);
     }
-    if (canonicalRfqNumber && !unlockedList.includes(canonicalRfqNumber)) {
+    if (canonicalRfqNumber && !unlockedList.some((x) => String(x) === canonicalRfqNumber)) {
       unlockedList.push(canonicalRfqNumber);
     }
 
@@ -3764,11 +3768,18 @@ class StoreService {
       unlockedRfqIds: unlockedList,
       rfqDownloadsUsed: nextDownloadsUsed,
     };
-    if (planQuota === undefined) {
-      vendor.freeQuotationCredits = newCredits;
-      vendor.freeRfqDownloadCredits = newCredits;
-      updates.freeQuotationCredits = newCredits;
-      updates.freeRfqDownloadCredits = newCredits;
+    if (state.planQuota === undefined) {
+      const shouldSyncFreeFields =
+        !state.isNonCapped ||
+        vendor.freeQuotationCredits !== undefined ||
+        vendor.freeRfqDownloadCredits !== undefined;
+      if (shouldSyncFreeFields) {
+        const syncedBalance = state.isNonCapped ? newCredits : newCredits;
+        vendor.freeQuotationCredits = syncedBalance;
+        vendor.freeRfqDownloadCredits = syncedBalance;
+        updates.freeQuotationCredits = syncedBalance;
+        updates.freeRfqDownloadCredits = syncedBalance;
+      }
       if (shouldDeductCredit) {
         vendor.freeCreditsUsed = (Number(vendor.freeCreditsUsed) || 0) + 1;
         updates.freeCreditsUsed = vendor.freeCreditsUsed;
@@ -3778,8 +3789,8 @@ class StoreService {
     const updated = this.updateVendor(vendor.id, updates);
 
     logger.info(
-      `Quotation credit updated for vendor ${vendor.name || vendor.id}: remaining ${newCredits} (RFQ ${rfqId || 'N/A'}, subscribed: ${eligibility.isSubscribed}, buyerMapped: ${isBuyerMapped})`,
-      { vendorId: vendor.id, freeQuotationCredits: newCredits, isSubscribed: eligibility.isSubscribed, isBuyerMapped },
+      `Quotation credit updated for vendor ${vendor.name || vendor.id}: remaining ${newCredits} (RFQ ${rfqId || 'N/A'}, subscribed: ${Boolean(state.planQuota !== undefined || state.isGenericSubscribed || state.unlimited)}, buyerMapped: ${isBuyerMapped})`,
+      { vendorId: vendor.id, freeQuotationCredits: newCredits, isSubscribed: Boolean(state.planQuota !== undefined || state.isGenericSubscribed || state.unlimited), isBuyerMapped },
       'STORE_SERVICE'
     );
 
@@ -3816,7 +3827,10 @@ class StoreService {
       throw persistError;
     }
 
-    const isResubmission = Array.isArray(rfq.quotes) && rfq.quotes.some((quote) => String(quote.vendorId) === String(vendor.id));
+    const isResubmission = (
+      (Array.isArray(rfq.quotes) && rfq.quotes.some((quote) => String(quote.vendorId) === String(vendor.id))) ||
+      listContainsRfq(vendor.quotedRfqIds, rfq.id, rfq.rfqNumber)
+    );
     const eligibility = this.checkVendorQuotationEligibility(vendor, rfq);
     if (!eligibility.eligible && !isResubmission) {
       const error = new Error('Your free quotation credits have been used. Upgrade your subscription to submit another quote.');
@@ -3834,7 +3848,8 @@ class StoreService {
         rfqNumber: rfq.rfqNumber || null,
         transactionId: `qtx-${crypto.randomUUID()}`,
         idempotencyKey: `rfq-quote:${vendor.id}:${rfq.id}`,
-        isBuyerMapped: this.isVendorMappedToRfqBuyer(vendor, rfq),
+        isBuyerMapped: eligibility.isBuyerMapped,
+        sourcingMode: rfq.sourcingMode || null,
         isResubmission,
       });
     } catch (error) {
@@ -5220,6 +5235,9 @@ class StoreService {
       // null, and the UI shows it as not stated. Zero is never stored in its place.
       budget: budgetAmount,
       currency: normalizeCurrencyCode(rfqData.currency || rfqData.currencyCode),
+      ...(resolveCurrencyNameForCode(rfqData.currency || rfqData.currencyCode, rfqData.currencyName)
+        ? { currencyName: resolveCurrencyNameForCode(rfqData.currency || rfqData.currencyCode, rfqData.currencyName) }
+        : {}),
       // Vendors price freight against these, so they round-trip with the RFQ.
       deliveryLocation: resolvedLocation || '',
       deliveryCity: resolvedCity || '',
@@ -6134,17 +6152,16 @@ class StoreService {
 
     const oldStatus = this.rfqs[idx].status;
     let quotes = updates.quotes ? evaluateQuotes(updates.quotes) : this.rfqs[idx].quotes;
-    const normalizedUpdates = updates && updates.currency !== undefined
-      ? { ...updates, currency: normalizeCurrencyCode(updates.currency) }
-      : updates;
-
-    const updated = {
-      ...this.rfqs[idx],
-      ...normalizedUpdates,
-      currency: normalizeCurrencyCode(normalizedUpdates?.currency ?? this.rfqs[idx].currency),
-      quotes,
-      quotesCount: quotes.length,
-    };
+    const updated = applyUpdatedRfqCurrencyFields(
+      {
+        ...this.rfqs[idx],
+        ...updates,
+        quotes,
+        quotesCount: quotes.length,
+      },
+      updates,
+      this.rfqs[idx]
+    );
     this.rfqs[idx] = updated;
     this._lastRfqSyncTime = 0;
     this._lastRfqSyncMap.clear();
@@ -6162,19 +6179,19 @@ class StoreService {
       if (idx === -1) return null;
       const previous = this.rfqs[idx];
       const resolvedUpdates = resolveUpdates(previous);
-      const normalizedResolved = resolvedUpdates && resolvedUpdates.currency !== undefined
-        ? { ...resolvedUpdates, currency: normalizeCurrencyCode(resolvedUpdates.currency) }
-        : resolvedUpdates;
       const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
-      const quotes = Array.isArray(normalizedResolved.quotes) ? evaluateQuotes(normalizedResolved.quotes) : previousQuotes;
-      const updated = {
-        ...previous,
-        ...normalizedResolved,
-        id: previous.id,
-        currency: normalizeCurrencyCode(normalizedResolved?.currency ?? previous.currency),
-        quotes,
-        quotesCount: quotes.length,
-      };
+      const quotes = Array.isArray(resolvedUpdates.quotes) ? evaluateQuotes(resolvedUpdates.quotes) : previousQuotes;
+      const updated = applyUpdatedRfqCurrencyFields(
+        {
+          ...previous,
+          ...resolvedUpdates,
+          id: previous.id,
+          quotes,
+          quotesCount: quotes.length,
+        },
+        resolvedUpdates,
+        previous
+      );
       const publicUpdated = normalizeRFQForRead(updated);
       this.rfqs[idx] = publicUpdated;
       this._notifyRFQUpdate(publicUpdated, previous.status, resolvedUpdates);
@@ -6194,19 +6211,19 @@ class StoreService {
       for (let attempt = 0; attempt < RFQ_STATE_WRITE_RETRIES; attempt += 1) {
         previous = snapshot.rfq;
         appliedUpdates = resolveUpdates(previous);
-        if (appliedUpdates && appliedUpdates.currency !== undefined) {
-          appliedUpdates = { ...appliedUpdates, currency: normalizeCurrencyCode(appliedUpdates.currency) };
-        }
         const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
         const quotes = Array.isArray(appliedUpdates.quotes) ? evaluateQuotes(appliedUpdates.quotes) : previousQuotes;
-        const candidate = {
-          ...previous,
-          ...appliedUpdates,
-          id: previous.id,
-          currency: normalizeCurrencyCode(appliedUpdates?.currency ?? previous.currency),
-          quotes,
-          quotesCount: quotes.length,
-        };
+        const candidate = applyUpdatedRfqCurrencyFields(
+          {
+            ...previous,
+            ...appliedUpdates,
+            id: previous.id,
+            quotes,
+            quotesCount: quotes.length,
+          },
+          appliedUpdates,
+          previous
+        );
         if (options.outboxEvent) {
           // eslint-disable-next-line no-await-in-loop
           const atomicResult = await rfqInquiryQueries.updateRFQAndEnqueueInquiryEmailInDB(
@@ -6646,7 +6663,7 @@ class StoreService {
     );
   }
 
-  applyQuoteBidPriceHistory(incomingQuote, existingQuotes, rfqCurrency = DEFAULT_CURRENCY) {
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes, rfqCurrency = DEFAULT_CURRENCY, rfqCurrencyName = '') {
     const numOrNull = (val) => (
       val !== null &&
       val !== undefined &&
@@ -6675,6 +6692,10 @@ class StoreService {
       ? true
       : (Boolean(incomingQuote?.hasResubmitted) || submissionCount >= 2);
     const quoteCurrency = normalizeCurrencyCode(incomingQuote?.currency || previousQuote?.currency || rfqCurrency);
+    const quoteCurrencyName = resolveCurrencyNameForCode(
+      quoteCurrency,
+      incomingQuote?.currencyName || previousQuote?.currencyName || rfqCurrencyName
+    );
 
     const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
       ? incomingQuote.lineItemQuotes.map((li) => {
@@ -6752,6 +6773,7 @@ class StoreService {
     return {
       ...incomingQuote,
       currency: quoteCurrency,
+      ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
       submissionCount,
       hasResubmitted,
       ...(quoteInitialUnit !== null ? { initialUnitPrice: quoteInitialUnit } : {}),
@@ -6769,7 +6791,7 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes, rfq.currency);
+    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes, rfq.currency, rfq.currencyName);
     const quotes = trackedQuote.vendorId
       ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
       : [...existingQuotes, trackedQuote];
@@ -7013,9 +7035,7 @@ class StoreService {
       const vendorHasSubmitted = Array.isArray(rfq.quotes) && rfq.quotes.some(
         (existingQuote) => String(existingQuote.vendorId) === String(vendor.id)
       );
-      const vendorHasCreditMarker = Array.isArray(vendor.quotedRfqIds) && vendor.quotedRfqIds.some(
-        (quotedRfqId) => String(quotedRfqId) === String(rfq.id)
-      );
+      const vendorHasCreditMarker = listContainsRfq(vendor.quotedRfqIds, rfq.id, rfq.rfqNumber);
       const isResubmission = vendorHasSubmitted || vendorHasCreditMarker;
       const eligibility = this.checkVendorQuotationEligibility(vendor, rfq);
       if (!eligibility.eligible && !isResubmission) {
@@ -7076,6 +7096,7 @@ class StoreService {
           transactionId: `tx-${crypto.randomUUID()}`,
           idempotencyKey,
           isBuyerMapped: eligibility.isBuyerMapped,
+          sourcingMode: rfq.sourcingMode || null,
           isResubmission,
           quoteId: durableQuoteId,
           quoteNotificationEventId,
@@ -14246,6 +14267,181 @@ class StoreService {
         }, 'STORE_SERVICE');
       }
     }
+    return { checked: candidates.length, dispatched, skipped, failed };
+  }
+
+  /**
+   * Build a deterministic signature of all quotes currently on a Mode 0 RFQ so
+   * the scheduler detects new quotes and vendor resubmissions without resending
+   * unchanged snapshots.
+   */
+  _buildMode0QuoteDispatchSignature(rfq) {
+    const quotes = Array.isArray(rfq && rfq.quotes) ? rfq.quotes : [];
+    if (quotes.length === 0) return null;
+    const parts = quotes
+      .map((q, idx) => {
+        const vendorKey = String(q.vendorId || q.id || idx).trim();
+        const rev = Number.isFinite(Number(q.revisionCount)) ? Number(q.revisionCount) : 0;
+        const unit = q.unitPrice != null ? String(q.unitPrice) : '';
+        const total = q.totalPrice != null ? String(q.totalPrice) : '';
+        const ts = String(q.updatedAt || q.submittedAt || '').trim();
+        return `${vendorKey}:${rev}:${unit}:${total}:${ts}`;
+      })
+      .sort();
+    const digest = crypto.createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16);
+    return `${quotes.length}:${digest}`;
+  }
+
+  /**
+   * Mode 0 ONLY: Sweep open mode_0 RFQs that have submitted quotes and dispatch
+   * one compiled comparison email per rfqId via VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
+   * when new or resubmitted quotes arrive (throttled by MODE_0_QUOTE_EMAIL_INTERVAL_MS).
+   * Uses targeted D1 queries — never calls hydrateFromDB().
+   */
+  async dispatchScheduledMode0QuoteEmails(limit = 10, { now = new Date() } = {}) {
+    const nowDate = now instanceof Date ? now : new Date(now);
+    const nowMs = nowDate.getTime();
+    const nowIso = nowDate.toISOString();
+    const hasStorage = pool.hasStorage();
+    const candidates = hasStorage
+      ? await domainQueries.listMode0RfqsWithQuotesFromDB(limit).catch(() => [])
+      : this.rfqs.filter((r) => (
+          r &&
+          this.isV0SourcingMode(r.sourcingMode) &&
+          !['Closed', 'Expired', 'PO Generated'].includes(r.status) &&
+          Array.isArray(r.quotes) &&
+          r.quotes.length > 0
+        )).slice(0, limit);
+
+    let dispatched = 0;
+    let skipped = 0;
+    let failed = 0;
+    if (!this._mode0QuoteDispatchInFlight) this._mode0QuoteDispatchInFlight = new Set();
+
+    for (const candidate of candidates) {
+      if (!candidate || !candidate.rfqNumber || !this.isV0SourcingMode(candidate.sourcingMode)) {
+        skipped += 1;
+        continue;
+      }
+      const signature = this._buildMode0QuoteDispatchSignature(candidate);
+      if (!signature || candidate.mode0QuoteDispatchSignature === signature) {
+        skipped += 1;
+        continue;
+      }
+      const lastSentMs = candidate.mode0QuoteDispatchedAt ? Date.parse(candidate.mode0QuoteDispatchedAt) : NaN;
+      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < MODE_0_QUOTE_EMAIL_INTERVAL_MS) {
+        skipped += 1;
+        continue;
+      }
+      if (this._mode0QuoteDispatchInFlight.has(candidate.rfqNumber)) {
+        skipped += 1;
+        continue;
+      }
+
+      const quotes = candidate.quotes;
+      const previousSignature = candidate.mode0QuoteDispatchSignature || '';
+      const previousDispatchedAt = candidate.mode0QuoteDispatchedAt || null;
+      const previousCount = candidate.mode0QuoteDispatchedCount ?? null;
+      this._mode0QuoteDispatchInFlight.add(candidate.rfqNumber);
+
+      let claimedRfq = null;
+      try {
+        if (hasStorage) {
+          claimedRfq = await domainQueries.claimMode0QuoteEmailDispatchInDB(candidate.rfqNumber, {
+            signature,
+            dispatchedAtIso: nowIso,
+            dispatchedCount: quotes.length,
+            expectedPreviousSignature: previousSignature,
+          });
+          if (!claimedRfq) {
+            skipped += 1;
+            continue;
+          }
+        } else {
+          const idx = this.rfqs.findIndex((item) => item && (item.rfqNumber === candidate.rfqNumber || item.id === candidate.id));
+          const liveRfq = idx >= 0 ? this.rfqs[idx] : candidate;
+          if (liveRfq.mode0QuoteDispatchSignature === signature) {
+            skipped += 1;
+            continue;
+          }
+          liveRfq.mode0QuoteDispatchSignature = signature;
+          liveRfq.mode0QuoteDispatchedAt = nowIso;
+          liveRfq.mode0QuoteDispatchedCount = quotes.length;
+          claimedRfq = liveRfq;
+        }
+
+        const releaseMode0Claim = async () => {
+          if (hasStorage) {
+            await domainQueries.releaseMode0QuoteEmailDispatchClaimInDB(candidate.rfqNumber, {
+              previousSignature,
+              previousDispatchedAt,
+              previousCount,
+            }).catch(() => false);
+          } else if (previousSignature) {
+            claimedRfq.mode0QuoteDispatchSignature = previousSignature;
+            claimedRfq.mode0QuoteDispatchedAt = previousDispatchedAt;
+            claimedRfq.mode0QuoteDispatchedCount = previousCount;
+          } else {
+            delete claimedRfq.mode0QuoteDispatchSignature;
+            delete claimedRfq.mode0QuoteDispatchedAt;
+            delete claimedRfq.mode0QuoteDispatchedCount;
+          }
+        };
+
+        let ownerBuyer = null;
+        if (claimedRfq.buyerAccountId) {
+          ownerBuyer = this.buyerAccounts.find((b) => b && b.id === claimedRfq.buyerAccountId) || null;
+          if (!ownerBuyer && hasStorage) {
+            ownerBuyer = await domainQueries.getBuyerAccountByIdFromDB(claimedRfq.buyerAccountId).catch(() => null);
+          }
+        }
+        const buyerEmail = (ownerBuyer && ownerBuyer.corporateEmail) || this.resolveBuyerEmailForRFQ(claimedRfq);
+        if (!buyerEmail) {
+          await releaseMode0Claim();
+          skipped += 1;
+          continue;
+        }
+
+        const recipientName = (ownerBuyer && ownerBuyer.organizationName) || claimedRfq.buyerAccountName || claimedRfq.buyerName || 'Buyer';
+        const resolvedQuotes = Array.isArray(claimedRfq.quotes) && claimedRfq.quotes.length > 0 ? claimedRfq.quotes : quotes;
+
+        try {
+          const delivery = await mailerService.sendRfqFinalComparisonEmail(buyerEmail, {
+            rfq: claimedRfq,
+            quotes: resolvedQuotes,
+            recipientName,
+          });
+          if (delivery && (delivery.sent === false || delivery.success === false)) {
+            await releaseMode0Claim();
+            skipped += 1;
+            continue;
+          }
+          this.addAuditLog({
+            userEmail: buyerEmail,
+            action: `Scheduled Mode 0 dispatch sent ${resolvedQuotes.length} quotation(s) to ${buyerEmail} for ${claimedRfq.rfqNumber}`,
+            rfqNumber: claimedRfq.rfqNumber,
+          });
+          logger.info('Scheduled Mode 0 buyer quote summary dispatched', {
+            rfqNumber: claimedRfq.rfqNumber,
+            buyerEmail,
+            quotesCount: resolvedQuotes.length,
+            signature,
+          }, 'MODE_0_QUOTE_DISPATCH');
+          dispatched += 1;
+        } catch (sendErr) {
+          await releaseMode0Claim();
+          failed += 1;
+          logger.error('Scheduled Mode 0 buyer quote summary dispatch failed', {
+            rfqNumber: claimedRfq.rfqNumber,
+            buyerEmail,
+            error: sendErr,
+          }, 'MODE_0_QUOTE_DISPATCH');
+        }
+      } finally {
+        this._mode0QuoteDispatchInFlight.delete(candidate.rfqNumber);
+      }
+    }
+
     return { checked: candidates.length, dispatched, skipped, failed };
   }
 
