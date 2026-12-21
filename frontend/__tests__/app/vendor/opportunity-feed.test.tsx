@@ -2553,11 +2553,13 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     const allTabBtn = screen.getByRole('button', { name: /All Enquiries/i });
     fireEvent.click(allTabBtn);
 
-    // Open Network RFQs (like Tata Motors or Adani Enterprises) must NOT expose the buyer's private name
-    expect(screen.queryByText('Tata Motors Ltd.')).not.toBeInTheDocument();
+    // Unsubmitted Open Network RFQs (like Adani Enterprises) must NOT expose the buyer's private name
     expect(screen.queryByText('Adani Enterprises Ltd.')).not.toBeInTheDocument();
 
-    // Instead, they are shielded under Procucev
+    // Quoted RFQ (DIRECT_HVAC_QUOTED) reveals buyer name for 50 hours post-submission
+    expect(screen.getAllByText('Tata Motors Ltd.').length).toBeGreaterThan(0);
+
+    // Instead, unsubmitted open network RFQs remain shielded under Procucev
     const procucevBadges = screen.getAllByText('Procucev');
     expect(procucevBadges.length).toBeGreaterThan(0);
 

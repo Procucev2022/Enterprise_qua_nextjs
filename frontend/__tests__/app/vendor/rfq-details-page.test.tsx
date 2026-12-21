@@ -290,6 +290,7 @@ describe('Vendor RFQ Details page', () => {
       showToast: jest.fn(),
       currentUserSession: { email: 'me@vendor.com' },
       rfqs: [BASE_RFQ],
+      buyerVendors: [{ id: 'v-me', email: 'me@vendor.com' }],
     });
     // fetchRFQById is unresolved (hanging network request)
     mockedFetchRFQById.mockReturnValue(new Promise(() => {}));
@@ -318,5 +319,86 @@ describe('Vendor RFQ Details page', () => {
     );
     expect(fetchCallCount).toBe(1);
     unmount();
+  });
+
+  test('shows buyer details for 50 hours after an email quotation submission', async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    mockedFetchRFQById.mockResolvedValue({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        buyerDetailsHidden: false,
+        buyerCompany: 'Acme Buyer Corp',
+        buyerEmail: 'procurement@acmebuyer.com',
+        buyerPhone: '+91 98765 43210',
+        quotes: [
+          {
+            vendorId: 'other-email-id',
+            vendorName: 'My Vendor Co',
+            submittedByEmail: 'me@vendor.com',
+            source: 'email',
+            submissionMethod: 'Email Submission',
+            submittedAt: twoHoursAgo,
+            unitPrice: 22000,
+            totalPrice: 11000000,
+          } as any,
+        ],
+      },
+    });
+
+    render(<VendorRFQDetailsPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText('Acme Buyer Corp')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('procurement@acmebuyer.com')).toBeInTheDocument();
+    expect(screen.getByText('+91 98765 43210')).toBeInTheDocument();
+  });
+
+  test('never falls back to logged-in vendor activeBuyerAccount for buyer details', async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    (useApp as jest.Mock).mockReturnValue({
+      showToast: jest.fn(),
+      currentUserSession: { email: 'me@vendor.com', orgName: 'My Vendor Co' },
+      activeBuyerAccount: {
+        organizationName: 'My Vendor Co',
+        corporateEmail: 'me@vendor.com',
+        mobileNumber: '+91 90000 00000',
+        contactPerson: 'Vendor Self',
+      },
+    });
+    mockedFetchRFQById.mockResolvedValue({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        buyerDetailsHidden: false,
+        buyerCompany: 'Real Buyer Enterprise',
+        buyerAccountName: 'Real Buyer Enterprise',
+        buyerEmail: undefined,
+        raisedByEmail: undefined,
+        buyerPhone: undefined,
+        quotes: [
+          {
+            vendorId: 'v-me',
+            vendorName: 'My Vendor Co',
+            submittedByEmail: 'me@vendor.com',
+            source: 'email',
+            submissionMethod: 'Email Submission',
+            submittedAt: twoHoursAgo,
+            unitPrice: 22000,
+            totalPrice: 11000000,
+          } as any,
+        ],
+      },
+    });
+
+    render(<VendorRFQDetailsPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText('Real Buyer Enterprise')).toBeInTheDocument(),
+    );
+    expect(screen.queryByText('me@vendor.com')).not.toBeInTheDocument();
+    expect(screen.queryByText('+91 90000 00000')).not.toBeInTheDocument();
+    expect(screen.queryByText('My Vendor Co')).not.toBeInTheDocument();
   });
 });

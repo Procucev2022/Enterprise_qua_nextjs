@@ -2202,7 +2202,7 @@ const VALIDATION_SCHEMAS = {
     sortBy: {
       type: 'string',
       required: false,
-      enum: ['companyName', 'name', 'email', 'phone', 'address', 'registerDate', 'role', 'status'],
+      enum: ['companyName', 'name', 'email', 'phone', 'password', 'address', 'registerDate', 'role', 'status'],
     },
     sortOrder: {
       type: 'string',

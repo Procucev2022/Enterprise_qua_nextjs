@@ -5,6 +5,7 @@ import { useApp } from '@/lib/store';
 import { useWorkspaceBasePath } from '@/lib/useWorkspaceBasePath';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
+import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import { normalizeAttachmentBlob, parseEmlContent, readBlobAsText } from '@/lib/attachmentPreview';
 import {
   SOURCING_MODES,
@@ -1964,46 +1965,31 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     return false;
   };
 
-  const isVendorQuote = (q: any) => {
-    if (!q) return false;
-    const sessionEmail = (currentUserSession?.email ?? '').toLowerCase().trim();
-    const qEmail = (q.vendorEmail ?? '').toLowerCase().trim();
-    if (sessionEmail && qEmail === sessionEmail) return true;
-    const myVendorId = String(currentUserSession?.orgId ?? (currentUserSession as any)?.vendorId ?? '').trim().toLowerCase();
-    const qVendorId = String(q.vendorId ?? '').trim().toLowerCase();
-    if (myVendorId && qVendorId === myVendorId) return true;
-    const myVendorName = (currentUserSession?.orgName ?? currentUserSession?.name ?? '').toLowerCase().trim();
-    const qName = (q.vendorName ?? '').toLowerCase().trim();
-    if (myVendorName && qName === myVendorName) return true;
-    return false;
-  };
+  const isVendorQuote = (q: any) =>
+    isVendorQuoteMatch(q, {
+      vendorId: currentUserSession?.orgId ?? (currentUserSession as any)?.vendorId ?? null,
+      email: currentUserSession?.email ?? null,
+      names: [currentUserSession?.orgName ?? currentUserSession?.name ?? null],
+    });
 
   const myQuote = (quotes || []).find(isVendorQuote);
-  const myQuoteSubmittedAt = myQuote?.submittedAt || (myQuote as any)?.createdAt;
-  const isSubmittedQuote = Boolean(
-    myQuote && !(myQuote as any).isDraft && String((myQuote as any).status || '').toLowerCase().trim() !== 'draft'
-  );
-  const hasElapsed50h = Boolean(
-    isSubmittedQuote &&
-      myQuoteSubmittedAt &&
-      Date.now() >= new Date(myQuoteSubmittedAt).getTime() + 50 * 60 * 60 * 1000
-  );
-  const isBuyerHidden =
-    Boolean((activeRfq as any)?.buyerDetailsHidden) || !isSubmittedQuote || hasElapsed50h;
+  const { isBuyerHidden } = resolveVendorBuyerVisibility({
+    buyerDetailsHidden: (activeRfq as any)?.buyerDetailsHidden,
+    quotes: myQuote ? [myQuote as any] : [],
+  });
 
   const canViewBuyerDetails = !isVendor || !isBuyerHidden;
 
   const candidateNames = isVendor
     ? [
+        (activeRfq as any).buyerCompany,
+        (activeRfq as any).buyerAccountName,
         (activeRfq as any).raisedByName,
         (activeRfq as any).buyerName,
         (activeRfq as any).buyerContact,
         (activeRfq as any).contactPerson,
         (activeRfq as any).userName,
         (activeRfq as any).requestedBy,
-        activeBuyerAccount?.contactPerson,
-        activeBuyerAccount?.organizationName,
-        (activeRfq as any).buyerAccountName,
       ]
     : [
         (activeRfq as any).raisedByName,
@@ -2028,7 +2014,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     (activeRfq as any).corporateEmail ||
     (activeRfq as any).userEmail ||
     (activeRfq as any).sourceEmail ||
-    activeBuyerAccount?.corporateEmail ||
+    (!isVendor ? activeBuyerAccount?.corporateEmail : '') ||
     (!isVendor ? currentUserSession?.email : '') ||
     ''
   )
@@ -2047,7 +2033,6 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         (activeRfq as any).corporateEmail,
         (activeRfq as any).userEmail,
         (activeRfq as any).sourceEmail,
-        activeBuyerAccount?.corporateEmail,
       ]
     : [
         (activeRfq as any).buyerEmail,
@@ -2355,7 +2340,6 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                     (activeRfq as any).buyerCompany ||
                       (activeRfq as any).buyerAccountName ||
                       (activeRfq as any).buyerName ||
-                      activeBuyerAccount?.organizationName ||
                       ''
                   ).trim() || DETAILS.unsetValue}
                 </span>
@@ -2370,7 +2354,6 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   {String(
                     (activeRfq as any).buyerPhone ||
                       (activeRfq as any).buyerContact ||
-                      activeBuyerAccount?.mobileNumber ||
                       ''
                   ).trim() || DETAILS.unsetValue}
                 </span>

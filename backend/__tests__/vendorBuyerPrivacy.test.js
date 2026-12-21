@@ -160,6 +160,35 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(singleRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
   });
 
+  test('email-submitted quote matched by submittedByEmail exposes buyer details for 50 hours', async () => {
+    const oneHourAgo = new Date(Date.now() - 1 * 60 * 60 * 1000).toISOString();
+    storeService.rfqs[0].quotes = [
+      {
+        vendorId: 'legacy-email-vendor-id',
+        vendorName: vendorRecord.name,
+        submittedByEmail: vendorRecord.email,
+        source: 'email',
+        submissionMethod: 'Email Submission',
+        unitPrice: 240000,
+        totalPrice: 480000,
+        submittedAt: oneHourAgo,
+      },
+    ];
+
+    const singleRes = await request(app)
+      .get(`/api/rfqs/${sampleRfq.id}`)
+      .set('Authorization', `Bearer ${vendorToken}`);
+
+    expect(singleRes.status).toBe(200);
+    expect(singleRes.body.data.buyerDetailsHidden).toBe(false);
+    expect(singleRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
+    expect(singleRes.body.data.buyerEmail).toBe(sampleRfq.buyerEmail);
+    expect(singleRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
+    expect(singleRes.body.data.buyerDetailsVisibleUntil).toBeDefined();
+    expect(singleRes.body.data.quotes).toHaveLength(1);
+    expect(singleRes.body.data.quotes[0].submissionMethod).toBe('Email Submission');
+  });
+
   test('direct buyer-invited RFQs (Mode 1 or buyer-uploaded Mode 2) always expose buyer details', async () => {
     storeService.rfqs[0].sourcingMode = 'mode_1';
     storeService.rfqs[0].quotes = [];
