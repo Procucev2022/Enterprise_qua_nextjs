@@ -4250,8 +4250,17 @@ class StoreService {
     const buyer = this.buyerAccounts.find((a) => a.id === link.buyerAccountId);
     if (!buyer) return null;
 
+    const { parseCanonicalSubscriptionMode } = require('../config/constants');
+    const parsedMode = parseCanonicalSubscriptionMode(link.planId);
     const updates = {
       subscriptionPlan: link.planId,
+      ...(parsedMode
+        ? {
+            mode: parsedMode.mode,
+            subscriptionMode: parsedMode.subscriptionMode,
+            sourcingMode: parsedMode.sourcingMode,
+          }
+        : {}),
       ...(link.billingDuration ? { billingDuration: link.billingDuration } : {}),
     };
     if (link.planId === 'free_trial') {

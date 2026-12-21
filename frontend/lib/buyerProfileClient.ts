@@ -711,6 +711,86 @@ export async function fetchBuyerAccountsPage(params: BuyerAccountsPageParams = {
   }
 }
 
+export async function fetchSubscriptionBuyersPage(options?: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  success: boolean;
+  data: BuyerAccount[];
+  totalCount?: number;
+  error?: string;
+  aborted?: boolean;
+}> {
+  const params = new URLSearchParams();
+  if (options?.search?.trim()) params.set('search', options.search.trim());
+  params.set('limit', String(options?.limit ?? 100));
+  params.set('offset', String(options?.offset ?? 0));
+  try {
+    const res = await fetch(`/api/buyer-accounts/subscription-buyers?${params.toString()}`, {
+      headers: authHeaders(),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    const body = (await readEnvelope(res)) as (ApiEnvelope & { totalCount?: number }) | null;
+    if (!res.ok || !body?.success || !Array.isArray(body.data)) {
+      return { success: false, data: [], error: body?.error || 'Failed to fetch subscription buyers' };
+    }
+    return {
+      success: true,
+      data: body.data as BuyerAccount[],
+      totalCount: typeof body.totalCount === 'number' ? body.totalCount : body.data.length,
+    };
+  } catch (err: unknown) {
+    if (isAbortOrPageUnloadError(err, options?.signal)) {
+      return { success: false, data: [], aborted: true };
+    }
+    logBuyerAccountRequestFailure('Subscription buyers modal request failed', err);
+    return { success: false, data: [], error: getRequestErrorMessage(err, 'Failed to fetch subscription buyers') };
+  }
+}
+
+export async function fetchDirectoryRfqsPage(options?: {
+  bucket?: 'paid' | 'free' | 'all';
+  search?: string;
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  success: boolean;
+  data: Record<string, unknown>[];
+  totalCount?: number;
+  error?: string;
+  aborted?: boolean;
+}> {
+  const params = new URLSearchParams();
+  params.set('bucket', options?.bucket ?? 'all');
+  if (options?.search?.trim()) params.set('search', options.search.trim());
+  params.set('limit', String(options?.limit ?? 100));
+  params.set('offset', String(options?.offset ?? 0));
+  try {
+    const res = await fetch(`/api/buyer-accounts/directory-rfqs?${params.toString()}`, {
+      headers: authHeaders(),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    const body = (await readEnvelope(res)) as (ApiEnvelope & { totalCount?: number }) | null;
+    if (!res.ok || !body?.success || !Array.isArray(body.data)) {
+      return { success: false, data: [], error: body?.error || 'Failed to fetch directory RFQs' };
+    }
+    return {
+      success: true,
+      data: body.data as Record<string, unknown>[],
+      totalCount: typeof body.totalCount === 'number' ? body.totalCount : body.data.length,
+    };
+  } catch (err: unknown) {
+    if (isAbortOrPageUnloadError(err, options?.signal)) {
+      return { success: false, data: [], aborted: true };
+    }
+    logBuyerAccountRequestFailure('Directory RFQs modal request failed', err);
+    return { success: false, data: [], error: getRequestErrorMessage(err, 'Failed to fetch directory RFQs') };
+  }
+}
+
 const buyerProfileClient = {
   fetchBuyerProfile,
   fetchBuyerProfileCompletion,
@@ -729,6 +809,8 @@ const buyerProfileClient = {
   fetchBuyerUploadedVendors,
   fetchBuyerDirectoryKPIStats,
   fetchBuyerAccountsPage,
+  fetchSubscriptionBuyersPage,
+  fetchDirectoryRfqsPage,
 };
 
 export default buyerProfileClient;

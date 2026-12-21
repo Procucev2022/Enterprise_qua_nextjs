@@ -32,7 +32,12 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useApp } from '@/lib/store';
-import { fetchBuyerAccountsPage, fetchBuyerDirectoryKPIStats } from '@/lib/buyerProfileClient';
+import {
+  fetchBuyerAccountsPage,
+  fetchBuyerDirectoryKPIStats,
+  fetchSubscriptionBuyersPage,
+  fetchDirectoryRfqsPage,
+} from '@/lib/buyerProfileClient';
 import BuyerDossierDrawer from './components/BuyerDossierDrawer';
 import ActionCenterSummaryPopupModal from './components/ActionCenterSummaryPopupModal';
 
@@ -611,6 +616,8 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
     title: string;
     subtitle?: string;
     totalCount: number;
+    isLoading?: boolean;
+    error?: string | null;
     columns: ActionCenterSummaryPopupColumn<Record<string, unknown>>[];
     records: Record<string, unknown>[];
   }>({
@@ -618,6 +625,8 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
     title: '',
     subtitle: '',
     totalCount: 0,
+    isLoading: false,
+    error: null,
     columns: [],
     records: [],
   });
@@ -760,44 +769,106 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
       });
     } else if (type === 'subscriptionBuyers') {
       setSelectedPlan('standard');
-      const filtered = buyerAccounts.filter(isSubscriptionBuyer);
+      const fallbackFiltered = buyerAccounts.filter(isSubscriptionBuyer);
+      const modalTitle = UI_STRINGS.buyerDirectory.subscriptionBuyers;
+      const modalSubtitle = formatString(UI_STRINGS.buyerDirectory.freeTrialSubtext, {
+        count: String(Math.max(0, totalBuyers - subscriptionBuyers)),
+      });
       setSummaryModalState({
         isOpen: true,
-        title: UI_STRINGS.buyerDirectory.subscriptionBuyers,
-        subtitle: formatString(UI_STRINGS.buyerDirectory.freeTrialSubtext, { count: String(Math.max(0, totalBuyers - subscriptionBuyers)) }),
-        totalCount: filtered.length,
+        title: modalTitle,
+        subtitle: modalSubtitle,
+        totalCount: subscriptionBuyers,
+        isLoading: false,
+        error: null,
         columns: buyerPopupColumns,
-        records: filtered as unknown as Record<string, unknown>[],
+        records: fallbackFiltered as unknown as Record<string, unknown>[],
       });
-    } else if (type === 'totalRfqs') {
+      if (typeof fetchSubscriptionBuyersPage === 'function') {
+        void Promise.resolve(fetchSubscriptionBuyersPage({ limit: 100, offset: 0 }))
+          .then((res) => {
+            if (res && res.success && Array.isArray(res.data)) {
+              setSummaryModalState((prev) =>
+                prev.isOpen && prev.title === modalTitle
+                  ? {
+                      ...prev,
+                      isLoading: false,
+                      totalCount: typeof res.totalCount === 'number' ? res.totalCount : res.data.length,
+                      records: res.data as unknown as Record<string, unknown>[],
+                    }
+                  : prev
+              );
+            } else {
+              setSummaryModalState((prev) =>
+                prev.isOpen && prev.title === modalTitle ? { ...prev, isLoading: false } : prev
+              );
+            }
+          })
+          .catch(() => {
+            setSummaryModalState((prev) =>
+              prev.isOpen && prev.title === modalTitle ? { ...prev, isLoading: false } : prev
+            );
+          });
+      }
+    } else if (type === 'totalRfqs' || type === 'freeRfqs' || type === 'paidRfqs') {
+      const bucket: 'all' | 'free' | 'paid' =
+        type === 'paidRfqs' ? 'paid' : type === 'freeRfqs' ? 'free' : 'all';
+      const modalTitle =
+        type === 'paidRfqs'
+          ? UI_STRINGS.buyerDirectory.paidRfqs
+          : type === 'freeRfqs'
+          ? UI_STRINGS.buyerDirectory.freeRfqs
+          : UI_STRINGS.buyerDirectory.totalRfqs;
+      const modalSubtitle =
+        type === 'paidRfqs'
+          ? UI_STRINGS.buyerDirectory.paidSubscriptionSubtext
+          : type === 'freeRfqs'
+          ? UI_STRINGS.buyerDirectory.trialPromotionalSubtext
+          : UI_STRINGS.buyerDirectory.acrossAllEnterprise;
+      const fallbackFiltered =
+        type === 'paidRfqs'
+          ? rfqs.filter(isPaidRFQ)
+          : type === 'freeRfqs'
+          ? rfqs.filter((r) => !isPaidRFQ(r))
+          : rfqs;
+      const expectedTotal =
+        type === 'paidRfqs' ? paidRFQs : type === 'freeRfqs' ? freeRFQs : totalRFQs;
       setSummaryModalState({
         isOpen: true,
-        title: UI_STRINGS.buyerDirectory.totalRfqs,
-        subtitle: UI_STRINGS.buyerDirectory.acrossAllEnterprise,
-        totalCount: rfqs.length,
+        title: modalTitle,
+        subtitle: modalSubtitle,
+        totalCount: expectedTotal,
+        isLoading: false,
+        error: null,
         columns: rfqPopupColumns,
-        records: rfqs as unknown as Record<string, unknown>[],
+        records: fallbackFiltered as unknown as Record<string, unknown>[],
       });
-    } else if (type === 'freeRfqs') {
-      const filtered = rfqs.filter((r) => !isPaidRFQ(r));
-      setSummaryModalState({
-        isOpen: true,
-        title: UI_STRINGS.buyerDirectory.freeRfqs,
-        subtitle: UI_STRINGS.buyerDirectory.trialPromotionalSubtext,
-        totalCount: filtered.length,
-        columns: rfqPopupColumns,
-        records: filtered as unknown as Record<string, unknown>[],
-      });
-    } else if (type === 'paidRfqs') {
-      const filtered = rfqs.filter(isPaidRFQ);
-      setSummaryModalState({
-        isOpen: true,
-        title: UI_STRINGS.buyerDirectory.paidRfqs,
-        subtitle: UI_STRINGS.buyerDirectory.paidSubscriptionSubtext,
-        totalCount: filtered.length,
-        columns: rfqPopupColumns,
-        records: filtered as unknown as Record<string, unknown>[],
-      });
+      if (typeof fetchDirectoryRfqsPage === 'function') {
+        void Promise.resolve(fetchDirectoryRfqsPage({ bucket, limit: 100, offset: 0 }))
+          .then((res) => {
+            if (res && res.success && Array.isArray(res.data)) {
+              setSummaryModalState((prev) =>
+                prev.isOpen && prev.title === modalTitle
+                  ? {
+                      ...prev,
+                      isLoading: false,
+                      totalCount: typeof res.totalCount === 'number' ? res.totalCount : res.data.length,
+                      records: res.data,
+                    }
+                  : prev
+              );
+            } else {
+              setSummaryModalState((prev) =>
+                prev.isOpen && prev.title === modalTitle ? { ...prev, isLoading: false } : prev
+              );
+            }
+          })
+          .catch(() => {
+            setSummaryModalState((prev) =>
+              prev.isOpen && prev.title === modalTitle ? { ...prev, isLoading: false } : prev
+            );
+          });
+      }
     }
   };
 
@@ -1413,6 +1484,8 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
         title={summaryModalState.title}
         subtitle={summaryModalState.subtitle}
         totalCount={summaryModalState.totalCount}
+        isLoading={summaryModalState.isLoading}
+        error={summaryModalState.error}
         columns={summaryModalState.columns}
         records={summaryModalState.records}
       />

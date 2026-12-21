@@ -322,4 +322,66 @@ describe('GET /api/buyer-accounts/:id/payment-links and invoice download', () =>
       .set(authHeader('buyer'));
     expect(res.statusCode).toBe(404);
   });
+
+  test('reuses an existing unpaid active payment link for the same buyer, plan, and duration', async () => {
+    const existing = storeService.createPaymentLinkRecord({
+      id: 'pl-buyer-reuse-1',
+      zohoPaymentLinkId: 'zoho-buyer-reuse-1',
+      buyerAccountId: buyerAccount.id,
+      payerType: 'buyer',
+      planId: 'version_3',
+      billingDuration: '12_months',
+      amount: 141585.84,
+      paymentUrl: 'https://payments.zoho.in/reuse-1',
+      status: 'active',
+      activated: false,
+    });
+    const zohoSpy = jest.spyOn(zohoPaymentService, 'createPaymentLink');
+
+    const res = await request(app)
+      .post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`)
+      .set(authHeader('buyer'))
+      .send({ plan: 'version_3', billingDuration: '12_months' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data).toEqual({
+      paymentUrl: existing.paymentUrl,
+      paymentLinkId: existing.id,
+      status: 'active',
+      reused: true,
+    });
+    expect(zohoSpy).not.toHaveBeenCalled();
+
+    // Lookup error falls back gracefully to creating a new Zoho link
+    const lookupSpy = jest.spyOn(storeService, 'getPaymentLinksForBuyer').mockImplementationOnce(() => {
+      throw new Error('lookup failed');
+    });
+    zohoSpy.mockResolvedValueOnce({
+      zohoPaymentLinkId: 'zoho-after-fallback',
+      paymentUrl: 'https://payments.zoho.in/new-after-fallback',
+      status: 'active',
+      rawResponse: {},
+    });
+    const fallbackRes = await request(app)
+      .post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`)
+      .set(authHeader('buyer'))
+      .send({ plan: 'version_2', billingDuration: '6_months' });
+    expect(fallbackRes.statusCode).toBe(200);
+    expect(fallbackRes.body.data.paymentUrl).toBe('https://payments.zoho.in/new-after-fallback');
+    lookupSpy.mockRestore();
+
+    // Unknown plan id covers the no-mode-mapping fallback branch in activateBuyerSubscriptionFromPayment
+    const customBuyer = storeService.addBuyerAccount({ organizationName: 'Custom Plan Buyer', corporateEmail: 'custom-plan-buyer@example.com' });
+    const customLink = storeService.createPaymentLinkRecord({
+      id: 'pl-buyer-custom-1',
+      zohoPaymentLinkId: 'zoho-buyer-custom-1',
+      buyerAccountId: customBuyer.id,
+      payerType: 'buyer',
+      planId: 'custom_noncanonical_plan',
+      amount: 100,
+      paymentUrl: 'https://payments.zoho.in/custom-1',
+      status: 'paid',
+    });
+    expect(storeService.activateBuyerSubscriptionFromPayment(customLink.id)).toMatchObject({ activated: true });
+  });
 });

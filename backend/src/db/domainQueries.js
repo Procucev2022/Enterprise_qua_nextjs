@@ -52,6 +52,7 @@ const {
   foldCategoryDashes,
   expandCategoryDashVariants,
   isVendorInactive,
+  reconcileBuyerSubscriptionFields,
 } = require('../config/constants');
 const { logger } = require('../services/loggerService');
 
@@ -4008,7 +4009,7 @@ function mapPagedBuyerUserRow(row) {
   const createdAt = rawAccount?.createdAt || row.b_created_at || row.user_created_ts || new Date().toISOString();
 
   if (rawAccount) {
-    return {
+    return reconcileBuyerSubscriptionFields({
       ...rawAccount,
       id: rawAccount.id || row.user_uuid,
       organizationId: rawAccount.organizationId || row.org_uuid || undefined,
@@ -4022,7 +4023,7 @@ function mapPagedBuyerUserRow(row) {
       subscriptionPlan: rawAccount.subscriptionPlan || 'free_trial',
       sourceType: rawAccount.sourceType || row.user_source_type || 'WEB_APP',
       createdAt,
-    };
+    });
   }
 
   return {
@@ -4266,7 +4267,7 @@ async function getBuyerAccountByEmailFromDB(email, { fresh = false } = {}) {
     [email],
     { d1: true, useCache: !fresh, tag: 'buyer_accounts', ttlMs: 60000 }
   );
-  return result.rows[0] ? parseRaw(result.rows[0].raw) : null;
+  return result.rows[0] ? reconcileBuyerSubscriptionFields(parseRaw(result.rows[0].raw)) : null;
 }
 
 /**
@@ -4845,8 +4846,9 @@ function mapBuyerAccountRows(rows) {
   const seenComposite = new Map();
   const entries = [];
   for (const row of rows) {
-    const account = parseRaw(row.raw);
-    if (!account) continue;
+    const parsed = parseRaw(row.raw);
+    if (!parsed) continue;
+    const account = reconcileBuyerSubscriptionFields(parsed);
     const normEmail = identityQueries.normalizeEmail(account.corporateEmail || account.email);
     const normPhone10 = identityQueries.canonicalPhoneDigits10(
       account.mobileNumber || account.phone || account.mobile

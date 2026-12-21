@@ -26,6 +26,7 @@ const {
   RFQ_MODE_LABELS,
   resolveBuyerSourcingMode,
   parseCanonicalSubscriptionMode,
+  reconcileBuyerSubscriptionFields,
 } = require('../config/constants');
 const { derivePanFromGstin, parsePrimaryPlantLocation, isDummyPan } = require('../config/validationSchemas');
 
@@ -130,7 +131,7 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     profile?.subscriptionMode ||
     null;
 
-  return {
+  const account = {
     id: profile.organizationId,
     organizationId: profile.organizationId,
     userId: profile.userId,
@@ -175,6 +176,7 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     mode: resolvedMode,
     subscriptionMode: resolvedSubscriptionMode,
   };
+  return reconcileBuyerSubscriptionFields(account);
 }
 
 /**

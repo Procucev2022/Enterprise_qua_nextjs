@@ -7,6 +7,7 @@ import {
   requestSellerQuoteCreditApproval,
   addSellerQuoteCredits,
   fetchSellerDirectoryKPIStats,
+  fetchSubscriptionVendorsPage,
 } from '../../lib/accountDocumentsClient';
 import { authClient } from '../../lib/authClient';
 import { UI_STRINGS, formatString } from '../../lib/uiStrings';
@@ -529,6 +530,58 @@ describe('accountDocumentsClient', () => {
       const resNoMsg = await fetchSellerDirectoryKPIStats();
       expect(resNoMsg.success).toBe(false);
       expect(resNoMsg.error).toBe('Failed to fetch seller KPI stats.');
+    });
+  });
+
+  describe('fetchSubscriptionVendorsPage', () => {
+    it('fetches paginated subscription vendors with optional search, limit, offset, and signal', async () => {
+      const controller = new AbortController();
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true, data: [{ id: 'v1' }], totalCount: 1 }),
+      } as unknown as Response);
+
+      const res = await fetchSubscriptionVendorsPage({ search: '  acme  ', limit: 25, offset: 5, signal: controller.signal });
+      expect(res).toEqual({ success: true, data: [{ id: 'v1' }], totalCount: 1 });
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/vendors/subscription-vendors?search=acme&limit=25&offset=5',
+        expect.objectContaining({ method: 'GET', signal: controller.signal })
+      );
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true, data: [{ id: 'v2' }] }),
+      } as unknown as Response);
+      const resNoTotal = await fetchSubscriptionVendorsPage();
+      expect(resNoTotal).toEqual({ success: true, data: [{ id: 'v2' }], totalCount: 1 });
+    });
+
+    it('returns failure on non-ok response, invalid payload, and network errors', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        json: async () => ({ error: 'Forbidden' }),
+      } as unknown as Response);
+      expect(await fetchSubscriptionVendorsPage()).toEqual({ success: false, data: [], error: 'Forbidden' });
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: false }),
+      } as unknown as Response);
+      expect(await fetchSubscriptionVendorsPage()).toEqual({
+        success: false,
+        data: [],
+        error: 'Failed to fetch subscription vendors',
+      });
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('offline'));
+      expect(await fetchSubscriptionVendorsPage()).toEqual({ success: false, data: [], error: 'offline' });
+
+      global.fetch = jest.fn().mockRejectedValue({});
+      expect(await fetchSubscriptionVendorsPage()).toEqual({
+        success: false,
+        data: [],
+        error: 'Failed to fetch subscription vendors.',
+      });
     });
   });
 });
