@@ -3811,16 +3811,19 @@ export default function IngestionWizard({
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                           {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
                             const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
-                            const matchedCatCount = Math.max(1, r.matchedCategories.length);
+                            const matchedCats = Array.isArray(r.matchedCategories) ? r.matchedCategories : [];
+                            const safeOverallScore = Number.isFinite(Number(r.overallScore)) ? Number(r.overallScore) : 0;
+                            const matchedCatCount = Math.max(1, matchedCats.length);
                             const totalRfqCatCount = Math.max(lineItemMinors.length, matchedCatCount);
-                            const matchLabel =
-                              totalRfqCatCount <= 1 && r.overallScore >= 100
-                                ? 'Exact Match'
-                                : matchedCatCount >= totalRfqCatCount && totalRfqCatCount > 1
-                                  ? 'Exact Match'
-                                  : totalRfqCatCount > 1
-                                    ? `Matches ${matchedCatCount}/${totalRfqCatCount} categories`
-                                    : `${r.overallScore}% match`;
+                            const isExactAllMatch =
+                              totalRfqCatCount > 1
+                                ? matchedCatCount >= totalRfqCatCount
+                                : safeOverallScore >= 100;
+                            const matchLabel = isExactAllMatch
+                              ? 'Exact Match'
+                              : totalRfqCatCount > 1
+                                ? `Matches ${matchedCatCount}/${totalRfqCatCount} categories`
+                                : `${safeOverallScore}% match`;
                             return (
                               <button
                                 type="button"

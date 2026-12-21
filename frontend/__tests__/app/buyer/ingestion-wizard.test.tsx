@@ -4478,16 +4478,19 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
 
         await waitFor(() => {
-          expect(screen.getByText(/Eval: 95%/i)).toBeInTheDocument();
+          expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 3 of 3 vendors');
         });
-        expect(screen.getByText(/Eval: 62%/i)).toBeInTheDocument();
-        expect(screen.getByText(/Not Evaluated/i)).toBeInTheDocument();
-        expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 3 of 3 vendors');
 
         const cards = screen.getAllByTestId('procucev-v3-vendor');
         expect(within(cards[0]).getByText('Network High Score')).toBeInTheDocument();
         expect(within(cards[1]).getByText('Network Low Score')).toBeInTheDocument();
         expect(within(cards[2]).getByText('Network Unrated')).toBeInTheDocument();
+        // Clean card UI: internal evaluation/status labels must remain hidden
+        for (const card of cards) {
+          expect(within(card).queryByText(/^Eval:/i)).not.toBeInTheDocument();
+          expect(within(card).queryByText(/Not Evaluated/i)).not.toBeInTheDocument();
+          expect(within(card).queryByText(/Subscribed|Pending|Active|Nearby/)).not.toBeInTheDocument();
+        }
       } finally {
         global.fetch = realFetch;
         tokenSpy.mockRestore();

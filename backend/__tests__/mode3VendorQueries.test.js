@@ -753,6 +753,129 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     const majorMap = await mode3VendorQueries.fetchMajorFallbackBucketsViaD1Batch({}, ['IT', 'Civil Works'], 15);
     expect(batchSpy).toHaveBeenCalledTimes(1);
     expect(majorMap.size).toBe(2);
-    batchSpy.mockRestore();
+
+    // Edge cases: empty inputs, blank category names, missing results
+    expect((await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch(null, ['A'], ['IT'], 10)).size).toBe(0);
+    expect((await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch({}, ['A'], [], 10)).size).toBe(0);
+    expect((await mode3VendorQueries.fetchMajorFallbackBucketsViaD1Batch(null, ['IT'], 10)).size).toBe(0);
+    batchSpy.mockResolvedValueOnce([{}]);
+    const blankRes = await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch({}, ['', 'OnlyOne'], ['IT'], 10);
+    expect(blankRes.get('OnlyOne')).toEqual([]);
+    batchSpy.mockResolvedValueOnce([{}]);
+    const blankMajRes = await mode3VendorQueries.fetchMajorFallbackBucketsViaD1Batch({}, ['', 'OnlyMaj'], 10);
+    expect(blankMajRes.get('OnlyMaj')).toEqual([]);
+
+    // Interleave edge cases: zero limit, empty buckets, duplicate vendor IDs across buckets, tier ordering
+    expect(mode3VendorQueries.interleaveMode3CategoryBuckets([], { limit: 10 })).toEqual([]);
+    expect(mode3VendorQueries.interleaveMode3CategoryBuckets([{ category: 'A', vendors: [] }], { limit: 10 })).toEqual([]);
+    expect(mode3VendorQueries.interleaveMode3CategoryBuckets([{ category: 'A', vendors: [{ id: 'x' }] }], { limit: 0 })).toEqual([]);
+    const dupInterleaved = mode3VendorQueries.interleaveMode3CategoryBuckets([
+      {
+        category: 'Cat1',
+        vendors: [
+          { id: 'shared', name: 'Shared', isSubscribed: true, evaluationScore: 90, isActiveAccount: true, locationTier: 0, rating: 5 },
+          { id: 'c1-2', name: 'C1-2', isSubscribed: false, evaluationScore: null, isActiveAccount: false, locationTier: 0, rating: 3 },
+        ],
+      },
+      {
+        category: 'Cat2',
+        vendors: [
+          { id: 'shared', name: 'Shared', isSubscribed: true, evaluationScore: 90, isActiveAccount: true, locationTier: 0, rating: 5 },
+          { id: 'c2-2', name: 'C2-2', isSubscribed: false, evaluationScore: null, isActiveAccount: false, locationTier: 0, rating: 4 },
+        ],
+      },
+    ], { limit: 10 });
+    expect(dupInterleaved.map((v) => v.id)).toEqual(['shared', 'c2-2', 'c1-2']);
+
+    // Full D1 batch path through getMode3RankedPublicVendorsFromDB (including error fallback)
+    const origGetD1 = d1Bridge.getD1Binding;
+    const origHasStorage = pool.hasStorage;
+    d1Bridge.getD1Binding = () => ({});
+    pool.hasStorage = () => true;
+    jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+    batchSpy
+      .mockRejectedValueOnce(new Error('D1 batch minor failed'))
+      .mockRejectedValueOnce(new Error('D1 batch major failed'));
+    try {
+      const fb = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['Pumps'],
+        majors: ['Mechanical'],
+        limit: 10,
+        domainQueries: {
+          getPublicVendorsByMinorCategoryFromDB: jest.fn(async () => [
+            { id: 'd-m1', name: 'M1', majorCategory: 'Mechanical', minorCategories: ['Pumps'], status: 'ACTIVE' },
+          ]),
+          getPublicVendorsByMajorCategoryFromDB: jest.fn(async () => [
+            { id: 'd-maj1', name: 'Maj1', majorCategory: 'Mechanical', status: 'ACTIVE' },
+          ]),
+        },
+        storeService: null,
+      });
+      expect(fb.map((v) => v.id)).toEqual(['d-m1', 'd-maj1']);
+
+      // Successful D1 batch minor + major top-up
+      batchSpy
+        .mockResolvedValueOnce([
+          { results: [{ id: 'b-m1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'b-m1', name: 'BM1', majorCategory: 'Mechanical', minorCategories: ['Pumps'], status: 'ACTIVE' }) }] },
+        ])
+        .mockResolvedValueOnce([
+          { results: [{ id: 'b-maj1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'b-maj1', name: 'BMaj1', majorCategory: 'Mechanical', status: 'ACTIVE' }) }] },
+        ]);
+      const okBatch = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['Pumps'],
+        majors: ['Mechanical'],
+        limit: 10,
+        storeService: {
+          _majorCategoriesForMinors: () => ['Mechanical'],
+          vendorCoversMinorCategory: (v) => Array.isArray(v.minorCategories) && v.minorCategories.includes('Pumps'),
+          isProcucevVendor: () => true,
+        },
+      });
+      expect(okBatch.map((v) => v.id)).toEqual(['b-m1', 'b-maj1']);
+    } finally {
+      d1Bridge.getD1Binding = origGetD1;
+      pool.hasStorage = origHasStorage;
+      batchSpy.mockRestore();
+    }
+  });
+
+  test('storeService.autoAssignVendorsFromDB round-robins across multiple categories in memory fallback', async () => {
+    const origHasStorage = pool.hasStorage;
+    const origEvaluations = storeService.evaluations;
+    const origVendors = storeService.vendors;
+    pool.hasStorage = () => false;
+    storeService.evaluations = [];
+    storeService.vendors = [
+      { id: 'v-lat-1', name: 'Lap 1', source: 'procucev_network', status: 'ACTIVE', majorCategory: 'IT', minorCategories: ['Laptop'] },
+      { id: 'v-lat-2', name: 'Lap 2', source: 'procucev_network', status: 'ACTIVE', majorCategory: 'IT', minorCategories: ['Laptop'] },
+      { id: 'v-tmt-1', name: 'TMT 1', source: 'procucev_network', status: 'ACTIVE', majorCategory: 'Civil Works', minorCategories: ['TMT BARS'], pincode: '560048' },
+      { id: 'v-tmt-2', name: 'TMT 2', source: 'procucev_network', status: 'ACTIVE', majorCategory: 'Civil Works', minorCategories: ['TMT BARS'], pincode: '560048' },
+    ];
+    jest.spyOn(storeService, '_appendRFQAssignmentsDurably').mockImplementation(async (r, additions) => ({
+      updatedRFQ: { ...r, assignedVendors: additions },
+      committedAdditions: additions,
+    }));
+    jest.spyOn(storeService, '_persistRFQ').mockReturnValue(true);
+
+    try {
+      const rfq = {
+        id: 'rfq-m3-rr-mem',
+        rfqNumber: 'RFQ-M3-RR',
+        sourcingMode: 'mode_3',
+        extractedEntities: [
+          { majorCategory: 'IT', minorCategory: 'Laptop' },
+          { majorCategory: 'Civil Works', minorCategory: 'TMT BARS' },
+        ],
+        assignedVendors: [],
+      };
+      const res = await storeService.autoAssignVendorsFromDB(rfq, { deferChasers: true });
+      const ids = res.assignedVendors.map((v) => v.id);
+      expect(ids).toContain('v-lat-1');
+      expect(ids).toContain('v-tmt-1');
+    } finally {
+      pool.hasStorage = origHasStorage;
+      storeService.evaluations = origEvaluations;
+      storeService.vendors = origVendors;
+    }
   });
 });
