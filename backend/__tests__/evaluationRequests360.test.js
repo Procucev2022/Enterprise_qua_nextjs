@@ -616,4 +616,69 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
       })
     );
   });
+
+  test('covers vendor-scoped getEvaluations, DB fallback error handling, and update id preservation', async () => {
+    // 1. Vendor GET /api/evaluations with persisted DB storage + matching vendorId/email filter
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+      id: 'v-self-1',
+      name: 'Self Vendor',
+      email: 'vendor@apexsupplies.com',
+    });
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([
+      { id: 'ev-1', vendorId: 'v-self-1', email: 'vendor@apexsupplies.com', overallScore: 88 },
+      { id: 'ev-2', vendorId: 'v-other', email: 'other@vendor.com', overallScore: 50 },
+    ]);
+    const dbVendorRes = await request(app).get('/api/evaluations?limit=10').set(authHeader('vendor'));
+    expect(dbVendorRes.status).toBe(200);
+    expect(dbVendorRes.body.data).toHaveLength(1);
+    expect(dbVendorRes.body.data[0].id).toBe('ev-1');
+
+    // 2. Vendor GET /api/evaluations when DB fallback rejects -> falls back to getVendorById + in-memory store
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockRejectedValueOnce(new Error('DB down'));
+    jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null);
+    jest.spyOn(storeService, 'getEvaluations').mockReturnValueOnce(null);
+    const fallbackRes = await request(app).get('/api/evaluations').set(authHeader('vendor'));
+    expect(fallbackRes.status).toBe(200);
+    expect(fallbackRes.body.data).toEqual([]);
+
+    // 3. POST /api/evaluations preserves explicit body.id when updating an existing submission
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
+    const createSpy = jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({
+      id: 'ev-existing-99',
+      overallScore: 91,
+    });
+    const updateRes = await request(app)
+      .post('/api/evaluations')
+      .set(authHeader('vendor'))
+      .send({ id: 'ev-existing-99', documents: [{ name: 'iso.pdf' }], overallScore: 91 });
+    expect(updateRes.status).toBe(201);
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'ev-existing-99' }));
+
+    // 4. Non-vendor ?vendorId=... -> getVendorEvaluationsDurably, and empty email in resolveVendorRecordForUser
+    const byVendorSpy = jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([{ id: 'ev-v-1' }]);
+    const byVendorRes = await request(app).get('/api/evaluations?vendorId=v-specific').set(authHeader('admin'));
+    expect(byVendorRes.status).toBe(200);
+    expect(byVendorSpy).toHaveBeenCalledWith('v-specific', 100);
+
+    const noEmailRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    jest.spyOn(storeService, 'getEvaluations').mockReturnValueOnce([{ id: 'ev-m-1', email: '' }]);
+    const evalCtrl = require('../src/controllers/evaluationController');
+    await evalCtrl.getEvaluations({ user: { role: 'vendor', email: '' }, query: {} }, noEmailRes, jest.fn());
+    expect(noEmailRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: [] }));
+
+    const badVendorIdRes = await request(app).get(`/api/evaluations?vendorId=${'x'.repeat(130)}`).set(authHeader('admin'));
+    expect(badVendorIdRes.status).toBe(400);
+
+    // 5. Fallback when getVendorByIdWithDBFallback is unavailable
+    const origFallback = storeService.getVendorByIdWithDBFallback;
+    storeService.getVendorByIdWithDBFallback = undefined;
+    jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce({ id: 'v-fallback-1' });
+    jest.spyOn(storeService, 'getEvaluations').mockReturnValueOnce([{ id: 'ev-fb-1', vendorId: 'v-fallback-1' }]);
+    const fbRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await evalCtrl.getEvaluations({ user: { role: 'vendor', email: 'fb@v.com' }, query: {} }, fbRes, jest.fn());
+    storeService.getVendorByIdWithDBFallback = origFallback;
+    expect(fbRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: [{ id: 'ev-fb-1', vendorId: 'v-fallback-1' }] }));
+  });
 });

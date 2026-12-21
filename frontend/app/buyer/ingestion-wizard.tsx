@@ -26,6 +26,7 @@ import {
   SEARCH_DEBOUNCE_MS,
 } from '@/lib/constants';
 import { FEATURE_FLAGS } from '@/lib/featureFlags';
+import { getVendorEvaluationScore } from './ManualRFQModal';
 import { UI_STRINGS, formatString, extractionReasonMessage } from '@/lib/uiStrings';
 import {
   createRFQ,
@@ -440,7 +441,13 @@ export default function IngestionWizard({
     activeBuyerAccount,
     currentRole,
     currentUserSession,
+    vendorEvaluations: storeVendorEvaluations,
+    ensureVendorEvaluations,
   } = useApp();
+  const vendorEvaluations = useMemo(
+    () => (Array.isArray(storeVendorEvaluations) ? storeVendorEvaluations : []),
+    [storeVendorEvaluations]
+  );
   const canViewVendorContacts = canViewUnmaskedVendorContacts(currentUserSession, currentRole);
 
   // All buyer vendors come exclusively from backend API state (never localStorage).
@@ -855,6 +862,9 @@ export default function IngestionWizard({
       setProcucevV3Ranked([]);
       return;
     }
+    if (vendorEvaluations.length === 0 && typeof ensureVendorEvaluations === 'function') {
+      void ensureVendorEvaluations();
+    }
     const controller = new AbortController();
     const { majors, minors } = extractRfqCategoryFilters(form);
     const seq = ++procucevV3FetchSeqRef.current;
@@ -875,11 +885,26 @@ export default function IngestionWizard({
     ).then((result) => {
       if (seq !== procucevV3FetchSeqRef.current) return;
       if (result.success) {
+        const candidates = result.candidates.filter((v) => isVendorActive(v));
         const ranked = selectTopProcucevVendorsForMode3(
-          result.candidates.filter((v) => isVendorActive(v)),
+          candidates,
           form,
-          VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT
-        );
+          candidates.length || VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT
+        )
+          .map((item) => ({
+            ...item,
+            evalScore: getVendorEvaluationScore(item.vendor, vendorEvaluations),
+          }))
+          .sort((a, b) => {
+            const aHas = a.evalScore !== null ? 1 : 0;
+            const bHas = b.evalScore !== null ? 1 : 0;
+            if (bHas !== aHas) return bHas - aHas;
+            if (a.evalScore !== null && b.evalScore !== null && b.evalScore !== a.evalScore) {
+              return b.evalScore - a.evalScore;
+            }
+            return b.overallScore - a.overallScore;
+          })
+          .slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT);
         setProcucevV3Ranked(ranked);
         // Drop any prior selection that is no longer in the new top-10.
         setSelectedProcucevV3Ids((prev) => prev.filter((id) => ranked.some((r) => r.vendor.id === id)));
@@ -3618,11 +3643,38 @@ export default function IngestionWizard({
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto pr-1">
-                        {myVendors.map((v, i) => (
+                        {[...myVendors]
+                          .sort((a, b) => {
+                            const aScore = getVendorEvaluationScore(a, vendorEvaluations);
+                            const bScore = getVendorEvaluationScore(b, vendorEvaluations);
+                            const aHas = aScore !== null ? 1 : 0;
+                            const bHas = bScore !== null ? 1 : 0;
+                            if (bHas !== aHas) return bHas - aHas;
+                            if (aScore !== null && bScore !== null && bScore !== aScore) return bScore - aScore;
+                            return 0;
+                          })
+                          .slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT)
+                          .map((v, i) => {
+                            const evalScore = getVendorEvaluationScore(v, vendorEvaluations);
+                            return (
                           <div key={v.id || i} className="p-3 rounded-xl bg-white dark:bg-gray-900 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1 shadow-2xs">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{v.name}</span>
-                              <span className="badge badge-indigo text-[8px] font-bold shrink-0">Private</span>
+                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                <span className="text-indigo-600 dark:text-indigo-400 mr-1">#{i + 1}</span>
+                                {v.name}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                    evalScore !== null
+                                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
+                                      : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
+                                  }`}
+                                >
+                                  {evalScore !== null ? `Score: ${evalScore}%` : 'Not Evaluated'}
+                                </span>
+                                <span className="badge badge-indigo text-[8px] font-bold">Private</span>
+                              </div>
                             </div>
                             <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
                               {v.contactPerson && (
@@ -3662,7 +3714,8 @@ export default function IngestionWizard({
                               <span className="truncate">{v.city || v.state || v.location || 'India'}</span>
                             </div>
                           </div>
-                        ))}
+                            );
+                          })}
                       </div>
                     )}
                   </div>
@@ -3674,7 +3727,7 @@ export default function IngestionWizard({
                         <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
                         <span>Top Procucev Network Vendors</span>
                         <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
-                          (ranked by category &amp; delivery location)
+                          (top 10 ranked by evaluation score &amp; category match)
                         </span>
                       </h4>
                       {procucevV3Ranked.length > 0 && (
@@ -3730,7 +3783,23 @@ export default function IngestionWizard({
                                     category are shown, not its contact details. */}
                                   <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.vendor.name}</span>
                                 </span>
-                                <span className="badge badge-indigo text-[8px] font-bold shrink-0">#{i + 1}</span>
+                                <span className="flex items-center gap-1 shrink-0">
+                                  {(() => {
+                                    const evalScore = getVendorEvaluationScore(r.vendor, vendorEvaluations);
+                                    return (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                          evalScore !== null
+                                            ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
+                                            : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
+                                        }`}
+                                      >
+                                        {evalScore !== null ? `Score: ${evalScore}%` : 'Not Evaluated'}
+                                      </span>
+                                    );
+                                  })()}
+                                  <span className="badge badge-indigo text-[8px] font-bold">#{i + 1}</span>
+                                </span>
                               </div>
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 {(() => {

@@ -330,6 +330,21 @@ describe('Gemini document extraction service', () => {
         expect.arrayContaining([{ inline_data: { mime_type: 'application/pdf', data: 'BASE64' } }])
       );
     });
+
+    test('allows missing quantity, UOM, and specification when allowMissingQuantity is true (email tier)', () => {
+      const strictBody = gemini.buildRequestBody({ documentText: 'Pump | 12 | Units' });
+      const emailBody = gemini.buildRequestBody({
+        documentText: 'Item Description: Industrial Safety Gloves\nDelivery Location: Ahmedabad, Gujarat, 380001',
+        allowMissingQuantity: true,
+      });
+
+      const strictText = strictBody.system_instruction.parts[0].text;
+      const emailText = emailBody.system_instruction.parts[0].text;
+
+      expect(strictText).toContain('Only extract items that have an explicit product description and a valid stated positive purchase quantity (> 0)');
+      expect(emailText).toContain('even if quantity, unit of measure (UOM), or specification is missing');
+      expect(emailText).toContain('set quantity to null (DO NOT skip the item and DO NOT default the quantity to 1)');
+    });
   });
 
   // ── Extraction outcomes ────────────────────────────────────────────────────

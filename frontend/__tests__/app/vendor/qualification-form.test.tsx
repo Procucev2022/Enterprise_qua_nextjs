@@ -455,4 +455,56 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     fireEvent.click(closeBtn);
     expect(screen.queryByText('Module Breakdown')).not.toBeInTheDocument();
   });
+
+  it('loads previously submitted evaluation on mount, pre-fills responses, and displays banner', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/api/evaluations?limit=10')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'ev-saved-42',
+                overallScore: 88,
+                status: 'PREFERRED ENTERPRISE SUPPLIER',
+                submissionDate: '2026-12-10T10:00:00.000Z',
+                questionBreakdown: [
+                  {
+                    refId: 'M1-Q1',
+                    score: 90,
+                    weightedScore: 10,
+                    attachmentName: 'saved-iso.pdf',
+                    remarks: 'Verified ISO',
+                  },
+                  {
+                    refId: 'M1-Q2',
+                  },
+                ],
+                documents: [{ type: 'Fixed Price Contract (12 Mo)', name: 'Not Provided (Optional)' }],
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        json: async () => ({ success: true, data: [] }),
+      } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      await act(async () => {
+        renderWithProvider(<QualificationFormWithSession />);
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/saved-iso\.pdf/i)).toBeInTheDocument();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });
