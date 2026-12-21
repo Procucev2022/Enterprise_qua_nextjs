@@ -271,5 +271,35 @@ describe('Unified Buyers Directory KPI & modal SQL (real SQLite)', () => {
     jest.spyOn(r2Client, 'getBinding').mockReturnValue({ delete: del });
     await directoryKPIQueries.invalidateDirectoryKpiCache();
     expect(del).toHaveBeenCalledTimes(2);
+
+    // Exhaustive fallback branches in all 3 modal paging helpers (empty raw, missing fields, null result, non-array store)
+    pool.hasStorage.mockReturnValue(true);
+    pool.query.mockResolvedValueOnce(null);
+    expect(await directoryKPIQueries.getSubscriptionBuyersPageFromDB({ search: null, limit: 0, offset: -1 })).toEqual({ rows: [], totalCount: 0 });
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'b-min', corporate_email: null, status: null, raw: null, total_count: 1 }] });
+    expect((await directoryKPIQueries.getSubscriptionBuyersPageFromDB()).rows[0]).toMatchObject({ id: 'b-min', corporateEmail: '', status: '' });
+    pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    expect((await directoryKPIQueries.getSubscriptionBuyersPageFromDB({ offset: 5 })).totalCount).toBe(0);
+
+    pool.query.mockResolvedValueOnce(null);
+    expect(await directoryKPIQueries.getDirectoryRfqsPageFromDB({ bucket: null, search: null, limit: 0, offset: -1 })).toEqual({ rows: [], totalCount: 0 });
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'r-min', rfq_number: null, status: null, created_at: '2026-01-01', raw: null, total_count: 1 }] });
+    expect((await directoryKPIQueries.getDirectoryRfqsPageFromDB()).rows[0]).toMatchObject({ id: 'r-min', rfqNumber: 'r-min', status: 'OPEN' });
+    pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    expect((await directoryKPIQueries.getDirectoryRfqsPageFromDB({ bucket: 'free', offset: 5 })).totalCount).toBe(0);
+
+    pool.query.mockResolvedValueOnce(null);
+    expect(await directoryKPIQueries.getSubscriptionVendorsPageFromDB({ search: null, limit: 0, offset: -1 })).toEqual({ rows: [], totalCount: 0 });
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'v-min', email: null, status: null, major_category: null, created_at: '2026-01-01', raw: null, total_count: 1 }] });
+    expect((await directoryKPIQueries.getSubscriptionVendorsPageFromDB()).rows[0]).toMatchObject({ id: 'v-min', email: '', status: '', majorCategory: '' });
+    pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    expect((await directoryKPIQueries.getSubscriptionVendorsPageFromDB({ offset: 5 })).totalCount).toBe(0);
+
+    pool.hasStorage.mockReturnValue(false);
+    jest.spyOn(storeService, 'getBuyerAccounts').mockReturnValue(null);
+    jest.spyOn(storeService, 'getVendors').mockReturnValue(null);
+    expect(await directoryKPIQueries.getSubscriptionBuyersPageFromDB()).toEqual({ rows: [], totalCount: 0 });
+    expect(await directoryKPIQueries.getSubscriptionVendorsPageFromDB()).toEqual({ rows: [], totalCount: 0 });
+    expect(directoryKPIQueries.buildPaidRfqPredicateSql('pg', 'rf')).toContain('buyer_accounts');
   });
 });
