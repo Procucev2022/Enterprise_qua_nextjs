@@ -545,7 +545,8 @@ async function getEvaluationRequests(req, res, next) {
   }
 }
 
-async function resolveVendorRecordForUser(email) {
+async function resolveVendorRecordForUser(user) {
+  const email = user && typeof user.email === 'string' ? user.email.trim() : '';
   if (!email) return null;
   try {
     if (typeof storeService.getVendorByIdWithDBFallback === 'function') {
@@ -572,7 +573,7 @@ async function getEvaluations(req, res, next) {
     // consistent evaluations across all browsers and PCs.
     let evals;
     if (req.user && req.user.role === 'vendor') {
-      const vendorRecord = await resolveVendorRecordForUser(req.user.email);
+      const vendorRecord = await resolveVendorRecordForUser(req.user);
       const vendorId = vendorRecord ? normalizeLower(vendorRecord.id) : '';
       const userEmail = normalizeLower(req.user.email);
       const allEvals = pool.hasStorage() && typeof domainQueries.getEvaluationsFromDB === 'function'
@@ -624,7 +625,7 @@ async function createEvaluation(req, res, next) {
     // 'all': resolving the caller's own vendor identity by session email, not
     // filtering a buyer-scoped list — omitting this silently returns nothing
     // for any buyer-uploaded vendor (one with a buyerId set).
-    const vendorRecord = await resolveVendorRecordForUser(req.user.email);
+    const vendorRecord = await resolveVendorRecordForUser(req.user);
     const identity = {
       ...(typeof body.id === 'string' && body.id.trim() ? { id: body.id.trim() } : {}),
       vendorId: vendorRecord ? vendorRecord.id : undefined,
