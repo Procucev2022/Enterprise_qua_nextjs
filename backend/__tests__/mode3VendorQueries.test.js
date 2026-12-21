@@ -366,4 +366,141 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     expect(updated.procucevVendorCount).toBe(50);
     expect(persistSpy).toHaveBeenCalled();
   });
+
+  test('storeService.autoAssignVendorsFromDB handles Mode 3 DB ranking and in-memory fallback', async () => {
+    const domainQueries = require('../src/db/domainQueries');
+    const origHasStorage = pool.hasStorage;
+    const origEvaluations = storeService.evaluations;
+    const origVendors = storeService.vendors;
+    pool.hasStorage = () => true;
+    storeService.evaluations = [
+      { vendorId: 'v-mem-m3', overallScore: 0 },
+    ];
+    storeService.vendors = [
+      {
+        id: 'v-mem-m3',
+        name: 'Memory Mode3 Vendor',
+        source: 'procucev_network',
+        status: 'ACTIVE',
+        majorCategory: 'IT',
+        minorCategories: ['Laptop'],
+      },
+    ];
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB')
+      .mockRejectedValueOnce(new Error('D1 temporary failure'))
+      .mockResolvedValueOnce([
+        {
+          id: 'v-db-m3',
+          name: 'DB Mode3 Vendor',
+          source: 'procucev_network',
+          status: 'ACTIVE',
+          majorCategory: 'IT',
+          minorCategories: ['Laptop'],
+          isSubscribed: true,
+          evaluationScore: 88,
+          isActiveAccount: true,
+          locationTier: 5,
+        },
+      ]);
+    jest.spyOn(domainQueries, 'getRFQSnapshotByIdFromDB').mockResolvedValue(null);
+    jest.spyOn(storeService, '_appendRFQAssignmentsDurably').mockImplementation(async (r, additions) => ({
+      updatedRFQ: { ...r, assignedVendors: additions },
+      committedAdditions: additions,
+    }));
+    jest.spyOn(storeService, '_persistRFQ').mockReturnValue(true);
+
+    try {
+      const rfqFallback = {
+        id: 'rfq-m3-fallback',
+        rfqNumber: 'RFQ-M3-FB',
+        sourcingMode: 'mode_3',
+        category: 'IT',
+        extractedEntities: [{ majorCategory: 'IT', minorCategory: 'Laptop' }],
+        assignedVendors: [],
+      };
+      const fallbackRes = await storeService.autoAssignVendorsFromDB(rfqFallback, { deferChasers: true });
+      expect(fallbackRes.assignedVendors.some((v) => v.id === 'v-mem-m3')).toBe(true);
+
+      const rfqDb = {
+        id: 'rfq-m3-db',
+        rfqNumber: 'RFQ-M3-DB',
+        sourcingMode: 'mode_3',
+        category: 'IT',
+        extractedEntities: [{ majorCategory: 'IT', minorCategory: 'Laptop' }],
+        assignedVendors: [],
+      };
+      const dbRes = await storeService.autoAssignVendorsFromDB(rfqDb, { deferChasers: true });
+      expect(dbRes.assignedVendors.some((v) => v.id === 'v-db-m3')).toBe(true);
+      expect(rankSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      pool.hasStorage = origHasStorage;
+      storeService.evaluations = origEvaluations;
+      storeService.vendors = origVendors;
+    }
+  });
+
+  test('vendorController.getVendors routes publicOnly+mode3 category queries to 4-tier Top-50 ranking', async () => {
+    const vendorController = require('../src/controllers/vendorController');
+    const origHasStorage = pool.hasStorage;
+    pool.hasStorage = () => true;
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB').mockResolvedValue([
+      {
+        id: 'v-m3-ctrl',
+        name: 'Controller Mode3 Vendor',
+        email: 'sales@m3.example',
+        phone: '9876543210',
+        source: 'procucev_network',
+        status: 'PENDING EVALUATION',
+        majorCategory: 'IT',
+        isSubscribed: true,
+        evaluationScore: 0,
+        isActiveAccount: false,
+        locationTier: 2,
+      },
+    ]);
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+    };
+    const next = jest.fn();
+
+    try {
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'buyer@external.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT',
+            minors: 'Laptop',
+            preferredPincode: '500032',
+            preferredLocation: 'Hyderabad',
+          },
+        },
+        res,
+        next
+      );
+      expect(next).not.toHaveBeenCalled();
+      expect(rankSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          majors: ['IT'],
+          minors: ['Laptop'],
+          pincode: '500032',
+          location: 'Hyderabad',
+          limit: 50,
+        })
+      );
+      const body = res.json.mock.calls[0][0];
+      expect(body.success).toBe(true);
+      expect(body.data).toHaveLength(1);
+      expect(body.data[0].isActiveAccount).toBe(false);
+      expect(body.data[0].isActive).not.toBe(false);
+      // Contact masked for external buyer
+      expect(body.data[0].email).not.toBe('sales@m3.example');
+    } finally {
+      pool.hasStorage = origHasStorage;
+    }
+  });
 });

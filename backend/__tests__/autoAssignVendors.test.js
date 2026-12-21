@@ -56,7 +56,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-test-1',
         title: 'Pipes Procurement',
         category: 'Engineering Spares - Mechanical',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
         deliveryPincode: '516267',
         deliveryLocation: 'Kadapa, Andhra Pradesh, 516267',
       });
@@ -86,7 +86,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-cas-merge',
         title: 'Concurrent Assignment RFQ',
         category: 'Tools',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
         assignedVendors: [],
       });
       const initial = { ...rfq, assignedVendors: [] };
@@ -118,7 +118,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-cas-same-vendor',
         title: 'Concurrent Duplicate Assignment RFQ',
         category: 'Tools',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
         assignedVendors: [],
       });
       const initial = { ...rfq, assignedVendors: [] };
@@ -163,7 +163,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-test-3',
         title: 'Error RFQ',
         category: 'Hardware',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
       });
 
       jest.spyOn(domainQueries, 'getPublicVendorsByMinorCategoryFromDB').mockRejectedValue(new Error('DB failure'));
@@ -232,7 +232,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-test-6',
         title: 'Error Catch RFQ',
         category: 'Tools',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
       });
 
       jest.spyOn(domainQueries, 'getPublicVendorsMatchingCategories').mockResolvedValue([
@@ -253,7 +253,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-dispatch-failure',
         title: 'Dispatch Failure',
         category: 'Tools',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
       });
       const dispatchError = new Error('Feed write failed');
       jest.spyOn(domainQueries, 'getPublicVendorsMatchingCategories').mockResolvedValue([
@@ -288,7 +288,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-deferred-without-follow-up',
         title: 'Deferred Assignment',
         category: 'Tools',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
       });
       const vendor = { id: 'v-deferred', name: 'Deferred Vendor', source: 'procucev_network', category: 'Tools' };
       const updatedRFQ = { ...rfq, assignedVendors: [vendor], followUpData: null };
@@ -314,7 +314,7 @@ describe('autoAssignVendorsFromDB and candidateVendorsForRFQAsync', () => {
         id: 'rfq-auto-persist-failure',
         title: 'Persistence Failure',
         category: 'Tools',
-        sourcingMode: 'mode_3',
+        sourcingMode: 'mode_2',
       });
       jest.spyOn(domainQueries, 'getPublicVendorsMatchingCategories').mockResolvedValue([
         { id: 'v-persist-failure', name: 'Persist Failure Vendor', source: 'procucev_network', category: 'Tools' },

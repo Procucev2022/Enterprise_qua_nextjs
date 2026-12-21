@@ -1483,7 +1483,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         );
 
         expect(minorSpy).toHaveBeenCalled();
-        expect(fallbackMinorSpy).toHaveBeenCalledWith(['custom bespoke widget'], 20);
+        expect(fallbackMinorSpy).toHaveBeenCalledWith(['custom bespoke widget'], 100);
         const body = res.json.mock.calls[0][0];
         expect(body.success).toBe(true);
         expect(body.data.map((v) => v.id)).toEqual(['v-pub-minor', 'v-pub-legacy']);

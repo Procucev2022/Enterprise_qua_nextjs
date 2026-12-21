@@ -1404,10 +1404,11 @@ describe('IngestionWizard coverage: Mode 3 Procucev ranking', () => {
 
     expect(mockFetchAllVendors).toHaveBeenLastCalledWith({
       page: 1,
-      pageSize: 100,
+      pageSize: 50,
       search: '',
       category: 'Civil Works',
       publicOnly: true,
+      mode3: true,
       majors: ['Civil Works'],
     });
   });
@@ -1460,8 +1461,9 @@ describe('IngestionWizard coverage: Mode 3 Procucev ranking', () => {
     expect(mockFetchAllVendors).toHaveBeenLastCalledWith(
       expect.objectContaining({
         page: 1,
-        pageSize: 100,
+        pageSize: 50,
         publicOnly: true,
+        mode3: true,
         majors: [MECHANICAL],
         minors: [MECHANICAL_MINOR],
       })

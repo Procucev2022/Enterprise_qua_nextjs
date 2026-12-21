@@ -914,13 +914,10 @@ export default function IngestionWizard({
       form,
       VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
     );
-    const byId = new Map<string, RankedProcucevVendor>();
-    for (const item of baseItems) {
-      if (item.vendor?.id) byId.set(item.vendor.id, item);
-    }
+    if (baseItems.length === 0) return [];
     const dest = { location: form.deliveryLocation, pincode: form.deliveryPincode };
-    const enriched = procucevV3Candidates.map((vendor): RankedProcucevVendor & { isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number } => {
-      const matched = vendor.id ? byId.get(vendor.id) : undefined;
+    const enriched = baseItems.map((matched): RankedProcucevVendor & { isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number } => {
+      const vendor = matched.vendor;
       const vRaw = vendor as { isSubscribed?: unknown; isActiveAccount?: unknown; isActive?: unknown; locationTier?: unknown; locationReason?: unknown; matchType?: unknown };
       const loc = computeMode3LocationTier(vendor, dest);
       const isSubscribed = vRaw.isSubscribed === true || isVendorSubscribedForMode3(vendor);
@@ -931,16 +928,11 @@ export default function IngestionWizard({
           : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE';
       const locationTier = typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier;
       const locationReason = typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason;
-      const matchType = vRaw.matchType === 'minor' || vRaw.matchType === 'major' ? vRaw.matchType : (matched?.hasMinorMatch ? 'minor' : 'major');
+      const matchType = vRaw.matchType === 'minor' || vRaw.matchType === 'major' ? vRaw.matchType : (matched.hasMinorMatch ? 'minor' : 'major');
       return {
-        vendor,
-        overallScore: matched?.overallScore ?? 0,
-        categoryScore: matched?.categoryScore ?? 0,
-        locationScore: matched?.locationScore ?? 0,
-        matchedCategories: matched?.matchedCategories ?? (vendor.majorCategory ? [vendor.majorCategory] : []),
+        ...matched,
         locationReason,
         hasMinorMatch: matchType === 'minor',
-        matchedMinorCategory: matched?.matchedMinorCategory ?? null,
         isSubscribed,
         evalScore,
         isActive,

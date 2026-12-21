@@ -2804,7 +2804,13 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                             {visibleMode3Vendors.map(({ vendor, evalScore, isSubscribed, isActive, locationTier }, idx) => {
                               const isSelected = selectedMode3VendorIds.includes(vendor.id);
-                              const showContacts = isBuyerUploaded(vendor) || canViewVendorContacts;
+                              // Double-blind safeguard: backend `maskVendorResponseForCaller` masks public
+                              // vendor contacts for non-staff callers, and the UI only renders contacts for
+                              // the buyer's own private (non-network) vendors or verified internal staff.
+                              const isPrivateBuyerVendor =
+                                isBuyerUploaded(vendor) &&
+                                (vendor as { isProcucevNetwork?: boolean }).isProcucevNetwork !== true;
+                              const showContacts = isPrivateBuyerVendor || canViewVendorContacts;
                               return (
                                 <button
                                   type="button"
