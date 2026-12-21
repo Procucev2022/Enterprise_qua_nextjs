@@ -952,4 +952,58 @@ describe('BuyersDirectory Additional Branch Coverage', () => {
     fireEvent.change(searchInput, { target: { value: '' } });
     expect(screen.getByText('Special Sourcing Corp')).toBeInTheDocument();
   });
+
+  test('covers server-side subscriptionBuyers and directoryRfqs modal success, fallback, and error branches', async () => {
+    const buyerProfileClient = require('@/lib/buyerProfileClient');
+    const subSpy = jest.spyOn(buyerProfileClient, 'fetchSubscriptionBuyersPage');
+    const rfqSpy = jest.spyOn(buyerProfileClient, 'fetchDirectoryRfqsPage');
+
+    mockStore({
+      buyerAccounts: [makeBuyer({ id: 'sb-1', organizationName: 'Paid Corp', subscriptionPlan: 'version_3', sourcingMode: 'mode_3' })],
+      rfqs: [makeRfq({ id: 'sr-1', rfqNumber: 'RFQ-S-1', buyerAccountId: 'sb-1', title: 'Steel Plate' })],
+    });
+
+    // 1) Success with totalCount
+    subSpy.mockResolvedValueOnce({ success: true, data: [makeBuyer({ id: 'sb-srv', organizationName: 'Server Paid Org', subscriptionPlan: 'version_2' })], totalCount: 1 });
+    rfqSpy.mockResolvedValueOnce({ success: true, data: [makeRfq({ id: 'rfq-srv', rfqNumber: 'RFQ-SRV-1', title: 'Server Paid RFQ' })], totalCount: 1 });
+    render(<BuyersDirectory />);
+
+    fireEvent.click(screen.getByText('Subscription Buyers').closest('[role="group"]') as HTMLElement);
+    await screen.findByText('Server Paid Org');
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    fireEvent.click(screen.getByText('Paid RFQs').closest('[role="group"]') as HTMLElement);
+    await screen.findByText('RFQ-SRV-1');
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    // 2) Success without totalCount + non-success + rejection branches
+    subSpy.mockResolvedValueOnce({ success: true, data: [makeBuyer({ id: 'sb-srv2', organizationName: 'No Total Org' })] });
+    fireEvent.click(screen.getByText('Subscription Buyers').closest('[role="group"]') as HTMLElement);
+    await screen.findByText('No Total Org');
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    subSpy.mockResolvedValueOnce({ success: false, data: [], error: 'boom' });
+    fireEvent.click(screen.getByText('Subscription Buyers').closest('[role="group"]') as HTMLElement);
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    subSpy.mockRejectedValueOnce(new Error('network'));
+    fireEvent.click(screen.getByText('Subscription Buyers').closest('[role="group"]') as HTMLElement);
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    rfqSpy.mockResolvedValueOnce({ success: true, data: [makeRfq({ id: 'rfq-srv2', rfqNumber: 'RFQ-SRV-2' })] });
+    fireEvent.click(screen.getByText('Free RFQs').closest('[role="group"]') as HTMLElement);
+    await screen.findByText('RFQ-SRV-2');
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    rfqSpy.mockResolvedValueOnce({ success: false, data: [], error: 'fail' });
+    fireEvent.click(screen.getByText('Total RFQs').closest('[role="group"]') as HTMLElement);
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    rfqSpy.mockRejectedValueOnce(new Error('network'));
+    fireEvent.click(screen.getByText('Paid RFQs').closest('[role="group"]') as HTMLElement);
+    fireEvent.click(screen.getByLabelText('Close'));
+
+    subSpy.mockRestore();
+    rfqSpy.mockRestore();
+  });
 });

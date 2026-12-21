@@ -162,4 +162,114 @@ describe('Unified Buyers Directory KPI & modal SQL (real SQLite)', () => {
     const pastEnd = await directoryKPIQueries.getSubscriptionVendorsPageFromDB({ limit: 10, offset: 50 });
     expect(pastEnd.totalCount).toBe(2);
   });
+
+  test('covers in-memory fallback, R2/cache invalidation, helper predicates, and error branches', async () => {
+    // Helper predicates
+    expect(directoryKPIQueries.isPaidBuyerRecord(null)).toBe(false);
+    expect(directoryKPIQueries.isPaidBuyerRecord({ subscriptionPlan: 'version_3' })).toBe(true);
+    expect(directoryKPIQueries.isPaidBuyerRecord({ subscriptionTier: 'Enterprise' })).toBe(true);
+    expect(directoryKPIQueries.isPaidBuyerRecord({ isSubscribed: true })).toBe(true);
+    expect(directoryKPIQueries.isPaidBuyerRecord({ raw: { isSubscribed: 1 } })).toBe(true);
+    expect(directoryKPIQueries.isPaidBuyerRecord({ subscriptionPlan: 'free_trial' })).toBe(false);
+
+    expect(directoryKPIQueries.isPaidVendorRecord(null)).toBe(false);
+    expect(directoryKPIQueries.isPaidVendorRecord({ subscriptionPlan: 'select' })).toBe(true);
+    expect(directoryKPIQueries.isPaidVendorRecord({ subscribedPlan: 'connect' })).toBe(true);
+    expect(directoryKPIQueries.isPaidVendorRecord({ raw: { isSubscribed: 1 } })).toBe(true);
+    expect(directoryKPIQueries.isPaidVendorRecord({ subscriptionPlan: 'premium' })).toBe(false);
+
+    // Compute helpers
+    expect(directoryKPIQueries.computeBuyerKPIStatsFromAccounts([
+      { status: 'ACTIVE_VERIFIED', subscriptionPlan: 'version_2', sourcingMode: 'Mode_2' },
+      { status: 'PENDING', subscriptionPlan: 'free_trial', sourcingMode: 'unknown_mode' },
+    ])).toMatchObject({ totalBuyers: 2, verifiedBuyers: 1, subscriptionBuyers: 1 });
+
+    expect(directoryKPIQueries.computeSellerKPIStatsFromVendors([
+      { status: 'ACTIVE_VERIFIED', subscriptionPlan: 'connect', source: 'buyer_uploaded', userId: 'u1' },
+      { status: 'INACTIVE', subscriptionPlan: 'premium' },
+    ])).toMatchObject({ totalSuppliers: 2, subscriptionVendors: 1, buyerUploaded: 1, networkSuppliers: 1 });
+
+    // Missing storage fallbacks for all 3 modal paging helpers
+    pool.hasStorage.mockReturnValue(false);
+    const storeService = require('../src/services/storeService');
+    jest.spyOn(storeService, 'getBuyerAccounts').mockReturnValue([{ id: 'm1', subscriptionPlan: 'version_1' }]);
+    jest.spyOn(storeService, 'getVendors').mockReturnValue([{ id: 'mv1', subscriptionPlan: 'select' }]);
+    jest.spyOn(storeService, 'getRFQs').mockReturnValue([{ id: 'mr1' }]);
+    expect((await directoryKPIQueries.getSubscriptionBuyersPageFromDB({ limit: 10, offset: 0 })).totalCount).toBe(1);
+    expect((await directoryKPIQueries.getSubscriptionVendorsPageFromDB({ limit: 10, offset: 0 })).totalCount).toBe(1);
+    expect((await directoryKPIQueries.getDirectoryRfqsPageFromDB({ limit: 10, offset: 0 })).totalCount).toBe(1);
+    expect((await directoryKPIQueries.getRfqKPIStatsFromDB())).toBeNull();
+    expect((await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB()).totalBuyers).toBe(1);
+    expect((await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB()).totalSuppliers).toBe(1);
+
+    // Object raw + missing total_count + catch branches
+    pool.hasStorage.mockReturnValue(true);
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'b-obj', corporate_email: 'a@b.c', status: 'ACTIVE', raw: { id: 'b-obj', subscriptionPlan: 'version_2' } }] });
+    expect((await directoryKPIQueries.getSubscriptionBuyersPageFromDB()).totalCount).toBe(0);
+
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'v-obj', email: 'v@b.c', status: 'ACTIVE', major_category: 'IT', created_at: '2026-01-01', raw: { id: 'v-obj', subscriptionPlan: 'select' } }] });
+    expect((await directoryKPIQueries.getSubscriptionVendorsPageFromDB()).totalCount).toBe(0);
+
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'r-obj', rfq_number: 'RFQ-1', status: 'OPEN', created_at: '2026-01-01', raw: { id: 'r-obj' } }] });
+    expect((await directoryKPIQueries.getDirectoryRfqsPageFromDB()).totalCount).toBe(0);
+
+    pool.query.mockResolvedValueOnce({ rows: [{}] });
+    expect(await directoryKPIQueries.getRfqKPIStatsFromDB()).toBeNull();
+    pool.query.mockRejectedValueOnce(new Error('db boom'));
+    expect(await directoryKPIQueries.getRfqKPIStatsFromDB()).toBeNull();
+
+    // Controller endpoints (403, 200, 500)
+    const buyerAccountController = require('../src/controllers/buyerAccountController');
+    const vendorDossierExtensions = require('../src/controllers/vendorDossierExtensions');
+    const makeRes = () => {
+      const res = { statusCode: 200, body: null };
+      res.status = jest.fn((c) => { res.statusCode = c; return res; });
+      res.json = jest.fn((b) => { res.body = b; return res; });
+      return res;
+    };
+    const next = jest.fn();
+
+    // 403 for non-CM/admin
+    const res403 = makeRes();
+    await buyerAccountController.getSubscriptionBuyersModal({ user: { role: 'buyer' }, query: {} }, res403, next);
+    expect(res403.statusCode).toBe(403);
+    const res403b = makeRes();
+    await buyerAccountController.getDirectoryRfqsModal({ user: { role: 'buyer' }, query: {} }, res403b, next);
+    expect(res403b.statusCode).toBe(403);
+    const res403c = makeRes();
+    await vendorDossierExtensions.getSubscriptionVendorsModal({ user: { role: 'vendor' }, query: {} }, res403c, next);
+    expect(res403c.statusCode).toBe(403);
+
+    // 200 success
+    jest.spyOn(directoryKPIQueries, 'getSubscriptionBuyersPageFromDB').mockResolvedValueOnce({ rows: [{ id: 'b1' }], totalCount: 1 });
+    const resOk1 = makeRes();
+    await buyerAccountController.getSubscriptionBuyersModal({ user: { role: 'admin' }, query: { search: 'b', limit: '5', offset: '0' } }, resOk1, next);
+    expect(resOk1.body).toEqual({ success: true, data: [{ id: 'b1' }], totalCount: 1 });
+
+    jest.spyOn(directoryKPIQueries, 'getDirectoryRfqsPageFromDB').mockResolvedValueOnce({ rows: [{ id: 'r1' }], totalCount: 1 });
+    const resOk2 = makeRes();
+    await buyerAccountController.getDirectoryRfqsModal({ user: { role: 'category_manager' }, query: { bucket: 'paid', limit: '5', offset: '0' } }, resOk2, next);
+    expect(resOk2.body).toEqual({ success: true, data: [{ id: 'r1' }], totalCount: 1 });
+
+    jest.spyOn(directoryKPIQueries, 'getSubscriptionVendorsPageFromDB').mockResolvedValueOnce({ rows: [{ id: 'v1' }], totalCount: 1 });
+    const resOk3 = makeRes();
+    await vendorDossierExtensions.getSubscriptionVendorsModal({ user: { role: 'admin' }, query: { search: 'v', limit: '5', offset: '0' } }, resOk3, next);
+    expect(resOk3.body).toEqual({ success: true, data: [{ id: 'v1' }], totalCount: 1 });
+
+    // 500 error forwarding
+    jest.spyOn(directoryKPIQueries, 'getSubscriptionBuyersPageFromDB').mockRejectedValueOnce(new Error('sub fail'));
+    await buyerAccountController.getSubscriptionBuyersModal({ user: { role: 'admin' }, query: {} }, makeRes(), next);
+    jest.spyOn(directoryKPIQueries, 'getDirectoryRfqsPageFromDB').mockRejectedValueOnce(new Error('rfq fail'));
+    await buyerAccountController.getDirectoryRfqsModal({ user: { role: 'admin' }, query: {} }, makeRes(), next);
+    jest.spyOn(directoryKPIQueries, 'getSubscriptionVendorsPageFromDB').mockRejectedValueOnce(new Error('ven fail'));
+    await vendorDossierExtensions.getSubscriptionVendorsModal({ user: { role: 'admin' }, query: {} }, makeRes(), next);
+    expect(next).toHaveBeenCalledTimes(3);
+
+    // R2 invalidation branch
+    const r2Client = require('../src/services/r2Client');
+    const del = jest.fn().mockRejectedValueOnce(new Error('r2 err')).mockResolvedValueOnce(undefined);
+    jest.spyOn(r2Client, 'getBinding').mockReturnValue({ delete: del });
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
+    expect(del).toHaveBeenCalledTimes(2);
+  });
 });

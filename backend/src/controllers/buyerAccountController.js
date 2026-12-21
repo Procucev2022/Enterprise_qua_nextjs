@@ -656,7 +656,7 @@ async function createSubscriptionPaymentLink(req, res, next) {
     try {
       const existingLinks = pool.hasStorage()
         ? await domainQueries.getPaymentLinksByBuyerFromDB(existing.id, 50)
-        : storeService.getPaymentLinksByBuyerAccount(existing.id);
+        : await storeService.getPaymentLinksForBuyer(existing.id);
       const openLink = (Array.isArray(existingLinks) ? existingLinks : []).find(
         (l) =>
           l &&

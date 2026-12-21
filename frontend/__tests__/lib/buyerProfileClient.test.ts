@@ -841,6 +841,113 @@ describe('buyerProfileClient', () => {
     });
   });
 
+  describe('fetchSubscriptionBuyersPage & fetchDirectoryRfqsPage', () => {
+    test('fetches subscription buyers page with search/pagination/signal and handles fallback/errors/abort', async () => {
+      const controller = new AbortController();
+      global.fetch = jest.fn().mockResolvedValue(
+        jsonResponse({ success: true, data: [{ id: 'b1' }], totalCount: 1 })
+      );
+      expect(
+        await buyerProfileClient.fetchSubscriptionBuyersPage({
+          search: '  procucev  ',
+          limit: 20,
+          offset: 10,
+          signal: controller.signal,
+        })
+      ).toEqual({ success: true, data: [{ id: 'b1' }], totalCount: 1 });
+
+      global.fetch = jest.fn().mockResolvedValue(jsonResponse({ success: true, data: [{ id: 'b2' }] }));
+      expect(await buyerProfileClient.fetchSubscriptionBuyersPage()).toEqual({
+        success: true,
+        data: [{ id: 'b2' }],
+        totalCount: 1,
+      });
+
+      global.fetch = jest.fn().mockResolvedValue(jsonResponse({ error: 'Denied' }, { ok: false, status: 403 }));
+      expect(await buyerProfileClient.fetchSubscriptionBuyersPage()).toEqual({
+        success: false,
+        data: [],
+        error: 'Denied',
+      });
+
+      global.fetch = jest.fn().mockResolvedValue(jsonResponse({ success: false }));
+      expect(await buyerProfileClient.fetchSubscriptionBuyersPage()).toEqual({
+        success: false,
+        data: [],
+        error: 'Failed to fetch subscription buyers',
+      });
+
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      global.fetch = jest.fn().mockRejectedValue(abortErr);
+      expect(await buyerProfileClient.fetchSubscriptionBuyersPage({ signal: controller.signal })).toEqual({
+        success: false,
+        data: [],
+        aborted: true,
+      });
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('Network fail'));
+      expect(await buyerProfileClient.fetchSubscriptionBuyersPage()).toEqual({
+        success: false,
+        data: [],
+        error: 'Network fail',
+      });
+    });
+
+    test('fetches directory RFQs page with bucket/search/pagination/signal and handles fallback/errors/abort', async () => {
+      const controller = new AbortController();
+      global.fetch = jest.fn().mockResolvedValue(
+        jsonResponse({ success: true, data: [{ id: 'r1' }], totalCount: 1 })
+      );
+      expect(
+        await buyerProfileClient.fetchDirectoryRfqsPage({
+          bucket: 'paid',
+          search: '  valve  ',
+          limit: 20,
+          offset: 10,
+          signal: controller.signal,
+        })
+      ).toEqual({ success: true, data: [{ id: 'r1' }], totalCount: 1 });
+
+      global.fetch = jest.fn().mockResolvedValue(jsonResponse({ success: true, data: [{ id: 'r2' }] }));
+      expect(await buyerProfileClient.fetchDirectoryRfqsPage()).toEqual({
+        success: true,
+        data: [{ id: 'r2' }],
+        totalCount: 1,
+      });
+
+      global.fetch = jest.fn().mockResolvedValue(jsonResponse({ error: 'Denied' }, { ok: false, status: 403 }));
+      expect(await buyerProfileClient.fetchDirectoryRfqsPage({ bucket: 'free' })).toEqual({
+        success: false,
+        data: [],
+        error: 'Denied',
+      });
+
+      global.fetch = jest.fn().mockResolvedValue(jsonResponse({ success: false }));
+      expect(await buyerProfileClient.fetchDirectoryRfqsPage()).toEqual({
+        success: false,
+        data: [],
+        error: 'Failed to fetch directory RFQs',
+      });
+
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      global.fetch = jest.fn().mockRejectedValue(abortErr);
+      expect(await buyerProfileClient.fetchDirectoryRfqsPage({ signal: controller.signal })).toEqual({
+        success: false,
+        data: [],
+        aborted: true,
+      });
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('Network fail'));
+      expect(await buyerProfileClient.fetchDirectoryRfqsPage()).toEqual({
+        success: false,
+        data: [],
+        error: 'Network fail',
+      });
+    });
+  });
+
   test('the default export exposes the whole client surface', () => {
     expect(Object.keys(buyerProfileClient).sort()).toEqual([
       'addBuyerCredit',
@@ -854,7 +961,9 @@ describe('buyerProfileClient', () => {
       'fetchBuyerProfileCompletion',
       'fetchBuyerUploadedVendors',
       'fetchCategoryTaxonomy',
+      'fetchDirectoryRfqsPage',
       'fetchDispatchTemplates',
+      'fetchSubscriptionBuyersPage',
       'flattenCategorySelection',
       'recordBuyerCommunication',
       'saveBuyerProfile',
