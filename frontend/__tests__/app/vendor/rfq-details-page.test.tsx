@@ -290,6 +290,7 @@ describe('Vendor RFQ Details page', () => {
       showToast: jest.fn(),
       currentUserSession: { email: 'me@vendor.com' },
       rfqs: [BASE_RFQ],
+      buyerVendors: [{ id: 'v-me', email: 'me@vendor.com' }],
     });
     // fetchRFQById is unresolved (hanging network request)
     mockedFetchRFQById.mockReturnValue(new Promise(() => {}));

@@ -2022,7 +2022,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                       isSubmittedOverride: isQuoteSubmitted,
                       submittedAtOverride: quoteSubmittedAt,
                     });
-                    const isBuyerProtected = buyerVisibility.isBuyerHidden;
+                    const isBuyerProtected =
+                      explicitBuyerHidden === true || buyerVisibility.hasElapsed50h;
                     const canViewBuyerDetails = buyerVisibility.canViewBuyerDetails;
 
                     const buyerCompanyName = (rfqRecord as any)?.buyerCompany || (rfqRecord as any)?.buyerAccountName || opp.buyer || parentCompany || 'Inviting Buyer';

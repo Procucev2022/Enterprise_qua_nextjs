@@ -567,20 +567,45 @@ describe('enquiry rows', () => {
     expect(within(rowFor('RFQ-LOC-1')).getByText(/Chennai Plant/)).toBeInTheDocument();
   });
 
-  test('shows Protected when buyer details are hidden and vendor has not quoted, and 48h privacy notice within 48h of quoting', async () => {
+  test('shows Protected when buyer details are hidden, reveals buyer within 50h of quoting, and protects after 50h', async () => {
     const rfq = makeRfq({ id: 'rfq-hidden', rfqNumber: 'RFQ-HIDDEN-1', title: 'Protected requirement', buyerDetailsHidden: true });
-    const quotedRfq = makeRfq({
-      id: 'rfq-hidden-48h',
-      rfqNumber: 'RFQ-HIDDEN-48H',
-      title: 'Quoted protected requirement',
-      buyerDetailsHidden: true,
-      quotes: [{ id: 'q-48h', vendorEmail: SESSION.email, vendorName: 'Test Vendor', price: 100, submittedAt: new Date().toISOString() } as never],
+    const quotedExpiredRfq = makeRfq({
+      id: 'rfq-hidden-50h',
+      rfqNumber: 'RFQ-HIDDEN-50H',
+      title: 'Quoted expired requirement',
+      buyerDetailsHidden: false,
+      quotes: [
+        {
+          id: 'q-50h',
+          vendorEmail: SESSION.email,
+          vendorName: 'Test Vendor',
+          price: 100,
+          submittedAt: new Date(Date.now() - 51 * 60 * 60 * 1000).toISOString(),
+        } as never,
+      ],
+    });
+    const quotedActiveRfq = makeRfq({
+      id: 'rfq-visible-50h',
+      rfqNumber: 'RFQ-VISIBLE-50H',
+      title: 'Quoted visible requirement',
+      buyerDetailsHidden: false,
+      buyerAccountName: 'Acme Buyer Corp',
+      quotes: [
+        {
+          id: 'q-active',
+          vendorEmail: SESSION.email,
+          vendorName: 'Test Vendor',
+          price: 100,
+          submittedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        } as never,
+      ],
     });
     installApp({
-      rfqs: [rfq, quotedRfq],
+      rfqs: [rfq, quotedExpiredRfq, quotedActiveRfq],
       vendorOpportunities: [
         makeOpportunity(rfq, { buyer: 'Protected', buyerDetailsHidden: true }),
-        makeOpportunity(quotedRfq, { buyer: 'Buyer details protected for 48 hours', buyerDetailsHidden: true }),
+        makeOpportunity(quotedExpiredRfq, { buyer: 'Acme Buyer Corp', buyerDetailsHidden: false }),
+        makeOpportunity(quotedActiveRfq, { buyer: 'Acme Buyer Corp', buyerDetailsHidden: false }),
       ],
       currentUserSession: SESSION,
     });
@@ -592,9 +617,12 @@ describe('enquiry rows', () => {
     expect(unquotedRow.queryByText('Procucev Network Sourced')).not.toBeInTheDocument();
     expect(unquotedRow.queryByRole('button', { name: /Buyer Details/i })).not.toBeInTheDocument();
 
-    const quotedRow = within(rowFor('RFQ-HIDDEN-48H'));
-    expect(quotedRow.getByText('Protected')).toBeInTheDocument();
-    expect(quotedRow.getByTitle(/remain confidential for 48 hours/i)).toBeInTheDocument();
+    const expiredRow = within(rowFor('RFQ-HIDDEN-50H'));
+    expect(expiredRow.getByText('Protected')).toBeInTheDocument();
+    expect(expiredRow.getByTitle(/50-hour post-submission buyer visibility window has elapsed/i)).toBeInTheDocument();
+
+    const activeRow = within(rowFor('RFQ-VISIBLE-50H'));
+    expect(activeRow.getByText('Acme Buyer Corp')).toBeInTheDocument();
   });
 
   test('harmonizes open network buyer identity to Procucev in quotation form', async () => {
