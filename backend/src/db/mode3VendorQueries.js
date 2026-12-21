@@ -375,7 +375,7 @@ function interleaveMode3CategoryBuckets(buckets, { limit = 50 } = {}) {
         break;
       }
     }
-    if (!pickedAny) break;
+    if (!pickedAny || activeBuckets.every((b) => b.cursor >= b.vendors.length)) break;
   }
 
   return result;
