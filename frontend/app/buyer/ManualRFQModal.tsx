@@ -2854,11 +2854,15 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                                     >
                                       {evalScore !== null ? `Eval: ${evalScore}%` : 'Not Evaluated'}
                                     </span>
-                                    {isActive && (
-                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60">
-                                        Active
-                                      </span>
-                                    )}
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                        isActive
+                                          ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60'
+                                          : 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60'
+                                      }`}
+                                    >
+                                      {isActive ? 'Active' : 'Pending'}
+                                    </span>
                                     {locationTier > 0 && (
                                       <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200/60">
                                         Nearby

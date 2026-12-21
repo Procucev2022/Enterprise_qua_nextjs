@@ -1364,17 +1364,18 @@ describe('rfqClient RFQ persistence', () => {
       expect(lastPath()).toBe('/api/vendors?buyerId=all&page=1&pageSize=50');
     });
 
-    test('caps large majors/minors filter lists to stay within the 4000-char / 100-entry API limit', async () => {
+    test('supports 310+ categories and caps oversized filter lists to the 16000-char / 400-entry API limit', async () => {
       global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
-      const longMinors = Array.from({ length: 120 }, (_, i) => `Very Long Industrial Subcategory Name ${i + 1}`);
-      const manyMajors = Array.from({ length: 110 }, (_, i) => `M${i + 1}`);
+      const all310Minors = Array.from({ length: 310 }, (_, i) => `Category ${i + 1}`);
+      const manyMajors = Array.from({ length: 420 }, (_, i) => `M${i + 1}`);
 
-      await fetchAllVendors({ publicOnly: true, mode3: true, majors: manyMajors, minors: longMinors });
+      await fetchAllVendors({ publicOnly: true, mode3: true, majors: manyMajors, minors: all310Minors });
 
       const query = lastPath().split('?')[1] || '';
       const parsed = new URLSearchParams(query);
-      expect((parsed.get('minors') || '').length).toBeLessThanOrEqual(4000);
-      expect((parsed.get('majors') || '').split(',').length).toBe(100);
+      expect((parsed.get('minors') || '').split(',').length).toBe(310);
+      expect((parsed.get('minors') || '').length).toBeLessThanOrEqual(16000);
+      expect((parsed.get('majors') || '').split(',').length).toBe(400);
       expect(parsed.get('mode3')).toBe('true');
     });
 

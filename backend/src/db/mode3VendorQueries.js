@@ -387,23 +387,36 @@ async function getMode3RankedPublicVendorsFromDB({
     const searchTerms = storeService && typeof storeService.minorSearchTerms === 'function'
       ? storeService.minorSearchTerms(minors)
       : minors;
-    let minorRows = [];
-    if (lookupMajors.length > 0) {
-      try {
-        minorRows = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
-          searchTerms,
-          lookupMajors,
-          Math.max(safeLimit * 2, 100),
-          ...pinOpts
-        );
-      } catch (err) {
-        logger.warn('Mode 3 minor category vendor lookup failed; falling back to major/subscribed pools', { error: err?.message }, 'MODE3_VENDOR_QUERIES');
+    // Chunk minor search terms so BOQs spanning all 310+ categories are searched
+    // completely without exceeding D1's 100 bound-parameter limit per statement.
+    const MINOR_TERM_CHUNK_SIZE = 35;
+    const collectedMinorRows = [];
+    if (lookupMajors.length > 0 && searchTerms.length > 0) {
+      for (let i = 0; i < searchTerms.length; i += MINOR_TERM_CHUNK_SIZE) {
+        const termChunk = searchTerms.slice(i, i + MINOR_TERM_CHUNK_SIZE);
+        try {
+          const chunkRows = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
+            termChunk,
+            lookupMajors,
+            Math.max(safeLimit * 2, 100),
+            ...pinOpts
+          );
+          if (Array.isArray(chunkRows) && chunkRows.length > 0) {
+            collectedMinorRows.push(...chunkRows);
+          }
+        } catch (err) {
+          logger.warn(
+            'Mode 3 minor category chunk lookup failed; continuing remaining chunks',
+            { error: err?.message, chunkIndex: Math.floor(i / MINOR_TERM_CHUNK_SIZE) },
+            'MODE3_VENDOR_QUERIES'
+          );
+        }
       }
     }
     const minorCandidates = [
       ...subscribedPool.filter(coversAnyMinor),
       ...evaluatedPool.filter(coversAnyMinor),
-      ...(Array.isArray(minorRows) ? minorRows.filter((v) => !storeService?.isProcucevVendor || storeService.isProcucevVendor(v)) : []),
+      ...collectedMinorRows.filter((v) => !storeService?.isProcucevVendor || storeService.isProcucevVendor(v)),
     ];
     minorRanked = annotateAndRankMode3Vendors(minorCandidates, {
       evaluationScoresByVendorId,
@@ -411,6 +424,9 @@ async function getMode3RankedPublicVendorsFromDB({
       destination,
       limit: safeLimit,
     });
+    // Strict minor-category scoping: when minor categories are supplied, NEVER
+    // search, fetch, or top up with unrelated major-category vendors.
+    return minorRanked.slice(0, safeLimit);
   }
 
   if (minorRanked.length >= safeLimit) {

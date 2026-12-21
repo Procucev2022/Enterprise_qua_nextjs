@@ -747,6 +747,7 @@ export default function IngestionWizard({
   const [procucevV3Candidates, setProcucevV3Candidates] = useState<VendorEntry[]>([]);
   const [procucevV3VisibleCount, setProcucevV3VisibleCount] = useState<number>(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
   const [procucevV3Loading, setProcucevV3Loading] = useState(false);
+  const [procucevV3Error, setProcucevV3Error] = useState<string | null>(null);
   const [selectedProcucevV3Ids, setSelectedProcucevV3Ids] = useState<string[]>([]);
   const [confirmationRfq, setConfirmationRfq] = useState<any | null>(null);
   const [submitAttempted, setSubmitAttempted] = useState(false);
@@ -874,6 +875,7 @@ export default function IngestionWizard({
     const { majors, minors } = extractRfqCategoryFilters(form);
     const seq = ++procucevV3FetchSeqRef.current;
     setProcucevV3Loading(true);
+    setProcucevV3Error(null);
     setProcucevV3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
     // Fetch the server-ranked Mode 3 Top-50 public candidate pool once;
     // the UI reveals 10 cards at a time via "Load 10 more".
@@ -895,9 +897,13 @@ export default function IngestionWizard({
       if (result.success) {
         const candidates = result.candidates.filter((v) => isVendorActive(v)) as unknown as VendorEntry[];
         setProcucevV3Candidates(candidates);
+        setProcucevV3Error(null);
         setSelectedProcucevV3Ids((prev) => prev.filter((id) => candidates.some((v) => v.id === id)));
       } else {
         setProcucevV3Candidates([]);
+        if (result.reason !== 'ABORTED') {
+          setProcucevV3Error(result.error || 'Unable to load Procucev network vendors right now.');
+        }
       }
       setProcucevV3Loading(false);
     });
@@ -3786,9 +3792,17 @@ export default function IngestionWizard({
                       <div className="p-3.5 text-center text-[11px] text-slate-400 dark:text-gray-500">
                         Ranking Procucev network vendors…
                       </div>
+                    ) : procucevV3Error ? (
+                      <div
+                        role="alert"
+                        data-testid="procucev-v3-error"
+                        className="p-3.5 text-center rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-[11px] text-rose-700 dark:text-rose-300"
+                      >
+                        {procucevV3Error}
+                      </div>
                     ) : procucevV3Ranked.length === 0 ? (
                       <div className="p-3.5 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
-                        No Procucev network vendors matched this RFQ&apos;s category yet.
+                        No Procucev network vendors matched this RFQ&apos;s minor category yet.
                       </div>
                     ) : (
                       <>
@@ -3840,11 +3854,15 @@ export default function IngestionWizard({
                                   >
                                     {evalScore !== null ? `Eval: ${evalScore}%` : 'Not Evaluated'}
                                   </span>
-                                  {isActive && (
-                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60">
-                                      Active
-                                    </span>
-                                  )}
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                      isActive
+                                        ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60'
+                                        : 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60'
+                                    }`}
+                                  >
+                                    {isActive ? 'Active' : 'Pending'}
+                                  </span>
                                   {isNearby && (
                                     <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200/60">
                                       Nearby

@@ -199,14 +199,16 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       storeService: mockStore,
     });
 
-    expect(result).toHaveLength(50);
+    expect(result).toHaveLength(14);
     expect(result[0].id).toBe('v-sub-old');
     expect(result[0].matchType).toBe('minor');
     expect(result[1].id).toBe('v-eval-old');
     expect(result[1].evaluationScore).toBe(85);
     expect(result[1].matchType).toBe('minor');
     expect(result.some((v) => v.id === 'v-other-major')).toBe(false);
-    expect(result.some((v) => v.matchType === 'major')).toBe(true);
+    // Strict minor-category scoping: major-only vendors are never fetched/topped up when minors are supplied
+    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).not.toHaveBeenCalled();
+    expect(result.every((v) => v.matchType === 'minor')).toBe(true);
   });
 
   test('getMode3RankedPublicVendorsFromDB handles lookup errors gracefully', async () => {
@@ -320,8 +322,9 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       };
     });
 
+    // Major-only lookup (minors empty) still filters out inactive & non-Procucev vendors
     const errRes = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
-      minors: ['Pumps'],
+      minors: [],
       majors: ['Mechanical'],
       limit: 10,
       domainQueries: {
@@ -633,23 +636,29 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
 
       rankSpy.mockRestore();
       const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+      const minorChunkSpy = jest.fn(async () => {
+        throw new Error('too many SQL variables');
+      });
+      const majorFallbackSpy = jest.fn(async () => [
+        { id: 'v-maj-fb', name: 'Major Fallback', status: 'ACTIVE', majorCategory: 'Engineering Spares - Mechanical' },
+      ]);
       const fallbackRes = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
-        minors: ['Air curtains', 'Wheels'],
+        minors: Array.from({ length: 310 }, (_, i) => `Minor Cat ${i + 1}`),
         majors: ['Engineering Spares - Mechanical'],
-        limit: 10,
+        limit: 50,
         domainQueries: {
-          getPublicVendorsByMinorCategoryFromDB: jest.fn(async () => {
-            throw new Error('too many SQL variables');
-          }),
-          getPublicVendorsByMajorCategoryFromDB: jest.fn(async () => [
-            { id: 'v-maj-fb', name: 'Major Fallback', status: 'ACTIVE', majorCategory: 'Engineering Spares - Mechanical' },
-          ]),
+          getPublicVendorsByMinorCategoryFromDB: minorChunkSpy,
+          getPublicVendorsByMajorCategoryFromDB: majorFallbackSpy,
         },
         storeService: {
           isProcucevVendor: () => true,
         },
       });
-      expect(fallbackRes.map((v) => v.id)).toEqual(['v-maj-fb']);
+      // All 310 minor categories are chunked across 35-term calls (ceil(310/35) = 9)
+      expect(minorChunkSpy).toHaveBeenCalledTimes(9);
+      // Strict minor-only scoping: never fetches major-category vendors when minors were supplied
+      expect(majorFallbackSpy).not.toHaveBeenCalled();
+      expect(fallbackRes).toEqual([]);
       querySpy.mockRestore();
     } finally {
       pool.hasStorage = origHasStorage;

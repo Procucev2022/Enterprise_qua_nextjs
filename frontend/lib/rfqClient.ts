@@ -774,9 +774,9 @@ export async function fetchAllVendors(
   const toStoredCategory = (value: string): string => String(value || '').replace(/[–—]/g, '-').trim();
   const cleanFilterValues = (values: string[]): string[] =>
     Array.from(new Set(values.map(toStoredCategory).filter(Boolean)));
-  // Keep multi-category BOQs (e.g. 50–100+ line items) within the API query
-  // string limit (4000 chars / 100 entries) instead of failing with HTTP 400.
-  const joinCappedFilterValues = (values: string[], maxCount = 100, maxLength = 4000): string => {
+  // Keep multi-category BOQs (up to all 310+ categories) within the API query
+  // string limit (16000 chars / 400 entries) instead of failing with HTTP 400.
+  const joinCappedFilterValues = (values: string[], maxCount = 400, maxLength = 16000): string => {
     const picked: string[] = [];
     let length = 0;
     for (const value of values) {
