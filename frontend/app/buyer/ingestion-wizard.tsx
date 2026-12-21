@@ -947,7 +947,8 @@ export default function IngestionWizard({
       };
     });
     const hasServerRoundRobinOrder = enriched.some(
-      (item) => (item.vendor as { matchedCategoryBucket?: unknown }).matchedCategoryBucket !== undefined
+      (item) =>
+        (item.vendor as { matchedCategoryBucket?: unknown } | null | undefined)?.matchedCategoryBucket !== undefined
     );
     const deduped = new Map<string, (typeof enriched)[number]>();
     for (const item of enriched) {
