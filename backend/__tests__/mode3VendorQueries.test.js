@@ -754,21 +754,34 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     expect(batchSpy).toHaveBeenCalledTimes(1);
     expect(majorMap.size).toBe(2);
 
-    // Edge cases: empty inputs, blank category names, missing results
+    // Edge cases: empty inputs, blank category names, missing results, missing raw fields, no pincode
+    expect(mode3VendorQueries.computePerCategoryLimit(0, 50)).toBe(50);
     expect((await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch(null, ['A'], ['IT'], 10)).size).toBe(0);
     expect((await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch({}, ['A'], [], 10)).size).toBe(0);
     expect((await mode3VendorQueries.fetchMajorFallbackBucketsViaD1Batch(null, ['IT'], 10)).size).toBe(0);
     batchSpy.mockResolvedValueOnce([{}]);
     const blankRes = await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch({}, ['', 'OnlyOne'], ['IT'], 10);
     expect(blankRes.get('OnlyOne')).toEqual([]);
+    batchSpy.mockResolvedValueOnce([
+      { results: [{ id: 'no-raw-id', created_at: '2026-02-01T00:00:00Z', raw: '{}' }] },
+    ]);
+    const noPinMinor = await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch({}, ['OnlyOne'], ['IT'], 10, { pincode: '' });
+    expect(noPinMinor.get('OnlyOne')[0]).toMatchObject({ id: 'no-raw-id', createdAt: '2026-02-01T00:00:00Z', created_at: '2026-02-01T00:00:00Z' });
     batchSpy.mockResolvedValueOnce([{}]);
     const blankMajRes = await mode3VendorQueries.fetchMajorFallbackBucketsViaD1Batch({}, ['', 'OnlyMaj'], 10);
     expect(blankMajRes.get('OnlyMaj')).toEqual([]);
+    batchSpy.mockResolvedValueOnce([
+      { results: [{ id: 'maj-no-raw-id', created_at: '2026-02-02T00:00:00Z', raw: '{}' }] },
+    ]);
+    const majNoRaw = await mode3VendorQueries.fetchMajorFallbackBucketsViaD1Batch({}, ['OnlyMaj'], 10);
+    expect(majNoRaw.get('OnlyMaj')[0]).toMatchObject({ id: 'maj-no-raw-id', createdAt: '2026-02-02T00:00:00Z', created_at: '2026-02-02T00:00:00Z' });
 
-    // Interleave edge cases: zero limit, empty buckets, duplicate vendor IDs across buckets, tier ordering
+    // Interleave edge cases: zero limit, empty/null buckets, blank category, duplicate vendor IDs across buckets, tier ordering
     expect(mode3VendorQueries.interleaveMode3CategoryBuckets([], { limit: 10 })).toEqual([]);
-    expect(mode3VendorQueries.interleaveMode3CategoryBuckets([{ category: 'A', vendors: [] }], { limit: 10 })).toEqual([]);
+    expect(mode3VendorQueries.interleaveMode3CategoryBuckets([null, { category: 'A', vendors: [] }], { limit: 10 })).toEqual([]);
     expect(mode3VendorQueries.interleaveMode3CategoryBuckets([{ category: 'A', vendors: [{ id: 'x' }] }], { limit: 0 })).toEqual([]);
+    expect(mode3VendorQueries.interleaveMode3CategoryBuckets([{ category: '', vendors: [{ id: 'no-cat' }] }], { limit: 5 })[0].matchedCategoryBucket).toBeNull();
+    expect(mode3VendorQueries.interleaveMode3CategoryBuckets([{ category: '', vendors: [{ id: 'keep-cat', matchedCategoryBucket: 'Kept' }] }], { limit: 5 })[0].matchedCategoryBucket).toBe('Kept');
     const dupInterleaved = mode3VendorQueries.interleaveMode3CategoryBuckets([
       {
         category: 'Cat1',
@@ -813,7 +826,7 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       });
       expect(fb.map((v) => v.id)).toEqual(['d-m1', 'd-maj1']);
 
-      // Successful D1 batch minor + major top-up
+      // Successful D1 batch minor + major top-up (including vendor with non-matching major to hit fallback pool)
       batchSpy
         .mockResolvedValueOnce([
           { results: [{ id: 'b-m1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'b-m1', name: 'BM1', majorCategory: 'Mechanical', minorCategories: ['Pumps'], status: 'ACTIVE' }) }] },
@@ -823,7 +836,7 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
         ]);
       const okBatch = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
         minors: ['Pumps'],
-        majors: ['Mechanical'],
+        majors: ['Mechanical', 'Unmatched Major'],
         limit: 10,
         storeService: {
           _majorCategoriesForMinors: () => ['Mechanical'],
@@ -832,6 +845,18 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
         },
       });
       expect(okBatch.map((v) => v.id)).toEqual(['b-m1', 'b-maj1']);
+
+      // Minor-only D1 batch with storeService = null (hits built-in vendorMatchesMinor fallback)
+      batchSpy.mockResolvedValueOnce([
+        { results: [{ id: 'b-no-ss', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'b-no-ss', name: 'NoSS', majorCategory: 'Mechanical', minorCategories: ['Pumps'], status: 'ACTIVE' }) }] },
+      ]);
+      const noSsBatch = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['Pumps'],
+        majors: ['Mechanical'],
+        limit: 1,
+        storeService: null,
+      });
+      expect(noSsBatch.map((v) => v.id)).toEqual(['b-no-ss']);
     } finally {
       d1Bridge.getD1Binding = origGetD1;
       pool.hasStorage = origHasStorage;

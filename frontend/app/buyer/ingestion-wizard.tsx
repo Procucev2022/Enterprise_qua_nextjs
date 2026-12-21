@@ -3812,17 +3812,14 @@ export default function IngestionWizard({
                           {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
                             const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
                             const matchedCats = Array.isArray(r.matchedCategories) ? r.matchedCategories : [];
-                            const safeOverallScore = Number.isFinite(Number(r.overallScore)) ? Number(r.overallScore) : 0;
+                            const safeOverallScore = Number(r.overallScore) || 0;
                             const matchedCatCount = Math.max(1, matchedCats.length);
                             const totalRfqCatCount = Math.max(lineItemMinors.length, matchedCatCount);
-                            const isExactAllMatch =
-                              totalRfqCatCount > 1
-                                ? matchedCatCount >= totalRfqCatCount
-                                : safeOverallScore >= 100;
-                            const matchLabel = isExactAllMatch
-                              ? 'Exact Match'
-                              : totalRfqCatCount > 1
-                                ? `Matches ${matchedCatCount}/${totalRfqCatCount} categories`
+                            const isPartialMultiMatch = totalRfqCatCount > 1 && matchedCatCount < totalRfqCatCount;
+                            const matchLabel = isPartialMultiMatch
+                              ? `Matches ${matchedCatCount}/${totalRfqCatCount} categories`
+                              : safeOverallScore >= 100 || totalRfqCatCount > 1
+                                ? 'Exact Match'
                                 : `${safeOverallScore}% match`;
                             return (
                               <button

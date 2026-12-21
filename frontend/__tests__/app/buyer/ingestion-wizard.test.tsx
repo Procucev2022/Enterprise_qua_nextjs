@@ -4519,6 +4519,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         minorCategories: ['Pumps & Accessories'],
         status: 'ACTIVE',
         rating: 4.0,
+        matchedCategoryBucket: 'Pumps & Accessories',
         ...(idx === 0 ? { subscriptionPlan: 'select', isSubscribed: true } : {}),
         ...(idx === 1 ? { evaluationScore: 0 } : {}),
       }));
