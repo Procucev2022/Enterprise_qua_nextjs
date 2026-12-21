@@ -1104,6 +1104,27 @@ describe('RFQ ingestion & summary HTTP routes', () => {
       expect(res.statusCode).toBe(200);
       expect(res.body.invitedCount).toBe(0);
     });
+
+    test('POST /api/rfqs/:id/assign-buyer-vendors lets buyer assign existing buyer vendors and rejects vendor role', async () => {
+      expect(
+        (await request(app).post(`/api/rfqs/${outCatId}/assign-buyer-vendors`).set(authHeader('vendor')).send({ vendorIds: [vendorId] }))
+          .statusCode
+      ).toBe(403);
+
+      const badBody = await request(app)
+        .post(`/api/rfqs/${outCatId}/assign-buyer-vendors`)
+        .set(authHeader('buyer'))
+        .send({ vendorIds: [] });
+      expect(badBody.statusCode).toBe(400);
+
+      const okRes = await request(app)
+        .post(`/api/rfqs/${outCatId}/assign-buyer-vendors`)
+        .set(authHeader('buyer'))
+        .send({ vendorIds: [vendorId] });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.body.success).toBe(true);
+      expect(okRes.body.invitedCount).toBe(1);
+    });
   });
 
   // The roll-up moved off storeService, which reduced over a single global array,

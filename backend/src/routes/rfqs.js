@@ -98,6 +98,12 @@ router.post(
   requireRole('category_manager', 'admin'),
   rfqController.inviteVendors
 );
+router.post(
+  '/:id/assign-buyer-vendors',
+  authenticate,
+  requireRole('buyer', 'category_manager', 'admin'),
+  rfqController.assignBuyerVendors
+);
 router.post('/:id/validate-vendor-categories', authenticate, rfqController.validateVendorCategories);
 
 module.exports = router;

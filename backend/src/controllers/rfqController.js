@@ -1751,6 +1751,13 @@ async function inviteVendors(req, res, next) {
 }
 
 /**
+ * Buyer-facing alias for inviting existing buyer-directory vendors to an owned RFQ.
+ */
+async function assignBuyerVendors(req, res, next) {
+  return inviteVendors(req, res, next);
+}
+
+/**
  * Validate vendor candidates against RFQ category before shortlisting.
  * Excludes category mismatched vendors and dispatches profile update emails.
  */
@@ -4398,6 +4405,7 @@ module.exports = {
   getBuyerDashboardOverview,
   getVendorCandidates,
   inviteVendors,
+  assignBuyerVendors,
   getRFQById,
   getRFQSummary,
   createRFQ,

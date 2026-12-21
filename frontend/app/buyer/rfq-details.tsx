@@ -2177,6 +2177,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
             {!isVendor && !isCategoryManager && isDirectVendorAddSupportedRfqMode(activeRfq.sourcingMode) && (
               <AddVendorButton
                 rfqId={activeRfq.id || activeRfq.rfqNumber}
+                assignedVendors={activeRfq.assignedVendors}
                 buttonClassName="btn btn-primary btn-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
                 iconSize={12}
                 onSuccess={handleVendorAdded}
