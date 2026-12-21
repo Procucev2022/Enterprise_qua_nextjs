@@ -199,16 +199,16 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       storeService: mockStore,
     });
 
-    expect(result).toHaveLength(14);
+    expect(result).toHaveLength(50);
     expect(result[0].id).toBe('v-sub-old');
     expect(result[0].matchType).toBe('minor');
     expect(result[1].id).toBe('v-eval-old');
     expect(result[1].evaluationScore).toBe(85);
     expect(result[1].matchType).toBe('minor');
     expect(result.some((v) => v.id === 'v-other-major')).toBe(false);
-    // Strict minor-category scoping: major-only vendors are never fetched/topped up when minors are supplied
-    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).not.toHaveBeenCalled();
-    expect(result.every((v) => v.matchType === 'minor')).toBe(true);
+    // Parent major fallback tops up sparse exact-minor pool up to 50
+    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).toHaveBeenCalled();
+    expect(result.some((v) => v.matchType === 'major')).toBe(true);
   });
 
   test('getMode3RankedPublicVendorsFromDB handles lookup errors gracefully', async () => {
@@ -656,12 +656,103 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       });
       // All 310 minor categories are chunked across 35-term calls (ceil(310/35) = 9)
       expect(minorChunkSpy).toHaveBeenCalledTimes(9);
-      // Strict minor-only scoping: never fetches major-category vendors when minors were supplied
-      expect(majorFallbackSpy).not.toHaveBeenCalled();
-      expect(fallbackRes).toEqual([]);
+      // Sparse minor lookup falls back to parent major so buyer does not see an empty screen
+      expect(majorFallbackSpy).toHaveBeenCalled();
+      expect(fallbackRes.map((v) => v.id)).toEqual(['v-maj-fb']);
       querySpy.mockRestore();
     } finally {
       pool.hasStorage = origHasStorage;
     }
+  });
+
+  test('round-robin interleaves 11 categories (prevents TMT BARS flooding), 5 categories (2 each in top 10), and 1 category (50 ranked)', () => {
+    const categories11 = [
+      'Laptop', 'Hardware', 'Networking Equipment', 'TMT BARS', 'Cables',
+      'Panels', 'Circuit Breakers', 'Pumps & Accessories', 'Bearings & Accessories', 'Motors', 'Stationery',
+    ];
+    const buckets11 = categories11.map((cat) => {
+      const count = cat === 'TMT BARS' ? 60 : 3;
+      const vendors = Array.from({ length: count }, (_, idx) => ({
+        id: `${cat}-${idx + 1}`,
+        name: `${cat} Vendor ${idx + 1}`,
+        isSubscribed: false,
+        evaluationScore: null,
+        isActiveAccount: false,
+        locationTier: cat === 'TMT BARS' ? 6 : 0,
+        rating: 4.0,
+      }));
+      return { category: cat, vendors };
+    });
+
+    const top50 = mode3VendorQueries.interleaveMode3CategoryBuckets(buckets11, { limit: 50 });
+    expect(top50).toHaveLength(50);
+    // Top 10 has 10 distinct categories; Top 11 covers ALL 11 categories before Round 2 starts
+    expect(new Set(top50.slice(0, 10).map((v) => v.matchedCategoryBucket)).size).toBe(10);
+    expect(new Set(top50.slice(0, 11).map((v) => v.matchedCategoryBucket)).size).toBe(11);
+    // Remaining 39 slots after #11 are balanced (10 others only have 2 more each = 20, TMT BARS fills rest)
+    expect(top50.slice(0, 31).filter((v) => v.matchedCategoryBucket === 'TMT BARS').length).toBeLessThanOrEqual(4);
+
+    // 5-category RFQ -> Top 10 has 2 vendors per category
+    const buckets5 = ['CatA', 'CatB', 'CatC', 'CatD', 'CatE'].map((cat) => ({
+      category: cat,
+      vendors: Array.from({ length: 10 }, (_, idx) => ({
+        id: `${cat}-${idx + 1}`,
+        name: `${cat} ${idx + 1}`,
+        isSubscribed: false,
+        evaluationScore: null,
+        isActiveAccount: true,
+        locationTier: 0,
+        rating: 4.5,
+      })),
+    }));
+    const top10From5 = mode3VendorQueries.interleaveMode3CategoryBuckets(buckets5, { limit: 10 });
+    for (const cat of ['CatA', 'CatB', 'CatC', 'CatD', 'CatE']) {
+      expect(top10From5.filter((v) => v.matchedCategoryBucket === cat)).toHaveLength(2);
+    }
+
+    // 1-category RFQ with 60 vendors -> returns 50 vendors (5 batches of 10)
+    expect(mode3VendorQueries.computePerCategoryLimit(1, 50)).toBe(50);
+    const singleBucket = [{
+      category: 'Pumps & Accessories',
+      vendors: Array.from({ length: 60 }, (_, idx) => ({
+        id: `pump-${idx + 1}`,
+        name: `Pump ${idx + 1}`,
+        isSubscribed: false,
+        evaluationScore: null,
+        isActiveAccount: true,
+        locationTier: 0,
+        rating: 4.0,
+      })),
+    }];
+    expect(mode3VendorQueries.interleaveMode3CategoryBuckets(singleBucket, { limit: 50 })).toHaveLength(50);
+  });
+
+  test('fetchMinorCategoryBucketsViaD1Batch and fetchMajorFallbackBucketsViaD1Batch use batchD1 instead of UNION ALL', async () => {
+    const d1Bridge = require('../src/db/d1Bridge');
+    const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockImplementation(async (_db, stmts) =>
+      stmts.map((_s, idx) => ({
+        results: [
+          {
+            id: `batch-v-${idx}`,
+            created_at: '2026-01-01T00:00:00Z',
+            raw: JSON.stringify({ id: `batch-v-${idx}`, name: `Batch Vendor ${idx}`, majorCategory: 'IT', status: 'ACTIVE' }),
+          },
+        ],
+      }))
+    );
+
+    const minors = Array.from({ length: 25 }, (_, i) => `Minor ${i + 1}`);
+    const minorMap = await mode3VendorQueries.fetchMinorCategoryBucketsViaD1Batch({}, minors, ['IT'], 10, { pincode: '560048' });
+    // 25 statements chunked at 20 -> 2 batch calls, zero UNION ALL
+    expect(batchSpy).toHaveBeenCalledTimes(2);
+    expect(minorMap.size).toBe(25);
+    const firstStmt = batchSpy.mock.calls[0][1][0].text;
+    expect(firstStmt).not.toMatch(/UNION\s+ALL/i);
+
+    batchSpy.mockClear();
+    const majorMap = await mode3VendorQueries.fetchMajorFallbackBucketsViaD1Batch({}, ['IT', 'Civil Works'], 15);
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(majorMap.size).toBe(2);
+    batchSpy.mockRestore();
   });
 });

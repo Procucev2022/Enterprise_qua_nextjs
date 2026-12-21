@@ -946,15 +946,20 @@ export default function IngestionWizard({
         matchType,
       };
     });
+    const hasServerRoundRobinOrder = enriched.some(
+      (item) => (item.vendor as { matchedCategoryBucket?: unknown }).matchedCategoryBucket !== undefined
+    );
     const deduped = new Map<string, (typeof enriched)[number]>();
     for (const item of enriched) {
       const key = String(item.vendor.id || item.vendor.email || item.vendor.name || '').trim().toLowerCase();
       if (!key || deduped.has(key)) continue;
       deduped.set(key, item);
     }
-    return Array.from(deduped.values())
-      .sort((a, b) => compareMode3TierItems(a, b))
-      .slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS);
+    const ordered = Array.from(deduped.values());
+    if (!hasServerRoundRobinOrder) {
+      ordered.sort((a, b) => compareMode3TierItems(a, b));
+    }
+    return ordered.slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS);
   }, [shouldLoadProcucevRanked, procucevV3Candidates, vendorEvaluations, form]);
 
   const toggleProcucevV3 = (id: string) => {
@@ -3758,15 +3763,12 @@ export default function IngestionWizard({
                     )}
                   </div>
 
-                  {/* ── Top-50 Procucev Network Vendors (flat 4-tier ranking, 10 at a time) ── */}
+                  {/* ── Top-50 Procucev Network Vendors (4-tier round-robin, 10 at a time) ── */}
                   <div className="space-y-2 pt-1" data-testid="procucev-v3-panel">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
                         <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
                         <span>Top Procucev Network Vendors</span>
-                        <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
-                          (ranked by Subscribed, Evaluated, Active &amp; Nearby)
-                        </span>
                       </h4>
                       {procucevV3Ranked.length > 0 && (
                         <div className="flex items-center gap-3 text-[11px]">
@@ -3809,10 +3811,16 @@ export default function IngestionWizard({
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                           {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
                             const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
-                            const evalScore = r.evalScore !== undefined ? r.evalScore : getVendorEvaluationScore(r.vendor, vendorEvaluations);
-                            const isSubscribed = Boolean(r.isSubscribed);
-                            const isActive = Boolean(r.isActive);
-                            const isNearby = (r.locationTier || 0) > 0;
+                            const matchedCatCount = Math.max(1, r.matchedCategories.length);
+                            const totalRfqCatCount = Math.max(lineItemMinors.length, matchedCatCount);
+                            const matchLabel =
+                              totalRfqCatCount <= 1 && r.overallScore >= 100
+                                ? 'Exact Match'
+                                : matchedCatCount >= totalRfqCatCount && totalRfqCatCount > 1
+                                  ? 'Exact Match'
+                                  : totalRfqCatCount > 1
+                                    ? `Matches ${matchedCatCount}/${totalRfqCatCount} categories`
+                                    : `${r.overallScore}% match`;
                             return (
                               <button
                                 type="button"
@@ -3838,36 +3846,6 @@ export default function IngestionWizard({
                                     <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.vendor.name}</span>
                                   </span>
                                   <span className="badge badge-indigo text-[8px] font-bold shrink-0">#{i + 1}</span>
-                                </div>
-                                <div className="flex items-center gap-1 flex-wrap">
-                                  {isSubscribed && (
-                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60">
-                                      Subscribed
-                                    </span>
-                                  )}
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
-                                      evalScore !== null
-                                        ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
-                                        : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
-                                    }`}
-                                  >
-                                    {evalScore !== null ? `Eval: ${evalScore}%` : 'Not Evaluated'}
-                                  </span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
-                                      isActive
-                                        ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60'
-                                        : 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60'
-                                    }`}
-                                  >
-                                    {isActive ? 'Active' : 'Pending'}
-                                  </span>
-                                  {isNearby && (
-                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200/60">
-                                      Nearby
-                                    </span>
-                                  )}
                                 </div>
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   {(() => {
@@ -3910,7 +3888,7 @@ export default function IngestionWizard({
                               )}
                               <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-gray-400">
                                 <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                  {r.overallScore}% match
+                                  {matchLabel}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span className="truncate">{r.locationReason}</span>

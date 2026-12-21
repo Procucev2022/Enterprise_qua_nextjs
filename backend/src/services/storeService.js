@@ -9754,12 +9754,34 @@ class StoreService {
             if (sc !== null) evalMap.set(vid, sc);
           }
         }
-        sortedProcucev = mode3VendorQueries.annotateAndRankMode3Vendors(inMemory, {
-          evaluationScoresByVendorId: evalMap,
-          matchType: minorScoped ? 'minor' : 'major',
-          destination: targetLocation,
-          limit: mode3MaxVendors,
-        });
+        const bucketKeys = minorScoped && minors.length > 0 ? minors : categories;
+        if (bucketKeys.length > 1) {
+          const buckets = bucketKeys.map((cat) => {
+            const catPool = inMemory.filter((v) =>
+              minorScoped
+                ? this.vendorCoversMinorCategory(v, cat)
+                : String(v?.majorCategory || v?.category || '').trim().toLowerCase() === String(cat || '').trim().toLowerCase()
+            );
+            return {
+              category: cat,
+              vendors: mode3VendorQueries.annotateAndRankMode3Vendors(catPool, {
+                evaluationScoresByVendorId: evalMap,
+                matchType: minorScoped ? 'minor' : 'major',
+                destination: targetLocation,
+                limit: mode3VendorQueries.computePerCategoryLimit(bucketKeys.length, mode3MaxVendors),
+              }),
+            };
+          });
+          sortedProcucev = mode3VendorQueries.interleaveMode3CategoryBuckets(buckets, { limit: mode3MaxVendors });
+        }
+        if (!Array.isArray(sortedProcucev) || sortedProcucev.length === 0) {
+          sortedProcucev = mode3VendorQueries.annotateAndRankMode3Vendors(inMemory, {
+            evaluationScoresByVendorId: evalMap,
+            matchType: minorScoped ? 'minor' : 'major',
+            destination: targetLocation,
+            limit: mode3MaxVendors,
+          });
+        }
       }
     } else if (!isV1) {
       let dbMatches = [];

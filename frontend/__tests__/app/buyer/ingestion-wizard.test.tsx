@@ -4565,9 +4565,19 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 10 of 50 vendors');
 
         const firstCard = screen.getAllByTestId('procucev-v3-vendor')[0];
-        expect(within(firstCard).getByText('Subscribed')).toBeInTheDocument();
+        // Clean card UI: internal ranking/status labels and subtitle must NOT be rendered
+        expect(screen.queryByText(/ranked by Subscribed, Evaluated, Active & Nearby/i)).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Subscribed')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText(/^Eval:/)).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Not Evaluated')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Active')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Pending')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Nearby')).not.toBeInTheDocument();
         const secondCard = screen.getAllByTestId('procucev-v3-vendor')[1];
-        expect(within(secondCard).getByText('Eval: 0%')).toBeInTheDocument();
+        expect(within(secondCard).queryByText('Eval: 0%')).not.toBeInTheDocument();
+        // Underlying 4-tier sort order is preserved (subscribed vendor #1, 0%-eval vendor #2)
+        expect(within(firstCard).getByText('Procucev Vendor 1')).toBeInTheDocument();
+        expect(within(secondCard).getByText('Procucev Vendor 2')).toBeInTheDocument();
 
         // Select vendor #1 and confirm selection persists through Load 10 more
         fireEvent.click(firstCard);

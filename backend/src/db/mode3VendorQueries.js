@@ -14,6 +14,7 @@
 // ==============================================================================
 
 const pool = require('./pool');
+const d1Bridge = require('./d1Bridge');
 const {
   VENDOR_ASSIGNMENT_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
@@ -27,6 +28,7 @@ const FREE_VENDOR_PLANS = Object.freeze(['none', 'free', 'free_tier', 'free_tria
 const PUBLIC_EXCLUDE_SOURCES_SQL = "('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump')";
 const EVALUATIONS_SCAN_LIMIT = 500;
 const PK_LOOKUP_CHUNK_SIZE = 100;
+const D1_BATCH_CHUNK_SIZE = 20;
 
 function parseRawObject(raw) {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
@@ -321,12 +323,180 @@ async function fetchEvaluatedPublicVendorsByMajorsFromDB(scoreMap, lookupMajors,
   return matched;
 }
 
+function computePerCategoryLimit(categoryCount, maxTotal = 50) {
+  const safeCount = Math.max(1, Number(categoryCount) || 1);
+  return Math.min(maxTotal, Math.max(10, Math.ceil(maxTotal / safeCount) + 5));
+}
+
 /**
- * Queries and ranks the flat Top-50 Procucev Network vendors for Mode 3:
+ * Shared round-robin interleaving across distinct ranked category buckets.
+ *   - Round 1 picks #1 unselected vendor from EACH category bucket (ordered by
+ *     top candidate 4-tier priority, with fewer exact matches first on ties).
+ *   - Round 2+ cycles round-robin through buckets with remaining unselected vendors
+ *     until `limit` unique vendors are collected or all pools are exhausted.
+ */
+function interleaveMode3CategoryBuckets(buckets, { limit = 50 } = {}) {
+  const safeLimit = Math.max(0, Number(limit) || 0);
+  if (safeLimit === 0 || !Array.isArray(buckets) || buckets.length === 0) return [];
+
+  const activeBuckets = buckets
+    .filter((b) => Array.isArray(b?.vendors) && b.vendors.length > 0)
+    .map((b) => ({
+      category: String(b.category || '').trim(),
+      vendors: b.vendors,
+      cursor: 0,
+    }));
+
+  if (activeBuckets.length === 0) return [];
+
+  activeBuckets.sort((a, b) => {
+    const tierCmp = compareMode3RankedVendors(a.vendors[0], b.vendors[0]);
+    if (tierCmp !== 0) return tierCmp;
+    return a.vendors.length - b.vendors.length;
+  });
+
+  const result = [];
+  const seen = new Set();
+
+  while (result.length < safeLimit) {
+    let pickedAny = false;
+    for (const bucket of activeBuckets) {
+      if (result.length >= safeLimit) break;
+      while (bucket.cursor < bucket.vendors.length) {
+        const candidate = bucket.vendors[bucket.cursor++];
+        const key = getVendorDedupeKey(candidate);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        result.push({
+          ...candidate,
+          matchedCategoryBucket: bucket.category || candidate.matchedCategoryBucket || null,
+        });
+        pickedAny = true;
+        break;
+      }
+    }
+    if (!pickedAny) break;
+  }
+
+  return result;
+}
+
+/**
+ * Executes one slim, indexed SELECT per distinct minor category inside a SINGLE
+ * D1 `env.DB.batch(statements)` call (chunked safely when category count is large).
+ * Never uses multi-category UNION ALL (avoids D1's 5-SELECT / 100-param limits).
+ */
+async function fetchMinorCategoryBucketsViaD1Batch(db, minors, lookupMajors, perCategoryLimit, { pincode = '' } = {}) {
+  const bucketRows = new Map();
+  if (!db || !Array.isArray(minors) || minors.length === 0) return bucketRows;
+
+  const cleanMajors = expandCategoryDashVariants(lookupMajors).slice(0, 30);
+  if (cleanMajors.length === 0) return bucketRows;
+
+  const majorPlaceholders = cleanMajors.map((_, idx) => `$${idx + 1}`).join(', ');
+  const pinDigits = normalizeDigits(pincode);
+  const pinPrefix = pinDigits.length >= 3 ? pinDigits.slice(0, 3) : '';
+
+  const statements = [];
+  const keys = [];
+  for (const minor of minors) {
+    const cleanMinor = String(minor || '').trim();
+    if (!cleanMinor) continue;
+    const termVariants = expandCategoryDashVariants([cleanMinor]).slice(0, 4);
+    const patterns = termVariants.map((t) => `%"${t.toLowerCase()}%`);
+    const minorClauses = patterns.map((_, idx) => `raw LIKE $${cleanMajors.length + idx + 1}`).join(' OR ');
+    const params = [...cleanMajors, ...patterns, perCategoryLimit];
+    const limitPlaceholder = `$${params.length}`;
+    const orderExpr = pinPrefix
+      ? `CASE WHEN pincode LIKE '${pinPrefix}%' THEN 0 ELSE 1 END ASC, created_at DESC`
+      : 'created_at DESC';
+    const text = `SELECT id, created_at, updated_at, raw FROM vendors
+      WHERE major_category COLLATE NOCASE IN (${majorPlaceholders})
+        AND (${minorClauses})
+        AND (source IS NULL OR source NOT IN ${PUBLIC_EXCLUDE_SOURCES_SQL})
+        AND json_extract(raw, '$.buyerId') IS NULL
+        AND json_extract(raw, '$.buyerAccountId') IS NULL
+        AND (status IS NULL OR upper(status) != 'INACTIVE')
+      ORDER BY ${orderExpr}
+      LIMIT ${limitPlaceholder}`;
+    statements.push({ text, params });
+    keys.push(cleanMinor);
+  }
+
+  for (let i = 0; i < statements.length; i += D1_BATCH_CHUNK_SIZE) {
+    const stmtChunk = statements.slice(i, i + D1_BATCH_CHUNK_SIZE);
+    const keyChunk = keys.slice(i, i + D1_BATCH_CHUNK_SIZE);
+    const batchResults = await d1Bridge.batchD1(db, stmtChunk);
+    for (let j = 0; j < keyChunk.length; j += 1) {
+      const rawRows = Array.isArray(batchResults?.[j]?.results) ? batchResults[j].results : [];
+      const parsed = rawRows.map((row) => {
+        const v = parseRawObject(row.raw);
+        if (row.id && !v.id) v.id = row.id;
+        if (row.created_at && !v.createdAt) v.createdAt = row.created_at;
+        if (row.created_at && !v.created_at) v.created_at = row.created_at;
+        return v;
+      });
+      bucketRows.set(keyChunk[j], parsed);
+    }
+  }
+  return bucketRows;
+}
+
+/**
+ * Fallback D1 batch for sparse minor categories (< 2 exact matches) against their parent majors.
+ */
+async function fetchMajorFallbackBucketsViaD1Batch(db, majors, perCategoryLimit) {
+  const bucketRows = new Map();
+  if (!db || !Array.isArray(majors) || majors.length === 0) return bucketRows;
+
+  const statements = [];
+  const keys = [];
+  for (const major of majors) {
+    const cleanMajor = String(major || '').trim();
+    if (!cleanMajor) continue;
+    const variants = expandCategoryDashVariants([cleanMajor]).slice(0, 4);
+    const placeholders = variants.map((_, idx) => `$${idx + 1}`).join(', ');
+    const params = [...variants, perCategoryLimit];
+    const text = `SELECT id, created_at, updated_at, raw FROM vendors
+      WHERE major_category COLLATE NOCASE IN (${placeholders})
+        AND (source IS NULL OR source NOT IN ${PUBLIC_EXCLUDE_SOURCES_SQL})
+        AND json_extract(raw, '$.buyerId') IS NULL
+        AND json_extract(raw, '$.buyerAccountId') IS NULL
+        AND (status IS NULL OR upper(status) != 'INACTIVE')
+      ORDER BY created_at DESC
+      LIMIT $${params.length}`;
+    statements.push({ text, params });
+    keys.push(cleanMajor);
+  }
+
+  for (let i = 0; i < statements.length; i += D1_BATCH_CHUNK_SIZE) {
+    const stmtChunk = statements.slice(i, i + D1_BATCH_CHUNK_SIZE);
+    const keyChunk = keys.slice(i, i + D1_BATCH_CHUNK_SIZE);
+    const batchResults = await d1Bridge.batchD1(db, stmtChunk);
+    for (let j = 0; j < keyChunk.length; j += 1) {
+      const rawRows = Array.isArray(batchResults?.[j]?.results) ? batchResults[j].results : [];
+      const parsed = rawRows.map((row) => {
+        const v = parseRawObject(row.raw);
+        if (row.id && !v.id) v.id = row.id;
+        if (row.created_at && !v.createdAt) v.createdAt = row.created_at;
+        if (row.created_at && !v.created_at) v.created_at = row.created_at;
+        return v;
+      });
+      bucketRows.set(keyChunk[j], parsed);
+    }
+  }
+  return bucketRows;
+}
+
+/**
+ * Queries, ranks (4-tier), and round-robin interleaves the Top-50 Procucev Network
+ * vendors for Mode 3 across all distinct RFQ categories.
  *   1. Surfaces older subscribed vendors via idx_vendors_paid_subscriptions_created_at.
  *   2. Surfaces older evaluated vendors via evaluations + vendors PK lookup (preserving 0%).
- *   3. Pulls exact minor-category matches first (up to `limit`, default 50).
- *   4. Tops up remaining slots from parent major-category matches (deduped by id) with the same 4 tiers.
+ *   3. Runs one indexed SELECT per distinct minor category in a D1 batch (or PG parity fallback).
+ *   4. For any minor bucket with < 2 rows, fetches a parent-major fallback batch.
+ *   5. Round-robin interleaves all category buckets so high-volume categories never bury sparse ones.
+ *   6. If the combined exact-minor pools total < `limit`, tops up from parent major matches (deduped).
  */
 async function getMode3RankedPublicVendorsFromDB({
   minors = [],
@@ -341,11 +511,13 @@ async function getMode3RankedPublicVendorsFromDB({
 } = {}) {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS || 50);
   const destination = { pincode, location, city, state };
-  const inferredMajors = minors.length > 0 && storeService && typeof storeService._majorCategoriesForMinors === 'function'
-    ? storeService._majorCategoriesForMinors(minors, { allMajors: true })
+  const uniqueMinors = Array.from(new Set((minors || []).map((m) => String(m || '').trim()).filter(Boolean)));
+  const inferredMajors = uniqueMinors.length > 0 && storeService && typeof storeService._majorCategoriesForMinors === 'function'
+    ? storeService._majorCategoriesForMinors(uniqueMinors, { allMajors: true })
     : [];
   const lookupMajors = Array.from(new Set([...(majors || []), ...(inferredMajors || [])].filter(Boolean)));
   const pinOpts = pincode ? [{ pincode }] : [];
+  const perCategoryLimit = computePerCategoryLimit(uniqueMinors.length || lookupMajors.length || 1, safeLimit);
 
   let evaluationScoresByVendorId = new Map();
   let subscribedPool = [];
@@ -375,67 +547,90 @@ async function getMode3RankedPublicVendorsFromDB({
     }
   }
 
-  const coversAnyMinor = (vendor) => {
-    if (minors.length === 0 || !storeService || typeof storeService.vendorCoversMinorCategory !== 'function') {
-      return false;
+  const vendorMatchesMinor = (vendor, minor) => {
+    if (!storeService || typeof storeService.vendorCoversMinorCategory !== 'function') {
+      const target = String(minor || '').trim().toLowerCase();
+      const lists = [vendor?.minorCategories, vendor?.vendorSelectedCategories, vendor?.clientMappedCategories];
+      return lists.some((arr) => Array.isArray(arr) && arr.some((c) => String(c || '').trim().toLowerCase() === target));
     }
-    return minors.some((minor) => storeService.vendorCoversMinorCategory(vendor, minor));
+    return storeService.vendorCoversMinorCategory(vendor, minor);
   };
 
-  let minorRanked = [];
-  if (minors.length > 0 && domainQueries && typeof domainQueries.getPublicVendorsByMinorCategoryFromDB === 'function') {
-    const searchTerms = storeService && typeof storeService.minorSearchTerms === 'function'
-      ? storeService.minorSearchTerms(minors)
-      : minors;
-    // Chunk minor search terms so BOQs spanning all 310+ categories are searched
-    // completely without exceeding D1's 100 bound-parameter limit per statement.
-    const MINOR_TERM_CHUNK_SIZE = 35;
-    const collectedMinorRows = [];
-    if (lookupMajors.length > 0 && searchTerms.length > 0) {
+  const d1Db = typeof d1Bridge.getD1Binding === 'function' ? d1Bridge.getD1Binding() : null;
+  const isProcucev = (v) => !storeService?.isProcucevVendor || storeService.isProcucevVendor(v);
+
+  let interleavedMinor = [];
+  if (uniqueMinors.length > 0) {
+    let minorBucketRows = new Map();
+    if (d1Db && lookupMajors.length > 0) {
+      try {
+        minorBucketRows = await fetchMinorCategoryBucketsViaD1Batch(d1Db, uniqueMinors, lookupMajors, perCategoryLimit, { pincode });
+      } catch (err) {
+        logger.warn('Mode 3 D1 batch minor lookup failed; falling back to domainQueries', { error: err?.message }, 'MODE3_VENDOR_QUERIES');
+      }
+    }
+
+    if (minorBucketRows.size === 0 && domainQueries && typeof domainQueries.getPublicVendorsByMinorCategoryFromDB === 'function' && lookupMajors.length > 0) {
+      const searchTerms = storeService && typeof storeService.minorSearchTerms === 'function'
+        ? storeService.minorSearchTerms(uniqueMinors)
+        : uniqueMinors;
+      const MINOR_TERM_CHUNK_SIZE = 35;
+      const collected = [];
       for (let i = 0; i < searchTerms.length; i += MINOR_TERM_CHUNK_SIZE) {
         const termChunk = searchTerms.slice(i, i + MINOR_TERM_CHUNK_SIZE);
         try {
-          const chunkRows = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
+          const rows = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
             termChunk,
             lookupMajors,
             Math.max(safeLimit * 2, 100),
             ...pinOpts
           );
-          if (Array.isArray(chunkRows) && chunkRows.length > 0) {
-            collectedMinorRows.push(...chunkRows);
-          }
+          if (Array.isArray(rows) && rows.length > 0) collected.push(...rows);
         } catch (err) {
-          logger.warn(
-            'Mode 3 minor category chunk lookup failed; continuing remaining chunks',
-            { error: err?.message, chunkIndex: Math.floor(i / MINOR_TERM_CHUNK_SIZE) },
-            'MODE3_VENDOR_QUERIES'
-          );
+          logger.warn('Mode 3 minor category chunk lookup failed; continuing remaining chunks', { error: err?.message }, 'MODE3_VENDOR_QUERIES');
         }
       }
+      for (const minor of uniqueMinors) {
+        minorBucketRows.set(minor, collected.filter((v) => vendorMatchesMinor(v, minor)));
+      }
     }
-    const minorCandidates = [
-      ...subscribedPool.filter(coversAnyMinor),
-      ...evaluatedPool.filter(coversAnyMinor),
-      ...collectedMinorRows.filter((v) => !storeService?.isProcucevVendor || storeService.isProcucevVendor(v)),
-    ];
-    minorRanked = annotateAndRankMode3Vendors(minorCandidates, {
-      evaluationScoresByVendorId,
-      matchType: 'minor',
-      destination,
-      limit: safeLimit,
+
+    const minorBuckets = uniqueMinors.map((minor) => {
+      const poolForMinor = [
+        ...subscribedPool.filter((v) => vendorMatchesMinor(v, minor)),
+        ...evaluatedPool.filter((v) => vendorMatchesMinor(v, minor)),
+        ...(minorBucketRows.get(minor) || []).filter(isProcucev),
+      ];
+      return {
+        category: minor,
+        vendors: annotateAndRankMode3Vendors(poolForMinor, {
+          evaluationScoresByVendorId,
+          matchType: 'minor',
+          destination,
+          limit: perCategoryLimit,
+        }),
+      };
     });
-    // Strict minor-category scoping: when minor categories are supplied, NEVER
-    // search, fetch, or top up with unrelated major-category vendors.
-    return minorRanked.slice(0, safeLimit);
+
+    interleavedMinor = interleaveMode3CategoryBuckets(minorBuckets, { limit: safeLimit });
   }
 
-  if (minorRanked.length >= safeLimit) {
-    return minorRanked.slice(0, safeLimit);
+  if (interleavedMinor.length >= safeLimit) {
+    return interleavedMinor.slice(0, safeLimit);
   }
 
-  const seenIds = new Set(minorRanked.map(getVendorDedupeKey).filter(Boolean));
+  // Fallback / top-up from parent major categories (excluding already-picked IDs)
+  const seenIds = new Set(interleavedMinor.map(getVendorDedupeKey).filter(Boolean));
   let majorRows = [];
-  if (lookupMajors.length > 0 && domainQueries && typeof domainQueries.getPublicVendorsByMajorCategoryFromDB === 'function') {
+  if (d1Db && lookupMajors.length > 0) {
+    try {
+      const majorMap = await fetchMajorFallbackBucketsViaD1Batch(d1Db, lookupMajors, perCategoryLimit);
+      for (const rows of majorMap.values()) majorRows.push(...rows);
+    } catch (err) {
+      logger.warn('Mode 3 D1 batch major fallback failed; falling back to domainQueries', { error: err?.message }, 'MODE3_VENDOR_QUERIES');
+    }
+  }
+  if (majorRows.length === 0 && lookupMajors.length > 0 && domainQueries && typeof domainQueries.getPublicVendorsByMajorCategoryFromDB === 'function') {
     majorRows = await domainQueries.getPublicVendorsByMajorCategoryFromDB(
       lookupMajors,
       Math.max(safeLimit * 2, 100),
@@ -448,22 +643,45 @@ async function getMode3RankedPublicVendorsFromDB({
     ...evaluatedPool,
     ...(Array.isArray(majorRows) ? majorRows : []),
   ].filter((v) => {
-    if (!v || isVendorInactive(v)) return false;
-    if (storeService && typeof storeService.isProcucevVendor === 'function' && !storeService.isProcucevVendor(v)) {
-      return false;
-    }
+    if (!v || isVendorInactive(v) || !isProcucev(v)) return false;
     const key = getVendorDedupeKey(v);
     return key && !seenIds.has(key);
   });
 
-  const majorRanked = annotateAndRankMode3Vendors(majorCandidates, {
-    evaluationScoresByVendorId,
-    matchType: 'major',
-    destination,
-    limit: safeLimit - minorRanked.length,
+  const majorBuckets = lookupMajors.map((major) => {
+    const mLower = String(major || '').trim().toLowerCase();
+    const poolForMajor = majorCandidates.filter(
+      (v) => String(v.majorCategory || v.category || '').trim().toLowerCase() === mLower
+    );
+    return {
+      category: major,
+      vendors: annotateAndRankMode3Vendors(poolForMajor.length > 0 ? poolForMajor : majorCandidates, {
+        evaluationScoresByVendorId,
+        matchType: 'major',
+        destination,
+        limit: safeLimit - interleavedMinor.length,
+      }),
+    };
   });
 
-  return [...minorRanked, ...majorRanked].slice(0, safeLimit);
+  const majorTopUp = majorBuckets.length > 0
+    ? interleaveMode3CategoryBuckets(majorBuckets, { limit: safeLimit - interleavedMinor.length })
+    : annotateAndRankMode3Vendors(majorCandidates, {
+        evaluationScoresByVendorId,
+        matchType: 'major',
+        destination,
+        limit: safeLimit - interleavedMinor.length,
+      });
+
+  const final = [...interleavedMinor];
+  for (const v of majorTopUp) {
+    if (final.length >= safeLimit) break;
+    const key = getVendorDedupeKey(v);
+    if (!key || seenIds.has(key)) continue;
+    seenIds.add(key);
+    final.push(v);
+  }
+  return final.slice(0, safeLimit);
 }
 
 module.exports = {
@@ -474,6 +692,10 @@ module.exports = {
   computeLocationTier,
   compareMode3RankedVendors,
   annotateAndRankMode3Vendors,
+  computePerCategoryLimit,
+  interleaveMode3CategoryBuckets,
+  fetchMinorCategoryBucketsViaD1Batch,
+  fetchMajorFallbackBucketsViaD1Batch,
   fetchEvaluatedVendorScoresFromDB,
   fetchSubscribedPublicVendorsByMajorsFromDB,
   fetchEvaluatedPublicVendorsByMajorsFromDB,
