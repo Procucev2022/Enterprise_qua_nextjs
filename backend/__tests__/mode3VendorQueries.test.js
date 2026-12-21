@@ -365,6 +365,93 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     expect(updated.assignedVendors).toHaveLength(50);
     expect(updated.procucevVendorCount).toBe(50);
     expect(persistSpy).toHaveBeenCalled();
+
+    // Also cover: private vendor mixed in, blank key, email/name fallback, duplicate key, and unchanged count (<50)
+    persistSpy.mockClear();
+    const unchangedRfq = {
+      id: 'rfq-m3-unchanged',
+      rfqNumber: 'RFQ-M3-UNCH',
+      sourcingMode: 'version_3',
+      category: 'IT',
+      assignedVendors: [
+        { id: 'priv-1', name: 'Private Roster', source: 'buyer_uploaded' },
+        { email: 'only-email@net.test', source: 'procucev_network' },
+        { name: 'Only Name Net', source: 'procucev_network' },
+      ],
+    };
+    const unchangedRes = await storeService.autoAssignVendorsFromDB(unchangedRfq);
+    expect(unchangedRes.assignedVendors).toHaveLength(3);
+    expect(unchangedRes.procucevVendorCount).toBe(2);
+    expect(persistSpy).not.toHaveBeenCalled();
+
+    const dedupeRfq = {
+      id: 'rfq-m3-dedupe',
+      rfqNumber: 'RFQ-M3-DED',
+      sourcingMode: 'v3',
+      category: 'IT',
+      assignedVendors: [
+        { source: 'procucev_network' },
+        { id: 'dup-1', name: 'Dup 1', source: 'procucev_network' },
+        { id: 'dup-1', name: 'Dup 1 Again', source: 'procucev_network' },
+      ],
+    };
+    const dedupeRes = await storeService.autoAssignVendorsFromDB(dedupeRfq);
+    expect(dedupeRes.assignedVendors).toHaveLength(1);
+    expect(dedupeRes.procucevVendorCount).toBe(1);
+  });
+
+  test('storeService.autoAssignVendorsFromDB handles Mode 3 major-only, no-storage, and evaluation edge branches', async () => {
+    const origHasStorage = pool.hasStorage;
+    const origEvaluations = storeService.evaluations;
+    const origVendors = storeService.vendors;
+    pool.hasStorage = () => false;
+    storeService.evaluations = [
+      { vendorId: '', overallScore: 50 },
+      { vendorId: 'v-mem-maj', overallScore: null },
+      { vendorId: 'v-mem-maj', overallScore: 72 },
+      { vendorId: 'v-mem-maj', overallScore: 99 },
+    ];
+    storeService.vendors = [
+      {
+        id: 'v-mem-maj',
+        name: 'Memory Major Vendor',
+        source: 'procucev_network',
+        status: 'ACTIVE',
+        majorCategory: 'Engineering Spares - Mechanical',
+      },
+    ];
+    jest.spyOn(storeService, '_appendRFQAssignmentsDurably').mockImplementation(async (r, additions) => ({
+      updatedRFQ: { ...r, assignedVendors: additions },
+      committedAdditions: additions,
+    }));
+    jest.spyOn(storeService, '_persistRFQ').mockReturnValue(true);
+
+    try {
+      const rfqMajor = {
+        id: 'rfq-m3-major-only',
+        rfqNumber: 'RFQ-M3-MAJ',
+        sourcingMode: 'mode_3',
+        category: 'Engineering Spares - Mechanical',
+        assignedVendors: [],
+      };
+      const majRes = await storeService.autoAssignVendorsFromDB(rfqMajor, { deferChasers: true });
+      expect(majRes.assignedVendors.some((v) => v.id === 'v-mem-maj')).toBe(true);
+
+      storeService.evaluations = null;
+      const rfqNoEvals = {
+        id: 'rfq-m3-no-evals',
+        rfqNumber: 'RFQ-M3-NE',
+        sourcingMode: 'mode_3',
+        category: 'Engineering Spares - Mechanical',
+        assignedVendors: [],
+      };
+      const noEvalRes = await storeService.autoAssignVendorsFromDB(rfqNoEvals, { deferChasers: true });
+      expect(noEvalRes.assignedVendors.some((v) => v.id === 'v-mem-maj')).toBe(true);
+    } finally {
+      pool.hasStorage = origHasStorage;
+      storeService.evaluations = origEvaluations;
+      storeService.vendors = origVendors;
+    }
   });
 
   test('storeService.autoAssignVendorsFromDB handles Mode 3 DB ranking and in-memory fallback', async () => {
