@@ -774,6 +774,20 @@ export async function fetchAllVendors(
   const toStoredCategory = (value: string): string => String(value || '').replace(/[–—]/g, '-').trim();
   const cleanFilterValues = (values: string[]): string[] =>
     Array.from(new Set(values.map(toStoredCategory).filter(Boolean)));
+  // Keep multi-category BOQs (up to all 310+ categories) within the API query
+  // string limit (16000 chars / 400 entries) instead of failing with HTTP 400.
+  const joinCappedFilterValues = (values: string[], maxCount = 400, maxLength = 16000): string => {
+    const picked: string[] = [];
+    let length = 0;
+    for (const value of values) {
+      if (picked.length >= maxCount) break;
+      const nextLength = picked.length === 0 ? value.length : length + 1 + value.length;
+      if (nextLength > maxLength) break;
+      picked.push(value);
+      length = nextLength;
+    }
+    return picked.join(',');
+  };
   const cleanMajors = cleanFilterValues(majors);
   const cleanMinors = cleanFilterValues(minors);
   const cleanCategory = toStoredCategory(category);
@@ -794,8 +808,8 @@ export async function fetchAllVendors(
   if (publicOnly) params.set('publicOnly', 'true');
   if (trimmedSearch) params.set('search', trimmedSearch);
   if (cleanCategory) params.set('category', cleanCategory);
-  if (cleanMajors.length > 0) params.set('majors', cleanMajors.join(','));
-  if (cleanMinors.length > 0) params.set('minors', cleanMinors.join(','));
+  if (cleanMajors.length > 0) params.set('majors', joinCappedFilterValues(cleanMajors));
+  if (cleanMinors.length > 0) params.set('minors', joinCappedFilterValues(cleanMinors));
   if (state.trim()) params.set('state', state.trim());
   if (city.trim()) params.set('city', city.trim());
   const cleanPincode = String(pincode || '').replace(/\s+/g, '');
