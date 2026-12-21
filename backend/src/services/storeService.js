@@ -9614,7 +9614,8 @@ class StoreService {
     // instead of discarding the UI shortlist and auto-inviting MAX_PROCUCEV_PER_CATEGORY unevaluated vendors.
     const existingAssignedList = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
     const mode3MaxVendors = VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS || 50;
-    if (isV3) {
+    const isEmailMode3 = isV3 && rfq.source === 'email_gateway';
+    if (isV3 && !isEmailMode3) {
       const explicitProcucev = existingAssignedList.filter((v) => this.isProcucevVendor(this._storedVendorRecord(v)));
       if (explicitProcucev.length > 0) {
         const cappedIds = new Set();
@@ -9719,6 +9720,12 @@ class StoreService {
     let procucevShortfalls = [];
     if (isV3) {
       const mode3VendorQueries = require('../db/mode3VendorQueries');
+      // Email-originated Mode 3 RFQs assign up to 25 Procucev vendors per distinct category,
+      // capped globally at MODE3_MAX_VENDORS (50):
+      //   1 category  -> 25,  2 categories -> 50,  3+ categories -> 50.
+      const effectiveMode3Limit = isEmailMode3
+        ? Math.min(Math.max(targetCategories.length, 1) * maxProcucevPerCat, mode3MaxVendors)
+        : mode3MaxVendors;
       const lookupMajors = Array.from(new Set([
         ...categories,
         ...(minorScoped ? this._majorCategoriesForMinors(minors, { allMajors: true }) : []),
@@ -9731,7 +9738,7 @@ class StoreService {
             majors: lookupMajors,
             pincode: targetLocation.pincode || '',
             location: targetLocation.location || '',
-            limit: mode3MaxVendors,
+            limit: effectiveMode3Limit,
             domainQueries,
             storeService: this,
           });
@@ -9768,18 +9775,18 @@ class StoreService {
                 evaluationScoresByVendorId: evalMap,
                 matchType: minorScoped ? 'minor' : 'major',
                 destination: targetLocation,
-                limit: mode3VendorQueries.computePerCategoryLimit(bucketKeys.length, mode3MaxVendors),
+                limit: mode3VendorQueries.computePerCategoryLimit(bucketKeys.length, effectiveMode3Limit),
               }),
             };
           });
-          sortedProcucev = mode3VendorQueries.interleaveMode3CategoryBuckets(buckets, { limit: mode3MaxVendors });
+          sortedProcucev = mode3VendorQueries.interleaveMode3CategoryBuckets(buckets, { limit: effectiveMode3Limit });
         }
         if (!Array.isArray(sortedProcucev) || sortedProcucev.length === 0) {
           sortedProcucev = mode3VendorQueries.annotateAndRankMode3Vendors(inMemory, {
             evaluationScoresByVendorId: evalMap,
             matchType: minorScoped ? 'minor' : 'major',
             destination: targetLocation,
-            limit: mode3MaxVendors,
+            limit: effectiveMode3Limit,
           });
         }
       }

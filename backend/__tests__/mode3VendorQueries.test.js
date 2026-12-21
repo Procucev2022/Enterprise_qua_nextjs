@@ -903,4 +903,67 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       storeService.vendors = origVendors;
     }
   });
+
+  test('Mode 3 email_gateway RFQs cap Procucev vendors at 25 (1 cat), 50 (2 cats), and 50 (3+ cats)', async () => {
+    const origHasStorage = pool.hasStorage;
+    pool.hasStorage = () => true;
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB').mockImplementation(async ({ limit }) =>
+      Array.from({ length: limit }, (_, idx) => ({
+        id: `em-v-${idx + 1}`,
+        name: `Email Net ${idx + 1}`,
+        source: 'procucev_network',
+        status: 'ACTIVE',
+      }))
+    );
+    jest.spyOn(storeService, '_appendRFQAssignmentsDurably').mockImplementation(async (r, additions) => ({
+      updatedRFQ: { ...r, assignedVendors: additions },
+      committedAdditions: additions,
+    }));
+    jest.spyOn(storeService, '_persistRFQ').mockReturnValue(true);
+
+    try {
+      const oneCat = await storeService.autoAssignVendorsFromDB({
+        id: 'rfq-em-1cat',
+        rfqNumber: 'RFQ-EM-1',
+        source: 'email_gateway',
+        sourcingMode: 'mode_3',
+        extractedEntities: [{ majorCategory: 'IT', minorCategory: 'Laptop' }],
+        assignedVendors: [],
+      }, { deferChasers: true });
+      expect(rankSpy).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 25 }));
+      expect(oneCat.assignedVendors).toHaveLength(25);
+
+      const twoCats = await storeService.autoAssignVendorsFromDB({
+        id: 'rfq-em-2cat',
+        rfqNumber: 'RFQ-EM-2',
+        source: 'email_gateway',
+        sourcingMode: 'mode_3',
+        extractedEntities: [
+          { majorCategory: 'IT', minorCategory: 'Laptop' },
+          { majorCategory: 'Civil Works', minorCategory: 'TMT BARS' },
+        ],
+        assignedVendors: [],
+      }, { deferChasers: true });
+      expect(rankSpy).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 50 }));
+      expect(twoCats.assignedVendors).toHaveLength(50);
+
+      const threeCats = await storeService.autoAssignVendorsFromDB({
+        id: 'rfq-em-3cat',
+        rfqNumber: 'RFQ-EM-3',
+        source: 'email_gateway',
+        sourcingMode: 'mode_3',
+        extractedEntities: [
+          { majorCategory: 'IT', minorCategory: 'Laptop' },
+          { majorCategory: 'Civil Works', minorCategory: 'TMT BARS' },
+          { majorCategory: 'Engineering Spares - Electrical', minorCategory: 'Motors' },
+        ],
+        assignedVendors: [],
+      }, { deferChasers: true });
+      expect(rankSpy).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 50 }));
+      expect(threeCats.assignedVendors).toHaveLength(50);
+    } finally {
+      pool.hasStorage = origHasStorage;
+      rankSpy.mockRestore();
+    }
+  });
 });
