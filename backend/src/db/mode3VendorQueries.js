@@ -389,12 +389,16 @@ async function getMode3RankedPublicVendorsFromDB({
       : minors;
     let minorRows = [];
     if (lookupMajors.length > 0) {
-      minorRows = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
-        searchTerms,
-        lookupMajors,
-        Math.max(safeLimit * 2, 100),
-        ...pinOpts
-      );
+      try {
+        minorRows = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
+          searchTerms,
+          lookupMajors,
+          Math.max(safeLimit * 2, 100),
+          ...pinOpts
+        );
+      } catch (err) {
+        logger.warn('Mode 3 minor category vendor lookup failed; falling back to major/subscribed pools', { error: err?.message }, 'MODE3_VENDOR_QUERIES');
+      }
     }
     const minorCandidates = [
       ...subscribedPool.filter(coversAnyMinor),

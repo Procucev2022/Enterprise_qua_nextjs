@@ -1499,8 +1499,15 @@ async function getPublicVendorsByMajorCategoryFromDB(signals, limit = PUBLIC_VEN
  */
 async function getPublicVendorsByMinorCategoryFromDB(minorSearchTerms, majorCategories, limit = PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.DEFAULT_LIMIT, options = {}) {
   if (!pool.hasStorage()) return [];
-  const terms = expandCategoryDashVariants(minorSearchTerms).slice(0, PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS);
-  const majors = expandCategoryDashVariants(majorCategories).slice(0, PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS);
+  // D1 enforces a 100 bound-parameter cap per statement. Budget majors + minor LIKE
+  // patterns below 85 total so limit and optional pincode prefix binds never overflow.
+  const maxD1Combined = 85;
+  const majors = expandCategoryDashVariants(majorCategories).slice(
+    0,
+    Math.min(PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS, 35)
+  );
+  const maxMinorTerms = Math.max(0, Math.min(PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS, maxD1Combined - majors.length));
+  const terms = expandCategoryDashVariants(minorSearchTerms).slice(0, maxMinorTerms);
   if (terms.length === 0 || majors.length === 0) return [];
 
   const safeLimit = Math.min(

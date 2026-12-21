@@ -1364,6 +1364,20 @@ describe('rfqClient RFQ persistence', () => {
       expect(lastPath()).toBe('/api/vendors?buyerId=all&page=1&pageSize=50');
     });
 
+    test('caps large majors/minors filter lists to stay within the 4000-char / 100-entry API limit', async () => {
+      global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
+      const longMinors = Array.from({ length: 120 }, (_, i) => `Very Long Industrial Subcategory Name ${i + 1}`);
+      const manyMajors = Array.from({ length: 110 }, (_, i) => `M${i + 1}`);
+
+      await fetchAllVendors({ publicOnly: true, mode3: true, majors: manyMajors, minors: longMinors });
+
+      const query = lastPath().split('?')[1] || '';
+      const parsed = new URLSearchParams(query);
+      expect((parsed.get('minors') || '').length).toBeLessThanOrEqual(4000);
+      expect((parsed.get('majors') || '').split(',').length).toBe(100);
+      expect(parsed.get('mode3')).toBe('true');
+    });
+
     test('includes a non-empty search term in the query string', async () => {
       global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
 

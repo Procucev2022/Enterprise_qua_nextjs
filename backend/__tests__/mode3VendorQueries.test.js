@@ -590,4 +590,69 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       pool.hasStorage = origHasStorage;
     }
   });
+
+  test('supports 49+ distinct categories (>1000 char minors query) and falls back if minor lookup throws', async () => {
+    const vendorController = require('../src/controllers/vendorController');
+    const origHasStorage = pool.hasStorage;
+    pool.hasStorage = () => true;
+    const manyMinors = Array.from({ length: 49 }, (_, i) => `Custom Industrial Category Item ${i + 1}`);
+    expect(manyMinors.join(',').length).toBeGreaterThan(1000);
+
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB').mockResolvedValue([
+      { id: 'v-many-cat', name: 'Multi Cat Supplier', source: 'procucev_network', majorCategory: 'IT' },
+    ]);
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+    };
+    const next = jest.fn();
+
+    try {
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'buyer@external.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT,Engineering Spares - Mechanical,Raw Material',
+            minors: manyMinors.join(','),
+          },
+        },
+        res,
+        next
+      );
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalledWith(400);
+      expect(rankSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          minors: expect.arrayContaining([manyMinors[0], manyMinors[48]]),
+        })
+      );
+
+      rankSpy.mockRestore();
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+      const fallbackRes = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['Air curtains', 'Wheels'],
+        majors: ['Engineering Spares - Mechanical'],
+        limit: 10,
+        domainQueries: {
+          getPublicVendorsByMinorCategoryFromDB: jest.fn(async () => {
+            throw new Error('too many SQL variables');
+          }),
+          getPublicVendorsByMajorCategoryFromDB: jest.fn(async () => [
+            { id: 'v-maj-fb', name: 'Major Fallback', status: 'ACTIVE', majorCategory: 'Engineering Spares - Mechanical' },
+          ]),
+        },
+        storeService: {
+          isProcucevVendor: () => true,
+        },
+      });
+      expect(fallbackRes.map((v) => v.id)).toEqual(['v-maj-fb']);
+      querySpy.mockRestore();
+    } finally {
+      pool.hasStorage = origHasStorage;
+    }
+  });
 });
