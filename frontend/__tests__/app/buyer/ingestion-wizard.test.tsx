@@ -4607,5 +4607,82 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         sessionSpy.mockRestore();
       }
     });
+
+    it('renders Matches X/Y categories label for partial multi-category matches in Mode 3', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+        id: 'usr-buyer-multi',
+        email: 'multi@test.com',
+        name: 'Multi Buyer',
+        role: 'buyer',
+        orgId: 'org-multi',
+        orgName: 'Multi Org',
+      });
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('publicOnly=true')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'pub-part-1',
+                  name: 'Single Cat Vendor',
+                  source: 'procucev_network',
+                  majorCategory: 'Engineering Spares - Mechanical',
+                  minorCategories: ['Pumps & Accessories'],
+                  status: 'ACTIVE',
+                  rating: 4.5,
+                  matchedCategoryBucket: 'Pumps & Accessories',
+                },
+              ],
+              pagination: { page: 1, pageSize: 50, total: 1, totalPages: 1 },
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/vendors') || u.includes('/api/evaluations')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: [] }) }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { vendors: [], evaluations: [], rfqs: [], buyerAccounts: [], auditLogs: [], categories: categoriesData },
+            }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row0 = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        const [maj0, min0] = within(row0).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(maj0, { target: { value: 'Engineering Spares - Mechanical' } });
+        chooseCategory(min0, 'Pumps & Accessories');
+
+        fireEvent.click(screen.getByRole('button', { name: /Add Line Item/i }));
+        const rows = screen.getAllByPlaceholderText(MODAL.itemPlaceholder).map((el) => el.closest('tr')!);
+        const [maj1, min1] = within(rows[1]).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(maj1, { target: { value: 'IT' } });
+        chooseCategory(min1, 'Laptop');
+
+        await waitFor(() => {
+          expect(screen.getByText(/Matches 1\/2 categories/i)).toBeInTheDocument();
+        });
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
   });
 });
