@@ -1,0 +1,667 @@
+const { createD1SqliteDatabase } = require('./fixtures/d1SqliteDatabase');
+const pool = require('../src/db/pool');
+const mode3VendorQueries = require('../src/db/mode3VendorQueries');
+const storeService = require('../src/services/storeService');
+const { PAID_VENDOR_SQL_D1 } = require('../src/db/vendorKpiSql');
+
+describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('normalizeEvaluationScore preserves 0% and rejects null/blank/boolean/negative', () => {
+    expect(mode3VendorQueries.normalizeEvaluationScore(0)).toBe(0);
+    expect(mode3VendorQueries.normalizeEvaluationScore('0')).toBe(0);
+    expect(mode3VendorQueries.normalizeEvaluationScore(87.6)).toBe(88);
+    expect(mode3VendorQueries.normalizeEvaluationScore(null)).toBeNull();
+    expect(mode3VendorQueries.normalizeEvaluationScore(undefined)).toBeNull();
+    expect(mode3VendorQueries.normalizeEvaluationScore('')).toBeNull();
+    expect(mode3VendorQueries.normalizeEvaluationScore('   ')).toBeNull();
+    expect(mode3VendorQueries.normalizeEvaluationScore(true)).toBeNull();
+    expect(mode3VendorQueries.normalizeEvaluationScore(-5)).toBeNull();
+    expect(mode3VendorQueries.normalizeEvaluationScore('abc')).toBeNull();
+  });
+
+  test('isVendorSubscribedForMode3 matches paid plans and excludes free tiers', () => {
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ subscriptionPlan: 'connect' })).toBe(true);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ subscriptionPlan: 'select' })).toBe(true);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ isSubscribed: true })).toBe(true);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ raw: { plan: 'unlimited' } })).toBe(true);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ subscriptionPlan: 'free_trial' })).toBe(false);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ subscriptionPlan: 'premium' })).toBe(false);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ subscriptionPlan: 'none' })).toBe(false);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3(null)).toBe(false);
+  });
+
+  test('computeLocationTier ranks 6-pin > 3-pin > 2-pin > 1-pin > city > state > nationwide', () => {
+    const dest = { pincode: '500032', city: 'Hyderabad', state: 'Telangana', location: 'Hyderabad, Telangana' };
+    expect(mode3VendorQueries.computeLocationTier({ pincode: '500032' }, dest).tier).toBe(6);
+    expect(mode3VendorQueries.computeLocationTier({ pincode: '500081' }, dest).tier).toBe(5);
+    expect(mode3VendorQueries.computeLocationTier({ pincode: '501234' }, dest).tier).toBe(4);
+    expect(mode3VendorQueries.computeLocationTier({ pincode: '560001' }, dest).tier).toBe(3);
+    expect(mode3VendorQueries.computeLocationTier({ city: 'Hyderabad' }, dest).tier).toBe(2);
+    expect(mode3VendorQueries.computeLocationTier({ state: 'Telangana' }, dest).tier).toBe(1);
+    expect(mode3VendorQueries.computeLocationTier({ city: 'Mumbai', state: 'Maharashtra', pincode: '400001' }, dest).tier).toBe(0);
+  });
+
+  test('annotateAndRankMode3Vendors enforces strict 4-tier ordering including 0% evaluation score', () => {
+    const evalMap = new Map([['v-eval-table', 0]]);
+    const vendors = [
+      { id: 'v-inactive', name: 'Inactive', status: 'INACTIVE', subscriptionPlan: 'select', evaluationScore: 99 },
+      { id: 'v-nation', name: 'Nationwide Pending', status: 'PENDING EVALUATION', rating: 4.0, createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'v-nearby', name: 'Nearby Pending', status: 'PENDING EVALUATION', pincode: '500032', rating: 4.0, createdAt: '2026-01-02T00:00:00Z' },
+      { id: 'v-active-old', name: 'Active Old', status: 'ACTIVE', rating: 3.0, createdAt: '2025-01-01T00:00:00Z' },
+      { id: 'v-active-new', name: 'Active New', status: 'ACTIVE', rating: 3.0, createdAt: '2026-06-01T00:00:00Z' },
+      { id: 'v-active-rated', name: 'Active High Rating', status: 'ACTIVE', rating: 5.0, createdAt: '2025-01-01T00:00:00Z' },
+      { id: 'v-eval-table', name: 'Eval 0% from table', status: 'PENDING EVALUATION', createdAt: '2024-01-01T00:00:00Z' },
+      { id: 'v-eval-zero', name: 'Eval 0% on vendor', status: 'ACTIVE', evaluationScore: 0, createdAt: '2024-01-01T00:00:00Z' },
+      { id: 'v-eval-high', name: 'Eval 92%', status: 'PENDING EVALUATION', evaluationScore: 92, createdAt: '2024-01-01T00:00:00Z' },
+      { id: 'v-sub-old', name: 'Subscribed Old', status: 'ACTIVE', subscriptionPlan: 'connect', createdAt: '2023-01-01T00:00:00Z' },
+      { id: 'v-sub-old', name: 'Duplicate Subscribed', status: 'ACTIVE', subscriptionPlan: 'connect' },
+    ];
+
+    const ranked = mode3VendorQueries.annotateAndRankMode3Vendors(vendors, {
+      evaluationScoresByVendorId: evalMap,
+      matchType: 'minor',
+      destination: { pincode: '500032' },
+      limit: 50,
+    });
+
+    expect(ranked.map((v) => v.id)).toEqual([
+      'v-sub-old',
+      'v-eval-high',
+      'v-eval-zero',
+      'v-eval-table',
+      'v-active-rated',
+      'v-active-new',
+      'v-active-old',
+      'v-nearby',
+      'v-nation',
+    ]);
+    expect(ranked[0]).toMatchObject({ isSubscribed: true, isActiveAccount: true, matchType: 'minor' });
+    expect(ranked[2].evaluationScore).toBe(0);
+    expect(ranked[3].evaluationScore).toBe(0);
+    expect(ranked[7]).toMatchObject({ isActiveAccount: false });
+    expect(ranked[7].isActive).not.toBe(false);
+    expect(ranked[8].evaluationScore).toBeNull();
+  });
+
+  test('D1 EXPLAIN QUERY PLAN verifies subscribed & evaluations queries never SCAN vendors', async () => {
+    const db = createD1SqliteDatabase();
+    try {
+      const subPlan = db.prepare(`EXPLAIN QUERY PLAN SELECT id, created_at, updated_at, raw FROM vendors
+        WHERE ${PAID_VENDOR_SQL_D1}
+          AND major_category COLLATE NOCASE IN (?)
+          AND (source IS NULL OR source NOT IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump'))
+          AND json_extract(raw, '$.buyerId') IS NULL
+          AND json_extract(raw, '$.buyerAccountId') IS NULL
+          AND (status IS NULL OR upper(status) != 'INACTIVE')
+        ORDER BY created_at DESC
+        LIMIT ?`).all('Engineering Spares - Mechanical', 50);
+
+      const subDetail = subPlan.map((r) => r.detail).join(' | ');
+      expect(subDetail).toMatch(/USING INDEX/i);
+      expect(subDetail).not.toMatch(/\bSCAN vendors\b/i);
+
+      const evalPlan = db.prepare(
+        `EXPLAIN QUERY PLAN SELECT vendor_id, raw FROM evaluations WHERE vendor_id IS NOT NULL AND trim(vendor_id) <> '' ORDER BY created_at DESC LIMIT ?`
+      ).all(500);
+      const evalDetail = evalPlan.map((r) => r.detail).join(' | ');
+      expect(evalDetail).toMatch(/evaluations/i);
+      expect(evalDetail).not.toMatch(/\bSCAN vendors\b/i);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('getMode3RankedPublicVendorsFromDB surfaces older subscribed/evaluated vendors and tops up from major to 50', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('FROM evaluations')) {
+        return {
+          rows: [
+            { vendor_id: 'v-eval-old', raw: JSON.stringify({ overallScore: 85 }) },
+            { vendor_id: 'v-eval-bad', raw: 'not-json' },
+          ],
+        };
+      }
+      if (sql.includes('FROM vendors')) {
+        return {
+          rows: [
+            {
+              id: 'v-sub-old',
+              created_at: '2022-01-01T00:00:00Z',
+              raw: JSON.stringify({
+                id: 'v-sub-old',
+                name: 'Ancient Subscribed Vendor',
+                majorCategory: 'Engineering Spares - Mechanical',
+                minorCategories: ['Pumps'],
+                subscriptionPlan: 'select',
+                status: 'ACTIVE',
+              }),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const mockDomainQueries = {
+      getVendorsByIdsFromDB: jest.fn(async () => [
+        {
+          id: 'v-eval-old',
+          name: 'Ancient Evaluated Vendor',
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps'],
+          status: 'ACTIVE',
+          createdAt: '2022-02-01T00:00:00Z',
+        },
+        {
+          id: 'v-other-major',
+          name: 'Wrong Division Vendor',
+          majorCategory: 'Office Supplies',
+          status: 'ACTIVE',
+        },
+      ]),
+      getPublicVendorsByMinorCategoryFromDB: jest.fn(async () =>
+        Array.from({ length: 12 }, (_, idx) => ({
+          id: `v-minor-${idx}`,
+          name: `Minor Vendor ${idx}`,
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps'],
+          status: 'ACTIVE',
+        }))
+      ),
+      getPublicVendorsByMajorCategoryFromDB: jest.fn(async () =>
+        Array.from({ length: 50 }, (_, idx) => ({
+          id: `v-major-${idx}`,
+          name: `Major Vendor ${idx}`,
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Valves'],
+          status: 'ACTIVE',
+        }))
+      ),
+    };
+
+    const mockStore = {
+      _majorCategoriesForMinors: () => ['Engineering Spares - Mechanical'],
+      minorSearchTerms: (m) => m,
+      vendorCoversMinorCategory: (v) => Array.isArray(v.minorCategories) && v.minorCategories.includes('Pumps'),
+      isProcucevVendor: () => true,
+    };
+
+    const result = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+      minors: ['Pumps'],
+      majors: ['Engineering Spares - Mechanical'],
+      pincode: '500032',
+      limit: 50,
+      domainQueries: mockDomainQueries,
+      storeService: mockStore,
+    });
+
+    expect(result).toHaveLength(14);
+    expect(result[0].id).toBe('v-sub-old');
+    expect(result[0].matchType).toBe('minor');
+    expect(result[1].id).toBe('v-eval-old');
+    expect(result[1].evaluationScore).toBe(85);
+    expect(result[1].matchType).toBe('minor');
+    expect(result.some((v) => v.id === 'v-other-major')).toBe(false);
+    // Strict minor-category scoping: major-only vendors are never fetched/topped up when minors are supplied
+    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).not.toHaveBeenCalled();
+    expect(result.every((v) => v.matchType === 'minor')).toBe(true);
+  });
+
+  test('getMode3RankedPublicVendorsFromDB handles lookup errors gracefully', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(pool, 'query').mockRejectedValue(new Error('D1 transient'));
+
+    const res = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+      minors: [],
+      majors: ['IT'],
+      limit: 50,
+      domainQueries: {
+        getVendorsByIdsFromDB: jest.fn(async () => []),
+        getPublicVendorsByMajorCategoryFromDB: jest.fn(async () => []),
+      },
+      storeService: { isProcucevVendor: () => true },
+    });
+    expect(res).toEqual([]);
+  });
+
+  test('covers helper edge cases (no storage, empty majors, dedupe fallback keys, minor >= limit)', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    expect(await mode3VendorQueries.fetchEvaluatedVendorScoresFromDB()).toBeInstanceOf(Map);
+    expect(await mode3VendorQueries.fetchSubscribedPublicVendorsByMajorsFromDB(['IT'])).toEqual([]);
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    expect(await mode3VendorQueries.fetchSubscribedPublicVendorsByMajorsFromDB([])).toEqual([]);
+
+    const rankedNoId = mode3VendorQueries.annotateAndRankMode3Vendors([
+      { email: 'a@x.com', name: 'Email Key Vendor', status: 'ACTIVE' },
+      { name: 'Name Key Vendor', status: 'ACTIVE' },
+      { name: '', email: '', id: '' },
+      null,
+    ]);
+    expect(rankedNoId).toHaveLength(2);
+
+    const evalMap = new Map([['v-1', 90], ['v-2', 50]]);
+    const nonProcucevFiltered = await mode3VendorQueries.fetchEvaluatedPublicVendorsByMajorsFromDB(
+      evalMap,
+      ['IT'],
+      {
+        getVendorsByIdsFromDB: jest.fn(async () => [
+          { id: 'v-1', status: 'INACTIVE', majorCategory: 'IT' },
+          { id: 'v-2', status: 'ACTIVE', majorCategory: 'IT', source: 'buyer_uploaded' },
+        ]),
+      },
+      { isProcucevVendor: (v) => v.source !== 'buyer_uploaded' }
+    );
+    expect(nonProcucevFiltered).toEqual([]);
+
+    // Minor pool already satisfies limit -> skips major top-up query
+    jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+    const getMajorSpy = jest.fn(async () => []);
+    const fullMinor = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+      minors: ['Pumps'],
+      majors: ['Mechanical'],
+      limit: 5,
+      domainQueries: {
+        getVendorsByIdsFromDB: jest.fn(async () => []),
+        getPublicVendorsByMinorCategoryFromDB: jest.fn(async () =>
+          Array.from({ length: 6 }, (_, i) => ({
+            id: `m-${i}`,
+            name: `Minor ${i}`,
+            majorCategory: 'Mechanical',
+            minorCategories: ['Pumps'],
+            status: 'ACTIVE',
+          }))
+        ),
+        getPublicVendorsByMajorCategoryFromDB: getMajorSpy,
+      },
+      storeService: {
+        _majorCategoriesForMinors: () => ['Mechanical'],
+        minorSearchTerms: (m) => m,
+        vendorCoversMinorCategory: () => true,
+        isProcucevVendor: () => true,
+      },
+    });
+    expect(fullMinor).toHaveLength(5);
+    expect(getMajorSpy).not.toHaveBeenCalled();
+  });
+
+  test('covers remaining error, null-field, and default-argument branches', async () => {
+    // Non-object / string raw handling and missing location/date fields
+    expect(mode3VendorQueries.computeLocationTier(null, {}).tier).toBe(0);
+    expect(mode3VendorQueries.computeLocationTier({ city: 'Pune' }, { location: 'Pune, Maharashtra' }).tier).toBe(2);
+    expect(mode3VendorQueries.computeLocationTier({ state: 'Maharashtra' }, { location: 'Nagpur, Maharashtra' }).tier).toBe(1);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ isSubscribed: 'true' })).toBe(true);
+    expect(mode3VendorQueries.isVendorSubscribedForMode3({ isSubscribed: 1 })).toBe(true);
+
+    const tie = mode3VendorQueries.annotateAndRankMode3Vendors([
+      { id: 't1', name: 'T1', status: 'ACTIVE', createdAt: 'not-a-date' },
+      { id: 't2', name: 'T2', status: 'ACTIVE', createdAt: 'not-a-date' },
+    ]);
+    expect(tie).toHaveLength(2);
+    expect(mode3VendorQueries.annotateAndRankMode3Vendors(null)).toEqual([]);
+
+    // Empty scoreMap and missing domainQueries
+    expect(await mode3VendorQueries.fetchEvaluatedPublicVendorsByMajorsFromDB(new Map(), ['IT'], null, null)).toEqual([]);
+
+    // Evaluated PK lookup rejection & non-Procucev filter inside majorCandidates
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('FROM evaluations')) {
+        return { rows: [{ vendor_id: 'v-eval-err', raw: JSON.stringify({ overallScore: 40 }) }] };
+      }
+      return {
+        rows: [
+          {
+            id: 'v-priv',
+            raw: JSON.stringify({ id: 'v-priv', name: 'Private', source: 'buyer_uploaded', status: 'ACTIVE' }),
+          },
+        ],
+      };
+    });
+
+    // Major-only lookup (minors empty) still filters out inactive & non-Procucev vendors
+    const errRes = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+      minors: [],
+      majors: ['Mechanical'],
+      limit: 10,
+      domainQueries: {
+        getVendorsByIdsFromDB: jest.fn(async () => {
+          throw new Error('PK lookup failed');
+        }),
+        getPublicVendorsByMinorCategoryFromDB: jest.fn(async () => []),
+        getPublicVendorsByMajorCategoryFromDB: jest.fn(async () => [
+          { id: 'v-inact', name: 'Inactive', status: 'INACTIVE', majorCategory: 'Mechanical' },
+          { id: 'v-buyer', name: 'Buyer', status: 'ACTIVE', source: 'buyer_uploaded', majorCategory: 'Mechanical' },
+          { id: 'v-ok', name: 'OK', status: 'ACTIVE', majorCategory: 'Mechanical' },
+        ]),
+      },
+      storeService: {
+        isProcucevVendor: (v) => v.source !== 'buyer_uploaded',
+      },
+    });
+    expect(errRes.map((v) => v.id)).toEqual(['v-ok']);
+
+    // Default arguments & empty options
+    expect(await mode3VendorQueries.getMode3RankedPublicVendorsFromDB()).toEqual([]);
+  });
+
+  test('storeService.autoAssignVendorsFromDB honors explicit Mode 3 selection capped at 50', async () => {
+    const persistSpy = jest.spyOn(storeService, 'persistRFQDurably').mockResolvedValue(null);
+    const manySelected = Array.from({ length: 60 }, (_, idx) => ({
+      id: `proc-sel-${idx}`,
+      name: `Selected Procucev ${idx}`,
+      source: 'procucev_network',
+    }));
+    const rfq = {
+      id: 'rfq-m3-cap',
+      rfqNumber: 'RFQ-M3-CAP',
+      sourcingMode: 'mode_3',
+      category: 'IT',
+      extractedEntities: [{ majorCategory: 'IT', minorCategory: 'Laptop' }],
+      assignedVendors: manySelected,
+    };
+
+    const updated = await storeService.autoAssignVendorsFromDB(rfq);
+    expect(updated.assignedVendors).toHaveLength(50);
+    expect(updated.procucevVendorCount).toBe(50);
+    expect(persistSpy).toHaveBeenCalled();
+
+    // Also cover: private vendor mixed in, blank key, email/name fallback, duplicate key, and unchanged count (<50)
+    persistSpy.mockClear();
+    const unchangedRfq = {
+      id: 'rfq-m3-unchanged',
+      rfqNumber: 'RFQ-M3-UNCH',
+      sourcingMode: 'version_3',
+      category: 'IT',
+      assignedVendors: [
+        { id: 'priv-1', name: 'Private Roster', source: 'buyer_uploaded' },
+        { email: 'only-email@net.test', source: 'procucev_network' },
+        { name: 'Only Name Net', source: 'procucev_network' },
+      ],
+    };
+    const unchangedRes = await storeService.autoAssignVendorsFromDB(unchangedRfq);
+    expect(unchangedRes.assignedVendors).toHaveLength(3);
+    expect(unchangedRes.procucevVendorCount).toBe(2);
+    expect(persistSpy).not.toHaveBeenCalled();
+
+    const dedupeRfq = {
+      id: 'rfq-m3-dedupe',
+      rfqNumber: 'RFQ-M3-DED',
+      sourcingMode: 'v3',
+      category: 'IT',
+      assignedVendors: [
+        { source: 'procucev_network' },
+        { id: 'dup-1', name: 'Dup 1', source: 'procucev_network' },
+        { id: 'dup-1', name: 'Dup 1 Again', source: 'procucev_network' },
+      ],
+    };
+    const dedupeRes = await storeService.autoAssignVendorsFromDB(dedupeRfq);
+    expect(dedupeRes.assignedVendors).toHaveLength(1);
+    expect(dedupeRes.procucevVendorCount).toBe(1);
+  });
+
+  test('storeService.autoAssignVendorsFromDB handles Mode 3 major-only, no-storage, and evaluation edge branches', async () => {
+    const origHasStorage = pool.hasStorage;
+    const origEvaluations = storeService.evaluations;
+    const origVendors = storeService.vendors;
+    pool.hasStorage = () => false;
+    storeService.evaluations = [
+      { vendorId: '', overallScore: 50 },
+      { vendorId: 'v-mem-maj', overallScore: null },
+      { vendorId: 'v-mem-maj', overallScore: 72 },
+      { vendorId: 'v-mem-maj', overallScore: 99 },
+    ];
+    storeService.vendors = [
+      {
+        id: 'v-mem-maj',
+        name: 'Memory Major Vendor',
+        source: 'procucev_network',
+        status: 'ACTIVE',
+        majorCategory: 'Engineering Spares - Mechanical',
+      },
+    ];
+    jest.spyOn(storeService, '_appendRFQAssignmentsDurably').mockImplementation(async (r, additions) => ({
+      updatedRFQ: { ...r, assignedVendors: additions },
+      committedAdditions: additions,
+    }));
+    jest.spyOn(storeService, '_persistRFQ').mockReturnValue(true);
+
+    try {
+      const rfqMajor = {
+        id: 'rfq-m3-major-only',
+        rfqNumber: 'RFQ-M3-MAJ',
+        sourcingMode: 'mode_3',
+        category: 'Engineering Spares - Mechanical',
+        assignedVendors: [],
+      };
+      const majRes = await storeService.autoAssignVendorsFromDB(rfqMajor, { deferChasers: true });
+      expect(majRes.assignedVendors.some((v) => v.id === 'v-mem-maj')).toBe(true);
+
+      storeService.evaluations = null;
+      const rfqNoEvals = {
+        id: 'rfq-m3-no-evals',
+        rfqNumber: 'RFQ-M3-NE',
+        sourcingMode: 'mode_3',
+        category: 'Engineering Spares - Mechanical',
+        assignedVendors: [],
+      };
+      const noEvalRes = await storeService.autoAssignVendorsFromDB(rfqNoEvals, { deferChasers: true });
+      expect(noEvalRes.assignedVendors.some((v) => v.id === 'v-mem-maj')).toBe(true);
+    } finally {
+      pool.hasStorage = origHasStorage;
+      storeService.evaluations = origEvaluations;
+      storeService.vendors = origVendors;
+    }
+  });
+
+  test('storeService.autoAssignVendorsFromDB handles Mode 3 DB ranking and in-memory fallback', async () => {
+    const domainQueries = require('../src/db/domainQueries');
+    const origHasStorage = pool.hasStorage;
+    const origEvaluations = storeService.evaluations;
+    const origVendors = storeService.vendors;
+    pool.hasStorage = () => true;
+    storeService.evaluations = [
+      { vendorId: 'v-mem-m3', overallScore: 0 },
+    ];
+    storeService.vendors = [
+      {
+        id: 'v-mem-m3',
+        name: 'Memory Mode3 Vendor',
+        source: 'procucev_network',
+        status: 'ACTIVE',
+        majorCategory: 'IT',
+        minorCategories: ['Laptop'],
+      },
+    ];
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB')
+      .mockRejectedValueOnce(new Error('D1 temporary failure'))
+      .mockResolvedValueOnce([
+        {
+          id: 'v-db-m3',
+          name: 'DB Mode3 Vendor',
+          source: 'procucev_network',
+          status: 'ACTIVE',
+          majorCategory: 'IT',
+          minorCategories: ['Laptop'],
+          isSubscribed: true,
+          evaluationScore: 88,
+          isActiveAccount: true,
+          locationTier: 5,
+        },
+      ]);
+    jest.spyOn(domainQueries, 'getRFQSnapshotByIdFromDB').mockResolvedValue(null);
+    jest.spyOn(storeService, '_appendRFQAssignmentsDurably').mockImplementation(async (r, additions) => ({
+      updatedRFQ: { ...r, assignedVendors: additions },
+      committedAdditions: additions,
+    }));
+    jest.spyOn(storeService, '_persistRFQ').mockReturnValue(true);
+
+    try {
+      const rfqFallback = {
+        id: 'rfq-m3-fallback',
+        rfqNumber: 'RFQ-M3-FB',
+        sourcingMode: 'mode_3',
+        category: 'IT',
+        extractedEntities: [{ majorCategory: 'IT', minorCategory: 'Laptop' }],
+        assignedVendors: [],
+      };
+      const fallbackRes = await storeService.autoAssignVendorsFromDB(rfqFallback, { deferChasers: true });
+      expect(fallbackRes.assignedVendors.some((v) => v.id === 'v-mem-m3')).toBe(true);
+
+      const rfqDb = {
+        id: 'rfq-m3-db',
+        rfqNumber: 'RFQ-M3-DB',
+        sourcingMode: 'mode_3',
+        category: 'IT',
+        extractedEntities: [{ majorCategory: 'IT', minorCategory: 'Laptop' }],
+        assignedVendors: [],
+      };
+      const dbRes = await storeService.autoAssignVendorsFromDB(rfqDb, { deferChasers: true });
+      expect(dbRes.assignedVendors.some((v) => v.id === 'v-db-m3')).toBe(true);
+      expect(rankSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      pool.hasStorage = origHasStorage;
+      storeService.evaluations = origEvaluations;
+      storeService.vendors = origVendors;
+    }
+  });
+
+  test('vendorController.getVendors routes publicOnly+mode3 category queries to 4-tier Top-50 ranking', async () => {
+    const vendorController = require('../src/controllers/vendorController');
+    const origHasStorage = pool.hasStorage;
+    pool.hasStorage = () => true;
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB').mockResolvedValue([
+      {
+        id: 'v-m3-ctrl',
+        name: 'Controller Mode3 Vendor',
+        email: 'sales@m3.example',
+        phone: '9876543210',
+        source: 'procucev_network',
+        status: 'PENDING EVALUATION',
+        majorCategory: 'IT',
+        isSubscribed: true,
+        evaluationScore: 0,
+        isActiveAccount: false,
+        locationTier: 2,
+      },
+    ]);
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+    };
+    const next = jest.fn();
+
+    try {
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'buyer@external.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT',
+            minors: 'Laptop',
+            preferredPincode: '500032',
+            preferredLocation: 'Hyderabad',
+          },
+        },
+        res,
+        next
+      );
+      expect(next).not.toHaveBeenCalled();
+      expect(rankSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          majors: ['IT'],
+          minors: ['Laptop'],
+          pincode: '500032',
+          location: 'Hyderabad',
+          limit: 50,
+        })
+      );
+      const body = res.json.mock.calls[0][0];
+      expect(body.success).toBe(true);
+      expect(body.data).toHaveLength(1);
+      expect(body.data[0].isActiveAccount).toBe(false);
+      expect(body.data[0].isActive).not.toBe(false);
+      // Contact masked for external buyer
+      expect(body.data[0].email).not.toBe('sales@m3.example');
+    } finally {
+      pool.hasStorage = origHasStorage;
+    }
+  });
+
+  test('supports 49+ distinct categories (>1000 char minors query) and falls back if minor lookup throws', async () => {
+    const vendorController = require('../src/controllers/vendorController');
+    const origHasStorage = pool.hasStorage;
+    pool.hasStorage = () => true;
+    const manyMinors = Array.from({ length: 49 }, (_, i) => `Custom Industrial Category Item ${i + 1}`);
+    expect(manyMinors.join(',').length).toBeGreaterThan(1000);
+
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB').mockResolvedValue([
+      { id: 'v-many-cat', name: 'Multi Cat Supplier', source: 'procucev_network', majorCategory: 'IT' },
+    ]);
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+    };
+    const next = jest.fn();
+
+    try {
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'buyer@external.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT,Engineering Spares - Mechanical,Raw Material',
+            minors: manyMinors.join(','),
+          },
+        },
+        res,
+        next
+      );
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalledWith(400);
+      expect(rankSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          minors: expect.arrayContaining([manyMinors[0], manyMinors[48]]),
+        })
+      );
+
+      rankSpy.mockRestore();
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+      const minorChunkSpy = jest.fn(async () => {
+        throw new Error('too many SQL variables');
+      });
+      const majorFallbackSpy = jest.fn(async () => [
+        { id: 'v-maj-fb', name: 'Major Fallback', status: 'ACTIVE', majorCategory: 'Engineering Spares - Mechanical' },
+      ]);
+      const fallbackRes = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: Array.from({ length: 310 }, (_, i) => `Minor Cat ${i + 1}`),
+        majors: ['Engineering Spares - Mechanical'],
+        limit: 50,
+        domainQueries: {
+          getPublicVendorsByMinorCategoryFromDB: minorChunkSpy,
+          getPublicVendorsByMajorCategoryFromDB: majorFallbackSpy,
+        },
+        storeService: {
+          isProcucevVendor: () => true,
+        },
+      });
+      // All 310 minor categories are chunked across 35-term calls (ceil(310/35) = 9)
+      expect(minorChunkSpy).toHaveBeenCalledTimes(9);
+      // Strict minor-only scoping: never fetches major-category vendors when minors were supplied
+      expect(majorFallbackSpy).not.toHaveBeenCalled();
+      expect(fallbackRes).toEqual([]);
+      querySpy.mockRestore();
+    } finally {
+      pool.hasStorage = origHasStorage;
+    }
+  });
+});

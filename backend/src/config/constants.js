@@ -400,6 +400,36 @@ function parseCanonicalSubscriptionMode(value, source = 'structured') {
 }
 
 /**
+ * Reconciles buyer subscription fields so any paid canonical plan (`version_1`,
+ * `version_2`, `version_3`) always agrees with `sourcingMode`, `mode`, and
+ * `subscriptionMode`. Free-trial and unknown records preserve their preferred mode.
+ */
+function reconcileBuyerSubscriptionFields(account) {
+  if (!account || typeof account !== 'object') return account;
+  const plan = String(account.subscriptionPlan || account.plan || '').trim().toLowerCase();
+  if (!['version_1', 'version_2', 'version_3', 'v1', 'v2', 'v3'].includes(plan)) {
+    return account;
+  }
+  const parsed = parseCanonicalSubscriptionMode(plan, 'plan');
+  if (!parsed) return account;
+  if (
+    account.sourcingMode === parsed.sourcingMode &&
+    account.mode === parsed.mode &&
+    account.subscriptionMode === parsed.subscriptionMode &&
+    account.subscriptionPlan === parsed.buyerPlan
+  ) {
+    return account;
+  }
+  return {
+    ...account,
+    subscriptionPlan: parsed.buyerPlan,
+    sourcingMode: parsed.sourcingMode,
+    mode: parsed.mode,
+    subscriptionMode: parsed.subscriptionMode,
+  };
+}
+
+/**
  * Extracts canonical subscription mode details from a task/approval record.
  * Structured fields (`target_mode`, `subscription_mode`, `buyer_source_mode`,
  * `seller_source_mode`, `selected_mode`, `mode`, including legacy nested `raw.raw`)
@@ -2347,8 +2377,14 @@ const VENDOR_ASSIGNMENT_LIMITS = {
   get TARGET_PER_MINOR_CATEGORY() {
     return getEnvNumber('TARGET_VENDORS_PER_MINOR_CATEGORY', 25);
   },
+  get MODE3_PAGE_SIZE() {
+    return getEnvNumber('MODE3_PAGE_SIZE', 10);
+  },
+  get MODE3_MAX_VENDORS() {
+    return getEnvNumber('MODE3_MAX_VENDORS', 50);
+  },
   get MODE3_TOP_LIMIT() {
-    return getEnvNumber('MODE3_TOP_VENDORS_LIMIT', 10);
+    return getEnvNumber('MODE3_TOP_VENDORS_LIMIT', 50);
   },
 };
 
@@ -2357,8 +2393,8 @@ const { VENDOR_DIRECTORY_SEARCH_MAX_LENGTH } = require('./validationSchemas');
 const VENDOR_DIRECTORY_QUERY_CONFIG = Object.freeze({
   DEFAULT_PAGE_SIZE: 50,
   MAX_PAGE_SIZE: 200,
-  MAX_CATEGORY_FILTERS: 25,
-  MAX_FILTER_STRING_LENGTH: 1000,
+  MAX_CATEGORY_FILTERS: 400,
+  MAX_FILTER_STRING_LENGTH: 16000,
   MAX_SEARCH_LENGTH: VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
   MAX_D1_SEARCH_PARAMS: 85,
   MIN_MINOR_POOL_FACTOR: 5,
@@ -5873,6 +5909,7 @@ module.exports = {
   SELLER_MODE_TO_SUBSCRIPTION_PLAN,
   CANONICAL_SUBSCRIPTION_MODES,
   parseCanonicalSubscriptionMode,
+  reconcileBuyerSubscriptionFields,
   resolveCanonicalSubscriptionMode,
   hasExplicitSubscriptionModeHint,
   resolveBuyerOfflinePaymentPlan,

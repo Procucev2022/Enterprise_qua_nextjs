@@ -1629,8 +1629,8 @@ const VALIDATION_SCHEMAS = {
     search: { type: 'string', required: false, maxLength: VENDOR_DIRECTORY_SEARCH_MAX_LENGTH },
     email: { type: 'string', required: false, maxLength: 200 },
     category: { type: 'string', required: false, maxLength: 200 },
-    majors: { type: 'string', required: false, maxLength: 1000 },
-    minors: { type: 'string', required: false, maxLength: 1000 },
+    majors: { type: 'string', required: false, maxLength: 16000 },
+    minors: { type: 'string', required: false, maxLength: 16000 },
     minor: { type: 'string', required: false, maxLength: 200 },
     state: { type: 'string', required: false, maxLength: 100 },
     city: { type: 'string', required: false, maxLength: 100 },
@@ -1647,6 +1647,17 @@ const VALIDATION_SCHEMAS = {
       required: false,
       pattern: /^\d{3,6}$/,
       message: 'preferredPincode must be 3 to 6 digits.',
+    },
+    preferredLocation: {
+      type: 'string',
+      required: false,
+      maxLength: 200,
+    },
+    mode3: {
+      type: 'string',
+      required: false,
+      enum: ['true', 'false', '1', '0'],
+      message: 'mode3 must be true, false, 1, or 0.',
     },
     publicOnly: {
       type: 'string',

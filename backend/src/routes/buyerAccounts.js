@@ -12,6 +12,8 @@ router.post('/', authenticate, buyerAccountController.createBuyerAccount);
 router.get('/active', authenticate, buyerAccountController.getActiveAccount);
 router.get('/kpi-stats', authenticate, requireRole('admin', 'category_manager'), buyerAccountController.getBuyerDirectoryKPIStats);
 router.get('/analytics', authenticate, requireRole('admin', 'category_manager'), buyerAccountController.getBuyerDirectoryKPIStats);
+router.get('/subscription-buyers', authenticate, requireRole('admin', 'category_manager'), buyerAccountController.getSubscriptionBuyersModal);
+router.get('/directory-rfqs', authenticate, requireRole('admin', 'category_manager'), buyerAccountController.getDirectoryRfqsModal);
 router.post('/historical-data', authenticate, buyerAccountController.ingestHistoricalData);
 router.post('/ai-cross-match', authenticate, buyerAccountController.aiCrossMatch);
 router.put('/:id', authenticate, buyerAccountController.updateBuyerAccount);

@@ -1256,6 +1256,23 @@ async function getSellerDirectoryKPIStats(req, res, next) {
   }
 }
 
+async function getSubscriptionVendorsModal(req, res, next) {
+  try {
+    if (!assertCategoryManagerOrAdmin(req, res)) return;
+    const directoryKPIQueries = require('../db/directoryKPIQueries');
+    const { search = '', limit = 10, offset = 0 } = req.query || {};
+    const result = await directoryKPIQueries.getSubscriptionVendorsPageFromDB({
+      search: String(search || ''),
+      limit: Number(limit) || 10,
+      offset: Number(offset) || 0,
+    });
+    res.json({ success: true, data: result.rows, totalCount: result.totalCount });
+  } catch (err) {
+    logger.error('Error fetching subscription vendors modal page', err, 'VENDOR_DOSSIER_EXTENSIONS');
+    return sendDossierError(res, next, err);
+  }
+}
+
 module.exports = {
   assertCategoryManagerOrAdmin,
   assertCategoryManagerOrVendor,
@@ -1269,4 +1286,5 @@ module.exports = {
   getSellerBuyerUploads,
   getSellerActiveRFQs,
   getSellerDirectoryKPIStats,
+  getSubscriptionVendorsModal,
 };

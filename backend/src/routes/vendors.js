@@ -27,6 +27,7 @@ router.get('/subscription-pricing', vendorController.getSubscriptionPricing);
 router.get('/buyer-dashboard-summary', authenticate, requireRole('admin', 'category_manager', 'buyer'), vendorController.getBuyerDashboardVendorSummary);
 router.get('/kpi-stats', authenticate, requireRole('admin', 'category_manager'), vendorController.getSellerDirectoryKPIStats);
 router.get('/analytics', authenticate, requireRole('admin', 'category_manager'), vendorController.getSellerDirectoryKPIStats);
+router.get('/subscription-vendors', authenticate, requireRole('admin', 'category_manager'), vendorController.getSubscriptionVendorsModal);
 router.get('/:id/rfq-credits', authenticate, vendorController.getVendorRfqCredits);
 router.get('/:id', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getVendorById);
 router.put('/:id', authenticate, vendorController.updateVendor);

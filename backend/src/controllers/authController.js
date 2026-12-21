@@ -328,22 +328,32 @@ async function getSession(req, res, next) {
               sessionUser.emailVerified === true;
           }
 
-          const { parseCanonicalSubscriptionMode } = require('../config/constants');
+          const { parseCanonicalSubscriptionMode, reconcileBuyerSubscriptionFields } = require('../config/constants');
           let liveMode = freshUser.mode || null;
           let liveSubscriptionMode = freshUser.subscriptionMode || null;
           let liveSourcingMode = null;
           let liveSubscriptionPlan = null;
 
           const effectiveRole = freshUser.role || sessionUser.role;
-          if (!liveSubscriptionMode && effectiveRole === 'buyer' && freshUser.email) {
+          if (effectiveRole === 'buyer' && freshUser.email) {
             try {
               const storeService = require('../services/storeService');
-              const buyerAcc = await storeService.getBuyerAccountByEmail?.(freshUser.email, {
+              const buyerAccRaw = await storeService.getBuyerAccountByEmail?.(freshUser.email, {
                 user: { id: subjectId, orgId: freshUser.orgId, email: freshUser.email },
               });
+              const buyerAcc = reconcileBuyerSubscriptionFields(buyerAccRaw);
               if (buyerAcc) {
-                liveMode = liveMode || buyerAcc.mode || buyerAcc.sourcingMode || null;
-                liveSubscriptionMode = liveSubscriptionMode || buyerAcc.subscriptionMode || buyerAcc.sourcingMode || null;
+                const paidPlanMode = ['version_1', 'version_2', 'version_3'].includes(
+                  String(buyerAcc.subscriptionPlan || '').toLowerCase()
+                );
+                if (paidPlanMode) {
+                  liveMode = buyerAcc.mode || liveMode;
+                  liveSubscriptionMode = buyerAcc.subscriptionMode || liveSubscriptionMode;
+                  liveSourcingMode = buyerAcc.sourcingMode || liveSourcingMode;
+                } else {
+                  liveMode = liveMode || buyerAcc.mode || buyerAcc.sourcingMode || null;
+                  liveSubscriptionMode = liveSubscriptionMode || buyerAcc.subscriptionMode || buyerAcc.sourcingMode || null;
+                }
                 liveSubscriptionPlan = buyerAcc.subscriptionPlan || null;
               }
             } catch {

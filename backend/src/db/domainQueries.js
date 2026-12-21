@@ -52,6 +52,7 @@ const {
   foldCategoryDashes,
   expandCategoryDashVariants,
   isVendorInactive,
+  reconcileBuyerSubscriptionFields,
 } = require('../config/constants');
 const { logger } = require('../services/loggerService');
 
@@ -1499,8 +1500,15 @@ async function getPublicVendorsByMajorCategoryFromDB(signals, limit = PUBLIC_VEN
  */
 async function getPublicVendorsByMinorCategoryFromDB(minorSearchTerms, majorCategories, limit = PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.DEFAULT_LIMIT, options = {}) {
   if (!pool.hasStorage()) return [];
-  const terms = expandCategoryDashVariants(minorSearchTerms).slice(0, PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS);
-  const majors = expandCategoryDashVariants(majorCategories).slice(0, PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS);
+  // D1 enforces a 100 bound-parameter cap per statement. Budget majors + minor LIKE
+  // patterns below 85 total so limit and optional pincode prefix binds never overflow.
+  const maxD1Combined = 85;
+  const majors = expandCategoryDashVariants(majorCategories).slice(
+    0,
+    Math.min(PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS, 35)
+  );
+  const maxMinorTerms = Math.max(0, Math.min(PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS, maxD1Combined - majors.length));
+  const terms = expandCategoryDashVariants(minorSearchTerms).slice(0, maxMinorTerms);
   if (terms.length === 0 || majors.length === 0) return [];
 
   const safeLimit = Math.min(
@@ -4008,7 +4016,7 @@ function mapPagedBuyerUserRow(row) {
   const createdAt = rawAccount?.createdAt || row.b_created_at || row.user_created_ts || new Date().toISOString();
 
   if (rawAccount) {
-    return {
+    return reconcileBuyerSubscriptionFields({
       ...rawAccount,
       id: rawAccount.id || row.user_uuid,
       organizationId: rawAccount.organizationId || row.org_uuid || undefined,
@@ -4022,7 +4030,7 @@ function mapPagedBuyerUserRow(row) {
       subscriptionPlan: rawAccount.subscriptionPlan || 'free_trial',
       sourceType: rawAccount.sourceType || row.user_source_type || 'WEB_APP',
       createdAt,
-    };
+    });
   }
 
   return {
@@ -4266,7 +4274,7 @@ async function getBuyerAccountByEmailFromDB(email, { fresh = false } = {}) {
     [email],
     { d1: true, useCache: !fresh, tag: 'buyer_accounts', ttlMs: 60000 }
   );
-  return result.rows[0] ? parseRaw(result.rows[0].raw) : null;
+  return result.rows[0] ? reconcileBuyerSubscriptionFields(parseRaw(result.rows[0].raw)) : null;
 }
 
 /**
@@ -4845,8 +4853,9 @@ function mapBuyerAccountRows(rows) {
   const seenComposite = new Map();
   const entries = [];
   for (const row of rows) {
-    const account = parseRaw(row.raw);
-    if (!account) continue;
+    const parsed = parseRaw(row.raw);
+    if (!parsed) continue;
+    const account = reconcileBuyerSubscriptionFields(parsed);
     const normEmail = identityQueries.normalizeEmail(account.corporateEmail || account.email);
     const normPhone10 = identityQueries.canonicalPhoneDigits10(
       account.mobileNumber || account.phone || account.mobile

@@ -1368,12 +1368,12 @@ describe('IngestionWizard coverage: Mode 3 Procucev ranking', () => {
       fireEvent.click(await cardFor('Alpha Pumps'));
       expect(await screen.findByText('1 of 1 selected')).toBeInTheDocument();
 
-      // The directory goes down: the refresh empties the ranked panel, yet the pick is retained.
+      // The directory goes down: the refresh shows the real error state, yet the pick is retained.
       directoryFails = true;
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), {
         target: { value: 'Pune Plant' },
       });
-      expect(await screen.findByText(/No Procucev network vendors matched/)).toBeInTheDocument();
+      expect(await screen.findByTestId('procucev-v3-error')).toHaveTextContent('Directory unavailable');
 
       await dispatchRfq();
 
@@ -1404,10 +1404,11 @@ describe('IngestionWizard coverage: Mode 3 Procucev ranking', () => {
 
     expect(mockFetchAllVendors).toHaveBeenLastCalledWith({
       page: 1,
-      pageSize: 100,
+      pageSize: 50,
       search: '',
       category: 'Civil Works',
       publicOnly: true,
+      mode3: true,
       majors: ['Civil Works'],
     });
   });
@@ -1460,8 +1461,9 @@ describe('IngestionWizard coverage: Mode 3 Procucev ranking', () => {
     expect(mockFetchAllVendors).toHaveBeenLastCalledWith(
       expect.objectContaining({
         page: 1,
-        pageSize: 100,
+        pageSize: 50,
         publicOnly: true,
+        mode3: true,
         majors: [MECHANICAL],
         minors: [MECHANICAL_MINOR],
       })

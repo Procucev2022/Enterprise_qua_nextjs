@@ -4250,8 +4250,17 @@ class StoreService {
     const buyer = this.buyerAccounts.find((a) => a.id === link.buyerAccountId);
     if (!buyer) return null;
 
+    const { parseCanonicalSubscriptionMode } = require('../config/constants');
+    const parsedMode = parseCanonicalSubscriptionMode(link.planId);
     const updates = {
       subscriptionPlan: link.planId,
+      ...(parsedMode
+        ? {
+            mode: parsedMode.mode,
+            subscriptionMode: parsedMode.subscriptionMode,
+            sourcingMode: parsedMode.sourcingMode,
+          }
+        : {}),
       ...(link.billingDuration ? { billingDuration: link.billingDuration } : {}),
     };
     if (link.planId === 'free_trial') {
@@ -9590,6 +9599,7 @@ class StoreService {
     const mode = String(rfq.sourcingMode || '');
     const isV1 = mode === 'mode_1' || mode === 'v1' || mode === 'version_1';
     const isV2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2' || rfq.source === 'email_gateway';
+    const isV3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
 
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     if (isV0) {
@@ -9598,6 +9608,34 @@ class StoreService {
         notifyShortfall,
         ...(rethrowOnDatabaseError ? { rethrowOnDatabaseError } : {}),
       });
+    }
+
+    // Mode 3 assignment parity: honor buyer-selected Procucev Network vendors (capped at MODE3_MAX_VENDORS = 50)
+    // instead of discarding the UI shortlist and auto-inviting MAX_PROCUCEV_PER_CATEGORY unevaluated vendors.
+    const existingAssignedList = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
+    const mode3MaxVendors = VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS || 50;
+    if (isV3) {
+      const explicitProcucev = existingAssignedList.filter((v) => this.isProcucevVendor(this._storedVendorRecord(v)));
+      if (explicitProcucev.length > 0) {
+        const cappedIds = new Set();
+        const cappedAssigned = [];
+        for (const v of existingAssignedList) {
+          const isProc = this.isProcucevVendor(this._storedVendorRecord(v));
+          const key = String(v?.id || v?.email || v?.name || '').trim().toLowerCase();
+          if (isProc) {
+            if (!key || cappedIds.has(key) || cappedIds.size >= mode3MaxVendors) continue;
+            cappedIds.add(key);
+          }
+          cappedAssigned.push(v);
+        }
+        const changed = cappedAssigned.length !== existingAssignedList.length;
+        const nextRfq = changed ? { ...rfq, assignedVendors: cappedAssigned, procucevVendorCount: cappedIds.size } : { ...rfq, procucevVendorCount: cappedIds.size };
+        if (changed && typeof this.persistRFQDurably === 'function') {
+          this._reconcileRFQFollowUpStats(nextRfq);
+          await this.persistRFQDurably(nextRfq);
+        }
+        return nextRfq;
+      }
     }
 
     const maxClientPerCat = VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY || 5;
@@ -9679,7 +9717,51 @@ class StoreService {
 
     let sortedProcucev = [];
     let procucevShortfalls = [];
-    if (!isV1) {
+    if (isV3) {
+      const mode3VendorQueries = require('../db/mode3VendorQueries');
+      const lookupMajors = Array.from(new Set([
+        ...categories,
+        ...(minorScoped ? this._majorCategoriesForMinors(minors, { allMajors: true }) : []),
+        ...signals.filter((s) => !minors.includes(s)),
+      ].filter(Boolean)));
+      if (pool.hasStorage()) {
+        try {
+          sortedProcucev = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+            minors,
+            majors: lookupMajors,
+            pincode: targetLocation.pincode || '',
+            location: targetLocation.location || '',
+            limit: mode3MaxVendors,
+            domainQueries,
+            storeService: this,
+          });
+        } catch (err) {
+          logger.warn(
+            'Mode 3 4-tier auto-assign query failed; falling back to in-memory ranking',
+            { rfqNumber: rfq.rfqNumber, error: err.message },
+            'STORE_SERVICE'
+          );
+        }
+      }
+      if (!Array.isArray(sortedProcucev) || sortedProcucev.length === 0) {
+        const inMemory = (minorScoped ? this._visibleVendorsForRFQ(rfq) : this.candidateVendorsForRFQ(rfq))
+          .filter((v) => this.isProcucevVendor(v));
+        const evalMap = new Map();
+        for (const ev of Array.isArray(this.evaluations) ? this.evaluations : []) {
+          const vid = String(ev?.vendorId || '').trim().toLowerCase();
+          if (vid && !evalMap.has(vid)) {
+            const sc = mode3VendorQueries.normalizeEvaluationScore(ev.overallScore);
+            if (sc !== null) evalMap.set(vid, sc);
+          }
+        }
+        sortedProcucev = mode3VendorQueries.annotateAndRankMode3Vendors(inMemory, {
+          evaluationScoresByVendorId: evalMap,
+          matchType: minorScoped ? 'minor' : 'major',
+          destination: targetLocation,
+          limit: mode3MaxVendors,
+        });
+      }
+    } else if (!isV1) {
       let dbMatches = [];
       if (pool.hasStorage()) {
         try {

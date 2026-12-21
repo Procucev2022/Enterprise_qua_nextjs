@@ -58,7 +58,7 @@ import {
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { usablePan } from '@/lib/validationSchemas';
 import { fetchAllVendors } from '@/lib/rfqClient';
-import { fetchSellerDirectoryKPIStats } from '@/lib/accountDocumentsClient';
+import { fetchSellerDirectoryKPIStats, fetchSubscriptionVendorsPage } from '@/lib/accountDocumentsClient';
 import { getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicators';
@@ -781,14 +781,35 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
       const nextSubscriptionState = !selectedSubscription;
       setSelectedSubscription(nextSubscriptionState);
       const filtered = allSellers.filter(isSubscriptionVendor);
+      const modalTitle = strings.subscriptionVendors;
+      const modalSubtitle = formatString(strings.freeTierSubtext, {
+        count: String(Math.max(0, totalSellersCount - subscriptionVendorsCount)),
+      });
       setSummaryModalState({
         isOpen: true,
-        title: strings.subscriptionVendors,
-        subtitle: formatString(strings.freeTierSubtext, { count: String(Math.max(0, totalSellersCount - subscriptionVendorsCount)) }),
-        totalCount: filtered.length,
+        title: modalTitle,
+        subtitle: modalSubtitle,
+        totalCount: subscriptionVendorsCount,
         columns: supplierPopupColumns,
         records: filtered as unknown as Record<string, unknown>[],
       });
+      if (typeof fetchSubscriptionVendorsPage === 'function') {
+        void Promise.resolve(fetchSubscriptionVendorsPage({ limit: 100, offset: 0 }))
+          .then((res) => {
+            if (res && res.success && Array.isArray(res.data)) {
+              setSummaryModalState((prev) =>
+                prev.isOpen && prev.title === modalTitle
+                  ? {
+                      ...prev,
+                      totalCount: typeof res.totalCount === 'number' ? res.totalCount : res.data.length,
+                      records: res.data,
+                    }
+                  : prev
+              );
+            }
+          })
+          .catch(() => {});
+      }
     } else if (type === 'network') {
       setSelectedSource('network');
       const filtered = allSellers.filter((s) => s.source === 'procucev_network');
