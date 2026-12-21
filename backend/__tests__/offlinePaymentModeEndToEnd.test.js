@@ -517,7 +517,7 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
         });
       }
 
-      if (accountSetup.vendorId) {
+      if (accountSetup.vendorId && accountSetup.vendorId === accountSetup.primaryUserId) {
         const vendorDbRow = db.prepare('SELECT mode, subscription_mode, raw FROM vendors WHERE id = ?').get(accountSetup.vendorId);
         expect(vendorDbRow.mode).toBe(step.expectedMode);
         expect(vendorDbRow.subscription_mode).toBe(step.expectedSubMode);
@@ -528,6 +528,11 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
           offlinePaymentStatus: 'VERIFIED',
           lastPaymentStatus: 'VERIFIED',
         });
+      } else if (accountSetup.vendorId) {
+        // Unlinked vendor sharing only corporate email MUST remain isolated (no email-based overwrite)
+        const vendorDbRow = db.prepare('SELECT mode, subscription_mode FROM vendors WHERE id = ?').get(accountSetup.vendorId);
+        expect(vendorDbRow.mode).toBe(accountSetup.initialMode);
+        expect(vendorDbRow.subscription_mode).toBe(accountSetup.initialSubscriptionMode);
       }
 
       if (accountSetup.subAccount) {
@@ -721,10 +726,21 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
       buyerAccountId: 'buyer-hop-1',
       subAccount: { userId: 'user-hop-sub', email: 'hopsub@example.com', name: 'Hop Sub' },
     });
-    const discovered = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(d1Binding, {
+    // Bare email without orgId/userId MUST NOT propagate across independent orgs sharing an email
+    const emailOnlyDiscovered = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(d1Binding, {
       accountType: 'BUYER',
       accountId: 'buyer-only-email',
       primaryRaw: { corporateEmail: 'hop@example.com' },
+    });
+    expect(emailOnlyDiscovered.orgIds).not.toContain('org-hop-1');
+    expect(emailOnlyDiscovered.userIds).not.toContain('user-hop-parent');
+    expect(emailOnlyDiscovered.buyerIds).not.toContain('buyer-hop-1');
+
+    // Explicit orgId discovers the org, parent user, sibling sub-account, and linked buyer_account
+    const discovered = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(d1Binding, {
+      accountType: 'BUYER',
+      accountId: 'buyer-only-email',
+      primaryRaw: { organizationId: 'org-hop-1', corporateEmail: 'hop@example.com' },
     });
     expect(discovered.orgIds).toEqual(expect.arrayContaining(['org-hop-1']));
     expect(discovered.userIds).toEqual(expect.arrayContaining(['user-hop-parent', 'user-hop-sub']));

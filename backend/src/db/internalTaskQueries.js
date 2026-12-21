@@ -1372,8 +1372,6 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
   const firstUsers = await runChunkedUnion((armSpecs) => {
     appendUnionArms(armSpecs, [...userIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE uuid IN (${ph})`);
     appendUnionArms(armSpecs, [...orgIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
-    appendUnionArms(armSpecs, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE lower(username) IN (${ph})`);
-    appendUnionArms(armSpecs, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE email COLLATE NOCASE IN (${ph})`);
   });
   const newlyDiscoveredOrgs = [];
   const collectUserIdentity = (row, trackNewOrgs) => {
@@ -1396,12 +1394,12 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
 
   const orgList = [...orgIds];
   const userList = [...userIds];
-  const emailList = [...emails];
 
+  // Scope sibling propagation strictly by organizationId / userId — NEVER by bare email —
+  // so multiple independent organizations sharing one corporate email keep isolated plans.
   const buyerRows = await runChunkedUnion((armSpecs) => {
     appendUnionArms(armSpecs, orgList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.organizationId') IN (${ph}) AND json_extract(raw, '$.organizationId') IS NOT NULL`);
     appendUnionArms(armSpecs, userList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.userId') IN (${ph}) AND json_extract(raw, '$.userId') IS NOT NULL`);
-    appendUnionArms(armSpecs, emailList, (ph) => `SELECT id FROM buyer_accounts WHERE lower(corporate_email) IN (${ph})`);
   });
   const buyerIds = [...new Set(
     buyerRows
@@ -1411,7 +1409,6 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
 
   const vendorRows = await runChunkedUnion((armSpecs) => {
     appendUnionArms(armSpecs, userList, (ph) => `SELECT id FROM vendors WHERE id IN (${ph})`);
-    appendUnionArms(armSpecs, emailList, (ph) => `SELECT id FROM vendors WHERE email COLLATE NOCASE IN (${ph})`);
   });
   const vendorIds = [...new Set(
     vendorRows
@@ -1609,14 +1606,14 @@ async function applySubscriptionModeToAllAccounts({
     if (row.email) emails.add(String(row.email).trim().toLowerCase());
   }
 
-  const emailList = [...emails];
+  // Scope propagation strictly by organization/user IDs — NEVER by bare email —
+  // so multiple independent organizations sharing one corporate email keep isolated plans.
   const userMetaRes = await client.query(
     `SELECT uuid, org_uuid, username, email
        FROM "user"
       WHERE uuid = ANY($1::text[])
-         OR ($2::text[] <> '{}'::text[] AND org_uuid = ANY($2::text[]))
-         OR ($3::text[] <> '{}'::text[] AND lower(username) = ANY($3::text[]))`,
-    [[...userIds], [...orgIds], emailList]
+         OR ($2::text[] <> '{}'::text[] AND org_uuid = ANY($2::text[]))`,
+    [[...userIds], [...orgIds]]
   );
   for (const row of userMetaRes?.rows || []) {
     if (row.uuid) userIds.add(String(row.uuid));
@@ -1627,7 +1624,6 @@ async function applySubscriptionModeToAllAccounts({
 
   const finalOrgIds = [...orgIds];
   const finalUserIds = [...userIds];
-  const finalEmails = [...emails];
 
   if (finalOrgIds.length > 0) {
     await client.query(
@@ -1640,16 +1636,15 @@ async function applySubscriptionModeToAllAccounts({
     );
   }
 
-  if (finalUserIds.length > 0 || finalOrgIds.length > 0 || finalEmails.length > 0) {
+  if (finalUserIds.length > 0 || finalOrgIds.length > 0) {
     await client.query(
       `UPDATE "user"
           SET mode = $1,
               subscription_mode = $2,
               last_modified_ts = now()
         WHERE uuid = ANY($3::text[])
-           OR ($4::text[] <> '{}'::text[] AND org_uuid = ANY($4::text[]))
-           OR ($5::text[] <> '{}'::text[] AND lower(username) = ANY($5::text[]))`,
-      [modeLabel, subMode, finalUserIds, finalOrgIds, finalEmails]
+           OR ($4::text[] <> '{}'::text[] AND org_uuid = ANY($4::text[]))`,
+      [modeLabel, subMode, finalUserIds, finalOrgIds]
     );
   }
 
@@ -1670,9 +1665,8 @@ async function applySubscriptionModeToAllAccounts({
       WHERE (${isBuyerPrimary ? 'id <> $4 AND ' : ''} (
               ($5::text[] <> '{}'::text[] AND raw->>'organizationId' = ANY($5::text[]))
            OR ($6::text[] <> '{}'::text[] AND raw->>'userId' = ANY($6::text[]))
-           OR ($7::text[] <> '{}'::text[] AND lower(corporate_email) = ANY($7::text[]))
          ))`,
-    [modeLabel, subMode, buyerPatch, accountId || '', finalOrgIds, finalUserIds, finalEmails]
+    [modeLabel, subMode, buyerPatch, accountId || '', finalOrgIds, finalUserIds]
   );
 
   const vendorPatch = JSON.stringify({
@@ -1690,9 +1684,8 @@ async function applySubscriptionModeToAllAccounts({
             updated_at = now()
       WHERE (${isBuyerPrimary ? '' : 'id <> $4 AND '} (
               id = ANY($5::text[])
-           OR ($6::text[] <> '{}'::text[] AND lower(email) = ANY($6::text[]))
          ))`,
-    [modeLabel, subMode, vendorPatch, accountId || '', finalUserIds, finalEmails]
+    [modeLabel, subMode, vendorPatch, accountId || '', finalUserIds]
   );
 
   return {

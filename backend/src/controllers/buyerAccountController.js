@@ -650,6 +650,47 @@ async function createSubscriptionPaymentLink(req, res, next) {
     const amount = computeZohoBuyerPlanAmount(plan, normalizedDuration);
     const durationSuffix = normalizedDuration === '6_months' ? ' (6 Months)' : ' (12 Months)';
     const planLabel = ((BUYER_SUBSCRIPTION_PLANS.find((p) => p.id === plan) || {}).name || plan) + durationSuffix;
+
+    // Reuse an existing unpaid active link for the same buyer/plan/duration to prevent
+    // duplicate checkout rows on rapid double-clicks.
+    try {
+      const existingLinks = pool.hasStorage()
+        ? await domainQueries.getPaymentLinksByBuyerFromDB(existing.id, 50)
+        : storeService.getPaymentLinksByBuyerAccount(existing.id);
+      const openLink = (Array.isArray(existingLinks) ? existingLinks : []).find(
+        (l) =>
+          l &&
+          !l.activated &&
+          l.paymentUrl &&
+          l.planId === plan &&
+          (l.billingDuration || '12_months') === normalizedDuration &&
+          ['created', 'pending', 'active'].includes(String(l.status || '').toLowerCase())
+      );
+      if (openLink) {
+        logger.info(`Reusing existing unpaid Zoho payment link ${openLink.id} for buyer account ${existing.id} (${plan}, ${normalizedDuration})`, {
+          id: existing.id,
+          plan,
+          billingDuration: normalizedDuration,
+          paymentLinkId: openLink.id,
+          zohoPaymentLinkId: openLink.zohoPaymentLinkId,
+        }, 'BUYER_ACCOUNT_CONTROLLER');
+        return res.json({
+          success: true,
+          data: {
+            paymentUrl: openLink.paymentUrl,
+            paymentLinkId: openLink.id,
+            status: openLink.status,
+            reused: true,
+          },
+        });
+      }
+    } catch (lookupErr) {
+      logger.warn('Could not check for reusable unpaid Zoho payment link; proceeding with new link creation', {
+        error: lookupErr.message,
+        buyerAccountId: existing.id,
+      }, 'BUYER_ACCOUNT_CONTROLLER');
+    }
+
     // Generated before the Zoho call (not after, like the payment link record's
     // id used to be) so it can be embedded in returnUrl — Zoho's hosted
     // checkout redirects back to this exact URL regardless of whether the
@@ -2113,6 +2154,41 @@ async function getBuyerDirectoryKPIStats(req, res, next) {
   }
 }
 
+async function getSubscriptionBuyersModal(req, res, next) {
+  try {
+    if (!assertCategoryManagerOrAdmin(req, res)) return;
+    const directoryKPIQueries = require('../db/directoryKPIQueries');
+    const { search = '', limit = 10, offset = 0 } = req.query || {};
+    const result = await directoryKPIQueries.getSubscriptionBuyersPageFromDB({
+      search: String(search || ''),
+      limit: Number(limit) || 10,
+      offset: Number(offset) || 0,
+    });
+    res.json({ success: true, data: result.rows, totalCount: result.totalCount });
+  } catch (err) {
+    logger.error('Error fetching subscription buyers modal page', err, 'BUYER_ACCOUNT_CONTROLLER');
+    next(err);
+  }
+}
+
+async function getDirectoryRfqsModal(req, res, next) {
+  try {
+    if (!assertCategoryManagerOrAdmin(req, res)) return;
+    const directoryKPIQueries = require('../db/directoryKPIQueries');
+    const { bucket = 'all', search = '', limit = 10, offset = 0 } = req.query || {};
+    const result = await directoryKPIQueries.getDirectoryRfqsPageFromDB({
+      bucket: String(bucket || 'all'),
+      search: String(search || ''),
+      limit: Number(limit) || 10,
+      offset: Number(offset) || 0,
+    });
+    res.json({ success: true, data: result.rows, totalCount: result.totalCount });
+  } catch (err) {
+    logger.error('Error fetching directory RFQs modal page', err, 'BUYER_ACCOUNT_CONTROLLER');
+    next(err);
+  }
+}
+
 module.exports = {
   getBuyerAccounts,
   getActiveAccount,
@@ -2135,6 +2211,8 @@ module.exports = {
   getBuyerPaymentHistory,
   getBuyerUploadedVendors,
   getBuyerDirectoryKPIStats,
+  getSubscriptionBuyersModal,
+  getDirectoryRfqsModal,
   resolveBuyerAccount,
   assertCategoryManagerOrAdmin,
   assertCategoryManagerOrBuyer,

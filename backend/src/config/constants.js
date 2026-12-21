@@ -400,6 +400,36 @@ function parseCanonicalSubscriptionMode(value, source = 'structured') {
 }
 
 /**
+ * Reconciles buyer subscription fields so any paid canonical plan (`version_1`,
+ * `version_2`, `version_3`) always agrees with `sourcingMode`, `mode`, and
+ * `subscriptionMode`. Free-trial and unknown records preserve their preferred mode.
+ */
+function reconcileBuyerSubscriptionFields(account) {
+  if (!account || typeof account !== 'object') return account;
+  const plan = String(account.subscriptionPlan || account.plan || '').trim().toLowerCase();
+  if (!['version_1', 'version_2', 'version_3', 'v1', 'v2', 'v3'].includes(plan)) {
+    return account;
+  }
+  const parsed = parseCanonicalSubscriptionMode(plan, 'plan');
+  if (!parsed) return account;
+  if (
+    account.sourcingMode === parsed.sourcingMode &&
+    account.mode === parsed.mode &&
+    account.subscriptionMode === parsed.subscriptionMode &&
+    account.subscriptionPlan === parsed.buyerPlan
+  ) {
+    return account;
+  }
+  return {
+    ...account,
+    subscriptionPlan: parsed.buyerPlan,
+    sourcingMode: parsed.sourcingMode,
+    mode: parsed.mode,
+    subscriptionMode: parsed.subscriptionMode,
+  };
+}
+
+/**
  * Extracts canonical subscription mode details from a task/approval record.
  * Structured fields (`target_mode`, `subscription_mode`, `buyer_source_mode`,
  * `seller_source_mode`, `selected_mode`, `mode`, including legacy nested `raw.raw`)
@@ -5873,6 +5903,7 @@ module.exports = {
   SELLER_MODE_TO_SUBSCRIPTION_PLAN,
   CANONICAL_SUBSCRIPTION_MODES,
   parseCanonicalSubscriptionMode,
+  reconcileBuyerSubscriptionFields,
   resolveCanonicalSubscriptionMode,
   hasExplicitSubscriptionModeHint,
   resolveBuyerOfflinePaymentPlan,

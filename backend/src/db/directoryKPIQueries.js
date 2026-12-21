@@ -19,6 +19,7 @@ const {
   NETWORK_SUPPLIER_SQL_PG,
   SELLER_KPI_COLUMNS_D1,
 } = require('./vendorKpiSql');
+const { reconcileBuyerSubscriptionFields } = require('../config/constants');
 
 const KPI_LOCAL_CACHE_TTL_MS = 5 * 60 * 1000;
 const RFQ_KPI_CACHE_TTL_MS = 30 * 1000;
@@ -199,60 +200,66 @@ function computeSellerKPIStatsFromVendors(vendors = []) {
   };
 }
 
-const PAID_BUYER_SQL_PG = `((raw->>'subscriptionPlan' IS NOT NULL AND lower(raw->>'subscriptionPlan') NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (raw->>'subscriptionTier' IS NOT NULL AND lower(raw->>'subscriptionTier') NOT LIKE '%free%') OR raw->>'isSubscribed' = 'true')`;
-const PAID_BUYER_SQL_D1 = `((json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionPlan')) NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (json_extract(raw, '$.subscriptionTier') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionTier')) NOT LIKE '%free%') OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true')`;
+const PAID_BUYER_SQL_PG = `((raw->>'subscriptionPlan' IS NOT NULL AND lower(raw->>'subscriptionPlan') NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (raw->>'subscriptionTier' IS NOT NULL AND lower(raw->>'subscriptionTier') NOT LIKE '%free%') OR raw->>'isSubscribed' = 'true' OR raw->>'unlimitedRfqAccess' = 'true' OR raw->>'unlimitedAccess' = 'true')`;
+const PAID_BUYER_SQL_D1 = `((json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionPlan')) NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (json_extract(raw, '$.subscriptionTier') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionTier')) NOT LIKE '%free%') OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true' OR json_extract(raw, '$.unlimitedRfqAccess') = 1 OR json_extract(raw, '$.unlimitedRfqAccess') = 'true' OR json_extract(raw, '$.unlimitedAccess') = 1 OR json_extract(raw, '$.unlimitedAccess') = 'true')`;
 
 function buildPaidBuyerAliasSql(dialect, alias) {
   const base = dialect === 'd1' ? PAID_BUYER_SQL_D1 : PAID_BUYER_SQL_PG;
   return base.replace(/\braw\b/g, `${alias}.raw`);
 }
 
-const RFQ_PAID_FLAG_VALUE = 'true';
+// Strict ID-scoped RFQ paid classification: an RFQ is Paid iff its own flag is set OR
+// its buyerAccountId / organizationId matches a subscribed buyer_accounts row by ID.
+// Never matches on bare raisedByEmail or buyerAccountName so shared-email / similar-name
+// organizations never bleed into each other's Paid/Free RFQ counts.
+function buildPaidRfqPredicateSql(dialect, alias = 'rf') {
+  if (dialect === 'd1') {
+    return `(
+      COALESCE(json_extract(${alias}.raw, '$.isPaid'), 0) IN (1, 'true')
+      OR COALESCE(json_extract(${alias}.raw, '$.isPaidPlan'), 0) IN (1, 'true')
+      OR COALESCE(json_extract(${alias}.raw, '$.isPaidRfq'), 0) IN (1, 'true')
+      OR EXISTS (
+        SELECT 1 FROM buyer_accounts pb
+        WHERE ${buildPaidBuyerAliasSql('d1', 'pb')}
+          AND (
+            (json_extract(${alias}.raw, '$.buyerAccountId') IS NOT NULL AND pb.id = json_extract(${alias}.raw, '$.buyerAccountId'))
+            OR (json_extract(${alias}.raw, '$.organizationId') IS NOT NULL AND json_extract(pb.raw, '$.organizationId') = json_extract(${alias}.raw, '$.organizationId'))
+          )
+      )
+    )`;
+  }
+  return `(
+    COALESCE(${alias}.raw->>'isPaid', '') = 'true'
+    OR COALESCE(${alias}.raw->>'isPaidPlan', '') = 'true'
+    OR COALESCE(${alias}.raw->>'isPaidRfq', '') = 'true'
+    OR EXISTS (
+      SELECT 1 FROM buyer_accounts pb
+      WHERE ${buildPaidBuyerAliasSql('pg', 'pb')}
+        AND (
+          (${alias}.raw->>'buyerAccountId' IS NOT NULL AND pb.id = ${alias}.raw->>'buyerAccountId')
+          OR (${alias}.raw->>'organizationId' IS NOT NULL AND pb.raw->>'organizationId' = ${alias}.raw->>'organizationId')
+        )
+    )
+  )`;
+}
+
 const RFQ_KPI_PG_SQL = `
   SELECT
     COUNT(*)::int AS total_rfqs,
-    COUNT(CASE
-      WHEN rf.raw->>'isPaid' = $1
-        OR rf.raw->>'isPaidPlan' = $1
-        OR rf.raw->>'isPaidRfq' = $1
-        OR EXISTS (
-          SELECT 1 FROM buyer_accounts pb
-          WHERE ${buildPaidBuyerAliasSql('pg', 'pb')}
-            AND (
-              pb.id = rf.raw->>'buyerAccountId'
-              OR (rf.raw->>'raisedByEmail' IS NOT NULL AND lower(trim(pb.corporate_email)) = lower(trim(rf.raw->>'raisedByEmail')))
-              OR (rf.raw->>'buyerAccountName' IS NOT NULL AND lower(trim(pb.raw->>'organizationName')) = lower(trim(rf.raw->>'buyerAccountName')))
-            )
-        )
-      THEN 1
-    END)::int AS paid_rfqs
+    COUNT(CASE WHEN ${buildPaidRfqPredicateSql('pg', 'rf')} THEN 1 END)::int AS paid_rfqs
   FROM rfqs rf
 `;
 const RFQ_KPI_D1_SQL = `
   SELECT
     CAST(COUNT(*) AS INTEGER) AS total_rfqs,
-    CAST(COUNT(CASE
-      WHEN json_extract(rf.raw, '$.isPaid') IN (1, $1)
-        OR json_extract(rf.raw, '$.isPaidPlan') IN (1, $1)
-        OR json_extract(rf.raw, '$.isPaidRfq') IN (1, $1)
-        OR EXISTS (
-          SELECT 1 FROM buyer_accounts pb
-          WHERE ${buildPaidBuyerAliasSql('d1', 'pb')}
-            AND (
-              pb.id = json_extract(rf.raw, '$.buyerAccountId')
-              OR (json_extract(rf.raw, '$.raisedByEmail') IS NOT NULL AND pb.corporate_email = lower(trim(json_extract(rf.raw, '$.raisedByEmail'))) COLLATE NOCASE)
-              OR (json_extract(rf.raw, '$.buyerAccountName') IS NOT NULL AND lower(trim(json_extract(pb.raw, '$.organizationName'))) = lower(trim(json_extract(rf.raw, '$.buyerAccountName'))))
-            )
-        )
-      THEN 1
-    END) AS INTEGER) AS paid_rfqs
+    CAST(COUNT(CASE WHEN ${buildPaidRfqPredicateSql('d1', 'rf')} THEN 1 END) AS INTEGER) AS paid_rfqs
   FROM rfqs rf
 `;
 
 async function getRfqKPIStatsFromDB() {
   if (!pool.hasStorage()) return null;
   try {
-    const result = await pool.query(RFQ_KPI_PG_SQL, [RFQ_PAID_FLAG_VALUE], {
+    const result = await pool.query(RFQ_KPI_PG_SQL, [], {
       d1: true,
       d1Text: RFQ_KPI_D1_SQL,
       useCache: true,
@@ -290,7 +297,7 @@ const BUYER_KPI_PG_SQL = `
         OR (b.id IS NULL AND COALESCE(u.is_active, true) = true)
       THEN 1
     END)::int AS verified_buyers,
-    COUNT(CASE WHEN b.id IS NOT NULL AND ${buildPaidBuyerAliasSql('pg', 'b')} THEN 1 END)::int AS subscription_buyers,
+    (SELECT COUNT(*)::int FROM buyer_accounts sb WHERE ${buildPaidBuyerAliasSql('pg', 'sb')}) AS subscription_buyers,
     COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_0' OR b.raw->>'sourcingMode' IS NULL THEN 1 END)::int AS mode_0,
     COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_1' THEN 1 END)::int AS mode_1,
     COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_2' THEN 1 END)::int AS mode_2,
@@ -309,7 +316,7 @@ const BUYER_KPI_D1_SQL = `
         OR (b.id IS NULL AND COALESCE(u.is_active, 1) = 1)
       THEN 1
     END) AS INTEGER) AS verified_buyers,
-    CAST(COUNT(CASE WHEN b.id IS NOT NULL AND ${buildPaidBuyerAliasSql('d1', 'b')} THEN 1 END) AS INTEGER) AS subscription_buyers,
+    (SELECT CAST(COUNT(*) AS INTEGER) FROM buyer_accounts sb WHERE ${buildPaidBuyerAliasSql('d1', 'sb')}) AS subscription_buyers,
     CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_0' OR json_extract(b.raw, '$.sourcingMode') IS NULL THEN 1 END) AS INTEGER) AS mode_0,
     CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_1' THEN 1 END) AS INTEGER) AS mode_1,
     CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_2' THEN 1 END) AS INTEGER) AS mode_2,
@@ -456,6 +463,241 @@ async function getSellerDirectoryKPIStatsFromDB() {
   }
 }
 
+async function getSubscriptionBuyersPageFromDB({
+  search = '',
+  limit = 10,
+  offset = 0,
+} = {}) {
+  if (!pool.hasStorage()) {
+    const all = (storeService.getBuyerAccounts() || []).filter(isPaidBuyerRecord);
+    return { rows: all.slice(offset, offset + limit), totalCount: all.length };
+  }
+  const safeLimit = Math.min(Math.max(Number(limit) || 10, 1), 100);
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const cleanSearch = String(search || '').trim().toLowerCase();
+  const params = [];
+  let pgSearchClause = '';
+  let d1SearchClause = '';
+  if (cleanSearch) {
+    params.push(`%${cleanSearch}%`);
+    pgSearchClause = ` AND (lower(COALESCE(b.raw->>'organizationName', '')) LIKE $1 OR lower(COALESCE(b.corporate_email, '')) LIKE $1 OR lower(COALESCE(b.raw->>'contactPerson', '')) LIKE $1 OR lower(COALESCE(b.raw->>'subscriptionPlan', '')) LIKE $1)`;
+    d1SearchClause = ` AND (lower(COALESCE(json_extract(b.raw, '$.organizationName'), '')) LIKE $1 OR lower(COALESCE(b.corporate_email, '')) LIKE $1 OR lower(COALESCE(json_extract(b.raw, '$.contactPerson'), '')) LIKE $1 OR lower(COALESCE(json_extract(b.raw, '$.subscriptionPlan'), '')) LIKE $1)`;
+  }
+  const limitIdx = params.length + 1;
+  const offsetIdx = params.length + 2;
+  const queryParams = [...params, safeLimit, safeOffset];
+
+  const pgSql = `SELECT b.id, b.corporate_email, b.status, b.raw, COUNT(*) OVER()::int AS total_count
+    FROM buyer_accounts b
+    WHERE ${buildPaidBuyerAliasSql('pg', 'b')}${pgSearchClause}
+    ORDER BY b.updated_at DESC, b.id ASC
+    LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+  const d1Sql = `SELECT b.id, b.corporate_email, b.status, b.raw, CAST(COUNT(*) OVER() AS INTEGER) AS total_count
+    FROM buyer_accounts b
+    WHERE ${buildPaidBuyerAliasSql('d1', 'b')}${d1SearchClause}
+    ORDER BY b.updated_at DESC, b.id ASC
+    LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+
+  const result = await pool.query(pgSql, queryParams, {
+    d1: true,
+    d1Text: d1Sql,
+    useCache: !cleanSearch,
+    tag: 'buyer_accounts',
+    ttlMs: RFQ_KPI_CACHE_TTL_MS,
+  });
+  const rawRows = result?.rows || [];
+  let totalCount = rawRows.length > 0 && rawRows[0].total_count !== undefined
+    ? Number(rawRows[0].total_count)
+    : 0;
+  if (rawRows.length === 0 && safeOffset > 0) {
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS total_count FROM buyer_accounts b WHERE ${buildPaidBuyerAliasSql('pg', 'b')}${pgSearchClause}`,
+      params,
+      {
+        d1: true,
+        d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total_count FROM buyer_accounts b WHERE ${buildPaidBuyerAliasSql('d1', 'b')}${d1SearchClause}`,
+        useCache: !cleanSearch,
+        tag: 'buyer_accounts',
+        ttlMs: RFQ_KPI_CACHE_TTL_MS,
+      }
+    );
+    totalCount = Number(countRes?.rows?.[0]?.total_count) || 0;
+  }
+  const rows = rawRows.map((r) => {
+    const parsed = typeof r.raw === 'string' ? JSON.parse(r.raw) : (r.raw || {});
+    return reconcileBuyerSubscriptionFields({
+      ...parsed,
+      id: parsed.id || r.id,
+      corporateEmail: parsed.corporateEmail || r.corporate_email || '',
+      status: parsed.status || r.status || '',
+    });
+  });
+  return { rows, totalCount };
+}
+
+async function getDirectoryRfqsPageFromDB({
+  bucket = 'all',
+  search = '',
+  limit = 10,
+  offset = 0,
+} = {}) {
+  if (!pool.hasStorage()) {
+    const all = storeService.getRFQs ? storeService.getRFQs() : [];
+    return { rows: all.slice(offset, offset + limit), totalCount: all.length };
+  }
+  const safeLimit = Math.min(Math.max(Number(limit) || 10, 1), 100);
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const cleanBucket = String(bucket || 'all').toLowerCase();
+  const cleanSearch = String(search || '').trim().toLowerCase();
+  const params = [];
+
+  let pgBucketClause = '1=1';
+  let d1BucketClause = '1=1';
+  if (cleanBucket === 'paid') {
+    pgBucketClause = buildPaidRfqPredicateSql('pg', 'rf');
+    d1BucketClause = buildPaidRfqPredicateSql('d1', 'rf');
+  } else if (cleanBucket === 'free') {
+    pgBucketClause = `NOT (${buildPaidRfqPredicateSql('pg', 'rf')})`;
+    d1BucketClause = `NOT (${buildPaidRfqPredicateSql('d1', 'rf')})`;
+  }
+
+  let pgSearchClause = '';
+  let d1SearchClause = '';
+  if (cleanSearch) {
+    params.push(`%${cleanSearch}%`);
+    pgSearchClause = ` AND (lower(COALESCE(rf.rfq_number, rf.raw->>'rfqNumber', '')) LIKE $1 OR lower(COALESCE(rf.raw->>'title', '')) LIKE $1 OR lower(COALESCE(rf.raw->>'buyerAccountName', '')) LIKE $1)`;
+    d1SearchClause = ` AND (lower(COALESCE(rf.rfq_number, json_extract(rf.raw, '$.rfqNumber'), '')) LIKE $1 OR lower(COALESCE(json_extract(rf.raw, '$.title'), '')) LIKE $1 OR lower(COALESCE(json_extract(rf.raw, '$.buyerAccountName'), '')) LIKE $1)`;
+  }
+
+  const limitIdx = params.length + 1;
+  const offsetIdx = params.length + 2;
+  const queryParams = [...params, safeLimit, safeOffset];
+
+  const pgSql = `SELECT rf.id, rf.rfq_number, rf.status, rf.created_at, rf.raw, COUNT(*) OVER()::int AS total_count
+    FROM rfqs rf
+    WHERE ${pgBucketClause}${pgSearchClause}
+    ORDER BY rf.created_at DESC, rf.id ASC
+    LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+  const d1Sql = `SELECT rf.id, rf.rfq_number, rf.status, rf.created_at, rf.raw, CAST(COUNT(*) OVER() AS INTEGER) AS total_count
+    FROM rfqs rf
+    WHERE ${d1BucketClause}${d1SearchClause}
+    ORDER BY rf.created_at DESC, rf.id ASC
+    LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+
+  const result = await pool.query(pgSql, queryParams, {
+    d1: true,
+    d1Text: d1Sql,
+    useCache: !cleanSearch,
+    tag: 'rfqs',
+    ttlMs: RFQ_KPI_CACHE_TTL_MS,
+  });
+  const rawRows = result?.rows || [];
+  let totalCount = rawRows.length > 0 && rawRows[0].total_count !== undefined
+    ? Number(rawRows[0].total_count)
+    : 0;
+  if (rawRows.length === 0 && safeOffset > 0) {
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS total_count FROM rfqs rf WHERE ${pgBucketClause}${pgSearchClause}`,
+      params,
+      {
+        d1: true,
+        d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total_count FROM rfqs rf WHERE ${d1BucketClause}${d1SearchClause}`,
+        useCache: !cleanSearch,
+        tag: 'rfqs',
+        ttlMs: RFQ_KPI_CACHE_TTL_MS,
+      }
+    );
+    totalCount = Number(countRes?.rows?.[0]?.total_count) || 0;
+  }
+  const rows = rawRows.map((r) => {
+    const parsed = typeof r.raw === 'string' ? JSON.parse(r.raw) : (r.raw || {});
+    return {
+      ...parsed,
+      id: parsed.id || r.id,
+      rfqNumber: parsed.rfqNumber || r.rfq_number || r.id,
+      status: parsed.status || r.status || 'OPEN',
+      createdAt: parsed.createdAt || r.created_at,
+    };
+  });
+  return { rows, totalCount };
+}
+
+async function getSubscriptionVendorsPageFromDB({
+  search = '',
+  limit = 10,
+  offset = 0,
+} = {}) {
+  if (!pool.hasStorage()) {
+    const all = (storeService.getVendors() || []).filter(isPaidVendorRecord);
+    return { rows: all.slice(offset, offset + limit), totalCount: all.length };
+  }
+  const safeLimit = Math.min(Math.max(Number(limit) || 10, 1), 100);
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+  const cleanSearch = String(search || '').trim().toLowerCase();
+  const params = [];
+  let pgSearchClause = '';
+  let d1SearchClause = '';
+  if (cleanSearch) {
+    params.push(`%${cleanSearch}%`);
+    pgSearchClause = ` AND (lower(COALESCE(raw->>'name', '')) LIKE $1 OR lower(COALESCE(email, '')) LIKE $1 OR lower(COALESCE(raw->>'subscriptionPlan', raw->>'subscribedPlan', raw->>'plan', '')) LIKE $1)`;
+    d1SearchClause = ` AND (lower(COALESCE(json_extract(raw, '$.name'), '')) LIKE $1 OR lower(COALESCE(email, '')) LIKE $1 OR lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), json_extract(raw, '$.subscribedPlan'), json_extract(raw, '$.plan'), '')) LIKE $1)`;
+  }
+  const limitIdx = params.length + 1;
+  const offsetIdx = params.length + 2;
+  const queryParams = [...params, safeLimit, safeOffset];
+
+  // Uses PAID_VENDOR_SQL_D1 verbatim so D1 serves from migration 0044 partial index
+  // idx_vendors_paid_subscriptions_created_at without scanning 600k+ vendors.
+  const pgSql = `SELECT id, email, status, major_category, created_at, raw, COUNT(*) OVER()::int AS total_count
+    FROM vendors
+    WHERE ${PAID_VENDOR_SQL_PG}${pgSearchClause}
+    ORDER BY created_at DESC, id ASC
+    LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+  const d1Sql = `SELECT id, email, status, major_category, created_at, raw, CAST(COUNT(*) OVER() AS INTEGER) AS total_count
+    FROM vendors
+    WHERE ${PAID_VENDOR_SQL_D1}${d1SearchClause}
+    ORDER BY created_at DESC, id ASC
+    LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+
+  const result = await pool.query(pgSql, queryParams, {
+    d1: true,
+    d1Text: d1Sql,
+    useCache: !cleanSearch,
+    tag: 'vendors',
+    ttlMs: RFQ_KPI_CACHE_TTL_MS,
+  });
+  const rawRows = result?.rows || [];
+  let totalCount = rawRows.length > 0 && rawRows[0].total_count !== undefined
+    ? Number(rawRows[0].total_count)
+    : 0;
+  if (rawRows.length === 0 && safeOffset > 0) {
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS total_count FROM vendors WHERE ${PAID_VENDOR_SQL_PG}${pgSearchClause}`,
+      params,
+      {
+        d1: true,
+        d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total_count FROM vendors WHERE ${PAID_VENDOR_SQL_D1}${d1SearchClause}`,
+        useCache: !cleanSearch,
+        tag: 'vendors',
+        ttlMs: RFQ_KPI_CACHE_TTL_MS,
+      }
+    );
+    totalCount = Number(countRes?.rows?.[0]?.total_count) || 0;
+  }
+  const rows = rawRows.map((r) => {
+    const parsed = typeof r.raw === 'string' ? JSON.parse(r.raw) : (r.raw || {});
+    return {
+      ...parsed,
+      id: parsed.id || r.id,
+      email: parsed.email || r.email || '',
+      status: parsed.status || r.status || '',
+      majorCategory: parsed.majorCategory || r.major_category || '',
+      createdAt: parsed.createdAt || r.created_at,
+    };
+  });
+  return { rows, totalCount };
+}
+
 module.exports = {
   FREE_VENDOR_PLANS,
   FREE_BUYER_PLANS,
@@ -463,12 +705,16 @@ module.exports = {
   PAID_BUYER_SQL_D1,
   PAID_VENDOR_SQL_PG,
   PAID_VENDOR_SQL_D1,
+  buildPaidRfqPredicateSql,
   isPaidBuyerRecord,
   isPaidVendorRecord,
   computeBuyerKPIStatsFromAccounts,
   computeSellerKPIStatsFromVendors,
   getBuyerDirectoryKPIStatsFromDB,
   getRfqKPIStatsFromDB,
+  getSubscriptionBuyersPageFromDB,
+  getSubscriptionVendorsPageFromDB,
+  getDirectoryRfqsPageFromDB,
   getSellerDirectoryKPIStatsFromDB,
   invalidateDirectoryKpiCache,
 };

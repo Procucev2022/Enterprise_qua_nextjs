@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   X,
   Search,
@@ -37,14 +37,19 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize] = useState<number>(initialPageSize);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Reset internal search and page when opening or title changes
+  // Reset internal search, page, and horizontal scroll position when opening or title changes
   useEffect(() => {
     if (isOpen) {
       setSearchQuery('');
       setCurrentPage(1);
       setSortKey(null);
       setSortOrder('asc');
+      if (tableScrollRef.current) {
+        tableScrollRef.current.scrollLeft = 0;
+        tableScrollRef.current.scrollTop = 0;
+      }
     }
   }, [isOpen, title]);
 
@@ -207,7 +212,7 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
         </div>
 
         {/* Scrollable Data Table */}
-        <div className="flex-1 overflow-auto">
+        <div ref={tableScrollRef} className="flex-1 overflow-auto scroll-smooth">
           {isLoading ? (
             <div className="flex flex-col items-center justify-center py-12 space-y-2.5 text-slate-500">
               <RefreshCw className="w-5 h-5 animate-spin text-indigo-600" />

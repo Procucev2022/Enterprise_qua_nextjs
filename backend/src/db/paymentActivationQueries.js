@@ -2,7 +2,7 @@ const pool = require('./pool');
 const d1Bridge = require('./d1Bridge');
 const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
-const { BUYER_FREE_TRIAL_RFQ_CREDITS, VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
+const { BUYER_FREE_TRIAL_RFQ_CREDITS, VENDOR_PLAN_RFQ_QUOTA, parseCanonicalSubscriptionMode } = require('../config/constants');
 
 function parseRaw(value) {
   if (typeof value === 'string') {
@@ -51,22 +51,41 @@ function computeVendorCarryoverCredits(existingVendor) {
   return Math.max(0, prevBaseQuota + prevBonus - prevUsed);
 }
 
+function resolveCanonicalPlanMode(link) {
+  return parseCanonicalSubscriptionMode(link?.planId || null);
+}
+
 function updatedPayer(payer, link) {
+  const parsedMode = resolveCanonicalPlanMode(link);
   if (link.payerType === 'buyer') {
     return {
       ...payer,
       subscriptionPlan: link.planId,
+      ...(parsedMode
+        ? {
+            mode: parsedMode.mode,
+            subscriptionMode: parsedMode.subscriptionMode,
+            sourcingMode: parsedMode.sourcingMode,
+          }
+        : {}),
       ...(link.billingDuration ? { billingDuration: link.billingDuration } : {}),
       ...(link.planId === 'free_trial' ? { remainingFreeRFQs: BUYER_FREE_TRIAL_RFQ_CREDITS } : {}),
     };
   }
   const prevBonus = Math.max(0, Number(payer?.bonusRfqCredits) || 0);
   const prevUsed = Math.max(0, Number(payer?.rfqDownloadsUsed) || 0);
+  const modeFields = parsedMode
+    ? {
+        mode: parsedMode.mode,
+        subscriptionMode: parsedMode.subscriptionMode,
+      }
+    : {};
   if (isConnectToSelectUpgrade(payer, link)) {
     const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA.connect;
     return {
       ...payer,
       subscriptionPlan: link.planId,
+      ...modeFields,
       rfqDownloadsUsed: Math.min(prevUsed, prevBaseQuota + prevBonus),
       bonusRfqCredits: prevBonus,
     };
@@ -75,6 +94,7 @@ function updatedPayer(payer, link) {
   return {
     ...payer,
     subscriptionPlan: link.planId,
+    ...modeFields,
     rfqDownloadsUsed: 0,
     bonusRfqCredits: carryover,
   };
@@ -105,17 +125,41 @@ async function activateInPostgres(paymentLinkId, rawResponse) {
       return { link, payer: existingPayer, payerType: payer.payerType, activated: false, replayed: true };
     }
 
+    const parsedMode = resolveCanonicalPlanMode(link);
     const savedPayer = updatedPayer(existingPayer, link);
     const savedLink = updatedLink(link, rawResponse, true);
-    const payerWrite = await client.query(
-      `UPDATE ${payer.table} SET raw = $2, updated_at = now() WHERE id = $1 RETURNING raw`,
-      [payer.id, JSON.stringify(savedPayer)]
-    );
+    const payerWrite = parsedMode
+      ? await client.query(
+          `UPDATE ${payer.table} SET raw = $2, mode = $3, subscription_mode = $4, updated_at = now() WHERE id = $1 RETURNING raw`,
+          [payer.id, JSON.stringify(savedPayer), parsedMode.mode, parsedMode.subscriptionMode]
+        )
+      : await client.query(
+          `UPDATE ${payer.table} SET raw = $2, updated_at = now() WHERE id = $1 RETURNING raw`,
+          [payer.id, JSON.stringify(savedPayer)]
+        );
     const linkWrite = await client.query(
       'UPDATE payment_links SET status = $2, raw = $3, updated_at = now() WHERE id = $1 RETURNING raw',
       [paymentLinkId, savedLink.status, JSON.stringify(savedLink)]
     );
     if (!payerWrite.rows?.[0] || !linkWrite.rows?.[0]) throw new Error('Payment activation transaction did not persist both rows.');
+    if (parsedMode) {
+      const targetOrgId = existingPayer.organizationId || (payer.payerType === 'buyer' ? payer.id : null);
+      if (targetOrgId) {
+        await client.query(
+          'UPDATE organization SET mode = $2, subscription_mode = $3, last_modified_ts = now() WHERE uuid = $1',
+          [targetOrgId, parsedMode.mode, parsedMode.subscriptionMode]
+        );
+        await client.query(
+          'UPDATE "user" SET mode = $2, subscription_mode = $3, last_modified_ts = now() WHERE org_uuid = $1',
+          [targetOrgId, parsedMode.mode, parsedMode.subscriptionMode]
+        );
+      } else if (existingPayer.userId) {
+        await client.query(
+          'UPDATE "user" SET mode = $2, subscription_mode = $3, last_modified_ts = now() WHERE uuid = $1',
+          [existingPayer.userId, parsedMode.mode, parsedMode.subscriptionMode]
+        );
+      }
+    }
     const planQuota = payer.payerType !== 'buyer' ? VENDOR_PLAN_RFQ_QUOTA[link.planId] : undefined;
     if (planQuota !== undefined) {
       const prevPlan = String(existingPayer.subscriptionPlan || '').toLowerCase();
@@ -147,20 +191,34 @@ async function activateInPostgres(paymentLinkId, rawResponse) {
 }
 
 function buyerUpdateStatement(link, payer) {
+  const parsedMode = resolveCanonicalPlanMode(link);
   const assignments = ["'$.subscriptionPlan'", '$4'];
   const params = [link.id, payer.id, 'buyer', link.planId];
+  let columnSetSql = '';
   if (link.billingDuration) {
-    assignments.push("'$.billingDuration'", '$5');
+    assignments.push("'$.billingDuration'", `$${params.length + 1}`);
     params.push(link.billingDuration);
   }
   if (link.planId === 'free_trial') {
     assignments.push("'$.remainingFreeRFQs'", `$${params.length + 1}`);
     params.push(BUYER_FREE_TRIAL_RFQ_CREDITS);
   }
+  if (parsedMode) {
+    const modeIdx = params.length + 1;
+    const subModeIdx = params.length + 2;
+    const sourcingIdx = params.length + 3;
+    assignments.push(
+      "'$.mode'", `$${modeIdx}`,
+      "'$.subscriptionMode'", `$${subModeIdx}`,
+      "'$.sourcingMode'", `$${sourcingIdx}`
+    );
+    params.push(parsedMode.mode, parsedMode.subscriptionMode, parsedMode.sourcingMode);
+    columnSetSql = `, mode = $${modeIdx}, subscription_mode = $${subModeIdx}`;
+  }
   const jsonSet = `json_set(raw, ${assignments.join(', ')})`;
   return {
     text: `UPDATE buyer_accounts
-      SET raw = ${jsonSet}, updated_at = CURRENT_TIMESTAMP
+      SET raw = ${jsonSet}${columnSetSql}, updated_at = CURRENT_TIMESTAMP
       WHERE id = $2 AND EXISTS (
         SELECT 1 FROM payment_links
         WHERE id = $1 AND buyer_account_id = $2 AND payer_type = $3
@@ -172,6 +230,7 @@ function buyerUpdateStatement(link, payer) {
 }
 
 function vendorUpdateStatement(link, payer) {
+  const parsedMode = resolveCanonicalPlanMode(link);
   const isUpgradeFromConnectSql = `($4 = 'select' AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect')`;
   const rfqDownloadsUsedExpr = `CASE
     WHEN ${isUpgradeFromConnectSql}
@@ -190,9 +249,17 @@ function vendorUpdateStatement(link, payer) {
       THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.connect} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
     ELSE 0
   END`;
+  const params = [link.id, payer.id, 'vendor', link.planId];
+  let modeJsonArgs = '';
+  let columnSetSql = '';
+  if (parsedMode) {
+    modeJsonArgs = `, '$.mode', $5, '$.subscriptionMode', $6`;
+    columnSetSql = ', mode = $5, subscription_mode = $6';
+    params.push(parsedMode.mode, parsedMode.subscriptionMode);
+  }
   return {
     text: `UPDATE vendors
-      SET raw = json_set(raw, '$.subscriptionPlan', $4, '$.rfqDownloadsUsed', ${rfqDownloadsUsedExpr}, '$.bonusRfqCredits', ${carryoverExpr}),
+      SET raw = json_set(raw, '$.subscriptionPlan', $4, '$.rfqDownloadsUsed', ${rfqDownloadsUsedExpr}, '$.bonusRfqCredits', ${carryoverExpr}${modeJsonArgs})${columnSetSql},
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $2 AND EXISTS (
         SELECT 1 FROM payment_links
@@ -200,8 +267,43 @@ function vendorUpdateStatement(link, payer) {
           AND COALESCE(json_extract(raw, '$.activated'), 0) <> 1
       )
       RETURNING raw`,
-    params: [link.id, payer.id, 'vendor', link.planId],
+    params,
   };
+}
+
+function identityModeSyncStatements(link, payer, existingPayer) {
+  const parsedMode = resolveCanonicalPlanMode(link);
+  if (!parsedMode) return [];
+  const targetOrgId = existingPayer?.organizationId || (payer.payerType === 'buyer' ? payer.id : null);
+  const ownerColumn = payer.payerType === 'buyer' ? 'buyer_account_id' : 'vendor_id';
+  const guardSql = `EXISTS (
+        SELECT 1 FROM payment_links
+        WHERE id = $1 AND ${ownerColumn} = $2 AND payer_type = $3
+          AND COALESCE(json_extract(raw, '$.activated'), 0) <> 1
+      )`;
+  const statements = [];
+  if (targetOrgId) {
+    statements.push({
+      text: `UPDATE organization
+        SET mode = $4, subscription_mode = $5, last_modified_ts = CURRENT_TIMESTAMP
+        WHERE uuid = $6 AND ${guardSql}`,
+      params: [link.id, payer.id, payer.payerType, parsedMode.mode, parsedMode.subscriptionMode, targetOrgId],
+    });
+    statements.push({
+      text: `UPDATE "user"
+        SET mode = $4, subscription_mode = $5, last_modified_ts = CURRENT_TIMESTAMP
+        WHERE org_uuid = $6 AND ${guardSql}`,
+      params: [link.id, payer.id, payer.payerType, parsedMode.mode, parsedMode.subscriptionMode, targetOrgId],
+    });
+  } else if (existingPayer?.userId) {
+    statements.push({
+      text: `UPDATE "user"
+        SET mode = $4, subscription_mode = $5, last_modified_ts = CURRENT_TIMESTAMP
+        WHERE uuid = $6 AND ${guardSql}`,
+      params: [link.id, payer.id, payer.payerType, parsedMode.mode, parsedMode.subscriptionMode, existingPayer.userId],
+    });
+  }
+  return statements;
 }
 
 function vendorCreditTransactionStatement(link, payer, existingVendor = null) {
@@ -255,7 +357,16 @@ async function activateInD1(paymentLinkId, rawResponse, binding) {
   if (!payer.id || !link.planId) throw activationError('The paid link is missing its payer or subscription plan.');
 
   let existingVendor = null;
-  if (link.payerType !== 'buyer' && link.planId === 'select') {
+  let existingPayer = null;
+  if (link.payerType === 'buyer') {
+    const buyerSql = 'SELECT raw FROM buyer_accounts WHERE id = $1 LIMIT 1';
+    const buyerResult = await pool.query(buyerSql, [payer.id], {
+      d1: true,
+      d1Text: buyerSql,
+      useCache: false,
+    });
+    existingPayer = buyerResult.rows?.[0] ? parseRaw(buyerResult.rows[0].raw) : null;
+  } else if (link.planId === 'select') {
     const vendorSql = 'SELECT raw FROM vendors WHERE id = $1 LIMIT 1';
     const vendorResult = await pool.query(vendorSql, [payer.id], {
       d1: true,
@@ -263,13 +374,16 @@ async function activateInD1(paymentLinkId, rawResponse, binding) {
       useCache: false,
     });
     existingVendor = vendorResult.rows?.[0] ? parseRaw(vendorResult.rows[0].raw) : null;
+    existingPayer = existingVendor;
   }
 
   const payerUpdate = link.payerType === 'buyer' ? buyerUpdateStatement(link, payer) : vendorUpdateStatement(link, payer);
   const vendorCreditTx = link.payerType === 'buyer' ? null : vendorCreditTransactionStatement(link, payer, existingVendor);
+  const identityUpdates = identityModeSyncStatements(link, payer, existingPayer);
   const batch = [
     payerUpdate,
     ...(vendorCreditTx ? [vendorCreditTx] : []),
+    ...identityUpdates,
     paymentLinkUpdateStatement(link, payer, rawResponse),
     { text: 'SELECT raw FROM payment_links WHERE id = $1 LIMIT 1', params: [paymentLinkId] },
     { text: `SELECT raw FROM ${payer.table} WHERE id = $1 LIMIT 1`, params: [payer.id] },
@@ -278,7 +392,7 @@ async function activateInD1(paymentLinkId, rawResponse, binding) {
   const results = await d1Bridge.batchD1(binding, batch);
   const durationMs = Date.now() - startedAt;
   pool.queryAuditor.auditQuery(batch.map((statement) => statement.text).join('; '), [], durationMs, false);
-  const linkOffset = vendorCreditTx ? 1 : 0;
+  const linkOffset = (vendorCreditTx ? 1 : 0) + identityUpdates.length;
   const finalLink = results[2 + linkOffset]?.rows?.[0] ? parseRaw(results[2 + linkOffset].rows[0].raw) : null;
   const finalPayer = results[3 + linkOffset]?.rows?.[0] ? parseRaw(results[3 + linkOffset].rows[0].raw) : null;
   if (!finalLink) return null;
@@ -307,6 +421,8 @@ async function activatePaymentLinkSubscriptionInDB({ paymentLinkId, rawResponse 
     if (result) {
       queryCache.invalidate('payment_links');
       queryCache.invalidate(result.payerType === 'buyer' ? 'buyer_accounts' : 'vendors');
+      queryCache.invalidate('user');
+      queryCache.invalidate('organization');
     }
     logger.info('Atomic D1 payment activation completed', {
       paymentLinkId,
@@ -321,6 +437,8 @@ async function activatePaymentLinkSubscriptionInDB({ paymentLinkId, rawResponse 
   if (result) {
     queryCache.invalidate('payment_links');
     queryCache.invalidate(result.payerType === 'buyer' ? 'buyer_accounts' : 'vendors');
+    queryCache.invalidate('user');
+    queryCache.invalidate('organization');
   }
   logger.info('Atomic PostgreSQL payment activation completed', {
     paymentLinkId,
@@ -377,6 +495,8 @@ module.exports = {
   updatedLink,
   buyerUpdateStatement,
   vendorUpdateStatement,
+  identityModeSyncStatements,
+  resolveCanonicalPlanMode,
   paymentLinkUpdateStatement,
   activateInPostgres,
   activateInD1,

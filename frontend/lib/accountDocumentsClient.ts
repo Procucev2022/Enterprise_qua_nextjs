@@ -448,3 +448,43 @@ export async function fetchSellerDirectoryKPIStats(): Promise<{
     };
   }
 }
+
+/**
+ * Fetch exact database subscription vendors for the Sellers Directory modal (no hydration cap).
+ */
+export async function fetchSubscriptionVendorsPage(options?: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  success: boolean;
+  data: Record<string, unknown>[];
+  totalCount?: number;
+  error?: string;
+}> {
+  const params = new URLSearchParams();
+  if (options?.search?.trim()) params.set('search', options.search.trim());
+  params.set('limit', String(options?.limit ?? 100));
+  params.set('offset', String(options?.offset ?? 0));
+  try {
+    const res = await fetch(`/api/vendors/subscription-vendors?${params.toString()}`, {
+      method: 'GET',
+      headers: authHeaders(),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    const json = await res.json();
+    if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+      return { success: false, data: [], error: json?.error || 'Failed to fetch subscription vendors' };
+    }
+    return {
+      success: true,
+      data: json.data as Record<string, unknown>[],
+      totalCount: typeof json.totalCount === 'number' ? json.totalCount : json.data.length,
+    };
+  } catch (err) {
+    const errorMsg = (err as Error).message || 'Failed to fetch subscription vendors.';
+    logger.error('fetchSubscriptionVendorsPage network error', { error: errorMsg }, ACCOUNT_DOCS_LOG_CATEGORY);
+    return { success: false, data: [], error: errorMsg };
+  }
+}
