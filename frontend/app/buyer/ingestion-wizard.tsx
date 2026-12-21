@@ -937,6 +937,7 @@ export default function IngestionWizard({
       const matchType = vRaw.matchType === 'minor' || vRaw.matchType === 'major' ? vRaw.matchType : (matched.hasMinorMatch ? 'minor' : 'major');
       return {
         ...matched,
+        matchedCategories: matched.matchedCategories,
         locationReason,
         hasMinorMatch: matchType === 'minor',
         isSubscribed,
