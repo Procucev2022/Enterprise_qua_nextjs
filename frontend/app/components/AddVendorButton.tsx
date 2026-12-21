@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Plus, X } from 'lucide-react';
+import { AlertCircle, Check, Plus, Search, Users, X } from 'lucide-react';
 import { useApp } from '@/lib/store';
+import { authClient } from '@/lib/authClient';
 import {
   createBackdropClickHandler,
   findMajorCategoryForMinor,
@@ -31,6 +32,7 @@ export default function AddVendorButton({
   onVendorAdded,
   onSuccess,
   rfqId,
+  assignedVendors,
   buttonClassName = 'btn btn-primary btn-sm flex items-center gap-1.5 shadow-sm',
   iconSize = 14,
   testId = 'open-add-vendor-modal',
@@ -38,10 +40,16 @@ export default function AddVendorButton({
   const app = useApp();
   const showToast = app?.showToast;
   const addBuyerVendor = app?.addBuyerVendor;
+  const buyerVendors = Array.isArray(app?.buyerVendors) ? app.buyerVendors : [];
+  const ensureVendors = app?.ensureVendors;
   const categoryTaxonomy = app?.categoryTaxonomy;
   const ensureCategoryTaxonomy = app?.ensureCategoryTaxonomy;
 
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'existing' | 'new'>('new');
+  const [existingVendorSearch, setExistingVendorSearch] = useState('');
+  const [selectedExistingVendorIds, setSelectedExistingVendorIds] = useState<string[]>([]);
+  const [isSubmittingExisting, setIsSubmittingExisting] = useState(false);
   const [isSubmittingAdd, setIsSubmittingAdd] = useState(false);
 
   const [formName, setFormName] = useState('');
@@ -107,7 +115,13 @@ export default function AddVendorButton({
     if (typeof ensureCategoryTaxonomy === 'function') {
       void ensureCategoryTaxonomy();
     }
+    if (rfqId && buyerVendors.length === 0 && typeof ensureVendors === 'function') {
+      void ensureVendors();
+    }
     clearModalErrors();
+    setExistingVendorSearch('');
+    setSelectedExistingVendorIds([]);
+    setModalMode(rfqId && buyerVendors.length > 0 ? 'existing' : 'new');
     setFormName('');
     setFormMajorCategory('');
     setFormMajorCategories([]);
@@ -125,6 +139,88 @@ export default function AddVendorButton({
   };
 
   const closeAddModal = () => setAddModalOpen(false);
+  const isModalBusy = isSubmittingAdd || isSubmittingExisting;
+
+  const assignedVendorIdSet = new Set(
+    (Array.isArray(assignedVendors) ? assignedVendors : [])
+      .map((v) => String(v?.id || v?.vendorId || '').trim())
+      .filter(Boolean)
+  );
+  const assignedVendorEmailSet = new Set(
+    (Array.isArray(assignedVendors) ? assignedVendors : [])
+      .map((v) => String(v?.email || v?.vendorEmail || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const isVendorAlreadyAssigned = (v: any) => {
+    const vid = String(v?.id || '').trim();
+    const vEmail = String(v?.email || '').trim().toLowerCase();
+    return Boolean((vid && assignedVendorIdSet.has(vid)) || (vEmail && assignedVendorEmailSet.has(vEmail)));
+  };
+
+  const filteredExistingVendors = buyerVendors.filter((v) => {
+    const q = existingVendorSearch.trim().toLowerCase();
+    if (!q) return true;
+    const haystack = [
+      v.name,
+      v.email,
+      v.majorCategory,
+      v.city,
+      v.location,
+      ...(Array.isArray(v.minorCategories) ? v.minorCategories : []),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+
+  const toggleExistingVendorSelection = (vendorId: string) => {
+    setFormValidationError(null);
+    setSelectedExistingVendorIds((prev) =>
+      prev.includes(vendorId) ? prev.filter((id) => id !== vendorId) : [...prev, vendorId]
+    );
+  };
+
+  const handleAssignExistingVendors = async () => {
+    if (!rfqId) return;
+    if (selectedExistingVendorIds.length === 0) {
+      reportModalError('No Vendors Selected', 'Please select at least one vendor from your directory to add to this RFQ.');
+      return;
+    }
+
+    setIsSubmittingExisting(true);
+    try {
+      const token = authClient.getToken();
+      const res = await fetch(`/api/rfqs/${encodeURIComponent(rfqId)}/assign-buyer-vendors`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ vendorIds: selectedExistingVendorIds }),
+      });
+      const body: { success?: boolean; error?: string; invitedCount?: number } = await res.json().catch(() => ({}));
+      if (!res.ok || !body.success) {
+        reportModalError('Could Not Add Vendors', body.error || 'Failed to add selected vendors to this RFQ.');
+        return;
+      }
+
+      const addedCount = typeof body.invitedCount === 'number' ? body.invitedCount : selectedExistingVendorIds.length;
+      showToast?.('Vendors Added', `${addedCount} vendor(s) added to this RFQ.`, 'success');
+      const firstVendor =
+        buyerVendors.find((v) => selectedExistingVendorIds.includes(v.id)) || buyerVendors[0];
+      setAddModalOpen(false);
+      if (firstVendor) {
+        await onVendorAdded?.(firstVendor);
+        await onSuccess?.(firstVendor);
+      }
+    } catch {
+      reportModalError('Could Not Add Vendors', 'Network error while assigning vendors — please try again.');
+    } finally {
+      setIsSubmittingExisting(false);
+    }
+  };
 
   const handleVendorPhoneChange = (rawValue: string) => {
     const { sanitized, isInvalid } = parseVendorPhoneInput(rawValue);
@@ -313,7 +409,7 @@ export default function AddVendorButton({
         <div
           className="modal-overlay !z-[1100]"
           data-testid="add-vendor-modal-backdrop"
-          onClick={createBackdropClickHandler(closeAddModal, undefined, isSubmittingAdd)}
+          onClick={createBackdropClickHandler(closeAddModal, undefined, isModalBusy)}
         >
           <div className="modal-content max-w-lg p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-indigo-200 dark:border-indigo-800 animate-fade-in max-h-[92vh] flex flex-col">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-gray-800 shrink-0">
@@ -334,12 +430,49 @@ export default function AddVendorButton({
                 type="button"
                 data-testid="close-add-vendor-modal"
                 onClick={closeAddModal}
-                disabled={isSubmittingAdd}
+                disabled={isModalBusy}
                 className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 disabled:opacity-40"
               >
                 <X size={20} />
               </button>
             </div>
+
+            {rfqId && (
+              <div className="mt-3 flex gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-gray-800 shrink-0">
+                <button
+                  type="button"
+                  data-testid="tab-select-existing-vendors"
+                  onClick={() => {
+                    setFormValidationError(null);
+                    setModalMode('existing');
+                  }}
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    modalMode === 'existing'
+                      ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                      : 'text-slate-600 dark:text-gray-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Users size={13} />
+                  <span>Select Existing Vendors ({buyerVendors.length})</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="tab-add-new-vendor"
+                  onClick={() => {
+                    setFormValidationError(null);
+                    setModalMode('new');
+                  }}
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    modalMode === 'new'
+                      ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                      : 'text-slate-600 dark:text-gray-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Plus size={13} />
+                  <span>Add New Vendor</span>
+                </button>
+              </div>
+            )}
 
             {formValidationError ? (
               <div
@@ -362,6 +495,96 @@ export default function AddVendorButton({
               </div>
             ) : null}
 
+            {rfqId && modalMode === 'existing' ? (
+              <div className="my-3 flex flex-col gap-3 min-h-0 flex-1 text-xs">
+                <div className="relative">
+                  <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    data-testid="existing-vendor-search"
+                    value={existingVendorSearch}
+                    onChange={(e) => setExistingVendorSearch(e.target.value)}
+                    placeholder="Search your vendors by name, email, category, or city..."
+                    className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
+                  />
+                </div>
+
+                {filteredExistingVendors.length === 0 ? (
+                  <div className="p-4 text-center rounded-xl border border-dashed border-slate-200 dark:border-gray-700 text-slate-500 dark:text-gray-400">
+                    {buyerVendors.length === 0
+                      ? 'No existing vendors in your directory yet. Switch to "Add New Vendor" to add one.'
+                      : 'No existing vendors match your search.'}
+                  </div>
+                ) : (
+                  <div className="overflow-y-auto max-h-64 space-y-1.5 pr-1">
+                    {filteredExistingVendors.map((v) => {
+                      const alreadyAssigned = isVendorAlreadyAssigned(v);
+                      const isSelected = selectedExistingVendorIds.includes(v.id);
+                      return (
+                        <label
+                          key={v.id}
+                          data-testid={`existing-vendor-row-${v.id}`}
+                          className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition-colors ${
+                            alreadyAssigned
+                              ? 'border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-800/40 opacity-65 cursor-not-allowed'
+                              : isSelected
+                              ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40 cursor-pointer'
+                              : 'border-slate-200 dark:border-gray-800 hover:border-indigo-300 dark:hover:border-indigo-700 cursor-pointer'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={alreadyAssigned || isSubmittingExisting}
+                            checked={alreadyAssigned || isSelected}
+                            onChange={() => !alreadyAssigned && toggleExistingVendorSelection(v.id)}
+                            className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900 dark:text-white truncate">{v.name}</span>
+                              {alreadyAssigned ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0 inline-flex items-center gap-1">
+                                  <Check size={10} /> Already Assigned
+                                </span>
+                              ) : v.majorCategory ? (
+                                <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium truncate shrink-0">
+                                  {v.majorCategory}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-gray-400 truncate">
+                              {[v.email, v.city || v.location].filter(Boolean).join(' • ')}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
+                  <button
+                    type="button"
+                    onClick={closeAddModal}
+                    disabled={isSubmittingExisting}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    {UI_STRINGS.addVendorModal.cancelLabel}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="submit-assign-existing-vendors"
+                    disabled={isSubmittingExisting}
+                    onClick={handleAssignExistingVendors}
+                    className="btn btn-primary btn-sm inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {isSubmittingExisting
+                      ? 'Assigning...'
+                      : `Assign Selected (${selectedExistingVendorIds.length})`}
+                  </button>
+                </div>
+              </div>
+            ) : (
             <form onSubmit={handleAddVendorSubmit} noValidate className="overflow-y-auto my-3 space-y-3 pr-1 text-xs">
               <div>
                 <label htmlFor="add-vendor-name" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
@@ -583,6 +806,7 @@ export default function AddVendorButton({
                 </button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

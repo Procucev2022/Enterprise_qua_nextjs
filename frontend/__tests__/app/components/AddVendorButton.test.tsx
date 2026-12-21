@@ -122,8 +122,15 @@ describe('AddVendorButton', () => {
     fireEvent.click(screen.getByTestId('submit-add-vendor'));
     expect(mockShowToast).toHaveBeenCalledWith(ADD_MODAL.invalidPhoneTitle, ADD_MODAL.invalidPhoneError, 'warning');
 
-    // Fix phone, test invalid rating
+    // Fix phone, test invalid email on submit, then fix email
     fireEvent.change(phoneInput, { target: { value: '9876543210' } });
+    const emailInput = screen.getByLabelText(new RegExp(`^${ADD_MODAL.emailLabel}`, 'i'));
+    fireEvent.change(emailInput, { target: { value: 'not-an-email' } });
+    fireEvent.click(screen.getByTestId('submit-add-vendor'));
+    expect(mockShowToast).toHaveBeenCalledWith(ADD_MODAL.invalidEmailTitle, ADD_MODAL.invalidEmailError, 'warning');
+    fireEvent.change(emailInput, { target: { value: 'kiran@alpha.in' } });
+
+    // Test invalid rating
     fireEvent.change(screen.getByLabelText(/Rating/i), { target: { value: '5.5' } });
     fireEvent.click(screen.getByTestId('submit-add-vendor'));
     expect(mockShowToast).toHaveBeenCalledWith(ADD_MODAL.invalidRatingTitle, ADD_MODAL.invalidRatingError, 'warning');
@@ -222,10 +229,16 @@ describe('AddVendorButton', () => {
   it('forwards optional rfqId to addBuyerVendor and awaits onSuccess callback', async () => {
     const createdVendor = { id: 'v-rfq-99', name: 'Alpha Precision Pvt Ltd', email: 'kiran@alpha.in' };
     mockAddBuyerVendor.mockResolvedValueOnce(createdVendor);
+    const mockEnsureVendors = jest.fn();
+    setupStoreMock({ buyerVendors: [], ensureVendors: mockEnsureVendors });
     const onSuccess = jest.fn().mockResolvedValue(undefined);
 
     render(<AddVendorButton rfqId="rfq-mode-2-99" onSuccess={onSuccess} />);
     fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
+    expect(mockEnsureVendors).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('tab-select-existing-vendors'));
+    expect(screen.getByText(/No existing vendors in your directory yet/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('tab-add-new-vendor'));
     fillCoreValidFields();
 
     const sampleMinor = CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0];
@@ -271,5 +284,104 @@ describe('AddVendorButton', () => {
     rerender(<AddVendorButton />);
     fireEvent.click(screen.getByTestId('submit-add-vendor'));
     expect(mockAddBuyerVendor).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows selecting and assigning existing buyer vendors to an RFQ, filtering by search, and switching to Add New Vendor', async () => {
+    const existingVendors = [
+      { id: 'v-ex-1', name: 'Alpha Metals', email: 'alpha@metals.in', majorCategory: 'Mechanical', city: 'Pune' },
+      { id: 'v-ex-2', name: 'Beta Polymers', email: 'beta@polymers.in', minorCategories: ['Chemicals'], location: 'Surat, Gujarat' },
+    ];
+    const mockEnsureVendors = jest.fn();
+    setupStoreMock({
+      buyerVendors: existingVendors,
+      ensureVendors: mockEnsureVendors,
+    });
+
+    const authMod = require('@/lib/authClient');
+    const tokenSpy = jest.spyOn(authMod.authClient, 'getToken').mockReturnValue('test-jwt-token');
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true }),
+    })) as unknown as jest.Mock;
+
+    const onSuccess = jest.fn().mockResolvedValue(undefined);
+
+    try {
+      render(
+        <AddVendorButton
+          rfqId="rfq-100"
+          assignedVendors={[{ vendorId: 'v-ex-1', vendorEmail: 'alpha@metals.in', name: 'Alpha Metals' }]}
+          onSuccess={onSuccess}
+        />
+      );
+
+      fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
+      expect(screen.getByText(/Already Assigned/i)).toBeInTheDocument();
+
+      // Clicking Assign with none selected shows validation error
+      fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
+      expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent(/Please select at least one vendor/i);
+
+      // Search with no match shows empty-search message, then search for Surat
+      const searchInput = screen.getByTestId('existing-vendor-search');
+      fireEvent.change(searchInput, { target: { value: 'zzzz-no-match' } });
+      expect(screen.getByText(/No existing vendors match your search/i)).toBeInTheDocument();
+      fireEvent.change(searchInput, { target: { value: 'Surat' } });
+      expect(screen.queryByTestId('existing-vendor-row-v-ex-1')).not.toBeInTheDocument();
+      expect(screen.getByTestId('existing-vendor-row-v-ex-2')).toBeInTheDocument();
+
+      // Select, unselect, and re-select Beta Polymers, then assign
+      const betaRow = screen.getByTestId('existing-vendor-row-v-ex-2');
+      const checkbox = betaRow.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      fireEvent.click(checkbox);
+      expect(screen.getByTestId('submit-assign-existing-vendors')).toHaveTextContent('Assign Selected (1)');
+      fireEvent.click(checkbox);
+      expect(screen.getByTestId('submit-assign-existing-vendors')).toHaveTextContent('Assign Selected (0)');
+      fireEvent.click(checkbox);
+
+      fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
+      await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(
+        '/api/rfqs/rfq-100/assign-buyer-vendors',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-jwt-token' }),
+          body: JSON.stringify({ vendorIds: ['v-ex-2'] }),
+        })
+      ));
+      await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(existingVendors[1]));
+
+      // Re-open, switch to Add New Vendor tab and back
+      fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
+      fireEvent.click(screen.getByTestId('tab-add-new-vendor'));
+      expect(screen.getByTestId('submit-add-vendor')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('tab-select-existing-vendors'));
+      expect(screen.getByTestId('existing-vendor-search')).toBeInTheDocument();
+
+      // Handle API failure (with and without error message) and network failure cleanly
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ success: false, error: 'Vendor assignment failed' }),
+      });
+      const betaCheckbox2 = screen.getByTestId('existing-vendor-row-v-ex-2').querySelector('input[type="checkbox"]') as HTMLInputElement;
+      fireEvent.click(betaCheckbox2);
+      fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
+      await waitFor(() => expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent('Vendor assignment failed'));
+
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        json: async () => { throw new Error('bad json'); },
+      });
+      fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
+      await waitFor(() => expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent(/Failed to add selected vendors/i));
+
+      (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Network down'));
+      tokenSpy.mockReturnValueOnce(null);
+      fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
+      await waitFor(() => expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent(/Network error/i));
+    } finally {
+      tokenSpy.mockRestore();
+      global.fetch = originalFetch;
+    }
   });
 });

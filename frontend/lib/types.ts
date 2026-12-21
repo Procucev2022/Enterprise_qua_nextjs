@@ -4519,6 +4519,8 @@ export interface AddVendorButtonProps {
   onSuccess?: (vendor: VendorEntry) => void | Promise<void>;
   /** Optional RFQ ID or RFQ number when adding/inviting a vendor directly from an RFQ Details page. */
   rfqId?: string;
+  /** Optional list of vendors already assigned to the RFQ, used to mark them in the existing-vendor selector. */
+  assignedVendors?: Array<{ id?: string | null; vendorId?: string | null; email?: string | null; vendorEmail?: string | null; name?: string | null }>;
   /** Optional CSS class override for the trigger button. */
   buttonClassName?: string;
   /** Optional icon size in pixels for the `+` icon inside the trigger button (default 14). */
