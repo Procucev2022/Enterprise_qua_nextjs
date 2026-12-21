@@ -574,14 +574,20 @@ async function getEvaluations(req, res, next) {
     let evals;
     if (req.user && req.user.role === 'vendor') {
       const vendorRecord = await resolveVendorRecordForUser(req.user);
-      const vendorId = vendorRecord ? normalizeLower(vendorRecord.id) : '';
-      const userEmail = normalizeLower(req.user.email);
-      const allEvals = pool.hasStorage() && typeof domainQueries.getEvaluationsFromDB === 'function'
-        ? await domainQueries.getEvaluationsFromDB(500)
-        : storeService.getEvaluations(500);
-      evals = (allEvals || [])
-        .filter((ev) => ev && ((vendorId && normalizeLower(ev.vendorId) === vendorId) || (userEmail && normalizeLower(ev.email) === userEmail)))
-        .slice(0, limit);
+      const vendorId = vendorRecord && typeof vendorRecord.id === 'string' ? vendorRecord.id.trim() : '';
+      const userEmail = typeof req.user.email === 'string' ? normalizeLower(req.user.email) : '';
+      if (vendorId) {
+        evals = await storeService.getVendorEvaluationsDurably(vendorId, limit);
+      } else if (userEmail) {
+        const allEvals = pool.hasStorage() && typeof domainQueries.getEvaluationsFromDB === 'function'
+          ? await domainQueries.getEvaluationsFromDB(500)
+          : storeService.getEvaluations(500);
+        evals = (allEvals || [])
+          .filter((ev) => ev && !ev.vendorId && normalizeLower(ev.email) === userEmail)
+          .slice(0, limit);
+      } else {
+        evals = [];
+      }
     } else if (queryValidation.sanitizedData.vendorId) {
       evals = await storeService.getVendorEvaluationsDurably(queryValidation.sanitizedData.vendorId, limit);
     } else if (pool.hasStorage() && typeof domainQueries.getEvaluationsFromDB === 'function') {

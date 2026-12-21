@@ -72,6 +72,12 @@ const EXTRACTION_STATUS = {
  * load-bearing: without them the model routinely lifted a dimension out of the
  * specification and returned it as the order quantity.
  */
+const VALID_LINE_ITEM_RULES_STRICT = `- VALID LINE ITEM RULES: Only extract items that have an explicit product description and a valid stated positive purchase quantity (> 0).
+- If a row in the document lacks a quantity, or has a zero, negative, or invalid quantity, do NOT extract it and do NOT default the quantity to 1.`;
+
+const VALID_LINE_ITEM_RULES_EMAIL = `- VALID LINE ITEM RULES: Extract EVERY procurement line item that has an explicit product description, even if quantity, unit of measure (UOM), or specification is missing.
+- If a line item in the email lacks a quantity, still extract the item and set quantity to null (DO NOT skip the item and DO NOT default the quantity to 1).`;
+
 const EXTRACTION_PROMPT = `You are an enterprise RFQ extraction engine. Extract ONLY procurement line items that are explicitly present in the supplied document.
 
 ACCURACY IS MORE IMPORTANT THAN COMPLETENESS. DO NOT GUESS.
@@ -93,8 +99,7 @@ CRITICAL QUANTITY AND UNIT EXTRACTION:
 EXHAUSTIVE EXTRACTION ACROSS ALL WORKSHEETS (NO ARBITRARY LIMITS):
 - Extract ALL valid procurement line items across all worksheets (indicated by "SHEET: <sheetName>") and all sections in the document.
 - Do NOT limit extraction to 10 items or provide an arbitrary sample. If the document contains 50, 100, 200, or more items, extract every single valid item.
-- VALID LINE ITEM RULES: Only extract items that have an explicit product description and a valid stated positive purchase quantity (> 0).
-- If a row in the document lacks a quantity, or has a zero, negative, or invalid quantity, do NOT extract it and do NOT default the quantity to 1.
+${VALID_LINE_ITEM_RULES_STRICT}
 
 DESCRIPTION vs SPECIFICATION
 - When a document prices items with a separate specification column, use it as stated.
@@ -751,8 +756,11 @@ function inferMinorCategoryFromLineItems(lineItems = [], resolvedMajor = null) {
  * taxonomy) and compact row-array JSON mode (avoiding constrained-decoding
  * early-termination collapse on multi-page PDFs while cutting output tokens ~3x).
  */
-function buildRequestBody({ documentText, inlineData, mimeType, fileName, additionalInlineParts = [], pageRangeLabel = '' }) {
-  const systemText = EXTRACTION_PROMPT + categoryPromptBlock();
+function buildRequestBody({ documentText, inlineData, mimeType, fileName, additionalInlineParts = [], pageRangeLabel = '', allowMissingQuantity = false }) {
+  const promptTemplate = allowMissingQuantity
+    ? EXTRACTION_PROMPT.replace(VALID_LINE_ITEM_RULES_STRICT, VALID_LINE_ITEM_RULES_EMAIL)
+    : EXTRACTION_PROMPT;
+  const systemText = promptTemplate + categoryPromptBlock();
   const parts = [];
 
   if (fileName) {
@@ -2122,6 +2130,7 @@ async function extractLineItems(input = {}) {
         body: buildRequestBody({
           documentText: `[PART ${idx + 1} OF ${chunks.length}]\n${chunkText}`,
           fileName: safeFileName,
+          allowMissingQuantity: isEmailTier,
         }),
       }));
 
@@ -2151,6 +2160,7 @@ async function extractLineItems(input = {}) {
     mimeType,
     fileName: safeFileName,
     additionalInlineParts: validAdditionalParts,
+    allowMissingQuantity: isEmailTier,
   });
   // Sizes only, never content. Logged with a failure so the cause can be read from the logs.
   const requestDiagnostics = {
