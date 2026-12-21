@@ -765,6 +765,8 @@ export async function fetchAllVendors(
     city = '',
     pincode = '',
     preferredPincode = '',
+    preferredLocation = '',
+    mode3 = false,
   } = options;
 
   // The database stores category names with a plain hyphen ("Others - New Product"), while some
@@ -800,6 +802,9 @@ export async function fetchAllVendors(
   if (/^\d{3,6}$/.test(cleanPincode)) params.set('pincode', cleanPincode);
   const cleanPreferredPincode = String(preferredPincode || '').replace(/\s+/g, '');
   if (/^\d{3,6}$/.test(cleanPreferredPincode)) params.set('preferredPincode', cleanPreferredPincode);
+  const cleanPreferredLocation = String(preferredLocation || '').trim();
+  if (cleanPreferredLocation) params.set('preferredLocation', cleanPreferredLocation);
+  if (mode3) params.set('mode3', 'true');
   if (options.subscription || options.subscriptionOnly) params.set('subscription', 'true');
   if (options.buyerUploadedOnly) params.set('buyerUploadedOnly', 'true');
   if (options.accountFilter && options.accountFilter !== 'all') {

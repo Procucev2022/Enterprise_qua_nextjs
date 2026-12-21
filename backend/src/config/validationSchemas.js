@@ -1648,6 +1648,17 @@ const VALIDATION_SCHEMAS = {
       pattern: /^\d{3,6}$/,
       message: 'preferredPincode must be 3 to 6 digits.',
     },
+    preferredLocation: {
+      type: 'string',
+      required: false,
+      maxLength: 200,
+    },
+    mode3: {
+      type: 'string',
+      required: false,
+      enum: ['true', 'false', '1', '0'],
+      message: 'mode3 must be true, false, 1, or 0.',
+    },
     publicOnly: {
       type: 'string',
       required: false,

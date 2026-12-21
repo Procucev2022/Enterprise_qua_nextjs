@@ -452,6 +452,12 @@ export interface RankedProcucevVendor {
   locationReason: string;
   hasMinorMatch?: boolean;
   matchedMinorCategory?: string | null;
+  /** Mode 3 4-tier ranking flags */
+  isSubscribed?: boolean;
+  evalScore?: number | null;
+  isActive?: boolean;
+  locationTier?: number;
+  matchType?: 'minor' | 'major';
 }
 
 function resolveVendorPinDigits(vendor: VendorEntry): string {
@@ -609,10 +615,92 @@ export function rankProcucevVendorsForV3(
  * - Ranks Tier 1 exact/stem minor matches first, then tops up remaining slots up to `limit` (10)
  *   from Tier 2 parent-major vendors so multi-vendor shortlists stay populated.
  */
+const MODE3_FREE_VENDOR_PLANS = new Set(['none', 'free', 'free_tier', 'free_trial', 'premium']);
+
+/** Returns true when a vendor carries an active paid subscription plan. */
+export function isVendorSubscribedForMode3(vendor?: VendorEntry | null): boolean {
+  if (!vendor || typeof vendor !== 'object') return false;
+  const v = vendor as unknown as Record<string, unknown>;
+  const plan = String(v.subscriptionPlan || v.subscribedPlan || v.plan || '').trim().toLowerCase();
+  const isSub = v.isSubscribed === true || v.isSubscribed === 'true' || v.isSubscribed === 1;
+  return Boolean((plan && !MODE3_FREE_VENDOR_PLANS.has(plan)) || isSub);
+}
+
+/** Parses an evaluation score (0–100). Treats 0 as evaluated; returns null only when absent/invalid. */
+export function normalizeMode3EvaluationScore(value: unknown): number | null {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num);
+}
+
+/** Computes numeric location proximity tier matching backend mode3VendorQueries.computeLocationTier. */
+export function computeMode3LocationTier(
+  vendor: VendorEntry,
+  destination: { location?: string | null; pincode?: string | null; city?: string | null; state?: string | null }
+): { tier: number; reason: string } {
+  const destPin = String(destination.pincode || '').replace(/\D/g, '');
+  const vendorPin = resolveVendorPinDigits(vendor);
+  if (destPin.length >= 6 && vendorPin.length >= 6 && vendorPin.slice(0, 6) === destPin.slice(0, 6)) {
+    return { tier: 6, reason: `Same PIN (${destPin.slice(0, 6)})` };
+  }
+  if (destPin.length >= 3 && vendorPin.length >= 3 && vendorPin.slice(0, 3) === destPin.slice(0, 3)) {
+    return { tier: 5, reason: `Nearby district (${destPin.slice(0, 3)}xxx)` };
+  }
+  if (destPin.length >= 2 && vendorPin.length >= 2 && vendorPin.slice(0, 2) === destPin.slice(0, 2)) {
+    return { tier: 4, reason: `Nearby sub-region (${destPin.slice(0, 2)}xxxx)` };
+  }
+  if (destPin.length >= 1 && vendorPin.length >= 1 && vendorPin.slice(0, 1) === destPin.slice(0, 1)) {
+    return { tier: 3, reason: `Same postal zone (${destPin.slice(0, 1)}xxxxx)` };
+  }
+  const destCity = String(destination.city || '').trim().toLowerCase();
+  const destState = String(destination.state || '').trim().toLowerCase();
+  const destText = String(destination.location || '').trim().toLowerCase();
+  const vendorCity = String(vendor.city || '').trim().toLowerCase();
+  const vendorState = String(vendor.state || '').trim().toLowerCase();
+  if (vendorCity && ((destCity && vendorCity === destCity) || (destText && destText.includes(vendorCity)))) {
+    return { tier: 2, reason: `Based in ${vendor.city}` };
+  }
+  if (vendorState && ((destState && vendorState === destState) || (destText && destText.includes(vendorState)))) {
+    return { tier: 1, reason: `In ${vendor.state}` };
+  }
+  return { tier: 0, reason: UI_STRINGS.vendorRanking.locationNotConfirmed };
+}
+
+/** Shared 4-tier comparator for Mode 3 vendors (Subscribed > Evaluated [0% valid] > Active > Nearby > Rating > Newest). */
+export function compareMode3TierItems(
+  a: { vendor: VendorEntry; isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number },
+  b: { vendor: VendorEntry; isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number }
+): number {
+  const subDiff = (b.isSubscribed ? 1 : 0) - (a.isSubscribed ? 1 : 0);
+  if (subDiff !== 0) return subDiff;
+
+  const aEval = a.evalScore !== null ? 1 : 0;
+  const bEval = b.evalScore !== null ? 1 : 0;
+  if (bEval !== aEval) return bEval - aEval;
+  if (a.evalScore !== null && b.evalScore !== null && b.evalScore !== a.evalScore) {
+    return b.evalScore - a.evalScore;
+  }
+
+  const activeDiff = (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0);
+  if (activeDiff !== 0) return activeDiff;
+
+  const locDiff = b.locationTier - a.locationTier;
+  if (locDiff !== 0) return locDiff;
+
+  const ratingDiff = (Number(b.vendor.rating) || 0) - (Number(a.vendor.rating) || 0);
+  if (ratingDiff !== 0) return ratingDiff;
+
+  const aCreated = Date.parse(String((a.vendor as { createdAt?: string; created_at?: string }).createdAt || (a.vendor as { created_at?: string }).created_at || '')) || 0;
+  const bCreated = Date.parse(String((b.vendor as { createdAt?: string; created_at?: string }).createdAt || (b.vendor as { created_at?: string }).created_at || '')) || 0;
+  return bCreated - aCreated;
+}
+
 export function selectTopProcucevVendorsForMode3(
   vendors: VendorEntry[],
   form: RfqCategoryFormInput,
-  limit = VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT
+  limit = VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
 ): RankedProcucevVendor[] {
   if (!Array.isArray(vendors) || limit <= 0) return [];
   const procucevPool = vendors.filter(isProcucevVendor);

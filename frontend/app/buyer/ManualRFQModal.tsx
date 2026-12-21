@@ -17,7 +17,20 @@ import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { isBuyerUploaded, isProcucevVendor } from './vendor-summary';
 import { resolveConfirmationVendorCount, resolveOwnVendorCount, V2_V3_SOURCING_MODES } from './ingestion-wizard';
-import { checkVendorRfqCategoryMatch, compareVendorPincodeProximity, extractRfqCategorySignals, getCategoryMatchedProcucevVendors, matchVendorAgainstSignals, scoreVendorLocation, selectVendorsForCategories } from '@/lib/vendorMatching';
+import {
+  checkVendorRfqCategoryMatch,
+  compareMode3TierItems,
+  compareVendorPincodeProximity,
+  computeMode3LocationTier,
+  extractRfqCategoryFilters,
+  extractRfqCategorySignals,
+  getCategoryMatchedProcucevVendors,
+  isVendorSubscribedForMode3,
+  matchVendorAgainstSignals,
+  normalizeMode3EvaluationScore,
+  scoreVendorLocation,
+  selectVendorsForCategories,
+} from '@/lib/vendorMatching';
 import {
   Plus,
   Trash2,
@@ -62,6 +75,7 @@ import {
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
   isVendorActive,
+  canViewUnmaskedVendorContacts,
 } from '@/lib/constants';
 import { createRFQ, extractLineItemsFromDocument, classifyLineItems, fetchAllVendors, uploadRFQAttachment, requestVendorCategoryUpdateEmail } from '@/lib/rfqClient';
 import { buildExtractionRequest } from '@/lib/documentExtraction';
@@ -170,24 +184,31 @@ export function getVendorEvaluationScore(
     }
   }
 
-  if (matchedEval && typeof matchedEval.overallScore === 'number' && Number.isFinite(matchedEval.overallScore)) {
-    return Math.round(matchedEval.overallScore);
+  if (matchedEval) {
+    const score = normalizeMode3EvaluationScore(matchedEval.overallScore);
+    if (score !== null) return score;
   }
-  const fallbackScore = Number((vendor as { evaluationScore?: unknown })?.evaluationScore);
-  if (Number.isFinite(fallbackScore) && fallbackScore > 0) {
-    return Math.round(fallbackScore);
-  }
-  return null;
+  return normalizeMode3EvaluationScore((vendor as { evaluationScore?: unknown })?.evaluationScore);
 }
 
-/** Rank active vendors for Mode 3 by evaluation score (Top 10), using location/rating/pincode as tiebreakers. */
+export interface RankedMode3VendorItem {
+  vendor: VendorEntry;
+  evalScore: number | null;
+  isSubscribed: boolean;
+  isActive: boolean;
+  locationTier: number;
+  locationReason: string;
+}
+
+/** Rank active vendors for Mode 3 using the shared 4-tier Top-50 priority order. */
 export function rankTopMode3Vendors(
   vendors: VendorEntry[],
   vendorEvaluations: VendorEvaluationRecord[],
   destination: { location?: string; pincode?: string },
   deliveryPincode = '',
-  limit = 10
-): Array<{ vendor: VendorEntry; evalScore: number | null }> {
+  limit = VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
+): RankedMode3VendorItem[] {
+  const effectiveDest = { ...destination, pincode: destination.pincode || deliveryPincode };
   const deduped = new Map<string, VendorEntry>();
   for (const v of vendors || []) {
     if (!v || !isVendorActive(v)) continue;
@@ -197,24 +218,22 @@ export function rankTopMode3Vendors(
   }
 
   return Array.from(deduped.values())
-    .map((vendor) => ({
-      vendor,
-      evalScore: getVendorEvaluationScore(vendor, vendorEvaluations),
-    }))
-    .sort((a, b) => {
-      const aHasEval = a.evalScore !== null ? 1 : 0;
-      const bHasEval = b.evalScore !== null ? 1 : 0;
-      if (bHasEval !== aHasEval) return bHasEval - aHasEval;
-      if (a.evalScore !== null && b.evalScore !== null && b.evalScore !== a.evalScore) {
-        return b.evalScore - a.evalScore;
-      }
-      const locDiff =
-        scoreVendorLocation(b.vendor, destination).score - scoreVendorLocation(a.vendor, destination).score;
-      if (locDiff !== 0) return locDiff;
-      const ratingDiff = (Number(b.vendor.rating) || 0) - (Number(a.vendor.rating) || 0);
-      if (ratingDiff !== 0) return ratingDiff;
-      return compareVendorPincodeProximity(a.vendor, b.vendor, deliveryPincode);
+    .map((vendor) => {
+      const vRaw = vendor as { isSubscribed?: unknown; isActiveAccount?: unknown; isActive?: unknown; locationTier?: unknown; locationReason?: unknown };
+      const loc = computeMode3LocationTier(vendor, effectiveDest);
+      return {
+        vendor,
+        evalScore: getVendorEvaluationScore(vendor, vendorEvaluations),
+        isSubscribed: vRaw.isSubscribed === true || isVendorSubscribedForMode3(vendor),
+        isActive:
+          typeof vRaw.isActiveAccount === 'boolean'
+            ? vRaw.isActiveAccount
+            : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE',
+        locationTier: typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier,
+        locationReason: typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason,
+      };
     })
+    .sort((a, b) => compareMode3TierItems(a, b))
     .slice(0, limit);
 }
 
@@ -246,6 +265,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const ensureVendors = store?.ensureVendors;
   const ensureVendorEvaluations = store?.ensureVendorEvaluations;
   const activeBuyerAccount = store?.activeBuyerAccount ?? null;
+  const canViewVendorContacts = canViewUnmaskedVendorContacts(store?.currentUserSession, store?.currentRole);
   const hasRequestedVendorsRef = useRef(false);
 
   useEffect(() => {
@@ -323,6 +343,8 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [isSaving, setIsSaving] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
+  const [selectedMode3VendorIds, setSelectedMode3VendorIds] = useState<string[]>([]);
+  const [mode3VisibleCount, setMode3VisibleCount] = useState<number>(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
   const [vendorSearchQuery, setVendorSearchQuery] = useState<string>('');
   const [modalVendorCategoryTab, setModalVendorCategoryTab] = useState<'matched' | 'all' | 'mismatched'>('matched');
   const [confirmationRfq, setConfirmationRfq] = useState<RFQItem | null>(null);
@@ -405,18 +427,46 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   // own category signals, same as every other screen fixed this session.
   const categorySignalSet = useMemo(() => extractRfqCategorySignals(form), [form]);
   const categoryFetchSignals = categorySignalSet.rawSignals;
+  const mode3CategoryFilters = useMemo(() => extractRfqCategoryFilters(form), [form]);
   const [fetchedCategoryVendors, setFetchedCategoryVendors] = useState<VendorEntry[]>([]);
   const lastFetchedCategorySignalsRef = useRef<string>('');
   useEffect(() => {
-    const key = categoryFetchSignals.slice().sort().join('|');
-    if (!key) {
+    const isMode3 = form.sourcingMode === 'mode_3';
+    const cleanPin = String(form.deliveryPincode || '').replace(/\D/g, '').slice(0, 6);
+    const key = isMode3
+      ? `m3|${mode3CategoryFilters.majors.join(',')}|${mode3CategoryFilters.minors.join(',')}|${cleanPin}|${form.deliveryLocation || ''}`
+      : categoryFetchSignals.slice().sort().join('|');
+    if (isMode3 ? (mode3CategoryFilters.majors.length === 0 && mode3CategoryFilters.minors.length === 0) : !key) {
       setFetchedCategoryVendors([]);
+      setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
       lastFetchedCategorySignalsRef.current = '';
       return;
     }
     if (key === lastFetchedCategorySignalsRef.current) return;
     const t = setTimeout(() => {
       lastFetchedCategorySignalsRef.current = key;
+      if (isMode3) {
+        setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
+        void fetchAllVendors({
+          page: 1,
+          pageSize: VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS,
+          publicOnly: true,
+          mode3: true,
+          ...(mode3CategoryFilters.majors.length > 0 ? { majors: mode3CategoryFilters.majors } : {}),
+          ...(mode3CategoryFilters.minors.length > 0 ? { minors: mode3CategoryFilters.minors } : {}),
+          ...(cleanPin.length >= 3 ? { preferredPincode: cleanPin } : {}),
+          ...(form.deliveryLocation ? { preferredLocation: form.deliveryLocation } : {}),
+        }).then((result) => {
+          if (result.success) {
+            const activeRows = result.candidates.filter((v) => isVendorActive(v)) as unknown as VendorEntry[];
+            setFetchedCategoryVendors(activeRows);
+            setSelectedMode3VendorIds((prev) => prev.filter((id) => activeRows.some((v) => v.id === id)));
+          } else {
+            setFetchedCategoryVendors([]);
+          }
+        });
+        return;
+      }
       void Promise.all(
         categoryFetchSignals.slice(0, 5).map((signal) =>
           fetchAllVendors({ page: 1, pageSize: 50, search: signal })
@@ -432,7 +482,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       });
     }, 350);
     return () => clearTimeout(t);
-  }, [categoryFetchSignals]);
+  }, [categoryFetchSignals, form.sourcingMode, form.deliveryPincode, form.deliveryLocation, mode3CategoryFilters]);
 
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
@@ -950,13 +1000,17 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
         const already = new Set((mode1AssignedVendors || []).map((v) => v.id));
         const destination = { location: form.deliveryLocation, pincode: form.deliveryPincode };
         const candidatePool = fetchedCategoryVendors.filter((v) => !already.has(v.id));
-        const procAdditions = rankTopMode3Vendors(
+        const rankedAll = rankTopMode3Vendors(
           candidatePool,
           vendorEvaluations,
           destination,
           form.deliveryPincode,
-          10
-        ).map(({ vendor: v }) => ({
+          VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
+        );
+        const chosen = selectedMode3VendorIds.length > 0
+          ? rankedAll.filter((item) => selectedMode3VendorIds.includes(item.vendor.id))
+          : rankedAll;
+        const procAdditions = chosen.map(({ vendor: v }) => ({
           id: v.id,
           name: v.name ?? '',
           email: v.email || null,
@@ -2657,8 +2711,16 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                     vendorEvaluations,
                     { location: form.deliveryLocation, pincode: form.deliveryPincode },
                     form.deliveryPincode,
-                    10
+                    VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
                   );
+                  const visibleMode3Vendors = topMode3Vendors.slice(0, mode3VisibleCount);
+                  const remainingMode3Count = Math.max(0, topMode3Vendors.length - visibleMode3Vendors.length);
+                  const toggleMode3Vendor = (id: string) => {
+                    if (!id) return;
+                    setSelectedMode3VendorIds((prev) =>
+                      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                    );
+                  };
 
                   return (
                     <>
@@ -2675,7 +2737,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                               </span>
                             </h4>
                             <p className="text-[10px] text-slate-500 dark:text-gray-400">
-                              Top 10 vendors ranked by Vendor Evaluation Report scores. Buyer identity is shielded until final quote evaluation.
+                              Showing {visibleMode3Vendors.length} of {topMode3Vendors.length} vendors · Ranked by Subscribed, Evaluated, Active &amp; Nearby.
                             </p>
                           </div>
                         </div>
@@ -2701,7 +2763,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-1.5 font-bold text-[11px] text-indigo-800 dark:text-indigo-200">
                               <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
-                              <span>How QUA AI Categorizes & Matches Suppliers</span>
+                              <span>How QUA AI Categorizes &amp; Matches Suppliers</span>
                             </div>
                             <button
                               type="button"
@@ -2713,16 +2775,16 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] leading-relaxed">
                             <div className="p-2 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
-                              <strong className="text-indigo-800 dark:text-indigo-300 block mb-0.5">1. BOQ & Line-Item Classification</strong>
+                              <strong className="text-indigo-800 dark:text-indigo-300 block mb-0.5">1. BOQ &amp; Line-Item Classification</strong>
                               Extracts items and maps keywords against our 280+ standard industrial category taxonomy.
                             </div>
                             <div className="p-2 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
-                              <strong className="text-indigo-800 dark:text-indigo-300 block mb-0.5">2. Multi-Signal Supplier Scoring</strong>
-                              Matches vendor primary capabilities, registered categories, and historical PO delivery records.
+                              <strong className="text-indigo-800 dark:text-indigo-300 block mb-0.5">2. 4-Tier Supplier Priority</strong>
+                              Subscribed, Evaluated (incl. 0%), Active account, and Nearby location proximity.
                             </div>
                             <div className="p-2 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
-                              <strong className="text-indigo-800 dark:text-indigo-300 block mb-0.5">3. ≥80% Relevance Threshold</strong>
-                              Ensures only verified suppliers with direct capability overlap receive RFQ invitations.
+                              <strong className="text-indigo-800 dark:text-indigo-300 block mb-0.5">3. Top-50 Shortlist Cap</strong>
+                              Exact minor matches lead first, topped up from parent major category up to 50 vendors.
                             </div>
                             <div className="p-2 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
                               <strong className="text-indigo-800 dark:text-indigo-300 block mb-0.5">4. Double-Blind Confidentiality Protocol</strong>
@@ -2738,54 +2800,116 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                           <p className="text-[9px] text-slate-400">The RFQ will be routed through autonomous AI category matching once vendors are added.</p>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
-                          {topMode3Vendors.map(({ vendor, evalScore }, idx) => (
-                            <div
-                              key={vendor.id || idx}
-                              className="p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1.5 shadow-2xs"
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
-                                  <span className="text-indigo-600 dark:text-indigo-400 mr-1">#{idx + 1}</span>
-                                  {vendor.name}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold border shrink-0 ${
-                                    evalScore !== null
-                                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
-                                      : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
+                        <>
+                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {visibleMode3Vendors.map(({ vendor, evalScore, isSubscribed, isActive, locationTier }, idx) => {
+                              const isSelected = selectedMode3VendorIds.includes(vendor.id);
+                              // Double-blind safeguard: backend `maskVendorResponseForCaller` masks public
+                              // vendor contacts for non-staff callers, and the UI only renders contacts for
+                              // the buyer's own private (non-network) vendors or verified internal staff.
+                              const isPrivateBuyerVendor =
+                                isBuyerUploaded(vendor) &&
+                                (vendor as { isProcucevNetwork?: boolean }).isProcucevNetwork !== true;
+                              const showContacts = isPrivateBuyerVendor || canViewVendorContacts;
+                              return (
+                                <button
+                                  type="button"
+                                  key={vendor.id || idx}
+                                  data-testid="modal-mode3-vendor-card"
+                                  aria-pressed={isSelected}
+                                  onClick={() => toggleMode3Vendor(vendor.id)}
+                                  className={`text-left p-3 rounded-xl border space-y-1.5 shadow-2xs transition-colors ${
+                                    isSelected
+                                      ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 dark:border-indigo-600'
+                                      : 'bg-white dark:bg-gray-900 border-indigo-200/70 dark:border-indigo-900/50 hover:border-indigo-300'
                                   }`}
                                 >
-                                  {evalScore !== null ? `Score: ${evalScore}%` : 'Not Evaluated'}
-                                </span>
-                              </div>
-                              <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
-                                {vendor.contactPerson && (
-                                  <div className="flex items-center gap-1 text-slate-700 dark:text-gray-300">
-                                    <Users size={10} className="text-slate-400 shrink-0" />
-                                    <span className="truncate">{vendor.contactPerson}</span>
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 ${
+                                          isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 dark:border-gray-600'
+                                        }`}
+                                      >
+                                        {isSelected && <Check size={10} />}
+                                      </span>
+                                      <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
+                                        <span className="text-indigo-600 dark:text-indigo-400 mr-1">#{idx + 1}</span>
+                                        {vendor.name}
+                                      </span>
+                                    </span>
                                   </div>
-                                )}
-                                {vendor.email && (
-                                  <div className="flex items-center gap-1">
-                                    <Mail size={10} className="text-blue-500 shrink-0" />
-                                    <span className="font-mono truncate">{vendor.email}</span>
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {isSubscribed && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60">
+                                        Subscribed
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[8px] font-bold border shrink-0 ${
+                                        evalScore !== null
+                                          ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
+                                          : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
+                                      }`}
+                                    >
+                                      {evalScore !== null ? `Eval: ${evalScore}%` : 'Not Evaluated'}
+                                    </span>
+                                    {isActive && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60">
+                                        Active
+                                      </span>
+                                    )}
+                                    {locationTier > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200/60">
+                                        Nearby
+                                      </span>
+                                    )}
                                   </div>
-                                )}
-                                {vendor.phone && (
-                                  <div className="flex items-center gap-1">
-                                    <Phone size={10} className="text-emerald-500 shrink-0" />
-                                    <span className="font-mono">{vendor.phone}</span>
+                                  {showContacts && (
+                                    <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
+                                      {vendor.contactPerson && (
+                                        <div className="flex items-center gap-1 text-slate-700 dark:text-gray-300">
+                                          <Users size={10} className="text-slate-400 shrink-0" />
+                                          <span className="truncate">{vendor.contactPerson}</span>
+                                        </div>
+                                      )}
+                                      {vendor.email && (
+                                        <div className="flex items-center gap-1">
+                                          <Mail size={10} className="text-blue-500 shrink-0" />
+                                          <span className="font-mono truncate">{vendor.email}</span>
+                                        </div>
+                                      )}
+                                      {vendor.phone && (
+                                        <div className="flex items-center gap-1">
+                                          <Phone size={10} className="text-emerald-500 shrink-0" />
+                                          <span className="font-mono">{vendor.phone}</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                  <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[9px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
+                                    <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300">{vendor.majorCategory || UI_STRINGS.recordPlaceholders.notRecorded}</span>
+                                    <span className="truncate">{vendor.city || vendor.state || vendor.location || UI_STRINGS.recordPlaceholders.notRecorded}</span>
                                   </div>
-                                )}
-                              </div>
-                              <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[9px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
-                                <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300">{vendor.majorCategory || UI_STRINGS.recordPlaceholders.notRecorded}</span>
-                                <span className="truncate">{vendor.city || vendor.state || vendor.location || UI_STRINGS.recordPlaceholders.notRecorded}</span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {remainingMode3Count > 0 && (
+                            <button
+                              type="button"
+                              data-testid="modal-mode3-load-more"
+                              onClick={() =>
+                                setMode3VisibleCount((prev) =>
+                                  Math.min(VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS, prev + VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE)
+                                )
+                              }
+                              className="w-full py-2 rounded-lg border border-indigo-300 dark:border-indigo-800 bg-white dark:bg-gray-900 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                            >
+                              Load {VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE} more
+                            </button>
+                          )}
+                        </>
                       )}
                     </>
                   );

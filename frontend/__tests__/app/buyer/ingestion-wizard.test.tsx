@@ -4478,15 +4478,115 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
 
         await waitFor(() => {
-          expect(screen.getByText(/Score: 95%/i)).toBeInTheDocument();
+          expect(screen.getByText(/Eval: 95%/i)).toBeInTheDocument();
         });
-        expect(screen.getByText(/Score: 62%/i)).toBeInTheDocument();
+        expect(screen.getByText(/Eval: 62%/i)).toBeInTheDocument();
         expect(screen.getByText(/Not Evaluated/i)).toBeInTheDocument();
+        expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 3 of 3 vendors');
 
         const cards = screen.getAllByTestId('procucev-v3-vendor');
         expect(within(cards[0]).getByText('Network High Score')).toBeInTheDocument();
         expect(within(cards[1]).getByText('Network Low Score')).toBeInTheDocument();
         expect(within(cards[2]).getByText('Network Unrated')).toBeInTheDocument();
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
+
+    it('reveals Mode 3 Procucev Network vendors 10 at a time up to 50 via Load 10 more while preserving selections', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+        id: 'usr-buyer-2',
+        email: 'buyer2@test.com',
+        name: 'Test Buyer 2',
+        role: 'buyer',
+        orgId: 'org-2',
+        orgName: 'Test Org 2',
+      });
+
+      const fiftyVendors = Array.from({ length: 50 }, (_, idx) => ({
+        id: `pub-v-${idx + 1}`,
+        name: `Procucev Vendor ${idx + 1}`,
+        source: 'procucev_network',
+        majorCategory: 'Engineering Spares - Mechanical',
+        minorCategories: ['Pumps & Accessories'],
+        status: 'ACTIVE',
+        rating: 4.0,
+        ...(idx === 0 ? { subscriptionPlan: 'select', isSubscribed: true } : {}),
+        ...(idx === 1 ? { evaluationScore: 0 } : {}),
+      }));
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('publicOnly=true')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: fiftyVendors,
+              pagination: { page: 1, pageSize: 50, total: 50, totalPages: 1 },
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/vendors')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: [] }) }) as any;
+        }
+        if (u.includes('/api/evaluations')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: [] }) }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { vendors: [], evaluations: [], rfqs: [], buyerAccounts: [], auditLogs: [], categories: categoriesData },
+            }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+
+        await waitFor(() => {
+          expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(10);
+        });
+        expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 10 of 50 vendors');
+
+        const firstCard = screen.getAllByTestId('procucev-v3-vendor')[0];
+        expect(within(firstCard).getByText('Subscribed')).toBeInTheDocument();
+        const secondCard = screen.getAllByTestId('procucev-v3-vendor')[1];
+        expect(within(secondCard).getByText('Eval: 0%')).toBeInTheDocument();
+
+        // Select vendor #1 and confirm selection persists through Load 10 more
+        fireEvent.click(firstCard);
+        expect(firstCard).toHaveAttribute('aria-pressed', 'true');
+
+        fireEvent.click(screen.getByTestId('procucev-v3-load-more'));
+        expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(20);
+        expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 20 of 50 vendors');
+        expect(screen.getAllByTestId('procucev-v3-vendor')[0]).toHaveAttribute('aria-pressed', 'true');
+
+        fireEvent.click(screen.getByTestId('procucev-v3-load-more'));
+        expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(30);
+        fireEvent.click(screen.getByTestId('procucev-v3-load-more'));
+        expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(40);
+        fireEvent.click(screen.getByTestId('procucev-v3-load-more'));
+        expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(50);
+        expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 50 of 50 vendors');
+        expect(screen.queryByTestId('procucev-v3-load-more')).not.toBeInTheDocument();
+        expect(screen.getAllByTestId('procucev-v3-vendor')[0]).toHaveAttribute('aria-pressed', 'true');
       } finally {
         global.fetch = realFetch;
         tokenSpy.mockRestore();

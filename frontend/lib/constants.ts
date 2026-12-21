@@ -1843,8 +1843,12 @@ export const VENDOR_ASSIGNMENT_LIMITS = {
     const num = Number(envVal);
     return Number.isFinite(num) && num > 0 ? num : 25;
   },
+  /** Number of Mode 3 Procucev Network vendors revealed per page ("Load 10 more"). */
+  MODE3_PAGE_SIZE: 10,
+  /** Maximum Procucev Network vendors ranked and selectable in Mode 3. */
+  MODE3_MAX_VENDORS: 50,
   /** Maximum Procucev Network vendors surfaced in Mode 3 top shortlist. */
-  MODE3_TOP_VENDORS_LIMIT: 10,
+  MODE3_TOP_VENDORS_LIMIT: 50,
   /** Indexed candidate pool size pulled from the backend before client-side Mode 3 ranking. */
   MODE3_CANDIDATE_POOL_SIZE: 100,
 };
