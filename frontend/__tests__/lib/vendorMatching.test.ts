@@ -10,6 +10,10 @@ import {
   scoreVendorLocation,
   rankProcucevVendorsForV3,
   selectTopProcucevVendorsForMode3,
+  isVendorSubscribedForMode3,
+  normalizeMode3EvaluationScore,
+  computeMode3LocationTier,
+  compareMode3TierItems,
   compareVendorPincodeProximity,
   minorNamesMatch,
 } from '@/lib/vendorMatching';
@@ -740,7 +744,7 @@ describe('Mode 3 top-10 vendor selection', () => {
       deliveryLocation: 'Bengaluru',
       deliveryPincode: '560058',
       lineItems: [{ majorCategory: 'IT', minorCategory: 'Laptop' }],
-    });
+    }, 10);
 
     expect(top10).toHaveLength(10);
     expect(top10.some((r) => r.vendor.id === 'v-priv')).toBe(false);
@@ -761,7 +765,7 @@ describe('Mode 3 top-10 vendor selection', () => {
     const top10 = selectTopProcucevVendorsForMode3(twelveMinors, {
       majorCategory: 'Mechanical',
       lineItems: [{ majorCategory: 'Mechanical', minorCategory: 'Centrifugal Pumps' }],
-    });
+    }, 10);
     expect(top10).toHaveLength(10);
     expect(top10.every((r) => r.hasMinorMatch)).toBe(true);
   });
@@ -791,7 +795,7 @@ describe('Mode 3 top-10 vendor selection', () => {
       deliveryLocation: 'Bengaluru',
       deliveryPincode: '560058',
       lineItems: [{ majorCategory: 'All Categories' }],
-    });
+    }, 10);
     expect(allTop).toHaveLength(10);
     expect(allTop[0].vendor.id).toBe('v-all-5');
 
@@ -805,6 +809,66 @@ describe('Mode 3 top-10 vendor selection', () => {
       lineItems: [{ minorCategory: 'Exotic Widget XYZ' }],
     });
     expect(unknownMinorNoMajor).toEqual([]);
+  });
+
+  it('covers Mode 3 4-tier ranking helpers (subscription, 0% eval, location tier, comparator)', () => {
+    expect(isVendorSubscribedForMode3(null)).toBe(false);
+    expect(isVendorSubscribedForMode3(makeNetVendor({ id: 's-1', subscriptionPlan: 'free_trial' } as unknown as Partial<VendorEntry> & { id: string }))).toBe(false);
+    expect(isVendorSubscribedForMode3(makeNetVendor({ id: 's-2', subscriptionPlan: 'premium' } as unknown as Partial<VendorEntry> & { id: string }))).toBe(false);
+    expect(isVendorSubscribedForMode3(makeNetVendor({ id: 's-3', subscriptionPlan: 'connect' } as unknown as Partial<VendorEntry> & { id: string }))).toBe(true);
+    expect(isVendorSubscribedForMode3(makeNetVendor({ id: 's-4', isSubscribed: true } as unknown as Partial<VendorEntry> & { id: string }))).toBe(true);
+    expect(isVendorSubscribedForMode3(makeNetVendor({ id: 's-5', isSubscribed: 'true' } as unknown as Partial<VendorEntry> & { id: string }))).toBe(true);
+    expect(isVendorSubscribedForMode3(makeNetVendor({ id: 's-6', isSubscribed: 1 } as unknown as Partial<VendorEntry> & { id: string }))).toBe(true);
+
+    expect(normalizeMode3EvaluationScore(0)).toBe(0);
+    expect(normalizeMode3EvaluationScore('0')).toBe(0);
+    expect(normalizeMode3EvaluationScore(84.4)).toBe(84);
+    expect(normalizeMode3EvaluationScore(null)).toBeNull();
+    expect(normalizeMode3EvaluationScore(undefined)).toBeNull();
+    expect(normalizeMode3EvaluationScore('')).toBeNull();
+    expect(normalizeMode3EvaluationScore('  ')).toBeNull();
+    expect(normalizeMode3EvaluationScore(true)).toBeNull();
+    expect(normalizeMode3EvaluationScore(-1)).toBeNull();
+    expect(normalizeMode3EvaluationScore('not-a-number')).toBeNull();
+
+    const dest = { pincode: '500032', city: 'Hyderabad', state: 'Telangana', location: 'Hyderabad, Telangana' };
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-1', pincode: '500032' }), dest).tier).toBe(6);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-2', pincode: '500081' }), dest).tier).toBe(5);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-3', pincode: '501234' }), dest).tier).toBe(4);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-4', pincode: '560001' }), dest).tier).toBe(3);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-5', city: 'Hyderabad', pincode: '' }), dest).tier).toBe(2);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-6', city: '', state: 'Telangana', pincode: '' }), dest).tier).toBe(1);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-7', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' }), dest).tier).toBe(0);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-8', city: 'Pune', pincode: '' }), { location: 'Pune, Maharashtra' }).tier).toBe(2);
+    expect(computeMode3LocationTier(makeNetVendor({ id: 'l-9', city: '', state: 'Maharashtra', pincode: '' }), { location: 'Nagpur, Maharashtra' }).tier).toBe(1);
+
+    const makeItem = (id: string, overrides: Partial<{ isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number; rating: number; createdAt: string }>) => ({
+      vendor: makeNetVendor({ id, rating: overrides.rating, createdAt: overrides.createdAt } as unknown as Partial<VendorEntry> & { id: string }),
+      isSubscribed: Boolean(overrides.isSubscribed),
+      evalScore: overrides.evalScore === undefined ? null : overrides.evalScore,
+      isActive: Boolean(overrides.isActive),
+      locationTier: overrides.locationTier || 0,
+    });
+
+    const sorted = [
+      makeItem('plain-old', { createdAt: '2024-01-01T00:00:00Z', rating: 3 }),
+      makeItem('nearby', { locationTier: 5, rating: 3 }),
+      makeItem('active-new', { isActive: true, rating: 3, createdAt: '2026-01-01T00:00:00Z' }),
+      makeItem('active-rated', { isActive: true, rating: 5, createdAt: '2024-01-01T00:00:00Z' }),
+      makeItem('eval-0', { evalScore: 0 }),
+      makeItem('eval-90', { evalScore: 90 }),
+      makeItem('sub', { isSubscribed: true }),
+    ].sort(compareMode3TierItems);
+
+    expect(sorted.map((x) => x.vendor.id)).toEqual([
+      'sub',
+      'eval-90',
+      'eval-0',
+      'active-rated',
+      'active-new',
+      'nearby',
+      'plain-old',
+    ]);
   });
 
   it('extractRfqCategoryFilters infers canonical parent major from taxonomy and deduplicates labels', () => {

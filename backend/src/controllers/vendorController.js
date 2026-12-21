@@ -3,6 +3,7 @@ const vendorDossierExtensions = require('./vendorDossierExtensions');
 
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
+const mode3VendorQueries = require('../db/mode3VendorQueries');
 const vendorStatSnapshotQueries = require('../db/vendorStatSnapshotQueries');
 const buyerDashboardQueries = require('../db/buyerDashboardQueries');
 const pool = require('../db/pool');
@@ -558,7 +559,7 @@ function dedupeCategoryStrings(values) {
 function validateVendorDirectoryQuery(rawQuery) {
   const q = rawQuery && typeof rawQuery === 'object' ? rawQuery : {};
   const normalized = {};
-  for (const key of ['buyerId', 'search', 'email', 'category', 'minor', 'state', 'city', 'status']) {
+  for (const key of ['buyerId', 'search', 'email', 'category', 'minor', 'state', 'city', 'status', 'preferredLocation']) {
     if (q[key] !== undefined) normalized[key] = q[key];
   }
   // Pincode / preferredPincode: digits only (spaces stripped, e.g. "560 001"); empty means no filter.
@@ -577,6 +578,9 @@ function validateVendorDirectoryQuery(rawQuery) {
   }
   if (q.activeOnly !== undefined && String(q.activeOnly).trim() !== '') {
     normalized.activeOnly = String(q.activeOnly).trim().toLowerCase();
+  }
+  if (q.mode3 !== undefined && String(q.mode3).trim() !== '') {
+    normalized.mode3 = String(q.mode3).trim().toLowerCase();
   }
   for (const subKey of ['subscription', 'subscriptionOnly', 'buyerUploadedOnly']) {
     if (q[subKey] !== undefined && String(q[subKey]).trim() !== '') {
@@ -810,6 +814,7 @@ async function getVendors(req, res, next) {
     }
     const cleanQuery = queryValidation.sanitizedData;
     const publicOnly = ['true', '1'].includes(String(cleanQuery.publicOnly || '').trim().toLowerCase());
+    const mode3Rank = publicOnly && ['true', '1'].includes(String(cleanQuery.mode3 || '').trim().toLowerCase());
     const activeOnly = ['true', '1'].includes(String(cleanQuery.activeOnly || '').trim().toLowerCase());
     const subscriptionOnly = ['true', '1'].includes(String(cleanQuery.subscription || cleanQuery.subscriptionOnly || '').trim().toLowerCase());
     const buyerUploadedOnly = !publicOnly && ['true', '1'].includes(String(cleanQuery.buyerUploadedOnly || '').trim().toLowerCase());
@@ -846,7 +851,7 @@ async function getVendors(req, res, next) {
     // Pagination is opt-in (passing `page`) so existing callers that expect
     // the full array (vendor-console metrics, GraphQL, etc.) are unaffected.
     const { page } = rawQuery;
-    const { search, email, category, state, city, pincode, preferredPincode } = cleanQuery;
+    const { search, email, category, state, city, pincode, preferredPincode, preferredLocation } = cleanQuery;
 
     // Any paginated request is answered straight from Postgres with
     // LIMIT/OFFSET — it must never route through storeService.getVendors(),
@@ -869,6 +874,32 @@ async function getVendors(req, res, next) {
         Math.max(1, parseInt(rawQuery.pageSize, 10) || DEFAULT_VENDOR_PAGE_SIZE)
       );
       try {
+        if (publicOnly && mode3Rank && (minors.length > 0 || majors.length > 0) && !search && !email && !state && !city && !pincode && pageNumber === 1) {
+          const mode3Limit = Math.min(pageSize, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS || 50);
+          const candidates = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+            minors,
+            majors,
+            pincode: preferredPincode || '',
+            location: preferredLocation || '',
+            city: city || '',
+            state: state || '',
+            limit: mode3Limit,
+            domainQueries,
+            storeService,
+          });
+          logger.info('Fetched Mode 3 4-tier ranked public vendor candidates', {
+            minorsCount: minors.length,
+            majorsCount: majors.length,
+            returned: candidates.length,
+            mode3Limit,
+          }, 'VENDOR_CONTROLLER');
+          return res.json({
+            success: true,
+            source: 'persisted',
+            data: candidates.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
+            pagination: { page: 1, pageSize: mode3Limit, total: candidates.length, totalPages: 1 },
+          });
+        }
         if (publicOnly && (minors.length > 0 || majors.length > 0) && !search && !email && !state && !city && !pincode && pageNumber === 1) {
           const candidates = await fetchPublicCategoryCandidatesFromDB({
             minors,

@@ -60,6 +60,9 @@ import {
   extractRfqCategoryFilters,
   extractRfqCategorySignals,
   checkVendorRfqCategoryMatch,
+  compareMode3TierItems,
+  computeMode3LocationTier,
+  isVendorSubscribedForMode3,
   matchVendorAgainstSignals,
   selectTopProcucevVendorsForMode3,
   selectVendorsForCategories,
@@ -739,9 +742,10 @@ export default function IngestionWizard({
     }
     return <span>{formatString(MODAL.allMatchedVendorsDispatchNotice, { count: matchingVendors.length })}</span>;
   };
-  // V3 (Autonomous) only — the top-ranked Procucev network vendors for this RFQ
-  // (by category relevance + delivery location) and the buyer's picks from them.
-  const [procucevV3Ranked, setProcucevV3Ranked] = useState<RankedProcucevVendor[]>([]);
+  // V3 (Autonomous) only — raw fetched Procucev candidate pool (up to 50), ranked
+  // reactively via useMemo so evaluation scores loaded asynchronously never go stale.
+  const [procucevV3Candidates, setProcucevV3Candidates] = useState<VendorEntry[]>([]);
+  const [procucevV3VisibleCount, setProcucevV3VisibleCount] = useState<number>(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
   const [procucevV3Loading, setProcucevV3Loading] = useState(false);
   const [selectedProcucevV3Ids, setSelectedProcucevV3Ids] = useState<string[]>([]);
   const [confirmationRfq, setConfirmationRfq] = useState<any | null>(null);
@@ -859,7 +863,8 @@ export default function IngestionWizard({
 
   useEffect(() => {
     if (!shouldLoadProcucevRanked) {
-      setProcucevV3Ranked([]);
+      setProcucevV3Candidates([]);
+      setProcucevV3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
       return;
     }
     if (vendorEvaluations.length === 0 && typeof ensureVendorEvaluations === 'function') {
@@ -869,47 +874,30 @@ export default function IngestionWizard({
     const { majors, minors } = extractRfqCategoryFilters(form);
     const seq = ++procucevV3FetchSeqRef.current;
     setProcucevV3Loading(true);
-    // Pull an indexed public candidate pool covering every RFQ division and minor category;
-    // the server prioritizes delivery pincode proximity and widens sparse minors cleanly.
+    setProcucevV3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
+    // Fetch the server-ranked Mode 3 Top-50 public candidate pool once;
+    // the UI reveals 10 cards at a time via "Load 10 more".
     void withVendorFetchSignal(controller.signal, () =>
       fetchAllVendors({
         page: 1,
-        pageSize: VENDOR_ASSIGNMENT_LIMITS.MODE3_CANDIDATE_POOL_SIZE,
+        pageSize: VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS,
         search: '',
         category: isAllCategories ? '' : selectedMajorCategory,
         publicOnly: true,
+        mode3: true,
         ...(majors.length > 0 ? { majors } : {}),
         ...(minors.length > 0 ? { minors } : {}),
         ...(queryPreferredPincode.length >= 3 ? { preferredPincode: queryPreferredPincode } : {}),
+        ...(debouncedDeliveryLocation ? { preferredLocation: debouncedDeliveryLocation } : {}),
       })
     ).then((result) => {
       if (seq !== procucevV3FetchSeqRef.current) return;
       if (result.success) {
-        const candidates = result.candidates.filter((v) => isVendorActive(v));
-        const ranked = selectTopProcucevVendorsForMode3(
-          candidates,
-          form,
-          candidates.length || VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT
-        )
-          .map((item) => ({
-            ...item,
-            evalScore: getVendorEvaluationScore(item.vendor, vendorEvaluations),
-          }))
-          .sort((a, b) => {
-            const aHas = a.evalScore !== null ? 1 : 0;
-            const bHas = b.evalScore !== null ? 1 : 0;
-            if (bHas !== aHas) return bHas - aHas;
-            if (a.evalScore !== null && b.evalScore !== null && b.evalScore !== a.evalScore) {
-              return b.evalScore - a.evalScore;
-            }
-            return b.overallScore - a.overallScore;
-          })
-          .slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT);
-        setProcucevV3Ranked(ranked);
-        // Drop any prior selection that is no longer in the new top-10.
-        setSelectedProcucevV3Ids((prev) => prev.filter((id) => ranked.some((r) => r.vendor.id === id)));
+        const candidates = result.candidates.filter((v) => isVendorActive(v)) as unknown as VendorEntry[];
+        setProcucevV3Candidates(candidates);
+        setSelectedProcucevV3Ids((prev) => prev.filter((id) => candidates.some((v) => v.id === id)));
       } else {
-        setProcucevV3Ranked([]);
+        setProcucevV3Candidates([]);
       }
       setProcucevV3Loading(false);
     });
@@ -918,6 +906,58 @@ export default function IngestionWizard({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- debounced location and pincode prevent per-keystroke 630k-row vendor scans while preserving proximity re-ranking
   }, [shouldLoadProcucevRanked, form.sourcingMode, form.majorCategory, form.minorCategory, selectedMajorCategory, isAllCategories, debouncedDeliveryLocation, queryPreferredPincode, lineItemCategoryKey]);
+
+  const procucevV3Ranked = useMemo<RankedProcucevVendor[]>(() => {
+    if (!shouldLoadProcucevRanked || procucevV3Candidates.length === 0) return [];
+    const baseItems = selectTopProcucevVendorsForMode3(
+      procucevV3Candidates,
+      form,
+      VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
+    );
+    const byId = new Map<string, RankedProcucevVendor>();
+    for (const item of baseItems) {
+      if (item.vendor?.id) byId.set(item.vendor.id, item);
+    }
+    const dest = { location: form.deliveryLocation, pincode: form.deliveryPincode };
+    const enriched = procucevV3Candidates.map((vendor): RankedProcucevVendor & { isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number } => {
+      const matched = vendor.id ? byId.get(vendor.id) : undefined;
+      const vRaw = vendor as { isSubscribed?: unknown; isActiveAccount?: unknown; isActive?: unknown; locationTier?: unknown; locationReason?: unknown; matchType?: unknown };
+      const loc = computeMode3LocationTier(vendor, dest);
+      const isSubscribed = vRaw.isSubscribed === true || isVendorSubscribedForMode3(vendor);
+      const evalScore = getVendorEvaluationScore(vendor, vendorEvaluations);
+      const isActive =
+        typeof vRaw.isActiveAccount === 'boolean'
+          ? vRaw.isActiveAccount
+          : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE';
+      const locationTier = typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier;
+      const locationReason = typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason;
+      const matchType = vRaw.matchType === 'minor' || vRaw.matchType === 'major' ? vRaw.matchType : (matched?.hasMinorMatch ? 'minor' : 'major');
+      return {
+        vendor,
+        overallScore: matched?.overallScore ?? 0,
+        categoryScore: matched?.categoryScore ?? 0,
+        locationScore: matched?.locationScore ?? 0,
+        matchedCategories: matched?.matchedCategories ?? (vendor.majorCategory ? [vendor.majorCategory] : []),
+        locationReason,
+        hasMinorMatch: matchType === 'minor',
+        matchedMinorCategory: matched?.matchedMinorCategory ?? null,
+        isSubscribed,
+        evalScore,
+        isActive,
+        locationTier,
+        matchType,
+      };
+    });
+    const deduped = new Map<string, (typeof enriched)[number]>();
+    for (const item of enriched) {
+      const key = String(item.vendor.id || item.vendor.email || item.vendor.name || '').trim().toLowerCase();
+      if (!key || deduped.has(key)) continue;
+      deduped.set(key, item);
+    }
+    return Array.from(deduped.values())
+      .sort((a, b) => compareMode3TierItems(a, b))
+      .slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS);
+  }, [shouldLoadProcucevRanked, procucevV3Candidates, vendorEvaluations, form]);
 
   const toggleProcucevV3 = (id: string) => {
     setSelectedProcucevV3Ids((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -3720,18 +3760,21 @@ export default function IngestionWizard({
                     )}
                   </div>
 
-                  {/* ── Top 10 Procucev Network Vendors (360° category + location ranking) ── */}
+                  {/* ── Top-50 Procucev Network Vendors (flat 4-tier ranking, 10 at a time) ── */}
                   <div className="space-y-2 pt-1" data-testid="procucev-v3-panel">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
                         <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
                         <span>Top Procucev Network Vendors</span>
                         <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
-                          (top 10 ranked by evaluation score &amp; category match)
+                          (ranked by Subscribed, Evaluated, Active &amp; Nearby)
                         </span>
                       </h4>
                       {procucevV3Ranked.length > 0 && (
                         <div className="flex items-center gap-3 text-[11px]">
+                          <span data-testid="procucev-v3-counter" className="font-semibold text-slate-600 dark:text-gray-300">
+                            Showing {Math.min(procucevV3VisibleCount, procucevV3Ranked.length)} of {procucevV3Ranked.length} vendors
+                          </span>
                           <span className="font-semibold text-indigo-600 dark:text-indigo-400">
                             {selectedProcucevV3Ids.length} of {procucevV3Ranked.length} selected
                           </span>
@@ -3756,68 +3799,83 @@ export default function IngestionWizard({
                         No Procucev network vendors matched this RFQ&apos;s category yet.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                        {procucevV3Ranked.map((r, i) => {
-                          const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
-                          return (
-                            <button
-                              type="button"
-                              key={r.vendor.id || i}
-                              data-testid="procucev-v3-vendor"
-                              aria-pressed={isSelected}
-                              onClick={() => toggleProcucevV3(r.vendor.id)}
-                              className={`text-left p-3 rounded-xl border space-y-1.5 shadow-2xs transition-colors ${isSelected
-                                ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 dark:border-indigo-600'
-                                : 'bg-white dark:bg-gray-900 border-indigo-200/70 dark:border-indigo-900/50 hover:border-indigo-300'
-                                }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 min-w-0">
-                                  <span
-                                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 dark:border-gray-600'
-                                      }`}
-                                  >
-                                    {isSelected && <Check size={11} />}
+                      <>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
+                            const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
+                            const evalScore = r.evalScore !== undefined ? r.evalScore : getVendorEvaluationScore(r.vendor, vendorEvaluations);
+                            const isSubscribed = Boolean(r.isSubscribed);
+                            const isActive = Boolean(r.isActive);
+                            const isNearby = (r.locationTier || 0) > 0;
+                            return (
+                              <button
+                                type="button"
+                                key={r.vendor.id || i}
+                                data-testid="procucev-v3-vendor"
+                                aria-pressed={isSelected}
+                                onClick={() => toggleProcucevV3(r.vendor.id)}
+                                className={`text-left p-3 rounded-xl border space-y-1.5 shadow-2xs transition-colors ${isSelected
+                                  ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 dark:border-indigo-600'
+                                  : 'bg-white dark:bg-gray-900 border-indigo-200/70 dark:border-indigo-900/50 hover:border-indigo-300'
+                                  }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 dark:border-gray-600'
+                                        }`}
+                                    >
+                                      {isSelected && <Check size={11} />}
+                                    </span>
+                                    {/* Double-blind: the vendor's name and sourcing
+                                      category are shown, not its contact details. */}
+                                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.vendor.name}</span>
                                   </span>
-                                  {/* Double-blind: the vendor's name and sourcing
-                                    category are shown, not its contact details. */}
-                                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.vendor.name}</span>
-                                </span>
-                                <span className="flex items-center gap-1 shrink-0">
+                                  <span className="badge badge-indigo text-[8px] font-bold shrink-0">#{i + 1}</span>
+                                </div>
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  {isSubscribed && (
+                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60">
+                                      Subscribed
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                                      evalScore !== null
+                                        ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
+                                        : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
+                                    }`}
+                                  >
+                                    {evalScore !== null ? `Eval: ${evalScore}%` : 'Not Evaluated'}
+                                  </span>
+                                  {isActive && (
+                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60">
+                                      Active
+                                    </span>
+                                  )}
+                                  {isNearby && (
+                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200/60">
+                                      Nearby
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   {(() => {
-                                    const evalScore = getVendorEvaluationScore(r.vendor, vendorEvaluations);
+                                    const vendorMinors = Array.isArray(r.vendor.minorCategories) && r.vendor.minorCategories.length > 0
+                                      ? r.vendor.minorCategories.join(', ')
+                                      : null;
+                                    const displayCat = r.matchedMinorCategory || vendorMinors || (r.hasMinorMatch ? lineItemMinors[0] : null) || r.vendor.majorCategory || r.matchedCategories[0] || 'General Industrial';
                                     return (
                                       <span
-                                        className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
-                                          evalScore !== null
-                                            ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
-                                            : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
-                                        }`}
+                                        data-testid="procucev-v3-vendor-category"
+                                        className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100/70 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800 truncate max-w-full"
+                                        title={displayCat}
                                       >
-                                        {evalScore !== null ? `Score: ${evalScore}%` : 'Not Evaluated'}
+                                        {displayCat}
                                       </span>
                                     );
                                   })()}
-                                  <span className="badge badge-indigo text-[8px] font-bold">#{i + 1}</span>
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                {(() => {
-                                  const vendorMinors = Array.isArray(r.vendor.minorCategories) && r.vendor.minorCategories.length > 0
-                                    ? r.vendor.minorCategories.join(', ')
-                                    : null;
-                                  const displayCat = r.matchedMinorCategory || vendorMinors || (r.hasMinorMatch ? lineItemMinors[0] : null) || r.vendor.majorCategory || r.matchedCategories[0] || 'General Industrial';
-                                  return (
-                                    <span
-                                      data-testid="procucev-v3-vendor-category"
-                                      className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100/70 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800 truncate max-w-full"
-                                      title={displayCat}
-                                    >
-                                      {displayCat}
-                                    </span>
-                                  );
-                                })()}
-                              </div>
+                                </div>
                               {canViewVendorContacts && (
                                 <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
                                   {r.vendor.contactPerson && (
@@ -3850,7 +3908,22 @@ export default function IngestionWizard({
                             </button>
                           );
                         })}
-                      </div>
+                        </div>
+                        {procucevV3VisibleCount < procucevV3Ranked.length && (
+                          <button
+                            type="button"
+                            data-testid="procucev-v3-load-more"
+                            onClick={() =>
+                              setProcucevV3VisibleCount((prev) =>
+                                Math.min(VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS, prev + VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE)
+                              )
+                            }
+                            className="w-full py-2 rounded-lg border border-indigo-300 dark:border-indigo-800 bg-white dark:bg-gray-900 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                          >
+                            Load {VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE} more
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </>

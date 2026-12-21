@@ -497,6 +497,10 @@ export interface FetchAllVendorsOptions {
   pincode?: string;
   /** Soft proximity pincode (3–6 digits) used to prioritize local public suppliers before fallback. */
   preferredPincode?: string;
+  /** Soft delivery location text (city/state) used for Mode 3 proximity ranking. */
+  preferredLocation?: string;
+  /** Request server-side Mode 3 4-tier Top-50 ranking with tier metadata flags. */
+  mode3?: boolean;
   /** Filter to only subscription (paid/tier) vendors. */
   subscription?: boolean;
   subscriptionOnly?: boolean;

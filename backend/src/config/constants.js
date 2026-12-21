@@ -2347,8 +2347,14 @@ const VENDOR_ASSIGNMENT_LIMITS = {
   get TARGET_PER_MINOR_CATEGORY() {
     return getEnvNumber('TARGET_VENDORS_PER_MINOR_CATEGORY', 25);
   },
+  get MODE3_PAGE_SIZE() {
+    return getEnvNumber('MODE3_PAGE_SIZE', 10);
+  },
+  get MODE3_MAX_VENDORS() {
+    return getEnvNumber('MODE3_MAX_VENDORS', 50);
+  },
   get MODE3_TOP_LIMIT() {
-    return getEnvNumber('MODE3_TOP_VENDORS_LIMIT', 10);
+    return getEnvNumber('MODE3_TOP_VENDORS_LIMIT', 50);
   },
 };
 
