@@ -288,8 +288,10 @@ describe('AddVendorButton', () => {
 
   it('allows selecting and assigning existing buyer vendors to an RFQ, filtering by search, and switching to Add New Vendor', async () => {
     const existingVendors = [
-      { id: 'v-ex-1', name: 'Alpha Metals', email: 'alpha@metals.in', majorCategory: 'Mechanical', city: 'Pune' },
-      { id: 'v-ex-2', name: 'Beta Polymers', email: 'beta@polymers.in', minorCategories: ['Chemicals'], location: 'Surat, Gujarat' },
+      { id: 'v-ex-1', name: 'Alpha Metals', email: 'alpha@metals.in', majorCategory: 'Mechanical', city: 'Pune', source: 'buyer_uploaded' },
+      { id: 'v-ex-2', name: 'Beta Polymers', email: 'beta@polymers.in', minorCategories: ['Chemicals'], location: 'Surat, Gujarat', source: 'buyer_uploaded' },
+      { id: 'v-ex-3', name: 'Gamma Inactive', email: 'gamma@inactive.in', majorCategory: 'IT', city: 'Delhi', source: 'buyer_uploaded', status: 'Inactive' },
+      { id: 'v-net-99', name: 'Network Only Supplier', email: 'net@procucev.com', majorCategory: 'IT', city: 'Mumbai', source: 'procucev_network' },
     ];
     const mockEnsureVendors = jest.fn();
     setupStoreMock({
@@ -317,7 +319,11 @@ describe('AddVendorButton', () => {
       );
 
       fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
+      expect(screen.getByTestId('tab-select-existing-vendors')).toHaveTextContent('Select Existing Vendors (3)');
+      expect(screen.queryByTestId('existing-vendor-row-v-net-99')).not.toBeInTheDocument();
       expect(screen.getByText(/Already Assigned/i)).toBeInTheDocument();
+      expect(screen.getByTestId('existing-vendor-row-v-ex-3')).toHaveTextContent('Inactive');
+      expect((screen.getByTestId('existing-vendor-row-v-ex-3').querySelector('input[type="checkbox"]') as HTMLInputElement)).toBeDisabled();
 
       // Clicking Assign with none selected shows validation error
       fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));

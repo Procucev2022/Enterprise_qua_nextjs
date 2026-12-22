@@ -8,7 +8,9 @@ import {
   createBackdropClickHandler,
   findMajorCategoryForMinor,
   getAvailableVendorDivisions,
+  isBuyerUploadedVendor,
   isPlaceholderVendorCategory,
+  isVendorInactive,
   parseVendorPhoneInput,
   resolveVendorSubmittedCategories,
 } from '@/lib/constants';
@@ -40,7 +42,8 @@ export default function AddVendorButton({
   const app = useApp();
   const showToast = app?.showToast;
   const addBuyerVendor = app?.addBuyerVendor;
-  const buyerVendors = Array.isArray(app?.buyerVendors) ? app.buyerVendors : [];
+  const allStoredVendors = Array.isArray(app?.buyerVendors) ? app.buyerVendors : [];
+  const buyerVendors = allStoredVendors.filter((v) => isBuyerUploadedVendor(v));
   const ensureVendors = app?.ensureVendors;
   const categoryTaxonomy = app?.categoryTaxonomy;
   const ensureCategoryTaxonomy = app?.ensureCategoryTaxonomy;
@@ -519,13 +522,15 @@ export default function AddVendorButton({
                   <div className="overflow-y-auto max-h-64 space-y-1.5 pr-1">
                     {filteredExistingVendors.map((v) => {
                       const alreadyAssigned = isVendorAlreadyAssigned(v);
+                      const inactive = isVendorInactive(v);
+                      const disabledRow = alreadyAssigned || inactive;
                       const isSelected = selectedExistingVendorIds.includes(v.id);
                       return (
                         <label
                           key={v.id}
                           data-testid={`existing-vendor-row-${v.id}`}
                           className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition-colors ${
-                            alreadyAssigned
+                            disabledRow
                               ? 'border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-800/40 opacity-65 cursor-not-allowed'
                               : isSelected
                               ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40 cursor-pointer'
@@ -534,9 +539,9 @@ export default function AddVendorButton({
                         >
                           <input
                             type="checkbox"
-                            disabled={alreadyAssigned || isSubmittingExisting}
+                            disabled={disabledRow || isSubmittingExisting}
                             checked={alreadyAssigned || isSelected}
-                            onChange={() => !alreadyAssigned && toggleExistingVendorSelection(v.id)}
+                            onChange={() => !disabledRow && toggleExistingVendorSelection(v.id)}
                             className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                           />
                           <div className="min-w-0 flex-1">
@@ -545,6 +550,10 @@ export default function AddVendorButton({
                               {alreadyAssigned ? (
                                 <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0 inline-flex items-center gap-1">
                                   <Check size={10} /> Already Assigned
+                                </span>
+                              ) : inactive ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 shrink-0">
+                                  Inactive
                                 </span>
                               ) : v.majorCategory ? (
                                 <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium truncate shrink-0">
