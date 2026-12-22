@@ -267,6 +267,8 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   const tableRef = useRef<HTMLTableElement | null>(null);
   const isSyncingScroll = useRef(false);
   const isSyncingVerticalScroll = useRef(false);
+  const scrollSyncRafRef = useRef<number | null>(null);
+  const verticalScrollSyncRafRef = useRef<number | null>(null);
   const [tableScrollWidth, setTableScrollWidth] = useState(0);
   const [tableScrollHeight, setTableScrollHeight] = useState(0);
   const [hasVerticalOverflow, setHasVerticalOverflow] = useState(false);
@@ -281,29 +283,56 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
 
   const syncScrollPosition = (
     lockRef: React.MutableRefObject<boolean>,
+    rafRef: React.MutableRefObject<number | null>,
     source: HTMLDivElement | null,
     target: HTMLDivElement | null,
     axis: 'scrollLeft' | 'scrollTop'
   ) => {
     if (lockRef.current || !source || !target) return;
+    const nextPos = source[axis];
+    if (Math.abs(target[axis] - nextPos) < 1) return;
     lockRef.current = true;
-    target[axis] = source[axis];
-    requestAnimationFrame(() => {
+    target[axis] = nextPos;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
       lockRef.current = false;
     });
   };
 
+  useEffect(() => {
+    return () => {
+      if (scrollSyncRafRef.current !== null) {
+        cancelAnimationFrame(scrollSyncRafRef.current);
+      }
+      if (verticalScrollSyncRafRef.current !== null) {
+        cancelAnimationFrame(verticalScrollSyncRafRef.current);
+      }
+    };
+  }, []);
+
   const handleTopScroll = () => {
-    syncScrollPosition(isSyncingScroll, topScrollRef.current, tableContainerRef.current, 'scrollLeft');
+    syncScrollPosition(isSyncingScroll, scrollSyncRafRef, topScrollRef.current, tableContainerRef.current, 'scrollLeft');
   };
 
   const handleVerticalScroll = () => {
-    syncScrollPosition(isSyncingVerticalScroll, verticalScrollRef.current, tableContainerRef.current, 'scrollTop');
+    syncScrollPosition(
+      isSyncingVerticalScroll,
+      verticalScrollSyncRafRef,
+      verticalScrollRef.current,
+      tableContainerRef.current,
+      'scrollTop'
+    );
   };
 
   const handleTableScroll = () => {
-    syncScrollPosition(isSyncingScroll, tableContainerRef.current, topScrollRef.current, 'scrollLeft');
-    syncScrollPosition(isSyncingVerticalScroll, tableContainerRef.current, verticalScrollRef.current, 'scrollTop');
+    syncScrollPosition(isSyncingScroll, scrollSyncRafRef, tableContainerRef.current, topScrollRef.current, 'scrollLeft');
+    syncScrollPosition(
+      isSyncingVerticalScroll,
+      verticalScrollSyncRafRef,
+      tableContainerRef.current,
+      verticalScrollRef.current,
+      'scrollTop'
+    );
   };
 
   useEffect(() => {

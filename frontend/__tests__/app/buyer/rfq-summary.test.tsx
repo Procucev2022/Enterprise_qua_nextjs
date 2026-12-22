@@ -573,8 +573,9 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
         disconnect = disconnectSpy;
       } as unknown as typeof ResizeObserver;
 
+      const cancelRafSpy = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+      const { unmount } = renderScreen([buildRFQ()]);
       try {
-        renderScreen([buildRFQ()]);
         const tableContainer = screen.getByTestId('rfq-summary-table-container');
         const topScroller = screen.getByTestId('rfq-summary-top-scroller');
 
@@ -645,8 +646,23 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
         });
         tableContainer.dispatchEvent(lineWheelEvent);
         expect(tableContainer.scrollLeft).toBe(542);
+
+        // No-op / sub-pixel sync guard avoids scheduling redundant rAF frames
+        const rafCallsBeforeNoOp = rafSpy.mock.calls.length;
+        topScroller.scrollLeft = 542.4;
+        fireEvent.scroll(topScroller);
+        expect(rafSpy.mock.calls.length).toBe(rafCallsBeforeNoOp);
+
+        // Pending horizontal and vertical rAF frames are cancelled on unmount
+        topScroller.scrollLeft = 600;
+        fireEvent.scroll(topScroller);
+        verticalScroller.scrollTop = 260;
+        fireEvent.scroll(verticalScroller);
+        unmount();
+        expect(cancelRafSpy).toHaveBeenCalledTimes(2);
       } finally {
         rafSpy.mockRestore();
+        cancelRafSpy.mockRestore();
         global.ResizeObserver = originalResizeObserver;
       }
     });
