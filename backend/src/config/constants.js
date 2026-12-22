@@ -4782,25 +4782,57 @@ function isProcucevCorporateEmail(email) {
 }
 
 /**
+ * Safely checks whether an RFQ object or sourcingMode string represents Mode 3.
+ */
+function isMode3SourcingMode(modeOrRfq) {
+  const raw =
+    modeOrRfq && typeof modeOrRfq === 'object'
+      ? modeOrRfq.sourcingMode
+      : modeOrRfq;
+  const mode = String(raw || '').trim().toLowerCase();
+  return mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
+}
+
+/**
+ * Checks whether a buyer account currently holds an active Mode 3 (or unlimited) subscription.
+ * Reuses hasUnlimitedRfqAccess and resolveBuyerSourcingMode so free trials, expired plans,
+ * and lower tiers (V0/V1/V2) return false.
+ */
+function hasActiveMode3Subscription(buyerAccount) {
+  if (!buyerAccount || typeof buyerAccount !== 'object') return false;
+  if (hasUnlimitedRfqAccess(buyerAccount)) return true;
+  return resolveBuyerSourcingMode(buyerAccount) === RFQ_MODES.MODE_3;
+}
+
+/**
  * Determines whether the authenticated user is authorized to view unmasked vendor
  * company names, email addresses, and phone numbers.
- * Granted only to category_manager, admin, or OTP-verified @procucev.com buyers.
+ * Granted to category_manager, admin, OTP-verified @procucev.com buyers, or buyers
+ * with an active Mode 3 subscription viewing a Mode 3 RFQ.
  */
-function canAccessUnmaskedVendorContacts(user) {
+function canAccessUnmaskedVendorContacts(user, context = null) {
   if (!user || typeof user !== 'object') return false;
   const role = String(user.role || '').trim().toLowerCase();
   if (role === 'category_manager' || role === 'admin') return true;
-  if (role === 'buyer' && isProcucevCorporateEmail(user.email)) {
-    if (user.emailVerified === false || user.procucevEmailVerified === false) {
-      return false;
-    }
-    const normStatus = String(user.verificationStatus || '').trim().toUpperCase();
-    if (PROCUCEV_UNVERIFIED_STATUSES.includes(normStatus)) {
-      return false;
-    }
-    return true;
+  if (role !== 'buyer') return false;
+
+  const isProcucevDomainBuyer =
+    isProcucevCorporateEmail(user.email) &&
+    user.emailVerified !== false &&
+    user.procucevEmailVerified !== false &&
+    !PROCUCEV_UNVERIFIED_STATUSES.includes(
+      String(user.verificationStatus || '').trim().toUpperCase()
+    );
+  if (isProcucevCorporateEmail(user.email)) {
+    return isProcucevDomainBuyer;
   }
-  return false;
+
+  const isMode3Rfq = isMode3SourcingMode(context && context.rfq);
+  const buyerAccount = context && context.buyerAccount ? context.buyerAccount : null;
+  const canRevealProcucevVendorDetails =
+    isProcucevDomainBuyer ||
+    (isMode3Rfq && hasActiveMode3Subscription(buyerAccount || user));
+  return canRevealProcucevVendorDetails;
 }
 
 const VENDOR_DIRECTORY_AUTH_CONFIG = Object.freeze({
@@ -5604,6 +5636,8 @@ module.exports = {
   PROCUCEV_UNVERIFIED_STATUSES,
   MASKED_CONFIDENTIAL_VENDOR_PREFIX,
   isProcucevCorporateEmail,
+  isMode3SourcingMode,
+  hasActiveMode3Subscription,
   canAccessUnmaskedVendorContacts,
   INDIAN_STATES,
   normalizePoDate,

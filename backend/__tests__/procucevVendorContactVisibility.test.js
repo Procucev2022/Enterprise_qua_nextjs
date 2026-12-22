@@ -461,6 +461,106 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       expect(procFollowUp.email).toBeNull();
       expect(procFollowUp.phone).toBeNull();
     });
+
+    test('external buyer with active Mode 3 subscription reveals Procucev contacts ONLY in Mode 3', async () => {
+      const externalBuyer = { role: 'buyer', email: 'procurement@externalcorp.com', emailVerified: true };
+      const mode3Account = { subscriptionPlan: 'version_3', subscriptionStatus: 'active' };
+      const unlimitedAccount = { unlimitedRfqAccess: true };
+
+      const mode3Out = rfqController.applyQuotesVisibility(
+        buildTestRfq('mode_3'),
+        'buyer',
+        externalBuyer,
+        null,
+        mode3Account
+      );
+      const mode3FollowUp = mode3Out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
+      expect(mode3FollowUp).toMatchObject({
+        vendorName: 'Apex Network Pumps Ltd',
+        companyName: 'Apex Network Pumps Ltd',
+        vendorEmail: 'sales@apexnetwork.in',
+        phone: '+91 98111 22233',
+        vendorPhone: '+91 98111 22233',
+      });
+
+      const unlimitedOut = rfqController.applyQuotesVisibility(
+        buildTestRfq('v3'),
+        'buyer',
+        externalBuyer,
+        null,
+        unlimitedAccount
+      );
+      expect(unlimitedOut.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBe(
+        'sales@apexnetwork.in'
+      );
+
+      // Modes 0, 1, and 2 remain strictly masked even with active Mode 3 subscription
+      for (const nonMode3 of ['mode_0', 'mode_1', 'mode_2']) {
+        const out = rfqController.applyQuotesVisibility(
+          buildTestRfq(nonMode3),
+          'buyer',
+          externalBuyer,
+          null,
+          mode3Account
+        );
+        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
+        if (nonMode3 === 'mode_2') {
+          expect(procFollowUp).toBeUndefined();
+        } else {
+          expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
+          expect(procFollowUp.vendorEmail).toBeNull();
+          expect(procFollowUp.vendorPhone).toBeNull();
+        }
+      }
+
+      // Free trial, lower tiers, and expired Mode 3 remain masked in Mode 3
+      for (const sub of [
+        null,
+        { subscriptionPlan: 'free_trial' },
+        { subscriptionPlan: 'version_1', subscriptionStatus: 'active' },
+        { subscriptionPlan: 'version_2', subscriptionStatus: 'active' },
+        { subscriptionPlan: 'version_3', subscriptionStatus: 'expired' },
+      ]) {
+        const out = rfqController.applyQuotesVisibility(buildTestRfq('mode_3'), 'buyer', externalBuyer, null, sub);
+        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
+        expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
+        expect(procFollowUp.vendorEmail).toBeNull();
+        expect(procFollowUp.vendorPhone).toBeNull();
+      }
+
+      // Unverified @procucev.com buyer stays masked even with Mode 3 subscription
+      const unverifiedOut = rfqController.applyQuotesVisibility(
+        buildTestRfq('mode_3'),
+        'buyer',
+        { role: 'buyer', email: 'unverified@procucev.com', emailVerified: false },
+        null,
+        mode3Account
+      );
+      expect(unverifiedOut.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBeNull();
+
+      // applyRfqVisibilityWithMasterContacts resolves buyerAccount for Mode 3 external buyer
+      const lookupSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce(mode3Account);
+      const hydrated = await rfqController.applyRfqVisibilityWithMasterContacts(
+        [buildTestRfq('mode_3'), buildTestRfq('mode_1')],
+        'buyer',
+        externalBuyer
+      );
+      expect(lookupSpy).toHaveBeenCalledTimes(1);
+      expect(hydrated[0].followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBe(
+        'sales@apexnetwork.in'
+      );
+      expect(hydrated[1].followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBeNull();
+
+      // Lookup failure falls back cleanly to masked
+      lookupSpy.mockRejectedValueOnce(new Error('db timeout'));
+      const fallback = await rfqController.applyRfqVisibilityWithMasterContacts(
+        buildTestRfq('mode_3'),
+        'buyer',
+        externalBuyer
+      );
+      expect(fallback.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBeNull();
+      lookupSpy.mockRestore();
+    });
   });
 
   describe('vendorController, bootstrapController, and GraphQL masking/unmasking', () => {

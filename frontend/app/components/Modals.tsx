@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
@@ -1356,12 +1356,12 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
   const {
     rfqs,
     buyerVendors,
+    activeBuyerAccount,
     setSelectedRFQForDeepDive,
     showToast,
     currentRole,
     currentUserSession,
   } = useApp();
-  const canViewVendorContacts = canViewUnmaskedVendorContacts(currentUserSession, currentRole);
   const canCallVendors = canPlaceManualCalls(currentRole);
   const [activeChannelTab, setActiveChannelTab] = useState<'all' | 'sms' | 'call' | 'whatsapp' | 'email'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -1382,6 +1382,10 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
 
   const liveRfq =
     (Array.isArray(rfqs) ? rfqs.find((item) => item.rfqNumber === rfq.rfqNumber || item.id === rfq.id) : undefined) || rfq;
+  const canViewVendorContacts = canViewUnmaskedVendorContacts(currentUserSession, currentRole, {
+    rfq: liveRfq,
+    buyerAccount: activeBuyerAccount,
+  });
   const followUp = liveRfq.followUpData;
   const nextFollowUps = computeRFQFollowUpTimes(liveRfq.createdAt, followUp?.scheduledTimes);
   const metrics = computeRFQFollowUpMetrics(liveRfq);
@@ -3504,7 +3508,14 @@ export function LiveOutreachModal({
   onNavigateToMatrix,
 }: LiveOutreachModalProps) {
   const appCtx = useApp() as ReturnType<typeof useApp> | undefined;
-  const canViewVendorContacts = canViewUnmaskedVendorContacts(appCtx?.currentUserSession, appCtx?.currentRole);
+  const canViewRfqContacts = useCallback(
+    (targetRfq?: RFQItem | null) =>
+      canViewUnmaskedVendorContacts(appCtx?.currentUserSession, appCtx?.currentRole, {
+        rfq: targetRfq,
+        buyerAccount: appCtx?.activeBuyerAccount,
+      }),
+    [appCtx?.currentUserSession, appCtx?.currentRole, appCtx?.activeBuyerAccount]
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [channelFilter, setChannelFilter] = useState<'all' | 'call' | 'whatsapp' | 'sms' | 'email'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'engaged' | 'delivered' | 'pending'>('all');
@@ -3676,9 +3687,10 @@ export function LiveOutreachModal({
             (rfq.title || '').toLowerCase().includes(term) ||
             (rfq.category || '').toLowerCase().includes(term) ||
             (rfq.status || '').toLowerCase().includes(term);
+          const rfqCanViewContacts = canViewRfqContacts(rfq);
           const matchesVendor = vendors.some((v) => {
-            const emailText = canViewVendorContacts ? (resolveFollowUpVendorEmail(v) || '') : '';
-            const phoneText = canViewVendorContacts ? (resolveFollowUpVendorPhone(v) || '') : '';
+            const emailText = rfqCanViewContacts ? (resolveFollowUpVendorEmail(v) || '') : '';
+            const phoneText = rfqCanViewContacts ? (resolveFollowUpVendorPhone(v) || '') : '';
             return ((v.vendorName || '') + ' ' + (v.contactPerson || '') + ' ' + phoneText + ' ' + emailText)
               .toLowerCase()
               .includes(term);
@@ -3709,7 +3721,7 @@ export function LiveOutreachModal({
         const outB = (b.followUpData?.whatsappStats?.total || 0) + (b.followUpData?.smsStats?.total || 0) + (b.followUpData?.callStats?.total || 0);
         return outB - outA;
       });
-  }, [rfqs, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewVendorContacts]);
+  }, [rfqs, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewRfqContacts]);
 
   // Filtered records for All Records View
   const filteredRecords = useMemo(() => {
@@ -3744,13 +3756,14 @@ export function LiveOutreachModal({
 
         if (searchTerm) {
           const term = searchTerm.trim().toLowerCase();
-          const recordPhone = canViewVendorContacts ? (resolveFollowUpVendorPhone(rec.vendor) || '') : '';
-          const recordEmail = canViewVendorContacts ? (resolveFollowUpVendorEmail(rec.vendor) || '') : '';
+          const recCanViewContacts = canViewRfqContacts(rec.rfq);
+          const recordPhone = recCanViewContacts ? (resolveFollowUpVendorPhone(rec.vendor) || '') : '';
+          const recordEmail = recCanViewContacts ? (resolveFollowUpVendorEmail(rec.vendor) || '') : '';
           const target = [
             rec.rfq.rfqNumber,
             rec.rfq.title,
             rec.vendor.vendorName,
-            canViewVendorContacts ? rec.vendor.contactPerson : '',
+            recCanViewContacts ? rec.vendor.contactPerson : '',
             recordPhone,
             recordEmail,
             rec.callStatus,
@@ -3781,7 +3794,7 @@ export function LiveOutreachModal({
         const outB = (b.rfq.followUpData?.whatsappStats?.total || 0) + (b.rfq.followUpData?.smsStats?.total || 0) + (b.rfq.followUpData?.callStats?.total || 0);
         return outB - outA;
       });
-  }, [flattenedRecords, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewVendorContacts]);
+  }, [flattenedRecords, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewRfqContacts]);
 
   if (!isOpen) return null;
 
@@ -4249,10 +4262,11 @@ export function LiveOutreachModal({
                         <span className="text-[10px] text-slate-400 uppercase font-bold mr-1">Roster:</span>
                         {(() => {
                           const buyerOwnedKeys = buildBuyerOwnedAssignedKeySet(rfq.assignedVendors);
+                          const rfqCanViewContacts = canViewRfqContacts(rfq);
                           return vendors.slice(0, 5).map((v, idx) => {
                             const isConfidential = classifyOutreachVendor(rfq, v, buyerOwnedKeys) === 'procucev';
                             const badgeVendorName =
-                              !canViewVendorContacts && isConfidential
+                              !rfqCanViewContacts && isConfidential
                                 ? (v.vendorName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel)
                                     ? v.vendorName
                                     : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${idx + 1}`)
@@ -4325,15 +4339,16 @@ export function LiveOutreachModal({
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                     {paginatedRecords.map((row, rowIdx) => {
+                      const rowCanViewContacts = canViewRfqContacts(row.rfq);
                       const rowCompanyName = row.vendor.companyName || row.vendor.vendorName;
                       const maskedRowName =
-                        !canViewVendorContacts && row.vendorType === 'procucev'
+                        !rowCanViewContacts && row.vendorType === 'procucev'
                           ? (rowCompanyName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel)
                               ? rowCompanyName
                               : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${rowIdx + 1}`)
                           : rowCompanyName;
-                      const rowEmail = canViewVendorContacts ? resolveFollowUpVendorEmail(row.vendor) : null;
-                      const rowPhone = canViewVendorContacts ? resolveFollowUpVendorPhone(row.vendor) : null;
+                      const rowEmail = rowCanViewContacts ? resolveFollowUpVendorEmail(row.vendor) : null;
+                      const rowPhone = rowCanViewContacts ? resolveFollowUpVendorPhone(row.vendor) : null;
                       return (
                       <tr
                         key={row.id}
@@ -4365,7 +4380,7 @@ export function LiveOutreachModal({
                         </td>
 
                         <td className="py-2.5 px-3 text-[11px] text-slate-600 dark:text-gray-400">
-                          {canViewVendorContacts ? (
+                          {rowCanViewContacts ? (
                             <div className="space-y-0.5">
                               <div className="font-semibold text-slate-800 dark:text-gray-200">
                                 {row.vendor.contactPerson || rowCompanyName}
