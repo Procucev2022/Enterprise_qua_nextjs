@@ -291,12 +291,18 @@ describe('AddVendorButton', () => {
       { id: 'v-ex-1', name: 'Alpha Metals', email: 'alpha@metals.in', majorCategory: 'Mechanical', city: 'Pune', source: 'buyer_uploaded' },
       { id: 'v-ex-2', name: 'Beta Polymers', email: 'beta@polymers.in', minorCategories: ['Chemicals'], location: 'Surat, Gujarat', source: 'buyer_uploaded' },
       { id: 'v-ex-3', name: 'Gamma Inactive', email: 'gamma@inactive.in', majorCategory: 'IT', city: 'Delhi', source: 'buyer_uploaded', status: 'Inactive' },
+      { id: 'v-ex-4', name: 'Delta SelectedCat', email: 'delta@cat.in', vendorSelectedCategories: ['Valves'], city: 'Nashik', source: 'buyer_uploaded' },
+      { id: 'v-ex-5', name: 'Epsilon MappedCat', email: 'eps@cat.in', clientMappedCategories: ['Pumps'], city: 'Nagpur', source: 'buyer_uploaded' },
+      { id: 'v-ex-nocat', name: 'No Category Co', email: 'nocat@company.in', majorCategory: 'Uncategorized', minorCategories: [], city: 'Bengaluru', source: 'buyer_uploaded' },
+      { id: 'v-ex-nocat2', name: 'Blank Category Co', email: 'blank@company.in', majorCategory: '', minorCategories: [], city: 'Pune', source: 'buyer_uploaded' },
       { id: 'v-net-99', name: 'Network Only Supplier', email: 'net@procucev.com', majorCategory: 'IT', city: 'Mumbai', source: 'procucev_network' },
     ];
     const mockEnsureVendors = jest.fn();
+    const mockUpdateBuyerVendor = jest.fn().mockResolvedValue(true);
     setupStoreMock({
       buyerVendors: existingVendors,
       ensureVendors: mockEnsureVendors,
+      updateBuyerVendor: mockUpdateBuyerVendor,
     });
 
     const authMod = require('@/lib/authClient');
@@ -310,7 +316,7 @@ describe('AddVendorButton', () => {
     const onSuccess = jest.fn().mockResolvedValue(undefined);
 
     try {
-      render(
+      const { rerender } = render(
         <AddVendorButton
           rfqId="rfq-100"
           assignedVendors={[{ vendorId: 'v-ex-1', vendorEmail: 'alpha@metals.in', name: 'Alpha Metals' }]}
@@ -319,11 +325,91 @@ describe('AddVendorButton', () => {
       );
 
       fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
-      expect(screen.getByTestId('tab-select-existing-vendors')).toHaveTextContent('Select Existing Vendors (3)');
+      expect(screen.getByTestId('tab-select-existing-vendors')).toHaveTextContent('Select Existing Vendors (7)');
       expect(screen.queryByTestId('existing-vendor-row-v-net-99')).not.toBeInTheDocument();
       expect(screen.getByText(/Already Assigned/i)).toBeInTheDocument();
       expect(screen.getByTestId('existing-vendor-row-v-ex-3')).toHaveTextContent('Inactive');
       expect((screen.getByTestId('existing-vendor-row-v-ex-3').querySelector('input[type="checkbox"]') as HTMLInputElement)).toBeDisabled();
+
+      // Vendor without category is blocked from selection and shows + Add Category
+      const noCatRow = screen.getByTestId('existing-vendor-row-v-ex-nocat');
+      expect(noCatRow.querySelector('input[type="checkbox"]') as HTMLInputElement).toBeDisabled();
+      fireEvent.click(screen.getByTestId('add-category-existing-vendor-v-ex-nocat2'));
+      expect(screen.getByTestId('assign-existing-vendor-category-panel')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('cancel-assign-category'));
+      expect(screen.queryByTestId('assign-existing-vendor-category-panel')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('add-category-existing-vendor-v-ex-nocat'));
+      fireEvent.click(screen.getByTestId('save-assign-category'));
+      expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent(ADD_MODAL.categoryRequiredError);
+
+      const assignDivSelect = screen.getByLabelText(new RegExp(CAT_SELECT.divisionLabel, 'i'));
+      const assignCatInput = screen.getByPlaceholderText(CAT_SELECT.searchPlaceholder);
+      const assignAddTagBtn = screen.getByRole('button', { name: UI_STRINGS.vendorSelector.addTagButton });
+      // Empty and placeholder tags
+      fireEvent.click(assignAddTagBtn);
+      fireEvent.change(assignCatInput, { target: { value: 'Uncategorized' } });
+      fireEvent.click(assignAddTagBtn);
+      expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent(ADD_MODAL.invalidDivisionError);
+
+      // Select division 0 and division 1, remove both (resets), then infer division from minor tag and remove tag
+      fireEvent.change(assignDivSelect, { target: { value: CATEGORY_TAXONOMY_FIXTURE[0].majorCategory } });
+      fireEvent.change(assignDivSelect, { target: { value: CATEGORY_TAXONOMY_FIXTURE[1].majorCategory } });
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(CATEGORY_TAXONOMY_FIXTURE[0].majorCategory, 'i') }));
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(CATEGORY_TAXONOMY_FIXTURE[1].majorCategory, 'i') }));
+
+      fireEvent.change(assignCatInput, { target: { value: CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0] } });
+      fireEvent.click(assignAddTagBtn);
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0], 'i') }));
+
+      fireEvent.change(assignDivSelect, { target: { value: CATEGORY_TAXONOMY_FIXTURE[0].majorCategory } });
+      fireEvent.change(assignCatInput, { target: { value: CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0] } });
+      fireEvent.click(assignAddTagBtn);
+      fireEvent.change(assignCatInput, { target: { value: CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0] } });
+      fireEvent.click(assignAddTagBtn);
+
+      mockUpdateBuyerVendor.mockResolvedValueOnce(false);
+      fireEvent.click(screen.getByTestId('save-assign-category'));
+      await waitFor(() => expect(mockUpdateBuyerVendor).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId('assign-existing-vendor-category-panel')).toBeInTheDocument();
+
+      mockUpdateBuyerVendor.mockResolvedValueOnce(true);
+      fireEvent.click(screen.getByTestId('save-assign-category'));
+      await waitFor(() =>
+        expect(mockUpdateBuyerVendor).toHaveBeenCalledWith('v-ex-nocat', {
+          majorCategory: CATEGORY_TAXONOMY_FIXTURE[0].majorCategory,
+          minorCategories: [CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0]],
+        })
+      );
+
+      // Simulate store updating buyerVendors after updateBuyerVendor succeeds
+      const updatedVendors = existingVendors.map((v) =>
+        v.id === 'v-ex-nocat'
+          ? {
+              ...v,
+              majorCategory: CATEGORY_TAXONOMY_FIXTURE[0].majorCategory,
+              minorCategories: [CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0]],
+            }
+          : v
+      );
+      setupStoreMock({
+        buyerVendors: updatedVendors,
+        ensureVendors: mockEnsureVendors,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+      });
+      rerender(
+        <AddVendorButton
+          rfqId="rfq-100"
+          assignedVendors={[{ vendorId: 'v-ex-1', vendorEmail: 'alpha@metals.in', name: 'Alpha Metals' }]}
+          onSuccess={onSuccess}
+        />
+      );
+
+      // Deselect auto-selected v-ex-nocat before continuing search/assign flow
+      const noCatCheckboxAfter = screen.getByTestId('existing-vendor-row-v-ex-nocat').querySelector('input[type="checkbox"]') as HTMLInputElement;
+      expect(noCatCheckboxAfter).not.toBeDisabled();
+      expect(noCatCheckboxAfter.checked).toBe(true);
+      fireEvent.click(noCatCheckboxAfter);
 
       // Clicking Assign with none selected shows validation error
       fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
@@ -364,13 +450,24 @@ describe('AddVendorButton', () => {
       fireEvent.click(screen.getByTestId('tab-select-existing-vendors'));
       expect(screen.getByTestId('existing-vendor-search')).toBeInTheDocument();
 
-      // Handle API failure (with and without error message) and network failure cleanly
+      // Handle API failure (with and without error message), excludedVendors (0 invited), and network failure cleanly
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          invitedCount: 0,
+          excludedVendors: [{ name: 'No Category Co', reason: 'Vendor has no category assigned.' }],
+        }),
+      });
+      const betaCheckbox2 = screen.getByTestId('existing-vendor-row-v-ex-2').querySelector('input[type="checkbox"]') as HTMLInputElement;
+      fireEvent.click(betaCheckbox2);
+      fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
+      await waitFor(() => expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent('Vendor has no category assigned.'));
+
       (global.fetch as jest.Mock).mockResolvedValueOnce({
         ok: false,
         json: async () => ({ success: false, error: 'Vendor assignment failed' }),
       });
-      const betaCheckbox2 = screen.getByTestId('existing-vendor-row-v-ex-2').querySelector('input[type="checkbox"]') as HTMLInputElement;
-      fireEvent.click(betaCheckbox2);
       fireEvent.click(screen.getByTestId('submit-assign-existing-vendors'));
       await waitFor(() => expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent('Vendor assignment failed'));
 

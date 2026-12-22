@@ -10250,12 +10250,29 @@ class StoreService {
       }
       if (this._isInvitedVendor(vendor, rfq)) continue;
 
+      const isNonPlaceholderCategory = (val) => {
+        const s = String(val || '').trim().toLowerCase();
+        return Boolean(s && !['uncategorized', 'not specified', 'n/a', 'na', 'none', 'general', 'others', 'other'].includes(s));
+      };
       const hasCategory = Boolean(
-        vendor.majorCategory ||
-        (Array.isArray(vendor.minorCategories) && vendor.minorCategories.length > 0) ||
-        (Array.isArray(vendor.vendorSelectedCategories) && vendor.vendorSelectedCategories.length > 0) ||
-        (Array.isArray(vendor.clientMappedCategories) && vendor.clientMappedCategories.length > 0)
+        isNonPlaceholderCategory(vendor.majorCategory) ||
+        (Array.isArray(vendor.minorCategories) && vendor.minorCategories.some(isNonPlaceholderCategory)) ||
+        (Array.isArray(vendor.vendorSelectedCategories) && vendor.vendorSelectedCategories.some(isNonPlaceholderCategory)) ||
+        (Array.isArray(vendor.clientMappedCategories) && vendor.clientMappedCategories.some(isNonPlaceholderCategory))
       );
+      if (!isCmActor && !hasCategory) {
+        excludedVendors.push({
+          id: vendor.id,
+          name: vendor.name,
+          reason: 'Vendor has no category assigned. Please add a category before inviting to an RFQ.',
+        });
+        logger.warn(
+          `Rejected invitation of vendor ${vendor.id} without category to RFQ ${rfq.rfqNumber}.`,
+          { rfqNumber: rfq.rfqNumber, vendorId: vendor.id },
+          'STORE_SERVICE'
+        );
+        continue;
+      }
       const isMatch = signals.length === 0 || (hasCategory && matchesRfq(vendor));
 
       if (!isMatch) {
