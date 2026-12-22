@@ -4478,16 +4478,19 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
 
         await waitFor(() => {
-          expect(screen.getByText(/Eval: 95%/i)).toBeInTheDocument();
+          expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 3 of 3 vendors');
         });
-        expect(screen.getByText(/Eval: 62%/i)).toBeInTheDocument();
-        expect(screen.getByText(/Not Evaluated/i)).toBeInTheDocument();
-        expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 3 of 3 vendors');
 
         const cards = screen.getAllByTestId('procucev-v3-vendor');
         expect(within(cards[0]).getByText('Network High Score')).toBeInTheDocument();
         expect(within(cards[1]).getByText('Network Low Score')).toBeInTheDocument();
         expect(within(cards[2]).getByText('Network Unrated')).toBeInTheDocument();
+        // Clean card UI: internal evaluation/status labels must remain hidden
+        for (const card of cards) {
+          expect(within(card).queryByText(/^Eval:/i)).not.toBeInTheDocument();
+          expect(within(card).queryByText(/Not Evaluated/i)).not.toBeInTheDocument();
+          expect(within(card).queryByText(/Subscribed|Pending|Active|Nearby/)).not.toBeInTheDocument();
+        }
       } finally {
         global.fetch = realFetch;
         tokenSpy.mockRestore();
@@ -4516,6 +4519,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         minorCategories: ['Pumps & Accessories'],
         status: 'ACTIVE',
         rating: 4.0,
+        matchedCategoryBucket: 'Pumps & Accessories',
         ...(idx === 0 ? { subscriptionPlan: 'select', isSubscribed: true } : {}),
         ...(idx === 1 ? { evaluationScore: 0 } : {}),
       }));
@@ -4565,9 +4569,19 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 10 of 50 vendors');
 
         const firstCard = screen.getAllByTestId('procucev-v3-vendor')[0];
-        expect(within(firstCard).getByText('Subscribed')).toBeInTheDocument();
+        // Clean card UI: internal ranking/status labels and subtitle must NOT be rendered
+        expect(screen.queryByText(/ranked by Subscribed, Evaluated, Active & Nearby/i)).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Subscribed')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText(/^Eval:/)).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Not Evaluated')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Active')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Pending')).not.toBeInTheDocument();
+        expect(within(firstCard).queryByText('Nearby')).not.toBeInTheDocument();
         const secondCard = screen.getAllByTestId('procucev-v3-vendor')[1];
-        expect(within(secondCard).getByText('Eval: 0%')).toBeInTheDocument();
+        expect(within(secondCard).queryByText('Eval: 0%')).not.toBeInTheDocument();
+        // Underlying 4-tier sort order is preserved (subscribed vendor #1, 0%-eval vendor #2)
+        expect(within(firstCard).getByText('Procucev Vendor 1')).toBeInTheDocument();
+        expect(within(secondCard).getByText('Procucev Vendor 2')).toBeInTheDocument();
 
         // Select vendor #1 and confirm selection persists through Load 10 more
         fireEvent.click(firstCard);
@@ -4587,6 +4601,175 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 50 of 50 vendors');
         expect(screen.queryByTestId('procucev-v3-load-more')).not.toBeInTheDocument();
         expect(screen.getAllByTestId('procucev-v3-vendor')[0]).toHaveAttribute('aria-pressed', 'true');
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
+
+    it('renders Matches X/Y categories label for partial multi-category matches in Mode 3', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+        id: 'usr-buyer-multi',
+        email: 'multi@test.com',
+        name: 'Multi Buyer',
+        role: 'buyer',
+        orgId: 'org-multi',
+        orgName: 'Multi Org',
+      });
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('publicOnly=true')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'pub-part-1',
+                  name: 'Single Cat Vendor',
+                  source: 'procucev_network',
+                  majorCategory: 'Engineering Spares - Mechanical',
+                  minorCategories: ['Pumps & Accessories'],
+                  status: 'ACTIVE',
+                  rating: 4.5,
+                  matchedCategoryBucket: 'Pumps & Accessories',
+                  matchedRfqCategories: ['Pumps & Accessories'],
+                  matchType: 'exact',
+                },
+                {
+                  id: 'pub-maj-fb-1',
+                  name: 'Major Fallback Vendor',
+                  source: 'procucev_network',
+                  majorCategory: 'Engineering Spares - Mechanical',
+                  minorCategories: ['Bearings & Accessories'],
+                  status: 'ACTIVE',
+                  rating: 4.0,
+                  matchedCategoryBucket: 'Engineering Spares - Mechanical',
+                  matchedRfqCategories: [],
+                  matchType: 'major_fallback',
+                },
+              ],
+              pagination: { page: 1, pageSize: 50, total: 2, totalPages: 1 },
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/vendors') || u.includes('/api/evaluations')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: [] }) }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { vendors: [], evaluations: [], rfqs: [], buyerAccounts: [], auditLogs: [], categories: categoriesData },
+            }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row0 = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        const [maj0, min0] = within(row0).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(maj0, { target: { value: 'Engineering Spares - Mechanical' } });
+        chooseCategory(min0, 'Pumps & Accessories');
+
+        fireEvent.click(screen.getByRole('button', { name: /Add Line Item/i }));
+        const rows = screen.getAllByPlaceholderText(MODAL.itemPlaceholder).map((el) => el.closest('tr')!);
+        const [maj1, min1] = within(rows[1]).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(maj1, { target: { value: 'IT' } });
+        chooseCategory(min1, 'Laptop');
+
+        await waitFor(() => {
+          expect(screen.getByText(/Matches 1\/2 categories/i)).toBeInTheDocument();
+          expect(screen.getByText('Broader Category Match')).toBeInTheDocument();
+        });
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
+
+    it('preserves server round-robin order without selectTopProcucevVendorsForMode3 re-sorting', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+        id: 'usr-buyer-rr',
+        email: 'rr@test.com',
+        name: 'RR Buyer',
+        role: 'buyer',
+        orgId: 'org-rr',
+        orgName: 'RR Org',
+      });
+
+      const serverOrder = [
+        { id: 'rr-p1', name: 'Panel One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Panels'], matchedCategoryBucket: 'Panels', matchedRfqCategories: ['Panels'], matchType: 'exact', rating: 2.0, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-c1', name: 'Cable One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Cables'], matchedCategoryBucket: 'Cables', matchedRfqCategories: ['Cables'], matchType: 'exact', rating: 2.5, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-cb1', name: 'Breaker One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Circuit Breakers'], matchedCategoryBucket: 'Circuit Breakers', matchedRfqCategories: ['Circuit Breakers'], matchType: 'exact', rating: 2.0, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-l1', name: 'Light One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Lights'], matchedCategoryBucket: 'Lights', matchedRfqCategories: ['Lights'], matchType: 'exact', rating: 5.0, pincode: '533001', locationReason: 'Nearby district (533xxx)', locationTier: 3, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-e1', name: 'Earth One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Earthing Items'], matchedCategoryBucket: 'Earthing Items', matchedRfqCategories: ['Earthing Items'], matchType: 'exact', rating: 1.5, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-l2', name: 'Light Two', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Lights'], matchedCategoryBucket: 'Lights', matchedRfqCategories: ['Lights'], matchType: 'exact', rating: 5.0, pincode: '533001', locationReason: 'Nearby district (533xxx)', locationTier: 3, status: 'ACTIVE', source: 'procucev_network' },
+      ];
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('publicOnly=true')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: serverOrder,
+              pagination: { page: 1, pageSize: 50, total: serverOrder.length, totalPages: 1 },
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/vendors') || u.includes('/api/evaluations')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: [] }) }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { vendors: [], evaluations: [], rfqs: [], buyerAccounts: [], auditLogs: [], categories: categoriesData },
+            }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row0 = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        const [maj0, min0] = within(row0).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(maj0, { target: { value: 'Engineering Spares - Electrical' } });
+        chooseCategory(min0, 'Panels');
+
+        await waitFor(() => {
+          expect(screen.getByText('Panel One')).toBeInTheDocument();
+        });
+        const cardNames = ['Panel One', 'Cable One', 'Breaker One', 'Light One', 'Earth One', 'Light Two'];
+        const positions = cardNames.map((n) => screen.getByText(n).compareDocumentPosition(screen.getByText('Light Two')));
+        // Panel One must remain strictly BEFORE Light One even though Light One has rating 5.0 + nearby pincode
+        expect(screen.getByText('Panel One').compareDocumentPosition(screen.getByText('Light One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText('Cable One').compareDocumentPosition(screen.getByText('Light One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText('Breaker One').compareDocumentPosition(screen.getByText('Light One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText('Light One').compareDocumentPosition(screen.getByText('Earth One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(positions.every((p) => typeof p === 'number')).toBe(true);
       } finally {
         global.fetch = realFetch;
         tokenSpy.mockRestore();
