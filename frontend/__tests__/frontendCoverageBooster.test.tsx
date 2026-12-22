@@ -557,7 +557,7 @@ describe('Frontend Master Coverage Booster Suite', () => {
     expect(screen.getByText(/No RFQ Selected/i)).toBeInTheDocument();
     const backBtn = screen.getByRole('button', { name: /Back to RFQs/i });
     fireEvent.click(backBtn);
-    expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
+    expect(mockPush).toHaveBeenCalledWith('/buyer/rfq-summary');
   });
 
   test('BuyerRFQDetailsPage updates its loaded RFQ after a buyer replies to an inquiry', async () => {

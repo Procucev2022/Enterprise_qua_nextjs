@@ -98,6 +98,14 @@ describe('AddVendorButton', () => {
     expect(screen.queryByRole('heading', { name: ADD_MODAL.heading })).not.toBeInTheDocument();
   });
 
+  it('disables trigger button and prevents opening modal when disabled is true', () => {
+    render(<AddVendorButton disabled={true} />);
+    const trigger = screen.getByTestId('open-add-vendor-modal');
+    expect(trigger).toBeDisabled();
+    fireEvent.click(trigger);
+    expect(screen.queryByRole('heading', { name: ADD_MODAL.heading })).not.toBeInTheDocument();
+  });
+
   it('validates required fields, dismisses error banner, validates phone, rating, pincode, GSTIN, and missing category', async () => {
     render(<AddVendorButton buttonClassName="btn btn-primary btn-xs" iconSize={12} testId="custom-add-btn" />);
     const trigger = screen.getByTestId('custom-add-btn');

@@ -4994,6 +4994,29 @@ function makeInquiry(overrides: any = {}): any {
       renderDetails(openRfq);
       expect(screen.queryByTestId('open-add-vendor-modal')).not.toBeInTheDocument();
     });
+
+    it('disables "+ Add Vendor" when the RFQ is closed', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'buyer',
+        buyerVendors: [],
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
+      });
+
+      const closedRfq = buildRFQ({
+        id: 'rfq-closed-add-vendor',
+        rfqNumber: 'RFQ-CLOSED-1',
+        sourcingMode: 'mode_1',
+        status: 'Closed',
+      });
+      renderDetails(closedRfq);
+
+      const addBtn = screen.getByTestId('open-add-vendor-modal');
+      expect(addBtn).toBeDisabled();
+      fireEvent.click(addBtn);
+      expect(screen.queryByRole('heading', { name: UI_STRINGS.addVendorModal.heading })).not.toBeInTheDocument();
+    });
   });
 
   describe('Domain-Restricted Vendor Contact Visibility (@procucev.com) in RFQDetails', () => {

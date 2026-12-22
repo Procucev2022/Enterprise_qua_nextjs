@@ -98,7 +98,7 @@ function BuyerRFQDetailsView() {
     void load(rfqNumber);
   }, [rfqNumber, load]);
 
-  const onBack = () => router.push('/buyer/dashboard');
+  const onBack = () => router.push('/buyer/rfq-summary');
 
   if (!rfqNumber) {
     return (

@@ -4533,6 +4533,10 @@ export interface AddVendorButtonProps {
   iconSize?: number;
   /** Optional `data-testid` attribute for the trigger button (default `'open-add-vendor-modal'`). */
   testId?: string;
+  /** Optional disabled state for the trigger button (e.g. when the RFQ is closed). */
+  disabled?: boolean;
+  /** Optional tooltip title shown when the trigger button is disabled. */
+  disabledTitle?: string;
 }
 
 /**

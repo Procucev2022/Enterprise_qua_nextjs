@@ -39,6 +39,8 @@ export default function AddVendorButton({
   buttonClassName = 'btn btn-primary btn-sm flex items-center gap-1.5 shadow-sm',
   iconSize = 14,
   testId = 'open-add-vendor-modal',
+  disabled = false,
+  disabledTitle,
 }: AddVendorButtonProps) {
   const app = useApp();
   const showToast = app?.showToast;
@@ -123,6 +125,7 @@ export default function AddVendorButton({
   };
 
   const handleOpenAddModal = () => {
+    if (disabled) return;
     if (typeof ensureCategoryTaxonomy === 'function') {
       void ensureCategoryTaxonomy();
     }
@@ -497,8 +500,10 @@ export default function AddVendorButton({
       <button
         type="button"
         data-testid={testId}
+        disabled={disabled}
+        title={disabled ? (disabledTitle || 'Cannot add vendors to a closed RFQ') : undefined}
         onClick={handleOpenAddModal}
-        className={buttonClassName}
+        className={`${buttonClassName} disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <Plus size={iconSize} /> {UI_STRINGS.addVendorModal.heading}
       </button>
