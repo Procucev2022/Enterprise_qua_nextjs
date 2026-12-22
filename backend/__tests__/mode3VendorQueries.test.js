@@ -1600,4 +1600,62 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       querySpy.mockRestore();
     }
   });
+
+  test('Worker d1Db !== null reads normalized batchD1 { rows } shape and never falls back to merged LIMIT 100 query', async () => {
+    const d1Bridge = require('../src/db/d1Bridge');
+    const origGetD1 = d1Bridge.getD1Binding;
+    const origHasStorage = pool.hasStorage;
+    d1Bridge.getD1Binding = () => ({});
+    pool.hasStorage = () => true;
+    jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+
+    const legacyMinorSpy = jest.fn(async () => [
+      { id: 'legacy-noise', name: 'Merged Noise', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Panels'], status: 'ACTIVE' },
+    ]);
+    const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockImplementation(async (_db, stmts) =>
+      stmts.map((s) => {
+        const p = s.params.map((x) => String(x).toLowerCase());
+        let rows = [];
+        if (p.some((x) => x.includes('hardware'))) {
+          rows = [{ id: 'hw-w1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'hw-w1', name: 'HW Worker', majorCategory: 'IT', minorCategories: ['Hardware'], status: 'ACTIVE', pincode: '560066' }) }];
+        } else if (p.some((x) => x.includes('laptop'))) {
+          rows = [{ id: 'lap-w1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'lap-w1', name: 'Lap Worker', majorCategory: 'IT', minorCategories: ['Laptop'], status: 'ACTIVE', pincode: '560066' }) }];
+        } else if (p.some((x) => x.includes('panels'))) {
+          rows = [{ id: 'pan-w1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'pan-w1', name: 'Pan Worker', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Panels'], status: 'ACTIVE', pincode: '560066' }) }];
+        } else if (p.some((x) => x.includes('pipes'))) {
+          rows = [{ id: 'pip-w1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'pip-w1', name: 'Pip Worker', majorCategory: 'Engineering Spares - Mechanical', minorCategories: ['Pipes & Pipe Fittings'], status: 'ACTIVE', pincode: '560066' }) }];
+        }
+        // Return normalized d1Bridge.batchD1 shape: { rows, rowCount } (NO .results property!)
+        return { rows, rowCount: rows.length };
+      })
+    );
+
+    try {
+      const ranked = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        buckets: [
+          { division: 'IT', category: 'Hardware' },
+          { division: 'IT', category: 'Laptop' },
+          { division: 'Engineering Spares - Electrical', category: 'Panels' },
+          { division: 'Engineering Spares - Mechanical', category: 'Pipes & Pipe Fittings' },
+        ],
+        pincode: '560066',
+        limit: 50,
+        domainQueries: { getPublicVendorsByMinorCategoryFromDB: legacyMinorSpy },
+        storeService: { isProcucevVendor: () => true },
+      });
+
+      expect(ranked.map((v) => v.id)).toEqual(['hw-w1', 'lap-w1', 'pan-w1', 'pip-w1']);
+      expect(ranked.map((v) => v.matchedBucketCategory)).toEqual([
+        'Hardware',
+        'Laptop',
+        'Panels',
+        'Pipes & Pipe Fittings',
+      ]);
+      expect(legacyMinorSpy).not.toHaveBeenCalled();
+    } finally {
+      d1Bridge.getD1Binding = origGetD1;
+      pool.hasStorage = origHasStorage;
+      batchSpy.mockRestore();
+    }
+  });
 });
