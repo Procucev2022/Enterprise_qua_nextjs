@@ -785,7 +785,6 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   // vendor contact details across all sourcing modes (Mode 0-3).
   // Category-manager tab split remains scoped to internal oversight roles.
   const isCategoryManager = (currentRole === 'category_manager' || currentRole === 'admin') && !isVendor;
-  const canViewVendorContacts = !isVendor && canViewUnmaskedVendorContacts(currentUserSession, currentRole);
   const oversightBasePath = useWorkspaceBasePath();
   const [localRfq, setLocalRfq] = useState<RFQItem | null>(rfq);
   const [locallyDownloaded, setLocallyDownloaded] = useState(false);
@@ -830,6 +829,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   }, [rfq]);
 
   const activeRfq = localRfq || rfq;
+  const canViewVendorContacts =
+    !isVendor &&
+    canViewUnmaskedVendorContacts(currentUserSession, currentRole, {
+      rfq: activeRfq,
+      buyerAccount: activeBuyerAccount,
+    });
   const isV0 =
     activeRfq?.sourcingMode === 'mode_0' ||
     (activeRfq?.sourcingMode as any) === 'v0' ||

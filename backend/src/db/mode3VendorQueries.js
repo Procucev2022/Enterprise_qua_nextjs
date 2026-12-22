@@ -584,7 +584,7 @@ function buildD1ExactCategoryArrayClause(exactPlaceholderList) {
     (field) =>
       `(json_type(raw, '$.${field}') = 'array' AND EXISTS (SELECT 1 FROM json_each(raw, '$.${field}') je WHERE ${normExpr} IN (${exactPlaceholderList})))`
   );
-  return `(${branches.join(' OR ')})`;
+  return `(json_valid(raw) AND (${branches.join(' OR ')}))`;
 }
 
 /**
@@ -816,7 +816,12 @@ async function fetchMinorCategoryBucketsViaD1Batch(db, minors, lookupMajors, per
     const keyChunk = keys.slice(i, i + D1_BATCH_CHUNK_SIZE);
     const batchResults = await d1Bridge.batchD1(db, stmtChunk);
     for (let j = 0; j < keyChunk.length; j += 1) {
-      const rawRows = Array.isArray(batchResults?.[j]?.results) ? batchResults[j].results : [];
+      // `d1Bridge.batchD1` normalizes Workers `{ results, meta }` into `{ rows, rowCount }`;
+      // accept both shapes so Worker D1 never silently drops bucket rows to 0.
+      const entryResult = batchResults?.[j];
+      const rawRows = Array.isArray(entryResult?.rows)
+        ? entryResult.rows
+        : (Array.isArray(entryResult?.results) ? entryResult.results : []);
       const parsed = rawRows.map((row) => {
         const v = parseRawObject(row.raw);
         if (row.id && !v.id) v.id = row.id;
@@ -863,7 +868,12 @@ async function fetchMajorFallbackBucketsViaD1Batch(db, majors, perCategoryLimit,
     const keyChunk = keys.slice(i, i + D1_BATCH_CHUNK_SIZE);
     const batchResults = await d1Bridge.batchD1(db, stmtChunk);
     for (let j = 0; j < keyChunk.length; j += 1) {
-      const rawRows = Array.isArray(batchResults?.[j]?.results) ? batchResults[j].results : [];
+      // `d1Bridge.batchD1` normalizes Workers `{ results, meta }` into `{ rows, rowCount }`;
+      // accept both shapes so Worker D1 never silently drops bucket rows to 0.
+      const entryResult = batchResults?.[j];
+      const rawRows = Array.isArray(entryResult?.rows)
+        ? entryResult.rows
+        : (Array.isArray(entryResult?.results) ? entryResult.results : []);
       const parsed = rawRows.map((row) => {
         const v = parseRawObject(row.raw);
         if (row.id && !v.id) v.id = row.id;
@@ -1031,6 +1041,7 @@ async function getMode3RankedPublicVendorsFromDB({
   const exactStartMs = Date.now();
   if (resolvedBuckets.length > 0) {
     let minorBucketRows = new Map();
+    let d1BatchSucceeded = false;
     if (d1Db && lookupMajors.length > 0) {
       try {
         minorBucketRows = await fetchMinorCategoryBucketsViaD1Batch(
@@ -1040,6 +1051,7 @@ async function getMode3RankedPublicVendorsFromDB({
           perCategoryLimit,
           { pincode, city, state }
         );
+        d1BatchSucceeded = minorBucketRows.size > 0;
       } catch (err) {
         minorBucketRows = new Map();
         bucketErrors.push({ bucket: 'd1_batch_minor', error: err?.message || 'batch_failed' });
@@ -1057,7 +1069,9 @@ async function getMode3RankedPublicVendorsFromDB({
     }
 
     const hasAnyMinorRow = Array.from(minorBucketRows.values()).some((rows) => Array.isArray(rows) && rows.length > 0);
-    if (!hasAnyMinorRow && domainQueries && typeof domainQueries.getPublicVendorsByMinorCategoryFromDB === 'function' && lookupMajors.length > 0) {
+    // Only use legacy domainQueries fallback when D1 batch did not succeed (never overwrite
+    // valid Worker D1 per-bucket results with a merged cross-division LIMIT 100 query).
+    if (!hasAnyMinorRow && !d1BatchSucceeded && domainQueries && typeof domainQueries.getPublicVendorsByMinorCategoryFromDB === 'function' && lookupMajors.length > 0) {
       const aliasExpandedMinors = uniqueMinors.flatMap(expandMinorAliasVariants);
       const searchTerms = storeService && typeof storeService.minorSearchTerms === 'function'
         ? storeService.minorSearchTerms(aliasExpandedMinors)

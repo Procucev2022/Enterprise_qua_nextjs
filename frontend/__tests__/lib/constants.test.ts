@@ -1570,6 +1570,8 @@ describe('Indian address location extraction helpers', () => {
         PROCUCEV_CORPORATE_EMAIL_DOMAIN,
         MASKED_CONFIDENTIAL_VENDOR_PREFIX,
         isProcucevCorporateEmail,
+        isMode3SourcingMode,
+        hasActiveMode3Subscription,
         canViewUnmaskedVendorContacts,
         resolveFollowUpVendorEmail,
         resolveFollowUpVendorPhone,
@@ -1597,6 +1599,30 @@ describe('Indian address location extraction helpers', () => {
       expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'VERIFIED' })).toBe(true);
       expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@external.com', emailVerified: true })).toBe(false);
       expect(canViewUnmaskedVendorContacts(undefined, undefined)).toBe(false);
+
+      expect(isMode3SourcingMode('mode_3')).toBe(true);
+      expect(isMode3SourcingMode('v3')).toBe(true);
+      expect(isMode3SourcingMode({ sourcingMode: 'version_3' })).toBe(true);
+      expect(isMode3SourcingMode({ sourcingMode: 'mode_2' })).toBe(false);
+      expect(isMode3SourcingMode('mode_0')).toBe(false);
+      expect(isMode3SourcingMode(null)).toBe(false);
+
+      expect(hasActiveMode3Subscription(null)).toBe(false);
+      expect(hasActiveMode3Subscription({ unlimitedRfqAccess: true })).toBe(true);
+      expect(hasActiveMode3Subscription({ isUnlimited: true })).toBe(true);
+      expect(hasActiveMode3Subscription({ subscriptionPlan: 'version_3', subscriptionStatus: 'active' })).toBe(true);
+      expect(hasActiveMode3Subscription({ subscriptionPlan: 'version_3', subscriptionStatus: 'expired' })).toBe(false);
+      expect(hasActiveMode3Subscription({ subscriptionPlan: 'version_2', subscriptionStatus: 'active' })).toBe(false);
+      expect(hasActiveMode3Subscription({ subscriptionPlan: 'free_trial' })).toBe(false);
+
+      const extBuyer = { role: 'buyer', email: 'b@external.com', emailVerified: true };
+      const mode3Sub = { subscriptionPlan: 'version_3', subscriptionStatus: 'active' };
+      expect(canViewUnmaskedVendorContacts(extBuyer, 'buyer', { rfq: { sourcingMode: 'mode_3' }, buyerAccount: mode3Sub })).toBe(true);
+      expect(canViewUnmaskedVendorContacts(extBuyer, 'buyer', { rfq: { sourcingMode: 'mode_2' }, buyerAccount: mode3Sub })).toBe(false);
+      expect(canViewUnmaskedVendorContacts(extBuyer, 'buyer', { rfq: { sourcingMode: 'mode_1' }, buyerAccount: mode3Sub })).toBe(false);
+      expect(canViewUnmaskedVendorContacts(extBuyer, 'buyer', { rfq: { sourcingMode: 'mode_0' }, buyerAccount: mode3Sub })).toBe(false);
+      expect(canViewUnmaskedVendorContacts(extBuyer, 'buyer', { rfq: { sourcingMode: 'mode_3' }, buyerAccount: { subscriptionPlan: 'free_trial' } })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'u@procucev.com', emailVerified: false }, 'buyer', { rfq: { sourcingMode: 'mode_3' }, buyerAccount: mode3Sub })).toBe(false);
 
       expect(resolveFollowUpVendorEmail(null)).toBeNull();
       expect(resolveFollowUpVendorEmail({ vendorEmail: '  primary@v.com ' })).toBe('primary@v.com');

@@ -4183,8 +4183,42 @@ export function isRfqClosedForCalls(
 }
 
 /**
+ * Safely checks whether an RFQ object or sourcingMode string represents Mode 3.
+ */
+export function isMode3SourcingMode(
+  modeOrRfq?: string | { sourcingMode?: string | null } | null
+): boolean {
+  const raw =
+    modeOrRfq && typeof modeOrRfq === 'object'
+      ? modeOrRfq.sourcingMode
+      : modeOrRfq;
+  const mode = String(raw || '').trim().toLowerCase();
+  return mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
+}
+
+/**
+ * Checks whether a buyer account holds an active Mode 3 (or unlimited) subscription.
+ * Reuses resolveBuyerSourcingMode so free trials, expired plans, and lower tiers return false.
+ */
+export function hasActiveMode3Subscription(
+  buyerAccount?: Record<string, any> | null
+): boolean {
+  if (!buyerAccount || typeof buyerAccount !== 'object') return false;
+  if (
+    buyerAccount.unlimitedRfqAccess === true ||
+    buyerAccount.unlimitedAccess === true ||
+    buyerAccount.isUnlimited === true
+  ) {
+    return true;
+  }
+  return resolveBuyerSourcingMode(buyerAccount) === RFQ_MODES.MODE_3;
+}
+
+/**
  * Determines whether the active user session may view unmasked vendor company names,
  * email addresses, and phone numbers across follow-up details, RFQ details, and create RFQ flows.
+ * Granted to category_manager, admin, OTP-verified @procucev.com buyers, or buyers with an
+ * active Mode 3 subscription viewing a Mode 3 RFQ.
  */
 export function canViewUnmaskedVendorContacts(
   session?: {
@@ -4192,8 +4226,17 @@ export function canViewUnmaskedVendorContacts(
     email?: string | null;
     emailVerified?: boolean;
     verificationStatus?: string | null;
+    subscriptionPlan?: string | null;
+    activeSubscription?: string | null;
+    subscriptions?: any[];
+    unlimitedRfqAccess?: boolean;
+    unlimitedAccess?: boolean;
   } | null,
-  currentRole?: string | null
+  currentRole?: string | null,
+  context?: {
+    rfq?: { sourcingMode?: string | null } | null;
+    buyerAccount?: Record<string, any> | null;
+  } | null
 ): boolean {
   const effectiveRole = String(currentRole || session?.role || '').trim().toLowerCase();
   if (effectiveRole === 'vendor') {
@@ -4202,22 +4245,25 @@ export function canViewUnmaskedVendorContacts(
   if (effectiveRole === 'category_manager' || effectiveRole === 'admin') {
     return true;
   }
-  if (effectiveRole === 'buyer' && isProcucevCorporateEmail(session?.email)) {
-    if (session?.emailVerified === false) {
-      return false;
-    }
-    const status = String(session?.verificationStatus || '').trim().toUpperCase();
-    if (
-      status === 'PENDING_ONBOARDING' ||
-      status === 'PENDING_EMAIL_VERIFICATION' ||
-      status === 'UNVERIFIED' ||
-      status === 'REJECTED'
-    ) {
-      return false;
-    }
-    return true;
+  if (effectiveRole !== 'buyer') {
+    return false;
   }
-  return false;
+  const status = String(session?.verificationStatus || '').trim().toUpperCase();
+  const isProcucevDomainBuyer =
+    isProcucevCorporateEmail(session?.email) &&
+    session?.emailVerified !== false &&
+    status !== 'PENDING_ONBOARDING' &&
+    status !== 'PENDING_EMAIL_VERIFICATION' &&
+    status !== 'UNVERIFIED' &&
+    status !== 'REJECTED';
+  if (isProcucevCorporateEmail(session?.email)) {
+    return isProcucevDomainBuyer;
+  }
+  const isMode3Rfq = isMode3SourcingMode(context?.rfq);
+  const canRevealProcucevVendorDetails =
+    isProcucevDomainBuyer ||
+    (isMode3Rfq && hasActiveMode3Subscription((context?.buyerAccount ?? session) as Record<string, any> | null));
+  return canRevealProcucevVendorDetails;
 }
 
 function cleanFollowUpContactString(value: unknown): string | null {

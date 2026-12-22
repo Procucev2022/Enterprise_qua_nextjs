@@ -638,4 +638,84 @@ describe('getRfqVendorBreakdown & resolveOutreachTotalInvited', () => {
     expect(isFollowUpVendorQuoted({ bidStatus: 'Not Quoted', overallStatus: 'Responded' })).toBe(true);
     expect(isFollowUpVendorQuoted({ bidStatus: 'Not Quoted', overallStatus: 'Pending' })).toBe(false);
   });
+
+  it('merges missing assignedVendors into followUpData.vendors (e.g. 40 SMS + 17 private = 57) and caps stale inflated totalInvited', () => {
+    const smsVendors = Array.from({ length: 40 }, (_, i) => ({
+      vendorId: `proc-${i + 1}`,
+      vendorName: `Procucev Supplier ${i + 1}`,
+      companyName: `Procucev Supplier ${i + 1}`,
+      phone: `9800000${String(i).padStart(3, '0')}`,
+      contactPerson: '',
+      source: 'procucev_network',
+      vendorCategory: 'Procucev Network',
+      overallStatus: 'Pending' as const,
+      lastInteraction: '',
+      bidStatus: 'Pending' as const,
+      call: { status: 'not_dispatched' as const, lastAttempt: '' },
+      whatsapp: { status: 'pending' as const, lastAttempt: '' },
+      sms: { status: 'sent' as const, lastAttempt: '' },
+    }));
+    const privateAssigned = Array.from({ length: 17 }, (_, i) => ({
+      id: `priv-${i + 1}`,
+      name: `Private Vendor ${i + 1}`,
+      companyName: `Private Vendor ${i + 1}`,
+      email: `p${i + 1}@private.test`,
+      phone: `9900000${String(i).padStart(3, '0')}`,
+      source: 'buyer_uploaded',
+      isBuyerUploaded: true,
+    }));
+    const subsetRfq = {
+      assignedVendors: [
+        ...smsVendors.map((v) => ({ id: v.vendorId, name: v.vendorName, companyName: v.companyName })),
+        ...privateAssigned,
+        'Legacy String Vendor' as unknown as NonNullable<RFQItem['assignedVendors']>[number],
+      ],
+      followUpData: {
+        rfqNumber: 'RFQ-SUBSET-58',
+        totalInvited: 40,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 40, delivered: 0, read: 0, replied: 0 },
+        smsStats: { total: 40, sent: 40, delivered: 0, clicked: 0 },
+        emailStats: { total: 40, delivered: 0, sent24h: 0, opened: 0 },
+        vendors: smsVendors,
+      },
+    };
+    const merged = normalizeFollowUpVendors(subsetRfq);
+    expect(merged).toHaveLength(58);
+    expect(merged.some((v) => v.vendorId === 'priv-1' && v.isBuyerUploaded === true)).toBe(true);
+    const subsetMetrics = computeRFQFollowUpMetrics({ ...subsetRfq, quotesCount: 0, quotes: [] });
+    expect(subsetMetrics.totalVendors).toBe(58);
+    expect(subsetMetrics.totalInvited).toBe(58);
+    expect(subsetMetrics.smsTotal).toBe(58);
+    expect(subsetMetrics.waTotal).toBe(58);
+    expect(subsetMetrics.emailTotal).toBe(58);
+
+    // Stale inflated totalInvited=57 when actual roster is 40 caps to 40
+    const staleRfq = {
+      assignedVendors: smsVendors.map((v) => ({ id: v.vendorId, name: v.vendorName, companyName: v.companyName })),
+      procucevVendorCount: 38,
+      quotesCount: 0,
+      quotes: [],
+      followUpData: {
+        rfqNumber: 'RFQ262212868607',
+        totalInvited: 57,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 57, delivered: 0, read: 0, replied: 0 },
+        smsStats: { total: 57, sent: 40, delivered: 0, clicked: 0 },
+        emailStats: { total: 57, delivered: 0, sent24h: 0, opened: 0 },
+        vendors: smsVendors,
+      },
+    };
+    const staleMetrics = computeRFQFollowUpMetrics(staleRfq);
+    expect(staleMetrics.totalVendors).toBe(40);
+    expect(staleMetrics.totalInvited).toBe(40);
+    expect(staleMetrics.smsTotal).toBe(40);
+    expect(staleMetrics.waTotal).toBe(40);
+    expect(staleMetrics.emailTotal).toBe(40);
+    expect(staleMetrics.smsDelivered).toBe(40);
+  });
 });

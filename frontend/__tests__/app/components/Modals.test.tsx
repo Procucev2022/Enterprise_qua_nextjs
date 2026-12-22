@@ -2614,8 +2614,8 @@ describe('Modals.tsx', () => {
         />
       );
 
-      // Verify +2 more is displayed
-      expect(screen.getByText('+2 more')).toBeInTheDocument();
+      // Verify +3 more is displayed (7 follow-up rows + 1 missing assignedVendor v-b2 = 8 total)
+      expect(screen.getByText('+3 more')).toBeInTheDocument();
 
       // Verify Procucev Network vendor tag
       expect(screen.getByText('Procucev Sourced Vendor')).toBeInTheDocument();
@@ -3605,6 +3605,73 @@ describe('Modals.tsx', () => {
       expect(screen.getByRole('dialog', { name: 'Vendor Contact Details' })).toBeInTheDocument();
       expect(screen.getByText('govardhan.kilari@procucev.com')).toBeInTheDocument();
       expect(screen.getByText('+91 9966766905')).toBeInTheDocument();
+    });
+
+    it('unmasks persisted confidential snapshot names for authorized Mode 3 viewers and filters SMS tab strictly to dispatched rows', () => {
+      const rfq = {
+        id: 'rfq-m3-unmask',
+        rfqNumber: 'RFQ-M3-UNMASK',
+        title: 'Mode 3 Unmask Snapshot',
+        sourcingMode: 'mode_3',
+        createdAt: '2026-12-22T12:00:00.000Z',
+        assignedVendors: [
+          {
+            id: 'v-snap-1',
+            name: 'Unmasked Motors Pvt Ltd',
+            companyName: 'Unmasked Motors Pvt Ltd',
+            email: 'sales@unmaskedmotors.in',
+            phone: '9876500001',
+          },
+          {
+            id: 'v-priv-1',
+            name: 'Buyer Private Co',
+            companyName: 'Buyer Private Co',
+            email: 'desk@buyerpriv.in',
+            phone: '9876500002',
+            source: 'buyer_uploaded',
+            isBuyerUploaded: true,
+          },
+        ],
+        quotes: [],
+        followUpData: {
+          rfqNumber: 'RFQ-M3-UNMASK',
+          totalInvited: 2,
+          vendors: [
+            {
+              vendorId: 'v-snap-1',
+              vendorName: 'Procucev Verified Vendor #1',
+              companyName: 'Procucev Verified Vendor #1',
+              vendorCategory: 'Procucev Network',
+              sms: { status: 'sent', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'pending', lastAttempt: '' },
+            },
+          ],
+        },
+      } as unknown as RFQItem;
+
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        rfqs: [rfq],
+        buyerVendors: [{ id: 'v-snap-1', name: 'Roster Motors Pvt Ltd', email: 'r@m.in', phone: '90000' }],
+        activeBuyerAccount: { id: 'b-m3', unlimitedRfqAccess: true, rfqMode: 'mode_3' },
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'proc@external-m3.com', emailVerified: true },
+        triggerChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+        setSelectedRFQForDeepDive: jest.fn(),
+      });
+
+      render(<RFQFollowUpDeepDiveModal isOpen rfq={rfq} onClose={jest.fn()} />);
+
+      // Unmasks snapshot via assignedObj and shows merged private vendor in All Channels (2)
+      expect(screen.getByText('All Channels (2)')).toBeInTheDocument();
+      expect(screen.getByText('Unmasked Motors Pvt Ltd')).toBeInTheDocument();
+      expect(screen.getByText('Buyer Private Co')).toBeInTheDocument();
+
+      // SMS 5m tab hides un-dispatched merged private row
+      fireEvent.click(screen.getByRole('button', { name: /SMS 5m/i }));
+      expect(screen.getByText('Unmasked Motors Pvt Ltd')).toBeInTheDocument();
+      expect(screen.queryByText('Buyer Private Co')).not.toBeInTheDocument();
     });
   });
 });
