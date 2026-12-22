@@ -261,7 +261,31 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   );
   const [showColumnSettings, setShowColumnSettings] = useState(false);
 
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const isSyncingScroll = useRef(false);
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
+  const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
+
+  const syncScrollPosition = (
+    source: HTMLDivElement | null,
+    target: HTMLDivElement | null
+  ) => {
+    if (isSyncingScroll.current || !source || !target) return;
+    isSyncingScroll.current = true;
+    target.scrollLeft = source.scrollLeft;
+    requestAnimationFrame(() => {
+      isSyncingScroll.current = false;
+    });
+  };
+
+  const handleTopScroll = () => {
+    syncScrollPosition(topScrollRef.current, tableContainerRef.current);
+  };
+
+  const handleTableScroll = () => {
+    syncScrollPosition(tableContainerRef.current, topScrollRef.current);
+  };
 
   const sortedRFQs = useMemo(() => sortTableRows(filteredRFQs, tableSort), [filteredRFQs, tableSort]);
 
@@ -270,6 +294,28 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   const currentPage = Math.min(page, totalPages);
   const startIndex = (currentPage - 1) * pageSize;
   const visibleRFQs = sortedRFQs.slice(startIndex, startIndex + pageSize);
+
+  useEffect(() => {
+    const el = tableContainerRef.current;
+    const updateScrollMetrics = () => {
+      const current = tableContainerRef.current;
+      if (!current) return;
+      const { scrollWidth, clientWidth } = current;
+      setTableScrollWidth(scrollWidth);
+      setHasHorizontalOverflow(scrollWidth > clientWidth);
+    };
+    updateScrollMetrics();
+    window.addEventListener('resize', updateScrollMetrics);
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateScrollMetrics);
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', updateScrollMetrics);
+      observer?.disconnect();
+    };
+  }, [visibleRFQs.length, columns]);
 
   const paginationItems = useMemo(
     () => getPaginationItems(currentPage, totalPages),
@@ -595,9 +641,25 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0 min-w-0 glass-panel rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 overflow-hidden w-full max-w-full">
+          {hasHorizontalOverflow && (
+            <div className="w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-800/50 shrink-0">
+              <div
+                ref={topScrollRef}
+                data-testid="rfq-summary-top-scroller"
+                onScroll={handleTopScroll}
+                className="w-full overflow-x-auto overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
+                style={{ height: '14px' }}
+                tabIndex={-1}
+                aria-hidden="true"
+              >
+                <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, height: '1px' }} />
+              </div>
+            </div>
+          )}
           <div
             ref={tableContainerRef}
             data-testid="rfq-summary-table-container"
+            onScroll={handleTableScroll}
             className="flex-1 min-h-[360px] max-h-[calc(100vh-300px)] overflow-auto no-scrollbar w-full max-w-full min-w-0"
           >
             <table className="w-full text-left text-xs border-collapse">
