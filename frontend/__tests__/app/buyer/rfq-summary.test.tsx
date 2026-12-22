@@ -763,4 +763,38 @@ describe('Buyer RFQ Summary: details action and unset budget', () => {
     });
     expect(screen.getByText('2001')).toBeInTheDocument();
   });
+
+  it('renders synchronized top horizontal scrollbar when table overflows horizontally', () => {
+    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => 1600 });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 900 });
+
+    (useApp as jest.Mock).mockReturnValue({
+      rfqs: [buildRFQ({ id: 'r-scroll', rfqNumber: 'RFQ-SCROLL-1' })],
+      activeBuyerAccount: TEST_BUYER_ACCOUNT,
+      showToast: jest.fn(),
+      setSelectedRFQForMatrix: jest.fn(),
+      openRFQDeepDive: jest.fn(),
+      ensureRFQs: jest.fn().mockResolvedValue(undefined),
+    });
+
+    try {
+      render(
+        <RFQSummary onViewQuotes={onViewQuotes} onCreateRFQ={onCreateRFQ} onViewDetails={onViewDetails} />
+      );
+      const topScroller = screen.getByTestId('rfq-summary-top-scroller') as HTMLDivElement;
+      const tableContainer = screen.getByTestId('rfq-summary-table-container') as HTMLDivElement;
+
+      topScroller.scrollLeft = 240;
+      fireEvent.scroll(topScroller);
+      expect(tableContainer.scrollLeft).toBe(240);
+
+      tableContainer.scrollLeft = 120;
+      fireEvent.scroll(tableContainer);
+    } finally {
+      if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth);
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
+    }
+  });
 });
