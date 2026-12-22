@@ -61,6 +61,7 @@ const DEFAULT_INFRA_COLUMNS: ColumnDef[] = [
   { key: 'companyName', label: STRINGS.columns.companyName, visible: true },
   { key: 'email', label: STRINGS.columns.email, visible: true, required: true },
   { key: 'phone', label: STRINGS.columns.phone, visible: true },
+  { key: 'password', label: STRINGS.columns.password, visible: false },
   { key: 'address', label: STRINGS.columns.address, visible: true },
   { key: 'registerDate', label: STRINGS.columns.registerDate, visible: true },
   { key: 'role', label: STRINGS.columns.role, visible: true },
@@ -602,6 +603,14 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
             className="text-slate-700 dark:text-slate-300 font-mono text-[11px]"
           />
         );
+      case 'password':
+        return (
+          <ExcelCellPopover
+            text={account.password || '—'}
+            position={position}
+            className="text-slate-700 dark:text-slate-200 font-mono text-[11px]"
+          />
+        );
       case 'address':
         return (
           <ExcelCellPopover
@@ -886,7 +895,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
               {STRINGS.loadingAccounts}
             </div>
           ) : (
-            <table className="w-full table-fixed text-left text-xs border-collapse min-w-[1040px]">
+            <table className={`w-full table-fixed text-left text-xs border-collapse ${visibleColumns.some((c) => c.key === 'password') ? 'min-w-[1180px]' : 'min-w-[1040px]'}`}>
               <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 font-semibold select-none">
                 <tr>
                   {visibleColumns.map((col) => {
@@ -899,7 +908,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
                           ? 'w-[110px]'
                           : key === 'registerDate'
                             ? 'w-[120px]'
-                            : key === 'phone'
+                            : key === 'phone' || key === 'password'
                               ? 'w-[140px]'
                               : key === 'email'
                                 ? 'w-[210px]'

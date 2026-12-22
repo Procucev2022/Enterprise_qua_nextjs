@@ -25,6 +25,7 @@ const BASE_ACCOUNTS: AdminAccountRecord[] = [
     name: 'Rohan Sharma',
     email: 'rohan.procurement.operations@apexengineering.example.com',
     phone: '+919876543210',
+    password: 'ApexLongPassword#2026!SuperSecretEnterpriseValue',
     address: 'Plot 42, Chakan MIDC Phase II, Pune, Maharashtra 410501',
     registerDate: '2026-10-10T09:00:00.000Z',
     role: 'buyer',
@@ -37,6 +38,7 @@ const BASE_ACCOUNTS: AdminAccountRecord[] = [
     name: 'Meera Nair',
     email: 'meera@deltainfra.com',
     phone: '+919876543211',
+    password: 'DeltaPass@1',
     address: 'Kochi, Kerala',
     registerDate: '2026-10-12T09:00:00.000Z',
     role: 'buyer',
@@ -49,6 +51,7 @@ const BASE_ACCOUNTS: AdminAccountRecord[] = [
     name: 'Anil Kulkarni',
     email: 'sales@bharatpumps.com',
     phone: '+919876543212',
+    password: 'BharatPass@2',
     address: 'Rajkot, Gujarat',
     registerDate: '2026-10-11T09:00:00.000Z',
     role: 'vendor',
@@ -61,6 +64,7 @@ const BASE_ACCOUNTS: AdminAccountRecord[] = [
     name: 'Priya Singh',
     email: 'quotes@zigmavalves.com',
     phone: '+919876543213',
+    password: '',
     address: 'Chennai, Tamil Nadu',
     registerDate: '2026-10-13T09:00:00.000Z',
     role: 'vendor',
@@ -201,6 +205,7 @@ function makeMockFetch(initialAccounts = [...BASE_ACCOUNTS], initialCounts = { .
         name: body.name || 'New Contact',
         email: String(body.email).toLowerCase(),
         phone: String(body.phone),
+        password: body.password || 'Temp@123456',
         address: body.address || '',
         registerDate: '2026-12-01T12:00:00.000Z',
         role: body.role,
@@ -288,6 +293,26 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     expect(screen.getByTestId('role-tab-buyer')).toHaveTextContent('Buyer Logins (2)');
     expect(screen.getByTestId('role-tab-vendor')).toHaveTextContent('Vendor Logins (2)');
 
+    // Password column is hidden by default until enabled in the Gear column menu
+    expect(screen.queryByTestId('sort-col-password')).not.toBeInTheDocument();
+    expect(screen.queryByText('DeltaPass@1')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('toolbar-gear-btn'));
+    const passwordToggle = await screen.findByLabelText(`Toggle column: ${STRINGS.columns.password}`);
+    expect(passwordToggle).not.toBeChecked();
+    fireEvent.click(passwordToggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+    expect(screen.getByTestId('sort-col-password')).toBeInTheDocument();
+    expect(screen.getByText('DeltaPass@1')).toBeInTheDocument();
+    expect(screen.getByText('BharatPass@2')).toBeInTheDocument();
+
+    // Hovering password cell displays full untruncated exact password in popover
+    const longPassNode = screen.getByText('ApexLongPassword#2026!SuperSecretEnterpriseValue');
+    fireEvent.mouseEnter(longPassNode.parentElement as HTMLElement);
+    expect(await screen.findByTestId('excel-cell-popover')).toHaveTextContent('ApexLongPassword#2026!SuperSecretEnterpriseValue');
+    fireEvent.mouseLeave(longPassNode.parentElement as HTMLElement);
+
     // Square icon-only refresh button contains zero visible text
     const refreshBtn = screen.getByTestId('toolbar-refresh-btn');
     expect(refreshBtn.textContent?.trim()).toBe('');
@@ -330,7 +355,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.mouseLeave(row2Cell.parentElement as HTMLElement);
     expect(screen.queryByTestId('excel-cell-popover')).not.toBeInTheDocument();
 
-    const { unmount } = render(
+    const { container, unmount } = render(
       <>
         <ExcelCellPopover text="" />
         <ExcelCellPopover text="Same text" secondaryText="Same text">
@@ -338,8 +363,8 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
         </ExcelCellPopover>
       </>
     );
-    expect(screen.getByText('—')).toBeInTheDocument();
-    expect(screen.getByText('Custom Child')).toBeInTheDocument();
+    expect(within(container).getByText('—')).toBeInTheDocument();
+    expect(within(container).getByText('Custom Child')).toBeInTheDocument();
     unmount();
   });
 
@@ -412,10 +437,11 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     expect(saved[0].key).toBe('email');
     expect(saved.find((c: { key: string; visible: boolean }) => c.key === 'address')?.visible).toBe(false);
 
-    // Reopen and Reset to Default (Reset applies and closes the modal)
+    // Reopen and Reset to Default (Reset applies and closes the modal, restoring Password to hidden)
     fireEvent.click(screen.getByTestId('toolbar-gear-btn'));
     fireEvent.click(screen.getByRole('button', { name: /Reset to Default/i }));
     expect(await screen.findByTestId('sort-col-address')).toBeInTheDocument();
+    expect(screen.queryByTestId('sort-col-password')).not.toBeInTheDocument();
   });
 
   test('supports ascending/descending sorting per column, search, role tabs, and per-column filters', async () => {
@@ -448,6 +474,16 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
 
     fireEvent.click(screen.getByTestId('role-tab-all'));
 
+    // Enable Password column from Gear menu before sorting/filtering by Password
+    fireEvent.click(screen.getByTestId('toolbar-gear-btn'));
+    fireEvent.click(await screen.findByLabelText(`Toggle column: ${STRINGS.columns.password}`));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+    // Sort by Password ascending
+    fireEvent.click(screen.getByTestId('sort-col-password'));
+    rows = screen.getAllByTestId(/^account-row-/);
+    expect(rows[0]).toHaveTextContent('Zigma Valves India');
+
     // Global search
     fireEvent.change(screen.getByTestId('accounts-search-input'), { target: { value: 'Rajkot' } });
     expect(screen.getByText('Bharat Pumps Limited')).toBeInTheDocument();
@@ -459,6 +495,11 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.change(screen.getByTestId('col-filter-companyName'), { target: { value: 'Delta' } });
     expect(screen.getByText('Delta Infra Projects')).toBeInTheDocument();
     expect(screen.queryByText('Bharat Pumps Limited')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: STRINGS.clearFiltersButton }));
+    fireEvent.change(screen.getByTestId('col-filter-password'), { target: { value: 'BharatPass@2' } });
+    expect(screen.getByText('Bharat Pumps Limited')).toBeInTheDocument();
+    expect(screen.queryByText('Delta Infra Projects')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: STRINGS.clearFiltersButton }));
     fireEvent.change(screen.getByTestId('col-filter-status'), { target: { value: 'Inactive' } });
@@ -500,6 +541,10 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.click(within(modal).getByTestId('create-account-submit-btn'));
 
     expect(await screen.findByText('Nova Turbines')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('toolbar-gear-btn'));
+    fireEvent.click(await screen.findByLabelText(`Toggle column: ${STRINGS.columns.password}`));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.getByText('Pass@1234')).toBeInTheDocument();
     expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 3');
     expect(screen.getByTestId('role-tab-all')).toHaveTextContent('All Accounts (5)');
     expect(latestSnap.vendorEmails).toContain('nova@suppliers.com');
@@ -907,7 +952,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
   });
 
   test('covers refresh toast variants and fallback error handling for create/convert', async () => {
-    let statusMode: 'connected' | 'disconnected' | 'failNoMsg' | 'throw' = 'disconnected';
+    let statusMode: 'connected' | 'connectedNoLatency' | 'notConfigured' | 'disconnected' | 'failNoMsg' | 'throw' = 'disconnected';
     let postShouldSucceed = false;
     (global.fetch as jest.Mock).mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.includes('/api/db/status')) {
@@ -917,15 +962,28 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
         if (statusMode === 'failNoMsg') {
           return { ok: false, status: 500, json: async () => ({ success: false }) };
         }
+        if (statusMode === 'notConfigured') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              isConfigured: false,
+              isConnected: false,
+              provider: 'sqlite',
+              database: 'sqlite',
+            }),
+          };
+        }
         return {
           ok: true,
           status: 200,
           json: async () => ({
             success: true,
             isConfigured: true,
-            isConnected: statusMode === 'connected',
-            providerLabel: statusMode === 'connected' ? 'Cloudflare D1' : '',
-            latencyMs: 14,
+            isConnected: statusMode === 'connected' || statusMode === 'connectedNoLatency',
+            providerLabel: statusMode === 'connected' || statusMode === 'connectedNoLatency' ? 'Cloudflare D1' : '',
+            latencyMs: statusMode === 'connected' ? 14 : undefined,
           }),
         };
       }
@@ -991,12 +1049,27 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     await waitFor(() => expect(screen.getByTestId('db-status-pill')).toBeInTheDocument());
 
     // Refresh when status fetch throws -> covers catch + userInitiated warning
+    await waitFor(() => expect(screen.getByTestId('toolbar-refresh-btn')).not.toBeDisabled());
     statusMode = 'throw';
     fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
 
     // Refresh when connected -> covers success toast branch
+    await waitFor(() => expect(screen.getByTestId('toolbar-refresh-btn')).not.toBeDisabled());
     statusMode = 'connected';
     fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
+    await waitFor(() => expect(screen.getByTestId('db-status-pill')).toHaveTextContent('Connected (14 ms)'));
+
+    // Refresh when connected without latencyMs -> covers databaseConnectedNoLatency branch
+    await waitFor(() => expect(screen.getByTestId('toolbar-refresh-btn')).not.toBeDisabled());
+    statusMode = 'connectedNoLatency';
+    fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
+    await waitFor(() => expect(screen.getByTestId('db-status-pill')).toHaveTextContent(STRINGS.databaseConnectedNoLatency));
+
+    // Refresh when not configured -> covers notConfigured pill & binding === label branches
+    await waitFor(() => expect(screen.getByTestId('toolbar-refresh-btn')).not.toBeDisabled());
+    statusMode = 'notConfigured';
+    fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
+    await waitFor(() => expect(screen.getByTestId('db-status-pill')).toHaveTextContent(STRINGS.databaseNotConfigured));
 
     // Convert role fallback error without .error message
     fireEvent.click(screen.getByTestId('switch-role-btn-acc-b1'));

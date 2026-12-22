@@ -4384,6 +4384,7 @@ export const UI_STRINGS = {
       companyName: 'Company Name',
       email: 'Email',
       phone: 'Phone Number',
+      password: 'Password',
       address: 'Address',
       registerDate: 'Register Date',
       role: 'Portal Role',

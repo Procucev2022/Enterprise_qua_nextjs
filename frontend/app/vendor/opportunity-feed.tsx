@@ -6,6 +6,7 @@ import { useApp } from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
+import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import { searchCategoryOptions } from '@/lib/categorySearch';
@@ -277,17 +278,17 @@ export default function OpportunityFeed({
   const isMyQuote = React.useCallback((q: any) => {
     if (!q) return false;
     const sessionEmail = (currentUserSession?.email ?? '').toLowerCase().trim();
-    const qEmail = (q.vendorEmail ?? '').toLowerCase().trim();
-    if (sessionEmail && qEmail === sessionEmail) return true;
-
     const myVendorId = String(currentUserSession?.orgId ?? (currentUserSession as any)?.vendorId ?? '').trim().toLowerCase();
-    const qVendorId = String(q.vendorId ?? '').trim().toLowerCase();
-    if (myVendorId && qVendorId === myVendorId) return true;
-
     const myVendorName = (currentUserSession?.orgName ?? currentUserSession?.name ?? '').toLowerCase().trim();
-    const qName = (q.vendorName ?? '').toLowerCase().trim();
-    if (myVendorName && qName === myVendorName) return true;
-
+    if (
+      isVendorQuoteMatch(q, {
+        vendorId: myVendorId,
+        email: sessionEmail,
+        names: [myVendorName],
+      })
+    ) {
+      return true;
+    }
     return !sessionEmail && !myVendorId && !myVendorName;
   }, [currentUserSession]);
 
@@ -315,8 +316,10 @@ export default function OpportunityFeed({
         const rawAmt = quote?.totalPrice ?? (quote as any)?.totalAmount ?? quote?.unitPrice;
         const totalAmount = typeof rawAmt === 'number' && Number.isFinite(rawAmt) ? rawAmt : null;
 
-        const isWithin48h = Boolean(submittedAt && Date.now() - new Date(submittedAt).getTime() < 48 * 60 * 60 * 1000);
-        const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || isWithin48h;
+        const { isBuyerHidden } = resolveVendorBuyerVisibility({
+          buyerDetailsHidden: rfq.buyerDetailsHidden,
+          quotes: myQuotes as any,
+        });
         const buyerDetails = isBuyerHidden
           ? 'Protected'
           : (rfq.buyerAccountName || rfq.buyerCompany || 'Procurement Team');
@@ -1169,11 +1172,22 @@ export default function OpportunityFeed({
         const isODirect = isOwnBuyerRfq(o) && !isOPublic;
         const oSubmitted = submittedBids.some((b) => b.rfqNumber === o.rfqNumber);
         const oQuote = (oRfq?.quotes || []).find(isMyQuote);
-        const oQuoteTime = oQuote?.submittedAt || (oQuote as any)?.createdAt;
-        const oWithin48h = !isODirect && oSubmitted && oQuoteTime && (Date.now() - new Date(oQuoteTime).getTime() < 48 * 60 * 60 * 1000);
-        const oHidden = Boolean(o.buyerDetailsHidden) || Boolean((oRfq as any)?.buyerDetailsHidden) || Boolean(oWithin48h);
-        const canView = !oHidden && (isODirect || (oSubmitted && !oWithin48h));
-        const buyer = oHidden ? 'protected (48h)' : canView ? (o.buyer || '').toLowerCase() : 'procucev';
+        const oVisibility = resolveVendorBuyerVisibility({
+          buyerDetailsHidden:
+            o.buyerDetailsHidden === true || (oRfq as any)?.buyerDetailsHidden === true
+              ? true
+              : o.buyerDetailsHidden === false || (oRfq as any)?.buyerDetailsHidden === false
+              ? false
+              : undefined,
+          quotes: oQuote ? [oQuote as any] : [],
+          isDirectBuyer: isODirect,
+          isSubmittedOverride: oSubmitted,
+        });
+        const buyer = oVisibility.isBuyerHidden
+          ? 'protected'
+          : oVisibility.canViewBuyerDetails
+          ? (o.buyer || '').toLowerCase()
+          : 'procucev';
         const cat = `${o.majorCategory || ''} ${o.minorCategory || ''}`.toLowerCase();
         return title.includes(q) || rfqNum.includes(q) || buyer.includes(q) || cat.includes(q);
       });
@@ -1287,10 +1301,18 @@ export default function OpportunityFeed({
     const isDirectClient = isDirect && !isPublicMode;
 
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
-    const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-    const isWithin48h = !isDirectClient && isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
-    const isBuyerHidden = Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as any)?.buyerDetailsHidden) || Boolean(isWithin48h);
-    const canViewBuyer = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
+    const explicitBuyerHidden =
+      opp.buyerDetailsHidden === true || (rfqRecord as any)?.buyerDetailsHidden === true
+        ? true
+        : opp.buyerDetailsHidden === false || (rfqRecord as any)?.buyerDetailsHidden === false
+        ? false
+        : undefined;
+    const { isBuyerHidden, canViewBuyerDetails: canViewBuyer } = resolveVendorBuyerVisibility({
+      buyerDetailsHidden: explicitBuyerHidden,
+      quotes: quote ? [quote as any] : [],
+      isDirectBuyer: isDirectClient,
+      isSubmittedOverride: isSubmitted,
+    });
 
     const buyerCompanyName = isBuyerHidden
       ? 'Protected'
