@@ -1276,4 +1276,151 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       batchSpy.mockRestore();
     }
   });
+
+  test('covers vendorController buckets JSON parsing and storeService mode3Buckets derivation branches', async () => {
+    const vendorController = require('../src/controllers/vendorController');
+    const origHasStorage = pool.hasStorage;
+    pool.hasStorage = () => true;
+    const rankSpy = jest.spyOn(mode3VendorQueries, 'getMode3RankedPublicVendorsFromDB').mockResolvedValue([]);
+    const makeRes = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() });
+    const next = jest.fn();
+
+    try {
+      // 1. Valid buckets JSON array (includes blank category filtered out + missing division)
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'b@x.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT',
+            minors: 'Hardware',
+            buckets: JSON.stringify([
+              { division: 'IT', category: 'Hardware' },
+              { category: 'Laptop' },
+              { division: 'IT', category: '   ' },
+              null,
+            ]),
+          },
+        },
+        makeRes(),
+        next
+      );
+      expect(rankSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          buckets: [
+            { division: 'IT', category: 'Hardware' },
+            { division: '', category: 'Laptop' },
+          ],
+        })
+      );
+
+      // 2. Non-array JSON buckets -> ignored cleanly
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'b@x.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT',
+            buckets: JSON.stringify({ division: 'IT', category: 'Hardware' }),
+          },
+        },
+        makeRes(),
+        next
+      );
+      expect(rankSpy).toHaveBeenLastCalledWith(expect.not.objectContaining({ buckets: expect.anything() }));
+
+      // 3. Malformed JSON buckets -> caught safely without 500
+      const malformedRes = makeRes();
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'b@x.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT',
+            buckets: '{not-valid-json',
+          },
+        },
+        malformedRes,
+        next
+      );
+      expect(malformedRes.status).not.toHaveBeenCalledWith(500);
+      expect(next).not.toHaveBeenCalled();
+
+      // 4. Empty buckets JSON array -> ignored cleanly
+      await vendorController.getVendors(
+        {
+          user: { role: 'buyer', email: 'b@x.test' },
+          query: {
+            page: '1',
+            pageSize: '50',
+            publicOnly: 'true',
+            mode3: 'true',
+            majors: 'IT',
+            buckets: '   ',
+          },
+        },
+        makeRes(),
+        next
+      );
+
+      // 5. storeService.autoAssignVendorsFromDB mode3Buckets derivation (majorCategory/minorCategory, category/minor, 'all', blank, duplicate)
+      jest.spyOn(storeService, '_appendRFQAssignmentsDurably').mockImplementation(async (r, additions) => ({
+        updatedRFQ: { ...r, assignedVendors: additions },
+        committedAdditions: additions,
+      }));
+      jest.spyOn(storeService, '_persistRFQ').mockReturnValue(true);
+
+      await storeService.autoAssignVendorsFromDB(
+        {
+          id: 'rfq-m3-buckets-cov',
+          rfqNumber: 'RFQ-M3-BC',
+          sourcingMode: 'mode_3',
+          category: 'IT',
+          extractedEntities: [
+            { majorCategory: 'IT', minorCategory: 'Hardware' },
+            { majorCategory: 'IT', minorCategory: 'Hardware' }, // duplicate
+            { category: 'Engineering Spares - Mechanical', minor: 'Hardwares' }, // alias field names
+            { majorCategory: 'IT', minorCategory: 'all' }, // skipped
+            { majorCategory: 'IT', minorCategory: '' }, // skipped
+            {}, // blank skipped
+          ],
+          assignedVendors: [],
+        },
+        { deferChasers: true }
+      );
+      expect(rankSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          buckets: [
+            { division: 'IT', category: 'Hardware' },
+            { division: 'Engineering Spares - Mechanical', category: 'Hardwares' },
+          ],
+        })
+      );
+
+      // 6. storeService.autoAssignVendorsFromDB with non-array extractedEntities
+      await storeService.autoAssignVendorsFromDB(
+        {
+          id: 'rfq-m3-no-ent',
+          rfqNumber: 'RFQ-M3-NE2',
+          sourcingMode: 'mode_3',
+          category: 'IT',
+          extractedEntities: null,
+          assignedVendors: [],
+        },
+        { deferChasers: true }
+      );
+    } finally {
+      pool.hasStorage = origHasStorage;
+      rankSpy.mockRestore();
+    }
+  });
 });
