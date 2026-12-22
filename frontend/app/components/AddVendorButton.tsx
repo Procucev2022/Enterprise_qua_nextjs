@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Check, Plus, Search, Users, X } from 'lucide-react';
+import { AlertCircle, Check, Plus, Search, Tag, Users, X } from 'lucide-react';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import {
@@ -11,6 +11,7 @@ import {
   isBuyerUploadedVendor,
   isPlaceholderVendorCategory,
   isVendorInactive,
+  normalizeVendorCategoryList,
   parseVendorPhoneInput,
   resolveVendorSubmittedCategories,
 } from '@/lib/constants';
@@ -38,6 +39,8 @@ export default function AddVendorButton({
   buttonClassName = 'btn btn-primary btn-sm flex items-center gap-1.5 shadow-sm',
   iconSize = 14,
   testId = 'open-add-vendor-modal',
+  disabled = false,
+  disabledTitle,
 }: AddVendorButtonProps) {
   const app = useApp();
   const showToast = app?.showToast;
@@ -45,6 +48,7 @@ export default function AddVendorButton({
   const allStoredVendors = Array.isArray(app?.buyerVendors) ? app.buyerVendors : [];
   const buyerVendors = allStoredVendors.filter((v) => isBuyerUploadedVendor(v));
   const ensureVendors = app?.ensureVendors;
+  const updateBuyerVendor = app?.updateBuyerVendor;
   const categoryTaxonomy = app?.categoryTaxonomy;
   const ensureCategoryTaxonomy = app?.ensureCategoryTaxonomy;
 
@@ -53,6 +57,12 @@ export default function AddVendorButton({
   const [existingVendorSearch, setExistingVendorSearch] = useState('');
   const [selectedExistingVendorIds, setSelectedExistingVendorIds] = useState<string[]>([]);
   const [isSubmittingExisting, setIsSubmittingExisting] = useState(false);
+  const [assigningCategoryVendor, setAssigningCategoryVendor] = useState<any | null>(null);
+  const [assignCatMajor, setAssignCatMajor] = useState('');
+  const [assignCatMajors, setAssignCatMajors] = useState<string[]>([]);
+  const [assignCatMinors, setAssignCatMinors] = useState<string[]>([]);
+  const [assignCatInput, setAssignCatInput] = useState('');
+  const [isSavingCategory, setIsSavingCategory] = useState(false);
   const [isSubmittingAdd, setIsSubmittingAdd] = useState(false);
 
   const [formName, setFormName] = useState('');
@@ -115,6 +125,7 @@ export default function AddVendorButton({
   };
 
   const handleOpenAddModal = () => {
+    if (disabled) return;
     if (typeof ensureCategoryTaxonomy === 'function') {
       void ensureCategoryTaxonomy();
     }
@@ -124,6 +135,7 @@ export default function AddVendorButton({
     clearModalErrors();
     setExistingVendorSearch('');
     setSelectedExistingVendorIds([]);
+    setAssigningCategoryVendor(null);
     setModalMode(rfqId && buyerVendors.length > 0 ? 'existing' : 'new');
     setFormName('');
     setFormMajorCategory('');
@@ -142,7 +154,84 @@ export default function AddVendorButton({
   };
 
   const closeAddModal = () => setAddModalOpen(false);
-  const isModalBusy = isSubmittingAdd || isSubmittingExisting;
+  const isModalBusy = isSubmittingAdd || isSubmittingExisting || isSavingCategory;
+
+  const hasVendorCategory = (v: any): boolean => {
+    const major = String(v?.majorCategory || '').trim();
+    if (major && !isPlaceholderVendorCategory(major)) return true;
+    if (normalizeVendorCategoryList(v?.minorCategories).length > 0) return true;
+    if (Array.isArray(v?.vendorSelectedCategories) && normalizeVendorCategoryList(v.vendorSelectedCategories).length > 0) {
+      return true;
+    }
+    if (Array.isArray(v?.clientMappedCategories) && normalizeVendorCategoryList(v.clientMappedCategories).length > 0) {
+      return true;
+    }
+    return false;
+  };
+
+  const openAssignCategoryForVendor = (vendor: any) => {
+    setFormValidationError(null);
+    const existingMajor = String(vendor?.majorCategory || '').trim();
+    const validMajor = existingMajor && !isPlaceholderVendorCategory(existingMajor) ? existingMajor : '';
+    const existingMinors = normalizeVendorCategoryList(vendor?.minorCategories);
+    setAssignCatMajor(validMajor);
+    setAssignCatMajors(validMajor ? [validMajor] : []);
+    setAssignCatMinors(existingMinors);
+    setAssignCatInput('');
+    setAssigningCategoryVendor(vendor);
+  };
+
+  const handleAddAssignCategoryTag = (tag: string) => {
+    const trimmed = tag.trim();
+    if (!trimmed) {
+      setAssignCatInput('');
+      return;
+    }
+    if (isPlaceholderVendorCategory(trimmed)) {
+      reportModalError(UI_STRINGS.addVendorModal.categoryRequiredTitle, UI_STRINGS.addVendorModal.invalidDivisionError);
+      return;
+    }
+    if (assignCatMinors.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
+      setAssignCatInput('');
+      return;
+    }
+    const inferredMajor = findMajorCategoryForMinor(trimmed, categoryTaxonomy);
+    if (inferredMajor && !assignCatMajors.includes(inferredMajor)) {
+      setAssignCatMajors((prev) => [...prev, inferredMajor]);
+      if (!assignCatMajor) setAssignCatMajor(inferredMajor);
+    }
+    setAssignCatMinors((prev) => [...prev, trimmed]);
+    setAssignCatInput('');
+    setFormValidationError(null);
+  };
+
+  const handleSaveVendorCategory = async () => {
+    if (!assigningCategoryVendor) return;
+    const resolved = resolveVendorSubmittedCategories({
+      minorInput: assignCatInput,
+      minorCategories: assignCatMinors,
+      majorCategory: assignCatMajor,
+      majorCategories: assignCatMajors,
+      categoryTaxonomy,
+    });
+    if (!resolved.ok) {
+      reportModalError(resolved.title, resolved.message);
+      return;
+    }
+    if (typeof updateBuyerVendor !== 'function') return;
+
+    setIsSavingCategory(true);
+    const targetId = assigningCategoryVendor.id;
+    const ok = await updateBuyerVendor(targetId, {
+      majorCategory: resolved.majorCategory,
+      minorCategories: resolved.minorCategories,
+    });
+    setIsSavingCategory(false);
+    if (ok) {
+      setAssigningCategoryVendor(null);
+      setSelectedExistingVendorIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    }
+  };
 
   const assignedVendorIdSet = new Set(
     (Array.isArray(assignedVendors) ? assignedVendors : [])
@@ -203,9 +292,18 @@ export default function AddVendorButton({
         },
         body: JSON.stringify({ vendorIds: selectedExistingVendorIds }),
       });
-      const body: { success?: boolean; error?: string; invitedCount?: number } = await res.json().catch(() => ({}));
+      const body: {
+        success?: boolean;
+        error?: string;
+        invitedCount?: number;
+        excludedVendors?: Array<{ name?: string; reason?: string }>;
+      } = await res.json().catch(() => ({}));
       if (!res.ok || !body.success) {
         reportModalError('Could Not Add Vendors', body.error || 'Failed to add selected vendors to this RFQ.');
+        return;
+      }
+      if (body.invitedCount === 0 && Array.isArray(body.excludedVendors) && body.excludedVendors.length > 0) {
+        reportModalError('Could Not Add Vendors', body.excludedVendors[0].reason || 'Selected vendors could not be invited.');
         return;
       }
 
@@ -402,8 +500,10 @@ export default function AddVendorButton({
       <button
         type="button"
         data-testid={testId}
+        disabled={disabled}
+        title={disabled ? (disabledTitle || 'Cannot add vendors to a closed RFQ') : undefined}
         onClick={handleOpenAddModal}
-        className={buttonClassName}
+        className={`${buttonClassName} disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <Plus size={iconSize} /> {UI_STRINGS.addVendorModal.heading}
       </button>
@@ -499,6 +599,75 @@ export default function AddVendorButton({
             ) : null}
 
             {rfqId && modalMode === 'existing' ? (
+              assigningCategoryVendor ? (
+                <div className="my-3 flex flex-col gap-3 min-h-0 flex-1 text-xs" data-testid="assign-existing-vendor-category-panel">
+                  <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                    <div className="font-semibold text-slate-900 dark:text-white">
+                      Assign Category for {assigningCategoryVendor.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-gray-400">
+                      A category is required before this vendor can be invited to an RFQ.
+                    </div>
+                  </div>
+                  <div className="overflow-y-auto max-h-64 pr-1">
+                    <VendorDivisionCategorySelector
+                      idPrefix="assign-existing-vendor"
+                      availableDivisions={availableMajorCategories}
+                      selectedDivisions={assignCatMajors}
+                      onAddDivision={(selectedDivision) => {
+                        if (!assignCatMajors.includes(selectedDivision)) {
+                          setAssignCatMajors([...assignCatMajors, selectedDivision]);
+                          if (assignCatMajors.length === 0) setAssignCatMajor(selectedDivision);
+                        }
+                        setFormValidationError(null);
+                      }}
+                      onRemoveDivision={(division) => {
+                        const updated = assignCatMajors.filter((d) => d !== division);
+                        setAssignCatMajors(updated);
+                        if (updated.length === 0) {
+                          setAssignCatMajor('');
+                          setAssignCatMinors([]);
+                        } else if (assignCatMajor === division) {
+                          setAssignCatMajor(updated[0]);
+                        }
+                      }}
+                      categoryGroups={categoryTaxonomy || []}
+                      selectedCategories={assignCatMinors}
+                      onAddCategory={handleAddAssignCategoryTag}
+                      onRemoveCategory={(tag) => setAssignCatMinors((prev) => prev.filter((c) => c !== tag))}
+                      categoryInputValue={assignCatInput}
+                      onCategoryInputChange={(value) => {
+                        setAssignCatInput(value);
+                        setFormValidationError(null);
+                      }}
+                      categoryPlaceholder={UI_STRINGS.vendorCategorySelect.searchPlaceholder}
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
+                    <button
+                      type="button"
+                      data-testid="cancel-assign-category"
+                      disabled={isSavingCategory}
+                      onClick={() => {
+                        setFormValidationError(null);
+                        setAssigningCategoryVendor(null);
+                      }}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="save-assign-category"
+                      disabled={isSavingCategory}
+                      onClick={handleSaveVendorCategory}
+                      className="btn btn-primary btn-sm inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {isSavingCategory ? 'Saving...' : 'Save Category'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
               <div className="my-3 flex flex-col gap-3 min-h-0 flex-1 text-xs">
                 <div className="relative">
                   <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -523,7 +692,8 @@ export default function AddVendorButton({
                     {filteredExistingVendors.map((v) => {
                       const alreadyAssigned = isVendorAlreadyAssigned(v);
                       const inactive = isVendorInactive(v);
-                      const disabledRow = alreadyAssigned || inactive;
+                      const missingCategory = !hasVendorCategory(v);
+                      const disabledRow = alreadyAssigned || inactive || missingCategory;
                       const isSelected = selectedExistingVendorIds.includes(v.id);
                       return (
                         <label
@@ -531,7 +701,7 @@ export default function AddVendorButton({
                           data-testid={`existing-vendor-row-${v.id}`}
                           className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition-colors ${
                             disabledRow
-                              ? 'border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-800/40 opacity-65 cursor-not-allowed'
+                              ? 'border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-800/40 opacity-75 cursor-not-allowed'
                               : isSelected
                               ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40 cursor-pointer'
                               : 'border-slate-200 dark:border-gray-800 hover:border-indigo-300 dark:hover:border-indigo-700 cursor-pointer'
@@ -555,6 +725,21 @@ export default function AddVendorButton({
                                 <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 shrink-0">
                                   Inactive
                                 </span>
+                              ) : missingCategory ? (
+                                <button
+                                  type="button"
+                                  data-testid={`add-category-existing-vendor-${v.id}`}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    openAssignCategoryForVendor(v);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors shrink-0 cursor-pointer"
+                                  title="Add category before assigning to RFQ"
+                                >
+                                  <Tag size={10} />
+                                  <span>+ Add Category</span>
+                                </button>
                               ) : v.majorCategory ? (
                                 <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium truncate shrink-0">
                                   {v.majorCategory}
@@ -593,6 +778,7 @@ export default function AddVendorButton({
                   </button>
                 </div>
               </div>
+              )
             ) : (
             <form onSubmit={handleAddVendorSubmit} noValidate className="overflow-y-auto my-3 space-y-3 pr-1 text-xs">
               <div>

@@ -1124,6 +1124,28 @@ describe('RFQ ingestion & summary HTTP routes', () => {
       expect(okRes.statusCode).toBe(200);
       expect(okRes.body.success).toBe(true);
       expect(okRes.body.invitedCount).toBe(1);
+
+      // Vendor without any category must be blocked from buyer RFQ assignment
+      const noCatVendor = await storeService.addVendorDurably(
+        {
+          name: 'No Category Vendor',
+          email: 'nocat-buyer-assign@test.com',
+          phone: '9876500099',
+          status: 'Active',
+          source: 'procucev_network',
+          majorCategory: '',
+          minorCategories: [],
+        },
+        'buyer@procucev.com'
+      );
+      const blockedRes = await request(app)
+        .post(`/api/rfqs/${outCatId}/assign-buyer-vendors`)
+        .set(authHeader('buyer'))
+        .send({ vendorIds: [noCatVendor.id] });
+      expect(blockedRes.statusCode).toBe(200);
+      expect(blockedRes.body.invitedCount).toBe(0);
+      expect(blockedRes.body.excludedCount).toBe(1);
+      expect(blockedRes.body.excludedVendors[0].reason).toMatch(/no category assigned/i);
     });
   });
 

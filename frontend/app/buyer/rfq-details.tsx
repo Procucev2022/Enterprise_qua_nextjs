@@ -2159,15 +2159,24 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 </button>
               </>
             )}
-            {!isVendor && !isCategoryManager && isDirectVendorAddSupportedRfqMode(activeRfq.sourcingMode) && (
-              <AddVendorButton
-                rfqId={activeRfq.id || activeRfq.rfqNumber}
-                assignedVendors={activeRfq.assignedVendors}
-                buttonClassName="btn btn-primary btn-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
-                iconSize={12}
-                onSuccess={handleVendorAdded}
-              />
-            )}
+            {!isVendor && !isCategoryManager && isDirectVendorAddSupportedRfqMode(activeRfq.sourcingMode) && (() => {
+              const isRfqClosedForVendorAdd =
+                activeRfq.status === 'Closed' ||
+                activeRfq.status === 'Expired' ||
+                activeRfq.status === 'PO Generated' ||
+                Boolean((activeRfq as any).poFinalised);
+              return (
+                <AddVendorButton
+                  rfqId={activeRfq.id || activeRfq.rfqNumber}
+                  assignedVendors={activeRfq.assignedVendors}
+                  disabled={isRfqClosedForVendorAdd}
+                  disabledTitle={isRfqClosedForVendorAdd ? 'Cannot add vendors to a closed RFQ' : undefined}
+                  buttonClassName="btn btn-primary btn-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
+                  iconSize={12}
+                  onSuccess={handleVendorAdded}
+                />
+              );
+            })()}
             {activeRfq.status !== 'Closed' &&
               activeRfq.status !== 'Expired' &&
               activeRfq.status !== 'PO Generated' &&
