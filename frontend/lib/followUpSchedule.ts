@@ -139,53 +139,96 @@ function isEmailEscalationDispatched(vendor: VendorFollowUpRecord): boolean {
   );
 }
 
+function mapAssignedVendorToFollowUp(
+  av: NonNullable<RFQItem['assignedVendors']>[number],
+  idx: number,
+  notRecordedLabel: string
+): VendorFollowUpRecord {
+  const isStr = typeof av === 'string';
+  const name = isStr ? av : av.name || notRecordedLabel;
+  const id = isStr ? `v-${idx + 1}` : av.id || `v-${idx + 1}`;
+  const contact = isStr ? '' : av.contactPerson || '';
+  const avRecord = av as {
+    phone?: string;
+    mobile?: string;
+    mobileNumber?: string;
+    email?: string;
+    corporateEmail?: string;
+    contactEmail?: string;
+    source?: string;
+    vendorCategory?: string;
+    isBuyerUploaded?: boolean;
+    isProcucevNetwork?: boolean;
+    isOwnVendor?: boolean;
+  };
+  const phone = isStr ? '' : avRecord.phone || avRecord.mobile || avRecord.mobileNumber || '';
+  const email = isStr
+    ? undefined
+    : avRecord.email || avRecord.corporateEmail || avRecord.contactEmail || undefined;
+  const companyName = isStr ? av : av.companyName || av.name || notRecordedLabel;
+  return {
+    vendorId: id,
+    vendorName: name,
+    companyName,
+    contactPerson: contact,
+    phone,
+    vendorPhone: phone || null,
+    ...(email ? { email, vendorEmail: email } : {}),
+    ...(!isStr && avRecord.source ? { source: avRecord.source } : {}),
+    ...(!isStr && avRecord.vendorCategory ? { vendorCategory: avRecord.vendorCategory } : {}),
+    ...(!isStr && avRecord.isBuyerUploaded !== undefined ? { isBuyerUploaded: avRecord.isBuyerUploaded } : {}),
+    ...(!isStr && avRecord.isProcucevNetwork !== undefined ? { isProcucevNetwork: avRecord.isProcucevNetwork } : {}),
+    ...(!isStr && avRecord.isOwnVendor !== undefined ? { isOwnVendor: avRecord.isOwnVendor } : {}),
+    overallStatus: 'Pending' as const,
+    lastInteraction: '',
+    bidStatus: 'Pending' as const,
+    call: NOT_DISPATCHED_CHANNEL,
+    whatsapp: NOT_DISPATCHED_CHANNEL,
+    sms: NOT_DISPATCHED_CHANNEL,
+  };
+}
+
 /**
- * Normalizes `rfq.followUpData.vendors` (or falls back to `rfq.assignedVendors` when no
- * vendor telemetry array was initialized) so rows always carry vendorId, vendorName, and status fields.
+ * Normalizes `rfq.followUpData.vendors` (merging any `rfq.assignedVendors` missing from the
+ * follow-up array, or falling back to `rfq.assignedVendors` when no telemetry array exists)
+ * so rows always carry vendorId, vendorName, and status fields.
  */
 export function normalizeFollowUpVendors(
   rfq: Pick<RFQItem, 'followUpData' | 'assignedVendors'>,
   notRecordedLabel: string = UI_STRINGS.recordPlaceholders.notRecorded
 ): VendorFollowUpRecord[] {
   const followUp = rfq.followUpData;
-  const rawVendors: VendorFollowUpRecord[] = followUp?.vendors
-    ? followUp.vendors
-    : (rfq.assignedVendors || [])
-        .filter((av): av is NonNullable<typeof av> => Boolean(av))
-        .map((av, idx) => {
-          const isStr = typeof av === 'string';
-          const name = isStr ? av : av.name || notRecordedLabel;
-          const id = isStr ? `v-${idx + 1}` : av.id || `v-${idx + 1}`;
-          const contact = isStr ? '' : av.contactPerson || '';
-          const avRecord = av as {
-            phone?: string;
-            mobile?: string;
-            mobileNumber?: string;
-            email?: string;
-            corporateEmail?: string;
-            contactEmail?: string;
-          };
-          const phone = isStr ? '' : avRecord.phone || avRecord.mobile || avRecord.mobileNumber || '';
-          const email = isStr
-            ? undefined
-            : avRecord.email || avRecord.corporateEmail || avRecord.contactEmail || undefined;
-          const companyName = isStr ? av : av.companyName || av.name || notRecordedLabel;
-          return {
-            vendorId: id,
-            vendorName: name,
-            companyName,
-            contactPerson: contact,
-            phone,
-            vendorPhone: phone || null,
-            ...(email ? { email, vendorEmail: email } : {}),
-            overallStatus: 'Pending' as const,
-            lastInteraction: '',
-            bidStatus: 'Pending' as const,
-            call: NOT_DISPATCHED_CHANNEL,
-            whatsapp: NOT_DISPATCHED_CHANNEL,
-            sms: NOT_DISPATCHED_CHANNEL,
-          };
-        });
+  const assignedList = (rfq.assignedVendors || []).filter(
+    (av): av is NonNullable<typeof av> => Boolean(av)
+  );
+  let rawVendors: VendorFollowUpRecord[];
+  if (Array.isArray(followUp?.vendors)) {
+    const existingIds = new Set<string>();
+    const existingNames = new Set<string>();
+    for (const v of followUp.vendors) {
+      if (!v) continue;
+      const vid = String(v.vendorId || v.id || '').trim().toLowerCase();
+      const vname = String(v.vendorName || v.name || v.companyName || '').trim().toLowerCase();
+      if (vid) existingIds.add(vid);
+      if (vname) existingNames.add(vname);
+    }
+    const missingAssigned = assignedList
+      .filter((av) => {
+        if (typeof (av as unknown) === 'string') {
+          const key = String(av).trim().toLowerCase();
+          return Boolean(key && !existingIds.has(key) && !existingNames.has(key));
+        }
+        const avId = String(av.id || '').trim().toLowerCase();
+        const avName = String(av.companyName || av.name || '').trim().toLowerCase();
+        if (avId && existingIds.has(avId)) return false;
+        if (avName && existingNames.has(avName)) return false;
+        return Boolean(avId || avName);
+      })
+      .map((av, idx) => mapAssignedVendorToFollowUp(av, followUp.vendors.length + idx, notRecordedLabel));
+    rawVendors = missingAssigned.length > 0 ? [...followUp.vendors, ...missingAssigned] : followUp.vendors;
+  } else {
+    rawVendors = assignedList.map((av, idx) => mapAssignedVendorToFollowUp(av, idx, notRecordedLabel));
+  }
 
   return rawVendors.map((v, idx) => {
     const bidStatus = v.bidStatus || 'Pending';
@@ -263,18 +306,39 @@ export function computeRFQFollowUpMetrics(
     (v) => isFollowUpVendorQuoted(v)
   ).length;
 
-  const totalVendors = Math.max(
-    rfq.assignedVendors?.length || 0,
-    rfq.procucevVendorCount || 0,
-    followUp?.totalInvited || 0,
-    followUp?.whatsappStats?.total || 0,
-    followUp?.smsStats?.total || 0,
-    followUp?.emailStats?.total || 0,
-    vendors.length
-  );
+  const hasFullRoster =
+    Array.isArray(rfq.assignedVendors) && rfq.assignedVendors.length > 0 && vendors.length > 0;
+  const mergedRosterCount = hasFullRoster ? normalizeFollowUpVendors(rfq).length : 0;
+  const hasStaleInflatedTotal =
+    hasFullRoster &&
+    typeof rfq.procucevVendorCount === 'number' &&
+    rfq.procucevVendorCount > 0 &&
+    rfq.procucevVendorCount <= mergedRosterCount &&
+    (followUp?.totalInvited || 0) > mergedRosterCount;
+  const totalVendors = hasStaleInflatedTotal
+    ? mergedRosterCount
+    : Math.max(
+        rfq.assignedVendors?.length || 0,
+        rfq.procucevVendorCount || 0,
+        followUp?.totalInvited || 0,
+        followUp?.whatsappStats?.total || 0,
+        followUp?.smsStats?.total || 0,
+        followUp?.emailStats?.total || 0,
+        mergedRosterCount || vendors.length
+      );
 
-  const totalInvited =
-    followUp?.totalInvited ?? (vendors.length || rfq.assignedVendors?.length || 0);
+  const rawTotalInvited =
+    followUp?.totalInvited ?? (mergedRosterCount || vendors.length || rfq.assignedVendors?.length || 0);
+  const totalInvited = hasStaleInflatedTotal
+    ? mergedRosterCount
+    : hasFullRoster && mergedRosterCount > rawTotalInvited && rfq.assignedVendors && rfq.assignedVendors.length > vendors.length
+      ? mergedRosterCount
+      : rawTotalInvited;
+
+  const computeChannelTotal = (statTotal?: number) =>
+    hasStaleInflatedTotal
+      ? mergedRosterCount
+      : Math.max(statTotal ?? 0, followUp?.totalInvited ?? 0, mergedRosterCount || vendors.length);
 
   return {
     hasFollowUp,
@@ -306,9 +370,7 @@ export function computeRFQFollowUpMetrics(
           quotesCount
         )
       : undefined,
-    waTotal: hasFollowUp
-      ? Math.max(followUp?.whatsappStats?.total ?? 0, followUp?.totalInvited ?? 0, vendors.length)
-      : undefined,
+    waTotal: hasFollowUp ? computeChannelTotal(followUp?.whatsappStats?.total) : undefined,
     smsDelivered: hasFollowUp
       ? Math.max(
           followUp?.smsStats?.sent || 0,
@@ -316,9 +378,7 @@ export function computeRFQFollowUpMetrics(
           vendorSmsDelivered
         )
       : undefined,
-    smsTotal: hasFollowUp
-      ? Math.max(followUp?.smsStats?.total ?? 0, followUp?.totalInvited ?? 0, vendors.length)
-      : undefined,
+    smsTotal: hasFollowUp ? computeChannelTotal(followUp?.smsStats?.total) : undefined,
     emailEscalationsSent: hasFollowUp
       ? Math.max(
           followUp?.emailStats?.sent24h || 0,
@@ -333,9 +393,7 @@ export function computeRFQFollowUpMetrics(
           vendorEmailDelivered
         )
       : undefined,
-    emailTotal: hasFollowUp
-      ? Math.max(followUp?.emailStats?.total ?? 0, followUp?.totalInvited ?? 0, vendors.length)
-      : undefined,
+    emailTotal: hasFollowUp ? computeChannelTotal(followUp?.emailStats?.total) : undefined,
   };
 }
 

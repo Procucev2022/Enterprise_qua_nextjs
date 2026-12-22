@@ -581,6 +581,22 @@ async function resolveBuyerAccountForMode3(user, rfqOrList, existingBuyerAccount
   return null;
 }
 
+function isMaskedConfidentialVendorName(value) {
+  return typeof value === 'string' && value.trim().startsWith(MASKED_CONFIDENTIAL_VENDOR_PREFIX);
+}
+
+function pickUnmaskedVendorName(...candidates) {
+  let fallback = '';
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    if (!fallback) fallback = candidate;
+    if (!isMaskedConfidentialVendorName(trimmed)) return candidate;
+  }
+  return fallback;
+}
+
 async function hydrateVendorMasterMapForRfqs(rfqOrList, user, buyerAccount = null) {
   const allRfqs = Array.isArray(rfqOrList) ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
   const rfqs = allRfqs.filter((rfq) => canAccessUnmaskedVendorContacts(user, { rfq, buyerAccount }));
@@ -608,16 +624,25 @@ async function hydrateVendorMasterMapForRfqs(rfqOrList, user, buyerAccount = nul
         (typeof entry === 'object' ? pickVendorPhone(entry) : null) ||
         pickVendorPhone(inlineMatch) ||
         pickVendorPhone(storeMatch);
-      if (resolvedEmail && resolvedPhone) continue;
+      const rawEntryName =
+        typeof entry === 'object'
+          ? entry.companyName || entry.vendorName || entry.name || ''
+          : String(entry);
+      const hasMaskedName = isMaskedConfidentialVendorName(rawEntryName);
+      if (resolvedEmail && resolvedPhone && !hasMaskedName) continue;
 
       const idCandidate =
         typeof entry === 'string'
           ? cleanContactValue(entry)
           : cleanContactValue(String(entry.vendorId || entry.id || ''));
-      const nameCandidate =
+      const rawNameCandidate =
         typeof entry === 'object'
           ? cleanContactValue(entry.vendorName || entry.name || entry.companyName)
           : cleanContactValue(entry);
+      const nameCandidate =
+        rawNameCandidate && !isMaskedConfidentialVendorName(rawNameCandidate)
+          ? rawNameCandidate
+          : null;
       if (idCandidate) missingIds.add(idCandidate);
       if (idCandidate || nameCandidate) {
         pendingEntries.push({ entry, id: idCandidate, name: nameCandidate });
@@ -708,7 +733,7 @@ function isBuyerOwnedVendorEntry(entry, rfq, master) {
 function enrichAssignedVendorForAuthorized(entry, dbVendorMap = null) {
   const master = resolveVendorMasterRecord(entry, dbVendorMap);
   if (typeof entry === 'string') {
-    const resolvedName = (master && (master.name || master.companyName)) || entry;
+    const resolvedName = pickUnmaskedVendorName(master?.name, master?.companyName, entry) || entry;
     return {
       id: (master && master.id) || entry,
       name: resolvedName,
@@ -719,12 +744,24 @@ function enrichAssignedVendorForAuthorized(entry, dbVendorMap = null) {
     };
   }
   if (!entry || typeof entry !== 'object') return entry;
-  const resolvedName = entry.name || entry.vendorName || entry.companyName || (master && (master.name || master.companyName)) || '';
+  const resolvedName = pickUnmaskedVendorName(
+    entry.name,
+    entry.vendorName,
+    entry.companyName,
+    master && master.name,
+    master && master.companyName
+  );
+  const resolvedCompany = pickUnmaskedVendorName(
+    entry.companyName,
+    master && master.companyName,
+    master && master.name,
+    resolvedName
+  );
   return {
     ...entry,
     id: entry.id || entry.vendorId || (master && master.id) || undefined,
     name: resolvedName,
-    companyName: entry.companyName || (master && (master.companyName || master.name)) || resolvedName || null,
+    companyName: resolvedCompany || null,
     email: pickVendorEmail(entry) || pickVendorEmail(master),
     phone: pickVendorPhone(entry) || pickVendorPhone(master),
     contactPerson: entry.contactPerson || (master && master.contactPerson) || null,
@@ -748,23 +785,28 @@ function enrichFollowUpVendorForAuthorized(entry, dbVendorMap = null, rfqInlineM
     pickVendorPhone(inlineMatch) ||
     pickVendorPhone(master) ||
     null;
-  const resolvedName =
-    entry.vendorName ||
-    entry.name ||
-    entry.companyName ||
-    (master && (master.name || master.companyName)) ||
-    (inlineMatch && (inlineMatch.vendorName || inlineMatch.name || inlineMatch.companyName)) ||
-    '';
-  const resolvedCompany =
-    entry.companyName ||
-    (master && (master.companyName || master.name)) ||
-    (inlineMatch && (inlineMatch.companyName || inlineMatch.name)) ||
-    resolvedName ||
-    null;
+  const resolvedName = pickUnmaskedVendorName(
+    entry.vendorName,
+    entry.name,
+    entry.companyName,
+    master && master.name,
+    master && master.companyName,
+    inlineMatch && inlineMatch.vendorName,
+    inlineMatch && inlineMatch.name,
+    inlineMatch && inlineMatch.companyName
+  );
+  const resolvedCompany = pickUnmaskedVendorName(
+    entry.companyName,
+    master && master.companyName,
+    master && master.name,
+    inlineMatch && inlineMatch.companyName,
+    inlineMatch && inlineMatch.name,
+    resolvedName
+  );
   return {
     ...entry,
     vendorName: resolvedName,
-    companyName: resolvedCompany,
+    companyName: resolvedCompany || null,
     vendorEmail: resolvedEmail,
     email: hasChannelEmailObj ? entry.email : resolvedEmail,
     ...(hasChannelEmailObj && !entry.email24h ? { email24h: entry.email } : {}),

@@ -1487,5 +1487,148 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       expect(externalOut.followUpData.vendors[0].bidStatus).toBe('Quote Submitted');
       expect(externalOut.followUpData.vendors[0].call.status).toBe('STOPPED (QUOTED)');
     });
+
+    test('Mode 3 subscriber sees unmasked companyName/email/phone even if follow-up snapshot stored a masked name, and stays masked on mode_0/1/2 or without Mode 3 subscription', async () => {
+      const dbMasterVendor = {
+        id: 'v-snap-proc-1',
+        name: 'Real Network Motors Pvt Ltd',
+        companyName: 'Real Network Motors Pvt Ltd',
+        email: 'sales@realmotors.in',
+        phone: '+91 98000 11122',
+        source: 'procucev_network',
+      };
+      const ownPrivateVendor = {
+        id: 'v-snap-own-1',
+        name: 'Buyer Private Steel Co',
+        companyName: 'Buyer Private Steel Co',
+        email: 'desk@buyersteel.com',
+        phone: '+91 99000 22233',
+        source: 'buyer_uploaded',
+        isBuyerUploaded: true,
+      };
+      const domainQueries = require('../src/db/domainQueries');
+      const getByIdsSpy = jest
+        .spyOn(domainQueries, 'getVendorsByIdsFromDB')
+        .mockResolvedValue([dbMasterVendor]);
+
+      const buildMaskedSnapshotRfq = (mode) => ({
+        id: `rfq-snap-${mode}`,
+        rfqNumber: `RFQ-SNAP-${mode}`,
+        sourcingMode: mode,
+        buyerAccountId: 'buyer-mode3-sub',
+        createdAt: new Date().toISOString(),
+        assignedVendors: [
+          {
+            id: dbMasterVendor.id,
+            name: 'Procucev Verified Vendor #1',
+            companyName: 'Procucev Verified Vendor #1',
+            vendorCategory: 'Procucev Network',
+            email: dbMasterVendor.email,
+            phone: dbMasterVendor.phone,
+          },
+          ownPrivateVendor,
+        ],
+        followUpData: {
+          rfqNumber: `RFQ-SNAP-${mode}`,
+          totalInvited: 2,
+          vendors: [
+            {
+              vendorId: dbMasterVendor.id,
+              vendorName: 'Procucev Verified Vendor #1',
+              companyName: 'Procucev Verified Vendor #1',
+              email: dbMasterVendor.email,
+              phone: dbMasterVendor.phone,
+              vendorCategory: 'Procucev Network',
+              sms: { status: 'sent', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+            },
+            {
+              vendorId: ownPrivateVendor.id,
+              vendorName: ownPrivateVendor.name,
+              companyName: ownPrivateVendor.companyName,
+              email: ownPrivateVendor.email,
+              phone: ownPrivateVendor.phone,
+              source: 'buyer_uploaded',
+              isBuyerUploaded: true,
+              sms: { status: 'not_dispatched', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+            },
+          ],
+        },
+        quotes: [],
+      });
+
+      const activeMode3Account = {
+        id: 'buyer-mode3-sub',
+        subscriptionTier: 'enterprise',
+        enabledModes: ['mode_3'],
+        rfqMode: 'mode_3',
+        unlimitedRfqAccess: true,
+      };
+      const nonProcucevSubscriber = {
+        role: 'buyer',
+        email: 'procurement@external-mode3.com',
+        emailVerified: true,
+        buyerAccountId: 'buyer-mode3-sub',
+      };
+
+      try {
+        // 1. Active Mode 3 subscriber on mode_3: unmasks snapshot name via DB master
+        const mode3Out = await rfqController.applyRfqVisibilityWithMasterContacts(
+          buildMaskedSnapshotRfq('mode_3'),
+          'buyer',
+          nonProcucevSubscriber,
+          activeMode3Account
+        );
+        const m3Proc = mode3Out.followUpData.vendors.find((v) => v.vendorId === dbMasterVendor.id);
+        expect(m3Proc.vendorName).toBe('Real Network Motors Pvt Ltd');
+        expect(m3Proc.companyName).toBe('Real Network Motors Pvt Ltd');
+        expect(m3Proc.vendorEmail).toBe('sales@realmotors.in');
+        expect(m3Proc.phone).toBe('+91 98000 11122');
+        expect(mode3Out.assignedVendors[0].name).toBe('Real Network Motors Pvt Ltd');
+        expect(mode3Out.assignedVendors[0].companyName).toBe('Real Network Motors Pvt Ltd');
+        const m3Own = mode3Out.followUpData.vendors.find((v) => v.vendorId === ownPrivateVendor.id);
+        expect(m3Own.companyName).toBe('Buyer Private Steel Co');
+
+        // 2. Active Mode 3 subscriber on mode_0 / mode_1 / mode_2: Procucev stays masked, own private visible
+        for (const mode of ['mode_0', 'mode_1', 'mode_2']) {
+          const out = rfqController.applyQuotesVisibility(
+            buildMaskedSnapshotRfq(mode),
+            'buyer',
+            nonProcucevSubscriber,
+            null,
+            activeMode3Account
+          );
+          const procRow = out.followUpData.vendors.find((v) => v.vendorId === dbMasterVendor.id);
+          if (mode === 'mode_2') {
+            expect(procRow).toBeUndefined();
+          } else {
+            expect(procRow.vendorName).toMatch(/^Procucev Verified Vendor #/);
+            expect(procRow.email).toBeNull();
+            expect(procRow.phone).toBeNull();
+          }
+          const ownRow = out.followUpData.vendors.find((v) => v.vendorId === ownPrivateVendor.id);
+          expect(ownRow.vendorName).toBe('Buyer Private Steel Co');
+        }
+
+        // 3. Non-@procucev.com buyer WITHOUT Mode 3 subscription on mode_3: Procucev stays masked
+        const freeAccount = { id: 'buyer-free', rfqMode: 'mode_0', unlimitedRfqAccess: false };
+        const freeOut = rfqController.applyQuotesVisibility(
+          buildMaskedSnapshotRfq('mode_3'),
+          'buyer',
+          { role: 'buyer', email: 'buyer@free-company.com', emailVerified: true },
+          null,
+          freeAccount
+        );
+        const freeProc = freeOut.followUpData.vendors.find((v) => v.vendorId === dbMasterVendor.id);
+        expect(freeProc.vendorName).toMatch(/^Procucev Verified Vendor #/);
+        expect(freeProc.email).toBeNull();
+        expect(freeProc.phone).toBeNull();
+      } finally {
+        getByIdsSpy.mockRestore();
+      }
+    });
   });
 });

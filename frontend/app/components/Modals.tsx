@@ -1410,29 +1410,35 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
     const assignedObj = matchedAssigned && typeof matchedAssigned !== 'string' ? matchedAssigned : null;
     const rawCompanyName = String(vendor.companyName || assignedObj?.companyName || vendor.vendorName || '');
     const isAlreadyMaskedName = rawCompanyName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel);
-    const displayVendorName =
-      !canViewVendorContacts && vendorType === 'procucev'
-        ? (isAlreadyMaskedName
-            ? rawCompanyName
-            : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${vendorIdx + 1}`)
-        : rawCompanyName;
-    const isOwnVendor = vendorType === 'buyer' && !isAlreadyMaskedName;
-    const matchedRosterVendor = isOwnVendor && Array.isArray(buyerVendors)
+    const isOwnVendor = vendorType === 'buyer';
+    const matchedRosterVendor = (isOwnVendor || (canViewVendorContacts && isAlreadyMaskedName)) && Array.isArray(buyerVendors)
       ? buyerVendors.find((bv) => {
           const vId = (vendor.vendorId || '').trim().toLowerCase();
           const vName = rawCompanyName.trim().toLowerCase();
           return (
             (vId && bv.id && bv.id.trim().toLowerCase() === vId) ||
-            (vName && bv.name && bv.name.trim().toLowerCase() === vName)
+            (vName && !isAlreadyMaskedName && bv.name && bv.name.trim().toLowerCase() === vName)
           );
         })
       : undefined;
-    const resolvedVendorEmail = canViewVendorContacts || isOwnVendor
+    const unmaskedFallbackName = isAlreadyMaskedName && (canViewVendorContacts || isOwnVendor)
+      ? ([vendor.companyName, assignedObj?.companyName, assignedObj?.name, matchedRosterVendor?.name, vendor.vendorName]
+          .map((n) => String(n || '').trim())
+          .find((n) => n && !n.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel)) || rawCompanyName)
+      : rawCompanyName;
+    const displayVendorName =
+      !canViewVendorContacts && vendorType === 'procucev'
+        ? (isAlreadyMaskedName
+            ? rawCompanyName
+            : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${vendorIdx + 1}`)
+        : unmaskedFallbackName;
+    const canSeeRowContacts = canViewVendorContacts || (isOwnVendor && !isAlreadyMaskedName);
+    const resolvedVendorEmail = canSeeRowContacts
       ? resolveFollowUpVendorEmail(vendor) ||
         resolveFollowUpVendorEmail(assignedObj) ||
         (matchedRosterVendor?.email || null)
       : null;
-    const resolvedVendorPhone = canViewVendorContacts || isOwnVendor
+    const resolvedVendorPhone = canSeeRowContacts
       ? resolveFollowUpVendorPhone(vendor) ||
         resolveFollowUpVendorPhone(assignedObj) ||
         (matchedRosterVendor?.phone || null)
@@ -1476,7 +1482,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredRows = enrichedRows.filter((row) => {
-    if (activeChannelTab === 'sms' && row.vendor.sms?.status === 'failed') return false;
+    if (activeChannelTab === 'sms' && !['SENT', 'DELIVERED'].includes(row.smsPill.label)) return false;
     if (activeChannelTab === 'call' && row.vendor.call?.status === 'failed') return false;
     if (activeChannelTab === 'whatsapp' && row.vendor.whatsapp?.status === 'failed') return false;
     if (activeChannelTab === 'email' && row.emailPill.label !== 'REMINDER SENT') return false;
