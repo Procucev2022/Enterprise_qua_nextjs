@@ -487,6 +487,10 @@ function escapeSqlStringLiteral(value) {
   return String(value || '').replace(/'/g, "''");
 }
 
+function escapeLikePattern(value) {
+  return String(value || '').replace(/[\\%_]/g, '\\$&');
+}
+
 function buildMode3SqlOrderBy({ pincode = '', city = '', state = '' } = {}) {
   const pinDigits = normalizeDigits(pincode);
   const pinExpr = `coalesce(json_extract(raw, '$.pincode'), '')`;
@@ -632,8 +636,8 @@ async function fetchMinorCategoryBucketsViaPoolSequential(
     const normalizedTerms = Array.from(new Set(termVariants.map((t) => normalizeMode3Label(t)).filter(Boolean)));
     // Coarse prefilter omits the opening quote so leading whitespace (e.g. ["  Laptop\u00A0"])
     // still reaches the exact normalized `json_each` check before LIMIT runs.
-    const patterns = termVariants.map((t) => `%${t.toLowerCase()}%`);
-    const d1MinorClauses = patterns.map((_, idx) => `raw LIKE $${bucketMajors.length + idx + 1}`).join(' OR ');
+    const patterns = termVariants.map((t) => `%${escapeLikePattern(t.toLowerCase())}%`);
+    const d1MinorClauses = patterns.map((_, idx) => `raw LIKE $${bucketMajors.length + idx + 1} ESCAPE '\\'`).join(' OR ');
     const exactStart = bucketMajors.length + patterns.length;
     const exactPlaceholders = normalizedTerms.map((_, idx) => `$${exactStart + idx + 1}`).join(', ');
     const d1ExactClause = buildD1ExactCategoryArrayClause(exactPlaceholders);
@@ -786,8 +790,8 @@ async function fetchMinorCategoryBucketsViaD1Batch(db, minors, lookupMajors, per
     const normalizedTerms = Array.from(new Set(termVariants.map((t) => normalizeMode3Label(t)).filter(Boolean)));
     // Coarse prefilter omits the opening quote so leading whitespace (e.g. ["  Laptop\u00A0"])
     // still reaches the exact normalized `json_each` check before LIMIT runs.
-    const patterns = termVariants.map((t) => `%${t.toLowerCase()}%`);
-    const minorClauses = patterns.map((_, idx) => `raw LIKE $${bucketMajors.length + idx + 1}`).join(' OR ');
+    const patterns = termVariants.map((t) => `%${escapeLikePattern(t.toLowerCase())}%`);
+    const minorClauses = patterns.map((_, idx) => `raw LIKE $${bucketMajors.length + idx + 1} ESCAPE '\\'`).join(' OR ');
     const exactStart = bucketMajors.length + patterns.length;
     const exactPlaceholders = normalizedTerms.map((_, idx) => `$${exactStart + idx + 1}`).join(', ');
     const d1ExactClause = buildD1ExactCategoryArrayClause(exactPlaceholders);
@@ -1246,6 +1250,7 @@ module.exports = {
   expandMinorAliasVariants,
   buildMode3SqlOrderBy,
   buildMode3PgOrderBy,
+  escapeLikePattern,
   buildD1ExactCategoryArrayClause,
   buildPgExactCategoryArrayClause,
   computeDynamicCategoryQuotas,

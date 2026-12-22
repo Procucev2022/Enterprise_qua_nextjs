@@ -1466,12 +1466,13 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
         insert.run(`lap-real-${i}`, 'IT', 'procucev_network', 'ACTIVE', `2024-01-0${i}T00:00:00Z`, `2024-01-0${i}T00:00:00Z`, raw);
       }
 
+      expect(mode3VendorQueries.escapeLikePattern('50%_off\\deal')).toBe('50\\%\\_off\\\\deal');
       const exactClause = mode3VendorQueries.buildD1ExactCategoryArrayClause('?');
       for (const pin of ['', '560066']) {
         const orderClause = mode3VendorQueries.buildMode3SqlOrderBy({ pincode: pin });
         const sql = `SELECT id, created_at, updated_at, raw FROM vendors
           WHERE major_category COLLATE NOCASE IN (?)
-            AND (raw LIKE ?)
+            AND (raw LIKE ? ESCAPE '\\')
             AND ${exactClause}
             AND (source IS NULL OR source NOT IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump'))
             AND json_extract(raw, '$.buyerId') IS NULL
