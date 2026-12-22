@@ -199,16 +199,17 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       storeService: mockStore,
     });
 
-    expect(result).toHaveLength(50);
+    // Because 'Pumps' has 14 exact matches, strict minor-only invariant excludes
+    // sibling major-only vendors (major fallback runs ONLY when a category has 0 exact matches).
+    expect(result).toHaveLength(14);
     expect(result[0].id).toBe('v-sub-old');
-    expect(result[0].matchType).toBe('minor');
+    expect(result[0].matchType).toBe('exact');
     expect(result[1].id).toBe('v-eval-old');
     expect(result[1].evaluationScore).toBe(85);
-    expect(result[1].matchType).toBe('minor');
+    expect(result[1].matchType).toBe('exact');
     expect(result.some((v) => v.id === 'v-other-major')).toBe(false);
-    // Parent major fallback tops up sparse exact-minor pool up to 50
-    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).toHaveBeenCalled();
-    expect(result.some((v) => v.matchType === 'major')).toBe(true);
+    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).not.toHaveBeenCalled();
+    expect(result.every((v) => v.matchType === 'exact')).toBe(true);
   });
 
   test('getMode3RankedPublicVendorsFromDB handles lookup errors gracefully', async () => {
@@ -807,8 +808,7 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     pool.hasStorage = () => true;
     jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
     batchSpy
-      .mockRejectedValueOnce(new Error('D1 batch minor failed'))
-      .mockRejectedValueOnce(new Error('D1 batch major failed'));
+      .mockRejectedValueOnce(new Error('D1 batch minor failed'));
     try {
       const fb = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
         minors: ['Pumps'],
@@ -824,27 +824,68 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
         },
         storeService: null,
       });
-      expect(fb.map((v) => v.id)).toEqual(['d-m1', 'd-maj1']);
+      // Exact match 'd-m1' exists for 'Pumps', so sibling major-only 'd-maj1' is excluded
+      expect(fb.map((v) => v.id)).toEqual(['d-m1']);
 
-      // Successful D1 batch minor + major top-up (including vendor with non-matching major to hit fallback pool)
+      // When a category has 0 exact matches, parent-major fallback triggers cleanly (including D1 batch error fallback)
+      batchSpy
+        .mockResolvedValueOnce([{ results: [] }])
+        .mockRejectedValueOnce(new Error('D1 batch major failed'));
+      const zeroExactFb = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['EmptyMinor'],
+        majors: ['Mechanical'],
+        limit: 10,
+        domainQueries: {
+          getPublicVendorsByMinorCategoryFromDB: jest.fn(async () => []),
+          getPublicVendorsByMajorCategoryFromDB: jest.fn(async () => [
+            { id: 'd-maj1', name: 'Maj1', majorCategory: 'Mechanical', status: 'ACTIVE' },
+            { id: 'd-other', name: 'Other', majorCategory: 'IT', status: 'ACTIVE' },
+          ]),
+        },
+        storeService: null,
+      });
+      expect(zeroExactFb.map((v) => v.id)).toEqual(['d-maj1']);
+      expect(zeroExactFb[0].matchType).toBe('major_fallback');
+      expect(zeroExactFb[0].matchedRfqCategories).toEqual([]);
+
+      // Successful D1 batch minor + zero-exact-match major fallback for second category
       batchSpy
         .mockResolvedValueOnce([
           { results: [{ id: 'b-m1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'b-m1', name: 'BM1', majorCategory: 'Mechanical', minorCategories: ['Pumps'], status: 'ACTIVE' }) }] },
+          { results: [] },
         ])
         .mockResolvedValueOnce([
           { results: [{ id: 'b-maj1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'b-maj1', name: 'BMaj1', majorCategory: 'Mechanical', status: 'ACTIVE' }) }] },
         ]);
       const okBatch = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
-        minors: ['Pumps'],
+        minors: ['Pumps', 'RarePump'],
         majors: ['Mechanical', 'Unmatched Major'],
         limit: 10,
         storeService: {
           _majorCategoriesForMinors: () => ['Mechanical'],
-          vendorCoversMinorCategory: (v) => Array.isArray(v.minorCategories) && v.minorCategories.includes('Pumps'),
+          vendorCoversMinorCategory: (v, minor) =>
+            (Array.isArray(v.minorCategories) && v.minorCategories.includes(minor))
+            || (v.id === 'b-m1' && minor === 'Pumps'),
           isProcucevVendor: () => true,
         },
       });
       expect(okBatch.map((v) => v.id)).toEqual(['b-m1', 'b-maj1']);
+      expect(okBatch[1].matchType).toBe('major_fallback');
+
+      // Covers storeService.vendorCoversMinorCategory when direct alias arrays don't contain the minor
+      batchSpy.mockResolvedValueOnce([
+        { results: [{ id: 'b-alias', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify({ id: 'b-alias', name: 'BAlias', majorCategory: 'Mechanical', minorCategories: [], status: 'ACTIVE' }) }] },
+      ]);
+      const coverViaHook = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['CustomValve'],
+        majors: ['Mechanical'],
+        limit: 10,
+        storeService: {
+          vendorCoversMinorCategory: (v, minor) => v.id === 'b-alias' && minor === 'CustomValve',
+          isProcucevVendor: () => true,
+        },
+      });
+      expect(coverViaHook.map((v) => v.id)).toEqual(['b-alias']);
 
       // Minor-only D1 batch with storeService = null (hits built-in vendorMatchesMinor fallback)
       batchSpy.mockResolvedValueOnce([
@@ -857,6 +898,34 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
         storeService: null,
       });
       expect(noSsBatch.map((v) => v.id)).toEqual(['b-no-ss']);
+
+      // Covers D1 batch missing results/id/created_at and major_fallback with category alias + duplicate skip
+      batchSpy
+        .mockResolvedValueOnce([{ results: undefined }, { results: [] }])
+        .mockResolvedValueOnce([
+          { results: [
+            { raw: JSON.stringify({ name: 'NoId', category: 'Mechanical', status: 'ACTIVE' }) },
+            { id: 'b-cat-only', raw: JSON.stringify({ id: 'b-cat-only', name: 'CatOnly', category: 'Mechanical', status: 'ACTIVE' }) },
+            { id: 'b-no-maj', raw: JSON.stringify({ id: 'b-no-maj', name: 'NoMaj', status: 'ACTIVE' }) },
+          ] },
+        ]);
+      const sparseBatch = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['EmptyA', 'EmptyB'],
+        majors: ['Mechanical'],
+        limit: 1,
+        storeService: null,
+      });
+      expect(sparseBatch).toHaveLength(1);
+      expect(sparseBatch[0].matchType).toBe('major_fallback');
+
+      // Covers empty minors + empty majors + fallback count logging
+      const emptyBoth = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: [],
+        majors: [],
+        limit: 5,
+        storeService: null,
+      });
+      expect(emptyBoth).toEqual([]);
     } finally {
       d1Bridge.getD1Binding = origGetD1;
       pool.hasStorage = origHasStorage;
@@ -964,6 +1033,123 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     } finally {
       pool.hasStorage = origHasStorage;
       rankSpy.mockRestore();
+    }
+  });
+
+  test('Phase 3 regression: canonical aliases, dynamic quotas K=1..5, 4-cat bug scenario, and shortfall redistribution', async () => {
+    // 1. Canonical alias normalization (Hardware <-> Hardwares)
+    expect(mode3VendorQueries.canonicalizeMinorCategory('  Hardwares  ')).toBe('hardware');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('HARDWARE')).toBe('hardware');
+    expect(mode3VendorQueries.expandMinorAliasVariants('Hardware')).toEqual(
+      expect.arrayContaining(['Hardware', 'hardwares', 'hardware'])
+    );
+
+    // 2. Dynamic quotas for K = 1..5 under cap 50
+    expect(mode3VendorQueries.computeDynamicCategoryQuotas(1, 50)).toEqual([50]);
+    expect(mode3VendorQueries.computeDynamicCategoryQuotas(2, 50)).toEqual([25, 25]);
+    expect(mode3VendorQueries.computeDynamicCategoryQuotas(3, 50)).toEqual([17, 17, 16]);
+    expect(mode3VendorQueries.computeDynamicCategoryQuotas(4, 50)).toEqual([13, 13, 12, 12]);
+    expect(mode3VendorQueries.computeDynamicCategoryQuotas(5, 50)).toEqual([10, 10, 10, 10, 10]);
+
+    // 3. Exact regression scenario mirroring the 4-category pincode 560066 screenshot:
+    //    Hardware (+ Hardwares alias), Laptop, Panels, Pipes & Pipe Fittings
+    const d1Bridge = require('../src/db/d1Bridge');
+    const origGetD1 = d1Bridge.getD1Binding;
+    const origHasStorage = pool.hasStorage;
+    d1Bridge.getD1Binding = () => ({});
+    pool.hasStorage = () => true;
+    jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+
+    const mkVendor = (id, major, minors, extra = {}) => ({
+      id,
+      name: id,
+      majorCategory: major,
+      minorCategories: minors,
+      source: 'procucev_network',
+      status: 'PENDING EVALUATION',
+      rating: 4.0,
+      ...extra,
+    });
+
+    // Subscribed nationwide vendors procucev & cyz + 18 Panels + Hardwares alias + Laptop + Pipes + sibling Same PIN noise
+    const panelsVendors = Array.from({ length: 18 }, (_, i) => mkVendor(`panel-${i + 1}`, 'Engineering Spares - Electrical', ['Panels'], { pincode: '560066' }));
+    const hardwareVendors = [
+      mkVendor('procucev', 'IT', ['Flooring Material', 'Hardware'], { subscriptionPlan: 'select', isSubscribed: true, evaluationScore: 11 }),
+      ...Array.from({ length: 14 }, (_, i) => mkVendor(`hw-${i + 1}`, 'IT', [i < 2 ? 'Hardwares' : 'Hardware'], { pincode: '560066' })),
+    ];
+    const laptopVendors = [
+      mkVendor('cyz', 'IT', ['Batteries', 'Laptop'], { subscriptionPlan: 'connect', isSubscribed: true }),
+      ...Array.from({ length: 14 }, (_, i) => mkVendor(`lap-${i + 1}`, 'IT', ['Laptop'], { pincode: '560066' })),
+    ];
+    const pipesVendors = Array.from({ length: 14 }, (_, i) => mkVendor(`pipe-${i + 1}`, 'Engineering Spares - Mechanical', ['Pipes & Pipe Fittings'], { pincode: '560066' }));
+    const noiseVendors = ['Burners', 'Ceramic Items', 'Consumables', 'Transmissions', 'Software', 'Connectors'].map((cat, i) =>
+      mkVendor(`noise-${i + 1}`, 'IT', [cat], { pincode: '560066', rating: 5.0 })
+    );
+
+    const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockImplementation(async (_db, stmts) =>
+      stmts.map((s) => {
+        let rows = [];
+        if (s.params.some((p) => String(p).includes('hardware'))) rows = [...hardwareVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('laptop'))) rows = [...laptopVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('panels'))) rows = [...panelsVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('pipes'))) rows = [...pipesVendors, ...noiseVendors];
+        return {
+          results: rows.map((v) => ({ id: v.id, created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify(v) })),
+        };
+      })
+    );
+
+    try {
+      const ranked = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['Hardware', 'Hardwares', 'Laptop', 'Panels', 'Pipes & Pipe Fittings'],
+        majors: ['IT', 'Engineering Spares - Electrical', 'Engineering Spares - Mechanical'],
+        pincode: '560066',
+        limit: 50,
+        storeService: {
+          _majorCategoriesForMinors: () => ['IT', 'Engineering Spares - Electrical', 'Engineering Spares - Mechanical'],
+          isProcucevVendor: () => true,
+        },
+      });
+
+      // Exact 50 unique vendors (no silent drop to 49)
+      expect(ranked).toHaveLength(50);
+      expect(new Set(ranked.map((v) => v.id)).size).toBe(50);
+
+      // Slots #1-#4 contain ALL 4 canonical categories in order before Round 2 starts at #5
+      expect(ranked.slice(0, 4).map((v) => v.matchedCategoryBucket)).toEqual([
+        'Hardware',
+        'Laptop',
+        'Panels',
+        'Pipes & Pipe Fittings',
+      ]);
+
+      // Subscribed exact-match vendors lead their category's turn (#1 Hardware = procucev, #2 Laptop = cyz)
+      expect(ranked[0].id).toBe('procucev');
+      expect(ranked[0].matchedCategoryBucket).toBe('Hardware');
+      expect(ranked[0].matchedRfqCategories).toEqual(['Hardware']);
+      expect(ranked[1].id).toBe('cyz');
+      expect(ranked[1].matchedCategoryBucket).toBe('Laptop');
+      expect(ranked[1].matchedRfqCategories).toEqual(['Laptop']);
+
+      // Sibling-major Same PIN noise vendors are completely excluded
+      expect(ranked.some((v) => String(v.id).startsWith('noise-'))).toBe(false);
+      // Every entry is an exact match (zero major_fallback)
+      expect(ranked.every((v) => v.matchType === 'exact')).toBe(true);
+
+      // 4. Shortfall redistribution: 1 sparse category (3 vendors) + 2 rich categories (30 each) still reaches 50
+      const sparse = [
+        { category: 'SparseCat', vendors: Array.from({ length: 3 }, (_, i) => ({ id: `sp-${i}`, name: `SP ${i}` })) },
+        { category: 'RichA', vendors: Array.from({ length: 30 }, (_, i) => ({ id: `ra-${i}`, name: `RA ${i}` })) },
+        { category: 'RichB', vendors: Array.from({ length: 30 }, (_, i) => ({ id: `rb-${i}`, name: `RB ${i}` })) },
+      ];
+      const filled = mode3VendorQueries.interleaveMode3CategoryBuckets(sparse, { limit: 50, preserveBucketOrder: true });
+      expect(filled).toHaveLength(50);
+      expect(new Set(filled.map((v) => v.id)).size).toBe(50);
+      expect(filled.filter((v) => v.matchedCategoryBucket === 'SparseCat')).toHaveLength(3);
+    } finally {
+      d1Bridge.getD1Binding = origGetD1;
+      pool.hasStorage = origHasStorage;
+      batchSpy.mockRestore();
     }
   });
 });

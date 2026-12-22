@@ -924,7 +924,16 @@ export default function IngestionWizard({
     const dest = { location: form.deliveryLocation, pincode: form.deliveryPincode };
     const enriched = baseItems.map((matched): RankedProcucevVendor & { isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number } => {
       const vendor = matched.vendor;
-      const vRaw = vendor as { isSubscribed?: unknown; isActiveAccount?: unknown; isActive?: unknown; locationTier?: unknown; locationReason?: unknown; matchType?: unknown };
+      const vRaw = vendor as {
+        isSubscribed?: unknown;
+        isActiveAccount?: unknown;
+        isActive?: unknown;
+        locationTier?: unknown;
+        locationReason?: unknown;
+        matchType?: unknown;
+        matchedCategoryBucket?: unknown;
+        matchedRfqCategories?: unknown;
+      };
       const loc = computeMode3LocationTier(vendor, dest);
       const isSubscribed = vRaw.isSubscribed === true || isVendorSubscribedForMode3(vendor);
       const evalScore = getVendorEvaluationScore(vendor, vendorEvaluations);
@@ -934,10 +943,19 @@ export default function IngestionWizard({
           : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE';
       const locationTier = typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier;
       const locationReason = typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason;
-      const matchType = vRaw.matchType === 'minor' || vRaw.matchType === 'major' ? vRaw.matchType : (matched.hasMinorMatch ? 'minor' : 'major');
+      const rawMatchType = vRaw.matchType;
+      const matchType =
+        rawMatchType === 'major_fallback'
+          ? 'major'
+          : (rawMatchType === 'exact' || rawMatchType === 'minor' || matched.hasMinorMatch ? 'minor' : 'major');
+      const matchedCategories = Array.isArray(vRaw.matchedRfqCategories)
+        ? (vRaw.matchedRfqCategories as string[])
+        : matched.matchedCategories;
+      const bucketLabel = typeof vRaw.matchedCategoryBucket === 'string' ? vRaw.matchedCategoryBucket.trim() : '';
       return {
         ...matched,
-        matchedCategories: matched.matchedCategories,
+        matchedCategories,
+        matchedMinorCategory: bucketLabel || matched.matchedMinorCategory,
         locationReason,
         hasMinorMatch: matchType === 'minor',
         isSubscribed,
@@ -3813,11 +3831,13 @@ export default function IngestionWizard({
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                           {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
                             const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
-                            const matchedCatCount = Math.max(1, r.matchedCategories.length);
-                            const totalRfqCatCount = Math.max(lineItemMinors.length, matchedCatCount);
-                            const matchLabel =
-                              totalRfqCatCount > matchedCatCount
-                                ? `Matches ${matchedCatCount}/${totalRfqCatCount} categories`
+                            const isMajorFallback = (r.vendor as { matchType?: string }).matchType === 'major_fallback';
+                            const exactMatchedCount = Math.max(1, r.matchedCategories.length);
+                            const totalRfqCatCount = Math.max(lineItemMinors.length, exactMatchedCount);
+                            const matchLabel = isMajorFallback
+                              ? 'Related category'
+                              : totalRfqCatCount > exactMatchedCount
+                                ? `Matches ${exactMatchedCount}/${totalRfqCatCount} categories`
                                 : 'Exact Match';
                             return (
                               <button

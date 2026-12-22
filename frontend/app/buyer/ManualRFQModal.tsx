@@ -2872,7 +2872,9 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                                     </div>
                                   )}
                                   <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[9px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
-                                    <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300">{vendor.majorCategory || UI_STRINGS.recordPlaceholders.notRecorded}</span>
+                                    <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300">
+                                      {(vendor as { matchedCategoryBucket?: string }).matchedCategoryBucket || vendor.majorCategory || UI_STRINGS.recordPlaceholders.notRecorded}
+                                    </span>
                                     <span className="truncate">{vendor.city || vendor.state || vendor.location || UI_STRINGS.recordPlaceholders.notRecorded}</span>
                                   </div>
                                 </button>
