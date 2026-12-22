@@ -423,15 +423,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [focusCategoryInView, setFocusCategoryInView] = useState(false);
   const viewProfileCategoryBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const DEFAULT_VISIBLE_COLUMN_KEYS = useMemo(
-    () => new Set(['name', 'minorCategories', 'contactPerson', 'phone', 'email', 'source', 'actions']),
-    []
-  );
-  const hasExtraColumnsEnabled = useMemo(
-    () => vendorColumns.some((col) => col.visible && !DEFAULT_VISIBLE_COLUMN_KEYS.has(col.key)),
-    [vendorColumns, DEFAULT_VISIBLE_COLUMN_KEYS]
-  );
-
   useEffect(() => {
     if (viewModalOpen && focusCategoryInView) {
       viewProfileCategoryBtnRef.current?.focus();
@@ -1617,6 +1608,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const topScrollRef = useRef<HTMLDivElement>(null);
   const verticalScrollRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
   const isSyncingScroll = useRef(false);
   const isSyncingVerticalScroll = useRef(false);
   const [tableScrollWidth, setTableScrollWidth] = useState(2260);
@@ -1665,6 +1657,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     if (el && typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(updateScrollMetrics);
       observer.observe(el);
+      if (tableRef.current) observer.observe(tableRef.current);
     }
     return () => {
       window.removeEventListener('resize', updateScrollMetrics);
@@ -2331,41 +2324,39 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       <div className="space-y-2.5">
         {buyerFilteredVendors.length > 0 && (
           <div className="rounded-2xl bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-            {/* Top horizontal scroller (only shown when extra columns beyond the default set are enabled) */}
-            {hasExtraColumnsEnabled && (
-              <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50">
-                <div
-                  ref={topScrollRef}
-                  data-testid="vendor-directory-top-scroller"
-                  onScroll={handleTopScroll}
-                  className="w-full flex-1 min-w-0 overflow-x-auto overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
-                  style={{ height: '14px' }}
-                  tabIndex={-1}
-                  aria-hidden="true"
-                >
-                  <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, height: '1px' }} />
-                </div>
-                {hasVerticalOverflow && (
-                  <div
-                    className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
-                    style={{ height: '14px' }}
-                    aria-hidden="true"
-                  />
-                )}
+            {/* Top horizontal scroller (always visible even with default columns) */}
+            <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50">
+              <div
+                ref={topScrollRef}
+                data-testid="vendor-directory-top-scroller"
+                onScroll={handleTopScroll}
+                className="w-full flex-1 min-w-0 overflow-x-scroll overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
+                style={{ height: '14px', overflowX: 'scroll' }}
+                tabIndex={-1}
+                aria-hidden="true"
+              >
+                <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, minWidth: '100%', height: '1px' }} />
               </div>
-            )}
+              {hasVerticalOverflow && (
+                <div
+                  className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
+                  style={{ height: '14px' }}
+                  aria-hidden="true"
+                />
+              )}
+            </div>
 
             <div className="flex items-stretch w-full">
               <div
                 ref={tableContainerRef}
                 onScroll={handleTableScroll}
                 data-testid="vendor-directory-table-container"
-                className={`w-full flex-1 min-w-0 max-w-full max-h-[calc(100vh-280px)] overflow-y-auto vendor-directory-table-scroll vendor-directory-main-scroll focus:outline-none ${hasExtraColumnsEnabled ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
+                className="w-full flex-1 min-w-0 max-w-full max-h-[calc(100vh-280px)] overflow-x-auto overflow-y-auto vendor-directory-table-scroll vendor-directory-main-scroll focus:outline-none"
                 tabIndex={0}
                 role="region"
                 aria-label="Vendor Directory Table"
               >
-              <table className="w-full text-left text-xs border-collapse">
+              <table ref={tableRef} className="w-full text-left text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-gray-800 shadow-xs">
                   <tr className="bg-slate-50 dark:bg-gray-800/90 text-slate-500 dark:text-gray-400 font-bold uppercase tracking-wider text-[10px]">
                     <th className="py-2 px-2 w-9 text-center border border-slate-200 dark:border-gray-800">
