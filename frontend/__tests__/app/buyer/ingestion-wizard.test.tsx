@@ -4691,7 +4691,85 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
 
         await waitFor(() => {
           expect(screen.getByText(/Matches 1\/2 categories/i)).toBeInTheDocument();
+          expect(screen.getByText('Broader Category Match')).toBeInTheDocument();
         });
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
+
+    it('preserves server round-robin order without selectTopProcucevVendorsForMode3 re-sorting', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+        id: 'usr-buyer-rr',
+        email: 'rr@test.com',
+        name: 'RR Buyer',
+        role: 'buyer',
+        orgId: 'org-rr',
+        orgName: 'RR Org',
+      });
+
+      const serverOrder = [
+        { id: 'rr-p1', name: 'Panel One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Panels'], matchedCategoryBucket: 'Panels', matchedRfqCategories: ['Panels'], matchType: 'exact', rating: 2.0, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-c1', name: 'Cable One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Cables'], matchedCategoryBucket: 'Cables', matchedRfqCategories: ['Cables'], matchType: 'exact', rating: 2.5, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-cb1', name: 'Breaker One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Circuit Breakers'], matchedCategoryBucket: 'Circuit Breakers', matchedRfqCategories: ['Circuit Breakers'], matchType: 'exact', rating: 2.0, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-l1', name: 'Light One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Lights'], matchedCategoryBucket: 'Lights', matchedRfqCategories: ['Lights'], matchType: 'exact', rating: 5.0, pincode: '533001', locationReason: 'Nearby district (533xxx)', locationTier: 3, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-e1', name: 'Earth One', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Earthing Items'], matchedCategoryBucket: 'Earthing Items', matchedRfqCategories: ['Earthing Items'], matchType: 'exact', rating: 1.5, pincode: '110001', locationReason: 'Nationwide supplier', locationTier: 0, status: 'ACTIVE', source: 'procucev_network' },
+        { id: 'rr-l2', name: 'Light Two', majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Lights'], matchedCategoryBucket: 'Lights', matchedRfqCategories: ['Lights'], matchType: 'exact', rating: 5.0, pincode: '533001', locationReason: 'Nearby district (533xxx)', locationTier: 3, status: 'ACTIVE', source: 'procucev_network' },
+      ];
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('publicOnly=true')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: serverOrder,
+              pagination: { page: 1, pageSize: 50, total: serverOrder.length, totalPages: 1 },
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/vendors') || u.includes('/api/evaluations')) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: [] }) }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { vendors: [], evaluations: [], rfqs: [], buyerAccounts: [], auditLogs: [], categories: categoriesData },
+            }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row0 = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        const [maj0, min0] = within(row0).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(maj0, { target: { value: 'Engineering Spares - Electrical' } });
+        chooseCategory(min0, 'Panels');
+
+        await waitFor(() => {
+          expect(screen.getByText('Panel One')).toBeInTheDocument();
+        });
+        const cardNames = ['Panel One', 'Cable One', 'Breaker One', 'Light One', 'Earth One', 'Light Two'];
+        const positions = cardNames.map((n) => screen.getByText(n).compareDocumentPosition(screen.getByText('Light Two')));
+        // Panel One must remain strictly BEFORE Light One even though Light One has rating 5.0 + nearby pincode
+        expect(screen.getByText('Panel One').compareDocumentPosition(screen.getByText('Light One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText('Cable One').compareDocumentPosition(screen.getByText('Light One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText('Breaker One').compareDocumentPosition(screen.getByText('Light One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText('Light One').compareDocumentPosition(screen.getByText('Earth One')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(positions.every((p) => typeof p === 'number')).toBe(true);
       } finally {
         global.fetch = realFetch;
         tokenSpy.mockRestore();

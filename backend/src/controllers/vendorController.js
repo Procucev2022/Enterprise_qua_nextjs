@@ -559,7 +559,7 @@ function dedupeCategoryStrings(values) {
 function validateVendorDirectoryQuery(rawQuery) {
   const q = rawQuery && typeof rawQuery === 'object' ? rawQuery : {};
   const normalized = {};
-  for (const key of ['buyerId', 'search', 'email', 'category', 'minor', 'state', 'city', 'status', 'preferredLocation']) {
+  for (const key of ['buyerId', 'search', 'email', 'category', 'minor', 'state', 'city', 'status', 'preferredLocation', 'buckets']) {
     if (q[key] !== undefined) normalized[key] = q[key];
   }
   // Pincode / preferredPincode: digits only (spaces stripped, e.g. "560 001"); empty means no filter.
@@ -876,9 +876,26 @@ async function getVendors(req, res, next) {
       try {
         if (publicOnly && mode3Rank && (minors.length > 0 || majors.length > 0) && !search && !email && !state && !city && !pincode && pageNumber === 1) {
           const mode3Limit = Math.min(pageSize, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS || 50);
+          let parsedBuckets = null;
+          if (typeof cleanQuery.buckets === 'string' && cleanQuery.buckets.trim()) {
+            try {
+              const rawBuckets = JSON.parse(cleanQuery.buckets);
+              if (Array.isArray(rawBuckets)) {
+                parsedBuckets = rawBuckets
+                  .filter((b) => b && typeof b === 'object' && String(b.category || '').trim())
+                  .map((b) => ({
+                    division: String(b.division || '').trim(),
+                    category: String(b.category || '').trim(),
+                  }));
+              }
+            } catch {
+              parsedBuckets = null;
+            }
+          }
           const candidates = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
             minors,
             majors,
+            ...(parsedBuckets && parsedBuckets.length > 0 ? { buckets: parsedBuckets } : {}),
             pincode: preferredPincode || '',
             location: preferredLocation || '',
             city: city || '',
@@ -900,7 +917,7 @@ async function getVendors(req, res, next) {
             pagination: { page: 1, pageSize: mode3Limit, total: candidates.length, totalPages: 1 },
           });
         }
-        if (publicOnly && (minors.length > 0 || majors.length > 0) && !search && !email && !state && !city && !pincode && pageNumber === 1) {
+        if (publicOnly && !mode3Rank && (minors.length > 0 || majors.length > 0) && !search && !email && !state && !city && !pincode && pageNumber === 1) {
           const candidates = await fetchPublicCategoryCandidatesFromDB({
             minors,
             majors,

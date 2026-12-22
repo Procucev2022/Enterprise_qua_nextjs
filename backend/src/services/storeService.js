@@ -9731,11 +9731,25 @@ class StoreService {
         ...(minorScoped ? this._majorCategoriesForMinors(minors, { allMajors: true }) : []),
         ...signals.filter((s) => !minors.includes(s)),
       ].filter(Boolean)));
+      const mode3Buckets = [];
+      const seenMode3BucketKeys = new Set();
+      for (const entity of Array.isArray(rfq.extractedEntities) ? rfq.extractedEntities : []) {
+        const division = String(entity?.majorCategory || entity?.category || '').trim();
+        const category = String(entity?.minorCategory || entity?.minor || '').trim();
+        if (!category || category.toLowerCase() === 'all') continue;
+        const bKey = mode3VendorQueries.buildMode3BucketKey
+          ? mode3VendorQueries.buildMode3BucketKey(division, category)
+          : `${division.toLowerCase()}::${category.toLowerCase()}`;
+        if (seenMode3BucketKeys.has(bKey)) continue;
+        seenMode3BucketKeys.add(bKey);
+        mode3Buckets.push({ division, category });
+      }
       if (pool.hasStorage()) {
         try {
           sortedProcucev = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
             minors,
             majors: lookupMajors,
+            ...(mode3Buckets.length > 0 ? { buckets: mode3Buckets } : {}),
             pincode: targetLocation.pincode || '',
             location: targetLocation.location || '',
             limit: effectiveMode3Limit,

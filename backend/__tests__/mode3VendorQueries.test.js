@@ -1036,12 +1036,27 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     }
   });
 
-  test('Phase 3 regression: canonical aliases, dynamic quotas K=1..5, 4-cat bug scenario, and shortfall redistribution', async () => {
-    // 1. Canonical alias normalization (Hardware <-> Hardwares)
-    expect(mode3VendorQueries.canonicalizeMinorCategory('  Hardwares  ')).toBe('hardware');
-    expect(mode3VendorQueries.canonicalizeMinorCategory('HARDWARE')).toBe('hardware');
-    expect(mode3VendorQueries.expandMinorAliasVariants('Hardware')).toEqual(
-      expect.arrayContaining(['Hardware', 'hardwares', 'hardware'])
+  test('Phase 3 regression: verified synonyms, IT/Hardware vs Mechanical/Hardwares separation, dynamic quotas K=1..5, SQL order, and 4-cat scenario', async () => {
+    // 1. Shared normalizer: NBSP -> space, collapse spaces, trim, lowercase
+    expect(mode3VendorQueries.normalizeMode3Label('  Engineering\u00A0\u00A0Spares – Mechanical  ')).toBe('engineering spares - mechanical');
+
+    // Verified typos/synonyms ONLY
+    expect(mode3VendorQueries.canonicalizeMinorCategory('switchs')).toBe('switches');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('road\u00A0trasnport')).toBe('road transport');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('blower')).toBe('blowers');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('industrial fan')).toBe('industrial fans');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('adhesives')).toBe('adhesives & sealants');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('moulding machine')).toBe('plastic moulding machine');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('ferrous material')).toBe('ferrous material & metals');
+    expect(mode3VendorQueries.expandMinorAliasVariants('switches')).toEqual(
+      expect.arrayContaining(['switches', 'switchs'])
+    );
+
+    // NEVER alias Hardware (IT) with Hardwares (Engineering Spares - Mechanical)
+    expect(mode3VendorQueries.canonicalizeMinorCategory('Hardware')).toBe('hardware');
+    expect(mode3VendorQueries.canonicalizeMinorCategory('Hardwares')).toBe('hardwares');
+    expect(mode3VendorQueries.buildMode3BucketKey('IT', 'Hardware')).not.toBe(
+      mode3VendorQueries.buildMode3BucketKey('Engineering Spares - Mechanical', 'Hardwares')
     );
 
     // 2. Dynamic quotas for K = 1..5 under cap 50
@@ -1051,8 +1066,23 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     expect(mode3VendorQueries.computeDynamicCategoryQuotas(4, 50)).toEqual([13, 13, 12, 12]);
     expect(mode3VendorQueries.computeDynamicCategoryQuotas(5, 50)).toEqual([10, 10, 10, 10, 10]);
 
-    // 3. Exact regression scenario mirroring the 4-category pincode 560066 screenshot:
-    //    Hardware (+ Hardwares alias), Laptop, Panels, Pipes & Pipe Fittings
+    // 3. SQL ordering covers (1) Subscribed -> (2) Evaluated >= 0 -> (3) Active -> (4) Nearby -> rating/created_at/id
+    const sqlOrder = mode3VendorQueries.buildMode3SqlOrderBy({ pincode: '560066', city: 'Bengaluru', state: 'Karnataka' });
+    expect(sqlOrder).toMatch(/evaluationScore/);
+    expect(sqlOrder).toMatch(/ACTIVE/);
+    expect(sqlOrder).toMatch(/560066%/);
+    expect(sqlOrder).toMatch(/560%/);
+    expect(sqlOrder).toMatch(/bengaluru/i);
+    expect(sqlOrder).toMatch(/karnataka/i);
+    expect(sqlOrder).toMatch(/rating/);
+    expect(sqlOrder).toMatch(/created_at DESC, id ASC/);
+    expect(mode3VendorQueries.buildMode3SqlOrderBy()).toMatch(/6 ASC/);
+    expect(mode3VendorQueries.buildMode3SqlOrderBy({ pincode: '56' })).toMatch(/56%/);
+    expect(mode3VendorQueries.buildMode3SqlOrderBy({ pincode: '5' })).toMatch(/5%/);
+
+    // 4. Exact regression scenario mirroring the 4-category pincode 560066 screenshot:
+    //    IT/Hardware, IT/Laptop, Electrical/Panels, Mechanical/Pipes & Pipe Fittings
+    //    plus a separate Mechanical/Hardwares vendor that must NOT leak into IT/Hardware.
     const d1Bridge = require('../src/db/d1Bridge');
     const origGetD1 = d1Bridge.getD1Binding;
     const origHasStorage = pool.hasStorage;
@@ -1071,11 +1101,13 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       ...extra,
     });
 
-    // Subscribed nationwide vendors procucev & cyz + 18 Panels + Hardwares alias + Laptop + Pipes + sibling Same PIN noise
     const panelsVendors = Array.from({ length: 18 }, (_, i) => mkVendor(`panel-${i + 1}`, 'Engineering Spares - Electrical', ['Panels'], { pincode: '560066' }));
     const hardwareVendors = [
       mkVendor('procucev', 'IT', ['Flooring Material', 'Hardware'], { subscriptionPlan: 'select', isSubscribed: true, evaluationScore: 11 }),
-      ...Array.from({ length: 14 }, (_, i) => mkVendor(`hw-${i + 1}`, 'IT', [i < 2 ? 'Hardwares' : 'Hardware'], { pincode: '560066' })),
+      ...Array.from({ length: 14 }, (_, i) => mkVendor(`hw-${i + 1}`, 'IT', ['Hardware'], { pincode: '560066' })),
+    ];
+    const mechHardwaresVendors = [
+      mkVendor('mech-hw-1', 'Engineering Spares - Mechanical', ['Hardwares'], { pincode: '560066', rating: 5.0 }),
     ];
     const laptopVendors = [
       mkVendor('cyz', 'IT', ['Batteries', 'Laptop'], { subscriptionPlan: 'connect', isSubscribed: true }),
@@ -1089,10 +1121,11 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockImplementation(async (_db, stmts) =>
       stmts.map((s) => {
         let rows = [];
-        if (s.params.some((p) => String(p).includes('hardware'))) rows = [...hardwareVendors, ...noiseVendors];
-        else if (s.params.some((p) => String(p).includes('laptop'))) rows = [...laptopVendors, ...noiseVendors];
-        else if (s.params.some((p) => String(p).includes('panels'))) rows = [...panelsVendors, ...noiseVendors];
-        else if (s.params.some((p) => String(p).includes('pipes'))) rows = [...pipesVendors, ...noiseVendors];
+        if (s.params.some((p) => String(p).includes('%"hardware%'))) rows = [...hardwareVendors, ...mechHardwaresVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('%"hardwares%'))) rows = [...mechHardwaresVendors, ...hardwareVendors];
+        else if (s.params.some((p) => String(p).includes('%"laptop%'))) rows = [...laptopVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('%"panels%'))) rows = [...panelsVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('pipes & pipe fittings'))) rows = [...pipesVendors, ...noiseVendors];
         return {
           results: rows.map((v) => ({ id: v.id, created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify(v) })),
         };
@@ -1101,8 +1134,14 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
 
     try {
       const ranked = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
-        minors: ['Hardware', 'Hardwares', 'Laptop', 'Panels', 'Pipes & Pipe Fittings'],
-        majors: ['IT', 'Engineering Spares - Electrical', 'Engineering Spares - Mechanical'],
+        buckets: [
+          { division: 'IT', category: 'Hardware' },
+          { division: 'IT', category: 'Hardware' }, // duplicate key deduped
+          { division: 'IT', category: 'Laptop' },
+          { division: 'Engineering Spares - Electrical', category: 'Panels' },
+          { division: 'Engineering Spares - Mechanical', category: 'Pipes & Pipe Fittings' },
+          { division: '', category: '' }, // blank skipped
+        ],
         pincode: '560066',
         limit: 50,
         storeService: {
@@ -1115,8 +1154,15 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       expect(ranked).toHaveLength(50);
       expect(new Set(ranked.map((v) => v.id)).size).toBe(50);
 
+      // Print #1-#12 verification table
+      console.log(
+        ranked.slice(0, 12).map((v, idx) =>
+          `[#${idx + 1} | ${v.id} | ${v.matchedBucketCategory} | ${v.matchedExactCount}/4 | ${v.locationReason} | ${v.matchType}]`
+        ).join('\n')
+      );
+
       // Slots #1-#4 contain ALL 4 canonical categories in order before Round 2 starts at #5
-      expect(ranked.slice(0, 4).map((v) => v.matchedCategoryBucket)).toEqual([
+      expect(ranked.slice(0, 4).map((v) => v.matchedBucketCategory)).toEqual([
         'Hardware',
         'Laptop',
         'Panels',
@@ -1125,18 +1171,96 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
 
       // Subscribed exact-match vendors lead their category's turn (#1 Hardware = procucev, #2 Laptop = cyz)
       expect(ranked[0].id).toBe('procucev');
-      expect(ranked[0].matchedCategoryBucket).toBe('Hardware');
+      expect(ranked[0].matchedBucketCategory).toBe('Hardware');
+      expect(ranked[0].matchedExactCount).toBe(1);
       expect(ranked[0].matchedRfqCategories).toEqual(['Hardware']);
       expect(ranked[1].id).toBe('cyz');
-      expect(ranked[1].matchedCategoryBucket).toBe('Laptop');
+      expect(ranked[1].matchedBucketCategory).toBe('Laptop');
+      expect(ranked[1].matchedExactCount).toBe(1);
       expect(ranked[1].matchedRfqCategories).toEqual(['Laptop']);
 
+      // Mechanical/Hardwares must NOT leak into IT/Hardware bucket
+      expect(ranked.some((v) => v.id === 'mech-hw-1')).toBe(false);
       // Sibling-major Same PIN noise vendors are completely excluded
       expect(ranked.some((v) => String(v.id).startsWith('noise-'))).toBe(false);
       // Every entry is an exact match (zero major_fallback)
       expect(ranked.every((v) => v.matchType === 'exact')).toBe(true);
+      expect(ranked.every((v) => v.matchedExactCount >= 1 && v.matchedExactCount <= 4)).toBe(true);
 
-      // 4. Shortfall redistribution: 1 sparse category (3 vendors) + 2 rich categories (30 each) still reaches 50
+      // 5. Verify IT/Hardware and Mechanical/Hardwares coexist as distinct buckets when both requested
+      const dualHw = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        buckets: [
+          { division: 'IT', category: 'Hardware' },
+          { division: 'Engineering Spares - Mechanical', category: 'Hardwares' },
+        ],
+        pincode: '560066',
+        limit: 50,
+        storeService: { isProcucevVendor: () => true },
+      });
+      expect(dualHw.find((v) => v.id === 'procucev')?.matchedBucketCategory).toBe('Hardware');
+      expect(dualHw.find((v) => v.id === 'mech-hw-1')?.matchedBucketCategory).toBe('Hardwares');
+
+      // 5b. Verify minors-based division resolution (single caller match & single global match)
+      const resolvedSingle = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['Hardware', 'Laptop', ''],
+        majors: ['IT'],
+        pincode: '560066',
+        limit: 10,
+        storeService: {
+          _majorCategoriesForMinors: (arr) => (arr[0] === 'Hardware' ? ['IT', 'Engineering Spares - Mechanical'] : ['IT']),
+          isProcucevVendor: () => true,
+        },
+      });
+      expect(resolvedSingle[0].id).toBe('procucev');
+
+      const resolvedNoCaller = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        minors: ['Laptop'],
+        majors: ['UnrelatedMajor'],
+        pincode: '560066',
+        limit: 5,
+        storeService: {
+          _majorCategoriesForMinors: () => ['IT'],
+          isProcucevVendor: () => true,
+        },
+      });
+      expect(resolvedNoCaller[0].id).toBe('cyz');
+
+      // Real node:sqlite execution test for buildMode3SqlOrderBy() against actual D1 vendors schema
+      const sqliteDb = createD1SqliteDatabase();
+      try {
+        const orderClause = mode3VendorQueries.buildMode3SqlOrderBy({
+          pincode: '560066',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+        });
+        const realSql = `SELECT id, created_at, updated_at, raw FROM vendors
+          WHERE major_category COLLATE NOCASE IN (?)
+            AND (raw LIKE ?)
+            AND (source IS NULL OR source NOT IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump'))
+            AND json_extract(raw, '$.buyerId') IS NULL
+            AND json_extract(raw, '$.buyerAccountId') IS NULL
+            AND (status IS NULL OR upper(status) != 'INACTIVE')
+          ORDER BY ${orderClause}
+          LIMIT ?`;
+        const rows = sqliteDb.prepare(realSql).all('IT', '%"hardware%', 10);
+        expect(Array.isArray(rows)).toBe(true);
+      } finally {
+        sqliteDb.close();
+      }
+
+      // 5c. Verify zero-exact-match bucket with explicit division uses emptyBucketDivisions fallback
+      batchSpy
+        .mockResolvedValueOnce([{ results: [] }])
+        .mockResolvedValueOnce([{ results: [{ id: 'div-fb-1', created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify(mkVendor('div-fb-1', 'IT', ['Other'])) }] }]);
+      const divFallback = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        buckets: [{ division: 'IT', category: 'NonExistentMinor' }],
+        pincode: '560066',
+        limit: 5,
+        storeService: { isProcucevVendor: () => true },
+      });
+      expect(divFallback[0]).toMatchObject({ id: 'div-fb-1', matchType: 'major_fallback', matchedExactCount: 0 });
+
+      // 6. Shortfall redistribution: 1 sparse category (3 vendors) + 2 rich categories (30 each) still reaches 50
       const sparse = [
         { category: 'SparseCat', vendors: Array.from({ length: 3 }, (_, i) => ({ id: `sp-${i}`, name: `SP ${i}` })) },
         { category: 'RichA', vendors: Array.from({ length: 30 }, (_, i) => ({ id: `ra-${i}`, name: `RA ${i}` })) },
@@ -1145,7 +1269,7 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       const filled = mode3VendorQueries.interleaveMode3CategoryBuckets(sparse, { limit: 50, preserveBucketOrder: true });
       expect(filled).toHaveLength(50);
       expect(new Set(filled.map((v) => v.id)).size).toBe(50);
-      expect(filled.filter((v) => v.matchedCategoryBucket === 'SparseCat')).toHaveLength(3);
+      expect(filled.filter((v) => v.matchedBucketCategory === 'SparseCat')).toHaveLength(3);
     } finally {
       d1Bridge.getD1Binding = origGetD1;
       pool.hasStorage = origHasStorage;

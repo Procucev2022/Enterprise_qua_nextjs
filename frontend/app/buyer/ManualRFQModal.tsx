@@ -224,6 +224,7 @@ export function rankTopMode3Vendors(
       isActive?: unknown;
       locationTier?: unknown;
       locationReason?: unknown;
+      matchedBucketCategory?: unknown;
       matchedCategoryBucket?: unknown;
     };
     const loc = computeMode3LocationTier(vendor, effectiveDest);
@@ -237,7 +238,7 @@ export function rankTopMode3Vendors(
           : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE',
       locationTier: typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier,
       locationReason: typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason,
-      hasBucket: vRaw.matchedCategoryBucket !== undefined,
+      hasBucket: vRaw.matchedBucketCategory !== undefined || vRaw.matchedCategoryBucket !== undefined,
     };
   });
   const preserveOrder = items.some((it) => it.hasBucket);
@@ -440,6 +441,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const mode3CategoryFilters = useMemo(() => extractRfqCategoryFilters(form), [form]);
   const [fetchedCategoryVendors, setFetchedCategoryVendors] = useState<VendorEntry[]>([]);
   const lastFetchedCategorySignalsRef = useRef<string>('');
+  const mode3FetchSeqRef = useRef(0);
   useEffect(() => {
     const isMode3 = form.sourcingMode === 'mode_3';
     const cleanPin = String(form.deliveryPincode || '').replace(/\D/g, '').slice(0, 6);
@@ -447,6 +449,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       ? `m3|${mode3CategoryFilters.majors.join(',')}|${mode3CategoryFilters.minors.join(',')}|${cleanPin}|${form.deliveryLocation || ''}`
       : categoryFetchSignals.slice().sort().join('|');
     if (isMode3 ? (mode3CategoryFilters.majors.length === 0 && mode3CategoryFilters.minors.length === 0) : !key) {
+      mode3FetchSeqRef.current += 1;
       setFetchedCategoryVendors([]);
       setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
       lastFetchedCategorySignalsRef.current = '';
@@ -456,6 +459,13 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     const t = setTimeout(() => {
       lastFetchedCategorySignalsRef.current = key;
       if (isMode3) {
+        const seq = ++mode3FetchSeqRef.current;
+        const mode3Buckets = form.lineItems
+          .map((it) => ({
+            division: String(it.majorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim(),
+            category: String(it.minorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim(),
+          }))
+          .filter((b) => b.category.length > 0 && b.category.toLowerCase() !== 'all');
         setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
         void fetchAllVendors({
           page: 1,
@@ -464,9 +474,11 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
           mode3: true,
           ...(mode3CategoryFilters.majors.length > 0 ? { majors: mode3CategoryFilters.majors } : {}),
           ...(mode3CategoryFilters.minors.length > 0 ? { minors: mode3CategoryFilters.minors } : {}),
+          ...(mode3Buckets.length > 0 ? { buckets: mode3Buckets } : {}),
           ...(cleanPin.length >= 3 ? { preferredPincode: cleanPin } : {}),
           ...(form.deliveryLocation ? { preferredLocation: form.deliveryLocation } : {}),
         }).then((result) => {
+          if (seq !== mode3FetchSeqRef.current) return;
           if (result.success) {
             const activeRows = result.candidates.filter((v) => isVendorActive(v)) as unknown as VendorEntry[];
             setFetchedCategoryVendors(activeRows);
@@ -492,7 +504,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       });
     }, 350);
     return () => clearTimeout(t);
-  }, [categoryFetchSignals, form.sourcingMode, form.deliveryPincode, form.deliveryLocation, mode3CategoryFilters]);
+  }, [categoryFetchSignals, form.sourcingMode, form.deliveryPincode, form.deliveryLocation, form.lineItems, mode3CategoryFilters]);
 
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
@@ -2747,7 +2759,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                               </span>
                             </h4>
                             <p className="text-[10px] text-slate-500 dark:text-gray-400">
-                              Showing {visibleMode3Vendors.length} of {topMode3Vendors.length} vendors · Ranked by Subscribed, Evaluated, Active &amp; Nearby.
+                              Showing {visibleMode3Vendors.length} of {topMode3Vendors.length} vendors
                             </p>
                           </div>
                         </div>
@@ -2871,12 +2883,45 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                                       )}
                                     </div>
                                   )}
-                                  <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[9px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
-                                    <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300">
-                                      {(vendor as { matchedCategoryBucket?: string }).matchedCategoryBucket || vendor.majorCategory || UI_STRINGS.recordPlaceholders.notRecorded}
-                                    </span>
-                                    <span className="truncate">{vendor.city || vendor.state || vendor.location || UI_STRINGS.recordPlaceholders.notRecorded}</span>
-                                  </div>
+                                  {(() => {
+                                    const vMeta = vendor as {
+                                      matchedBucketCategory?: string;
+                                      matchedCategoryBucket?: string;
+                                      matchedRfqCategories?: string[];
+                                      matchedExactCount?: number;
+                                      matchType?: string;
+                                    };
+                                    const chipCategory =
+                                      vMeta.matchedBucketCategory ||
+                                      vMeta.matchedCategoryBucket ||
+                                      vendor.majorCategory ||
+                                      UI_STRINGS.recordPlaceholders.notRecorded;
+                                    const isMajorFb = vMeta.matchType === 'major_fallback';
+                                    const exactCount =
+                                      typeof vMeta.matchedExactCount === 'number' && Number.isFinite(vMeta.matchedExactCount)
+                                        ? vMeta.matchedExactCount
+                                        : Array.isArray(vMeta.matchedRfqCategories)
+                                          ? vMeta.matchedRfqCategories.length
+                                          : isMajorFb ? 0 : 1;
+                                    const totalK = Math.max(mode3CategoryFilters.minors.length, exactCount, 1);
+                                    const matchBadge = isMajorFb
+                                      ? 'Broader Category Match'
+                                      : (vMeta.matchType === 'exact' || !vMeta.matchType) && (totalK === 1 || exactCount === totalK)
+                                        ? 'Exact Match'
+                                        : exactCount > 0 && totalK > exactCount
+                                          ? `Matches ${exactCount}/${totalK} categories`
+                                          : 'Broader Category Match';
+                                    return (
+                                      <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[9px] text-slate-500 dark:text-gray-400 flex items-center justify-between gap-2">
+                                        <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300" title={chipCategory}>
+                                          {chipCategory}
+                                        </span>
+                                        <span className="shrink-0 font-semibold text-emerald-600 dark:text-emerald-400">
+                                          {matchBadge}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                 </button>
                               );
                             })}

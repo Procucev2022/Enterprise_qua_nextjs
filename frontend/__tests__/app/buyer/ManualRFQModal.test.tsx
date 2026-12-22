@@ -2735,3 +2735,88 @@ describe('ManualRFQModal: backend buyerVendors sourcing & ensureVendors', () => 
     }
   });
 });
+
+describe('ManualRFQModal: Mode 3 backend order, chips, and hidden badges', () => {
+  it('preserves exact backend round-robin order via matchedBucketCategory and hides ranking subtitle', () => {
+    const { rankTopMode3Vendors } = require('@/app/buyer/ManualRFQModal');
+    const ranked = rankTopMode3Vendors(
+      [
+        {
+          id: 'm3-sub-1',
+          name: 'Subscribed Nationwide',
+          status: 'ACTIVE',
+          majorCategory: 'IT',
+          minorCategories: ['Flooring Material', 'Hardware'],
+          matchedBucketCategory: 'Hardware',
+          matchedExactCount: 1,
+          matchType: 'exact',
+          isSubscribed: true,
+          pincode: '110001',
+        },
+        {
+          id: 'm3-pin-2',
+          name: 'Same PIN NonSub',
+          status: 'ACTIVE',
+          majorCategory: 'Engineering Spares - Electrical',
+          minorCategories: ['Panels'],
+          matchedBucketCategory: 'Panels',
+          matchedExactCount: 1,
+          matchType: 'exact',
+          isSubscribed: false,
+          pincode: '560066',
+        },
+      ],
+      [],
+      { pincode: '560066' }
+    );
+    expect(ranked.map((r: { vendor: { id: string } }) => r.vendor.id)).toEqual(['m3-sub-1', 'm3-pin-2']);
+    expect(ranked[0].vendor.matchedBucketCategory).toBe('Hardware');
+    expect(ranked[1].vendor.matchedBucketCategory).toBe('Panels');
+  });
+
+  it('hides ranking subtitle and renders matchedBucketCategory + match badge on Mode 3 cards', async () => {
+    (useApp as jest.Mock).mockReturnValue({
+      buyerVendors: [],
+      activeBuyerAccount: { subscriptionPlan: 'version_3' },
+    });
+    rfqClient.fetchAllVendors.mockResolvedValue({
+      success: true,
+      candidates: [
+        {
+          id: 'm3-card-1',
+          name: 'Procucev Network Alpha',
+          status: 'ACTIVE',
+          source: 'procucev_network',
+          majorCategory: 'IT',
+          minorCategories: ['Flooring Material', 'Hardware'],
+          matchedBucketCategory: 'Hardware',
+          matchedExactCount: 1,
+          matchType: 'exact',
+        },
+        {
+          id: 'm3-card-2',
+          name: 'Fallback Beta',
+          status: 'ACTIVE',
+          source: 'procucev_network',
+          majorCategory: 'IT',
+          minorCategories: ['Software'],
+          matchedBucketCategory: 'IT',
+          matchedExactCount: 0,
+          matchType: 'major_fallback',
+        },
+      ],
+    });
+    renderModal();
+    fillRow();
+    chooseMode('mode_3');
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('modal-mode3-vendor-card').length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.queryByText(/Ranked by Subscribed, Evaluated, Active & Nearby/i)).not.toBeInTheDocument();
+    const cards = screen.getAllByTestId('modal-mode3-vendor-card');
+    expect(within(cards[0]).getByText('Hardware')).toBeInTheDocument();
+    expect(within(cards[0]).queryByText('Flooring Material')).not.toBeInTheDocument();
+    expect(within(cards[1]).getByText('Broader Category Match')).toBeInTheDocument();
+  });
+});
