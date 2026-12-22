@@ -63,7 +63,7 @@ describe('atomic vendor quote submission queries', () => {
 
   test('builds one guarded D1 batch for RFQ, vendor, and ledger writes', () => {
     const built = queries.makeD1VendorQuoteSubmissionStatements(baseOptions());
-    expect(built.statements).toHaveLength(6);
+    expect(built.statements).toHaveLength(7);
     expect(built.statements[3].text).toContain('raw = $9');
     expect(built.statements[3].text).toContain('freeQuotationCredits');
     expect(built.statements[4].text).toContain('changes() > 0');
@@ -71,6 +71,7 @@ describe('atomic vendor quote submission queries', () => {
     expect(built.statements[4].text).not.toContain('v.raw');
     expect(built.statements[4].text).not.toMatch(/\bv\.\w+/);
     expect(built.statements[5].text).toContain('ON CONFLICT (idempotency_key) DO NOTHING');
+    expect(built.statements[6].text).toContain('INSERT OR IGNORE INTO rfq_unlocks');
     expect(built.creditCharged).toBe(1);
     expect(built.updatedVendor.freeQuotationCredits).toBe(1);
   });
@@ -106,10 +107,11 @@ describe('atomic vendor quote submission queries', () => {
     }));
     const event = built.statements[6];
 
-    expect(built.statements).toHaveLength(7);
+    expect(built.statements).toHaveLength(8);
     expect(event.text).toContain('INSERT OR IGNORE INTO event_outbox');
     expect(event.text).toContain("json_each(CASE");
     expect(event.text).toContain("'$.quotes'");
+    expect(built.statements[7].text).toContain('INSERT OR IGNORE INTO rfq_unlocks');
     expect(event.params).toEqual([
       'outbox-quote-atomic-1',
       'rfq_quote_received_email',
@@ -165,7 +167,7 @@ describe('atomic vendor quote submission queries', () => {
     }));
     const event = built.statements[6];
 
-    expect(built.statements).toHaveLength(7);
+    expect(built.statements).toHaveLength(8);
     expect(event.text).toContain('INSERT OR IGNORE INTO event_outbox');
     expect(event.text).toContain('SELECT $1, $2, json($3),');
     expect(event.text.match(/\bSELECT\b/g)).toHaveLength(2);
@@ -220,7 +222,7 @@ describe('atomic vendor quote submission queries', () => {
     const event = built.statements[6];
     const comparisonJob = built.statements[7];
 
-    expect(built.statements).toHaveLength(8);
+    expect(built.statements).toHaveLength(9);
     expect(event.text).toContain('INSERT OR IGNORE INTO event_outbox');
     expect(event.text).toContain("r.status = 'Closed'");
     expect(event.text).toContain("json_each(CASE");
@@ -324,10 +326,11 @@ describe('atomic vendor quote submission queries', () => {
     const result = await queries.submitVendorQuoteInDB(baseOptions());
 
     expect(result).toMatchObject({ rfq: savedRFQ, vendor: savedVendor, creditCharged: 1 });
-    expect(client.query).toHaveBeenCalledTimes(6);
+    expect(client.query).toHaveBeenCalledTimes(7);
     expect(client.query.mock.calls[0][0]).toContain('FOR UPDATE');
     expect(client.query.mock.calls[1][0]).toContain('FOR UPDATE');
     expect(client.query.mock.calls[5][0]).toContain('ON CONFLICT (idempotency_key) DO NOTHING');
+    expect(client.query.mock.calls[6][0]).toContain('INSERT INTO rfq_unlocks');
   });
 
   test('queues the buyer quote email in the same PostgreSQL transaction', async () => {
@@ -353,9 +356,9 @@ describe('atomic vendor quote submission queries', () => {
       quoteNotificationRecipientName: 'Buyer Org',
     }));
 
-    expect(client.query).toHaveBeenCalledTimes(7);
-    expect(client.query.mock.calls[6][0]).toContain('INSERT INTO event_outbox');
-    expect(client.query.mock.calls[6][1]).toEqual([
+    expect(client.query).toHaveBeenCalledTimes(8);
+    expect(client.query.mock.calls[7][0]).toContain('INSERT INTO event_outbox');
+    expect(client.query.mock.calls[7][1]).toEqual([
       'outbox-quote-pg-1',
       'rfq_quote_received_email',
       JSON.stringify({
@@ -392,9 +395,9 @@ describe('atomic vendor quote submission queries', () => {
       vendorQuoteAcknowledgementBuyerEmail: 'buyer@example.test',
     }));
 
-    expect(client.query).toHaveBeenCalledTimes(7);
-    expect(client.query.mock.calls[6][0]).toContain('INSERT INTO event_outbox');
-    expect(client.query.mock.calls[6][1]).toEqual([
+    expect(client.query).toHaveBeenCalledTimes(8);
+    expect(client.query.mock.calls[7][0]).toContain('INSERT INTO event_outbox');
+    expect(client.query.mock.calls[7][1]).toEqual([
       'outbox-vendor-ack-pg',
       'rfq_vendor_quote_ack_email',
       JSON.stringify({
@@ -434,7 +437,7 @@ describe('atomic vendor quote submission queries', () => {
       vendorQuoteAcknowledgementCc: ' Sales@Vendor.test , , invalid-email, sales@vendor.test, manager@vendor.test ',
     }));
 
-    expect(JSON.parse(client.query.mock.calls[6][1][2]).cc).toBe('sales@vendor.test, manager@vendor.test');
+    expect(JSON.parse(client.query.mock.calls[7][1][2]).cc).toBe('sales@vendor.test, manager@vendor.test');
   });
 
   test('queues a buyer profile reminder in the same PostgreSQL quote transaction', async () => {
@@ -460,9 +463,9 @@ describe('atomic vendor quote submission queries', () => {
       buyerProfileReminderRecipientName: 'Buyer Organization',
     }));
 
-    expect(client.query).toHaveBeenCalledTimes(7);
-    expect(client.query.mock.calls[6][0]).toContain('INSERT INTO event_outbox');
-    expect(client.query.mock.calls[6][1]).toEqual([
+    expect(client.query).toHaveBeenCalledTimes(8);
+    expect(client.query.mock.calls[7][0]).toContain('INSERT INTO event_outbox');
+    expect(client.query.mock.calls[7][1]).toEqual([
       'outbox-profile-reminder-rfq-1',
       'buyer_profile_completion_reminder_email',
       JSON.stringify({
@@ -497,8 +500,8 @@ describe('atomic vendor quote submission queries', () => {
       quoteNotificationPendingOnboarding: true,
     }));
 
-    expect(client.query.mock.calls[6][0]).toContain('VALUES ($1, $2, $3::jsonb, $4, now()');
-    expect(client.query.mock.calls[6][1][3]).toBe('onboarding');
+    expect(client.query.mock.calls[7][0]).toContain('VALUES ($1, $2, $3::jsonb, $4, now()');
+    expect(client.query.mock.calls[7][1][3]).toBe('onboarding');
   });
 
   test('queues an auto-closure acknowledgement in the same PostgreSQL transaction', async () => {
@@ -528,9 +531,9 @@ describe('atomic vendor quote submission queries', () => {
       updatedRFQ: rfq({ status: 'Closed', quotes: [{ id: 'quote-pg-close-1', vendorId: VENDOR_ID }] }),
     }));
 
-    expect(client.query).toHaveBeenCalledTimes(8);
-    expect(client.query.mock.calls[6][0]).toContain('INSERT INTO event_outbox');
-    expect(client.query.mock.calls[6][1]).toEqual([
+    expect(client.query).toHaveBeenCalledTimes(9);
+    expect(client.query.mock.calls[7][0]).toContain('INSERT INTO event_outbox');
+    expect(client.query.mock.calls[7][1]).toEqual([
       'outbox-auto-close-pg-1',
       'rfq_auto_closure_ack_email',
       JSON.stringify({
@@ -540,8 +543,8 @@ describe('atomic vendor quote submission queries', () => {
         recipientName: 'Buyer Org',
       }),
     ]);
-    expect(client.query.mock.calls[7][0]).toContain('INSERT INTO rfq_comparison_queue');
-    expect(client.query.mock.calls[7][1]).toEqual([
+    expect(client.query.mock.calls[8][0]).toContain('INSERT INTO rfq_comparison_queue');
+    expect(client.query.mock.calls[8][1]).toEqual([
       'comparison-rfq-atomic-quote',
       RFQ_ID,
       'RFQ-ATOMIC-QUOTE',
@@ -658,6 +661,7 @@ describe('atomic vendor quote submission queries', () => {
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ raw: vendor() }] })
       .mockResolvedValueOnce({ rows: [{ raw: rfq() }] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] });
     await expect(queries.submitVendorQuoteInDB(baseOptions())).rejects.toThrow('did not persist its idempotency ledger');

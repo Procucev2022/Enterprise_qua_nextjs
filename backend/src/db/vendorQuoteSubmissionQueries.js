@@ -325,6 +325,7 @@ function makeD1VendorQuoteSubmissionStatements(options) {
          SELECT $1, $2, $3, 'RFQ_QUOTE',
            CASE WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE idempotency_key = $4) THEN 0 ELSE -$5 END,
            CASE
+             WHEN ${vendorUnlimited} THEN 999999
              WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
              WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
              ELSE MAX(0, CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), 0) AS INTEGER))
@@ -450,6 +451,17 @@ function makeD1VendorQuoteSubmissionStatements(options) {
         options.autoClosureComparisonFireAt,
         options.quoteId,
       ],
+    }] : []).concat(creditCharged === 1 ? [{
+      text: `INSERT OR IGNORE INTO rfq_unlocks
+        (id, vendor_id, rfq_id, credit_charged, source, unlocked_at, created_at)
+       SELECT $1, $2, $3, 1, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       FROM vendors WHERE id = $2 AND changes() > 0`,
+      params: [
+        `unlock-${options.transactionId}`,
+        options.vendorId,
+        options.rfqId,
+        state.unlimited ? 'unlimited_entitlement' : (state.planQuota !== undefined ? 'subscription' : 'free_credit'),
+      ],
     }] : []),
   };
 }
@@ -504,9 +516,11 @@ async function submitVendorQuoteOnPostgres(options) {
       throw new Error('Vendor quote transaction updated no persisted vendor or RFQ row.');
     }
     const savedVendor = parseVendorRaw(savedVendorResult.rows[0].raw);
-    const balanceAfter = decision.state.planQuota !== undefined
-      ? Math.max(0, decision.state.planQuota - (Number(updatedVendor.rfqDownloadsUsed) || 0))
-      : Math.max(0, Number(savedVendor.freeQuotationCredits) || 0);
+    const balanceAfter = decision.state.unlimited
+      ? 999999
+      : (decision.state.planQuota !== undefined
+        ? Math.max(0, decision.state.planQuota - (Number(updatedVendor.rfqDownloadsUsed) || 0))
+        : Math.max(0, Number(savedVendor.freeQuotationCredits) || 0));
     const ledgerWrite = await client.query(
       `INSERT INTO vendor_credit_transactions
         (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
@@ -514,6 +528,17 @@ async function submitVendorQuoteOnPostgres(options) {
        ON CONFLICT (idempotency_key) DO NOTHING RETURNING *`,
       [options.transactionId, options.vendorId, options.rfqId, -decision.creditCharged, balanceAfter, options.idempotencyKey]
     );
+    if (decision.creditCharged === 1) {
+      const unlockSource = decision.state.unlimited
+        ? 'unlimited_entitlement'
+        : (decision.state.planQuota !== undefined ? 'subscription' : 'free_credit');
+      await client.query(
+        `INSERT INTO rfq_unlocks (id, vendor_id, rfq_id, credit_charged, source, unlocked_at, created_at)
+         VALUES ($1, $2, $3, 1, $4, now(), now())
+         ON CONFLICT (vendor_id, rfq_id) DO NOTHING`,
+        [`unlock-${options.transactionId}`, options.vendorId, options.rfqId, unlockSource]
+      );
+    }
     const savedLedger = ledgerWrite.rows?.[0] || ledger || (await client.query(
       'SELECT * FROM vendor_credit_transactions WHERE idempotency_key = $1 LIMIT 1',
       [options.idempotencyKey]

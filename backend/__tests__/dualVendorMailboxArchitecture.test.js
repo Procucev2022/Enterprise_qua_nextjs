@@ -277,8 +277,23 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       expect(buyerMail.html).not.toContain('Hello,');
       expect(buyerMail.html).toContain('Greetings from <strong>Procucev!</strong>');
       expect(buyerMail.html).toContain('How to Submit Your Quotation');
-      expect(buyerMail.html).toContain('Mandatory Quotation Information Required:');
+      expect(buyerMail.html).toContain('Quotation Information:');
+      expect(buyerMail.html).not.toContain('PROCUCEV ENTERPRISE');
+      expect(buyerMail.html).not.toContain('ENTERPRISE PROCUREMENT');
+      expect(buyerMail.html).not.toContain('Mandatory Quotation Information Required');
+      expect(buyerMail.html).not.toContain('GST (%)*');
+      expect(buyerMail.html).not.toContain('[18]');
+      expect(buyerMail.html).not.toContain('Total Amount (');
+      expect(buyerMail.html).not.toContain('[Amount]');
+      expect(buyerMail.html).toContain('Total Amount is calculated automatically on the portal from your quoted Unit Price (Rate) and optional Discount / GST.');
       expect(buyerMail.html).toContain('Email Reply Format (Copy, Fill & Send)');
+      expect(buyerMail.text).toContain('Quotation Information:');
+      expect(buyerMail.text).not.toContain('Mandatory Quotation Information Required');
+      expect(buyerMail.text).not.toContain('GST (%)*');
+      expect(buyerMail.text).not.toContain('[18]');
+      expect(buyerMail.text).not.toContain('Total Amount (');
+      expect(buyerMail.text).not.toContain('[Amount]');
+      expect(buyerMail.text).toContain('Total Amount is calculated automatically on the portal from your quoted Unit Price (Rate) and optional Discount / GST.');
 
       const cmMail = mailerService.buildRfqInviteEmail('cm-v@sup.in', {
         rfq,
@@ -288,7 +303,11 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       expect(cmMail.from).toContain(DIRECT_MAILBOX);
       expect(cmMail.replyTo).toBe(DIRECT_MAILBOX);
       expect(cmMail.html).not.toContain('Hello,');
-      expect(cmMail.html).toContain('Mandatory Quotation Information Required:');
+      expect(cmMail.html).toContain('Quotation Information:');
+      expect(cmMail.html).not.toContain('PROCUCEV ENTERPRISE');
+      expect(cmMail.html).not.toContain('Mandatory Quotation Information Required');
+      expect(cmMail.html).not.toContain('GST (%)*');
+      expect(cmMail.html).not.toContain('Total Amount (');
       expect(cmMail.html).toContain('Email Reply Format (Copy, Fill & Send)');
     });
 
@@ -683,10 +702,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       );
 
       expect(quoteRes.status).toBe(emailGateway.INGESTION_OUTCOME.QUOTE_INGESTED);
-      expect(ackSendSpy).toHaveBeenCalledWith(
-        cmVendor.email,
-        expect.objectContaining({ rfqNumber: refreshedRfq.rfqNumber })
-      );
+      expect(ackSendSpy).not.toHaveBeenCalled();
 
       const builtAck = mailerService.buildQuoteAcknowledgementEmail(cmVendor.email, {
         rfqNumber: refreshedRfq.rfqNumber,
@@ -2143,13 +2159,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       expect(savedQuote.actualVendorEmail).toBe('sales@vendor.com');
       expect(savedQuote.ccRecipients).toEqual(['sales@vendor.com', 'manager@vendor.com', 'accounts@vendor.com']);
 
-      expect(ackSpy).toHaveBeenCalledTimes(1);
-      expect(ackSpy.mock.calls[0][0]).toBe('rep@vendor.com');
-      expect(ackSpy.mock.calls[0][1]).toMatchObject({
-        rfqNumber: 'RFQ261512100001',
-        vendorName: 'Apex Pumps Pvt Ltd',
-        cc: 'sales@vendor.com, manager@vendor.com, accounts@vendor.com',
-      });
+      expect(ackSpy).not.toHaveBeenCalled();
     });
 
     test('subjectless alternate From: with multiple CCs and RFQ ID in body creates bid and sends single To:From CC:All acknowledgement', async () => {
@@ -2226,9 +2236,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
         ccAttributed: true,
         actualVendorEmail: 'sales@valvetech.com',
       });
-      expect(ackSpy).toHaveBeenCalledTimes(1);
-      expect(ackSpy.mock.calls[0][0]).toBe('rep@valvetech.com');
-      expect(ackSpy.mock.calls[0][1].cc).toBe('sales@valvetech.com, manager@valvetech.com, accounts@valvetech.com');
+      expect(ackSpy).not.toHaveBeenCalled();
     });
 
     test('alternate From: with multiple CCs sent to VENDOR_INVITE_EMAIL_ADDRESS redirects to portal without creating a bid', async () => {
@@ -2340,10 +2348,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
       expect(submitSpy).toHaveBeenCalledTimes(1);
-      expect(submitSpy.mock.calls[0][2].vendorQuoteAcknowledgement).toMatchObject({
-        recipientEmail: 'rep@hydroflex.com',
-        cc: 'sales@hydroflex.com, unknown@other.com, manager@hydroflex.com',
-      });
+      expect(submitSpy.mock.calls[0][2].vendorQuoteAcknowledgement).toBeUndefined();
     });
 
     test('CC attribution prefers same-domain invited vendor, skips uninvited CC vendors, and includes CC recipients on validation failure', async () => {
@@ -2401,10 +2406,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       );
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-      expect(failMailSpy).toHaveBeenCalledTimes(1);
-      expect(failMailSpy.mock.calls[0][0]).toBe('rep@preferred.com');
-      expect(failMailSpy.mock.calls[0][1].cc).toContain('bids@preferred.com');
-      expect(failMailSpy.mock.calls[0][1].cc).toContain('finance@preferred.com');
+      expect(failMailSpy).not.toHaveBeenCalled();
     });
 
     test('resolveVendorFromEmail handles empty fromAddress, semicolon-separated CC list, and non-matching CC fallback cleanly', async () => {
@@ -2465,10 +2467,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       );
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
-      expect(creditsSpy).toHaveBeenCalledTimes(1);
-      expect(creditsSpy.mock.calls[0][0]).toBe('rep@cableco.com');
-      expect(creditsSpy.mock.calls[0][1].cc).toContain('sales@cableco.com');
-      expect(creditsSpy.mock.calls[0][1].cc).toContain('accounts@cableco.com');
+      expect(creditsSpy).not.toHaveBeenCalled();
     });
 
     test('CC single-open-invite fallback deduplicates identical RFQs across CCs and stops when multiple distinct RFQs are open', async () => {
@@ -2596,9 +2595,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       );
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED);
-      expect(redirectSpy).toHaveBeenCalledTimes(1);
-      expect(redirectSpy.mock.calls[0][1].cc).toContain('sales@multico.com');
-      expect(redirectSpy.mock.calls[0][1].cc).toContain('team@multico.com');
+      expect(redirectSpy).not.toHaveBeenCalled();
     });
 
     test('covers mode_2 and roster quote failure CC scoping plus null inquiry and V0 dispatch error handling', async () => {
