@@ -125,7 +125,7 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
           ],
         };
       }
-      if (sql.includes('FROM vendors')) {
+      if (sql.includes('FROM vendors') && !sql.includes('ORDER BY CASE WHEN')) {
         return {
           rows: [
             {
@@ -313,14 +313,17 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       if (sql.includes('FROM evaluations')) {
         return { rows: [{ vendor_id: 'v-eval-err', raw: JSON.stringify({ overallScore: 40 }) }] };
       }
-      return {
-        rows: [
-          {
-            id: 'v-priv',
-            raw: JSON.stringify({ id: 'v-priv', name: 'Private', source: 'buyer_uploaded', status: 'ACTIVE' }),
-          },
-        ],
-      };
+      if (sql.includes('subscriptionPlan') && !sql.includes('ORDER BY CASE WHEN')) {
+        return {
+          rows: [
+            {
+              id: 'v-priv',
+              raw: JSON.stringify({ id: 'v-priv', name: 'Private', source: 'buyer_uploaded', status: 'ACTIVE' }),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
     });
 
     // Major-only lookup (minors empty) still filters out inactive & non-Procucev vendors
@@ -1076,7 +1079,12 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     expect(sqlOrder).toMatch(/karnataka/i);
     expect(sqlOrder).toMatch(/rating/);
     expect(sqlOrder).toMatch(/created_at DESC, id ASC/);
-    expect(mode3VendorQueries.buildMode3SqlOrderBy()).toMatch(/6 ASC/);
+    expect(mode3VendorQueries.buildMode3SqlOrderBy()).not.toMatch(/\b6 ASC\b/);
+    expect(mode3VendorQueries.buildMode3SqlOrderBy()).toMatch(/created_at DESC, id ASC/);
+    expect(mode3VendorQueries.buildMode3PgOrderBy()).not.toMatch(/\b6 ASC\b/);
+    expect(mode3VendorQueries.buildMode3PgOrderBy({ pincode: '560066', city: 'Bengaluru', state: 'Karnataka' })).toMatch(/560066%/);
+    expect(mode3VendorQueries.buildMode3PgOrderBy({ pincode: '56' })).toMatch(/56%/);
+    expect(mode3VendorQueries.buildMode3PgOrderBy({ pincode: '5' })).toMatch(/5%/);
     expect(mode3VendorQueries.buildMode3SqlOrderBy({ pincode: '56' })).toMatch(/56%/);
     expect(mode3VendorQueries.buildMode3SqlOrderBy({ pincode: '5' })).toMatch(/5%/);
 
@@ -1121,10 +1129,10 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockImplementation(async (_db, stmts) =>
       stmts.map((s) => {
         let rows = [];
-        if (s.params.some((p) => String(p).includes('%"hardware%'))) rows = [...hardwareVendors, ...mechHardwaresVendors, ...noiseVendors];
-        else if (s.params.some((p) => String(p).includes('%"hardwares%'))) rows = [...mechHardwaresVendors, ...hardwareVendors];
-        else if (s.params.some((p) => String(p).includes('%"laptop%'))) rows = [...laptopVendors, ...noiseVendors];
-        else if (s.params.some((p) => String(p).includes('%"panels%'))) rows = [...panelsVendors, ...noiseVendors];
+        if (s.params.some((p) => String(p).includes('%hardware%'))) rows = [...hardwareVendors, ...mechHardwaresVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('%hardwares%'))) rows = [...mechHardwaresVendors, ...hardwareVendors];
+        else if (s.params.some((p) => String(p).includes('%laptop%'))) rows = [...laptopVendors, ...noiseVendors];
+        else if (s.params.some((p) => String(p).includes('%panels%'))) rows = [...panelsVendors, ...noiseVendors];
         else if (s.params.some((p) => String(p).includes('pipes & pipe fittings'))) rows = [...pipesVendors, ...noiseVendors];
         return {
           results: rows.map((v) => ({ id: v.id, created_at: '2026-01-01T00:00:00Z', raw: JSON.stringify(v) })),
@@ -1421,6 +1429,174 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
     } finally {
       pool.hasStorage = origHasStorage;
       rankSpy.mockRestore();
+    }
+  });
+
+  test('SQL json_each pre-LIMIT filter returns all 3 exact IT/Laptop rows regardless of pincode (real node:sqlite)', () => {
+    const sqliteDb = createD1SqliteDatabase();
+    try {
+      const insert = sqliteDb.prepare(
+        `INSERT INTO vendors (id, major_category, source, status, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      // Seed 57 Software rows that only mention "laptop" in name/email/description
+      for (let i = 1; i <= 57; i += 1) {
+        const raw = JSON.stringify({
+          id: `sw-${i}`,
+          name: `"Laptop" Software House ${i}`,
+          email: `"laptop${i}@soft.test`,
+          majorCategory: 'IT',
+          minorCategories: ['Software'],
+          pincode: '560066',
+          status: 'ACTIVE',
+          source: 'category_manager_upload',
+        });
+        insert.run(`sw-${i}`, 'IT', 'category_manager_upload', 'ACTIVE', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', raw);
+      }
+      // Seed 3 real exact IT/Laptop rows (older timestamps + non-matching pincodes)
+      for (let i = 1; i <= 3; i += 1) {
+        const raw = JSON.stringify({
+          id: `lap-real-${i}`,
+          name: `Real Laptop Supplier ${i}`,
+          majorCategory: 'IT',
+          minorCategories: i === 2 ? ['  Laptop\u00A0'] : ['Laptop'],
+          pincode: i === 1 ? '110001' : '400001',
+          status: 'ACTIVE',
+          source: 'procucev_network',
+        });
+        insert.run(`lap-real-${i}`, 'IT', 'procucev_network', 'ACTIVE', `2024-01-0${i}T00:00:00Z`, `2024-01-0${i}T00:00:00Z`, raw);
+      }
+
+      const exactClause = mode3VendorQueries.buildD1ExactCategoryArrayClause('?');
+      for (const pin of ['', '560066']) {
+        const orderClause = mode3VendorQueries.buildMode3SqlOrderBy({ pincode: pin });
+        const sql = `SELECT id, created_at, updated_at, raw FROM vendors
+          WHERE major_category COLLATE NOCASE IN (?)
+            AND (raw LIKE ?)
+            AND ${exactClause}
+            AND (source IS NULL OR source NOT IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump'))
+            AND json_extract(raw, '$.buyerId') IS NULL
+            AND json_extract(raw, '$.buyerAccountId') IS NULL
+            AND (status IS NULL OR upper(status) != 'INACTIVE')
+          ORDER BY ${orderClause}
+          LIMIT 50`;
+        const rows = sqliteDb.prepare(sql).all('IT', '%laptop%', 'laptop');
+        expect(rows.map((r) => r.id).sort()).toEqual(['lap-real-1', 'lap-real-2', 'lap-real-3']);
+      }
+    } finally {
+      sqliteDb.close();
+    }
+  });
+
+  test('covers sequential per-bucket pool queries (HTTP D1 / PG parity), K=0/K=60 quotas, and rfq_02 50-exact shortfall fill', async () => {
+    expect(mode3VendorQueries.computeDynamicCategoryQuotas(0, 50)).toEqual([]);
+    const q60 = mode3VendorQueries.computeDynamicCategoryQuotas(60, 50);
+    expect(q60).toHaveLength(60);
+    expect(q60.slice(0, 50).every((v) => v === 1)).toBe(true);
+    expect(q60.slice(50).every((v) => v === 0)).toBe(true);
+
+    expect(mode3VendorQueries.computePerCategoryLimit(2, 50)).toBe(50);
+    expect(mode3VendorQueries.computePerCategoryLimit(10, 50)).toBe(50);
+    expect(mode3VendorQueries.computePerCategoryLimit(12, 50)).toBe(25);
+
+    const origHasStorage = pool.hasStorage;
+    pool.hasStorage = () => false;
+    try {
+      expect((await mode3VendorQueries.fetchMinorCategoryBucketsViaPoolSequential(['A'], ['IT'], 10)).size).toBe(0);
+      expect((await mode3VendorQueries.fetchMajorFallbackBucketsViaPoolSequential(['IT'], 10)).size).toBe(0);
+    } finally {
+      pool.hasStorage = origHasStorage;
+    }
+
+    pool.hasStorage = () => true;
+    const errors = [];
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (_sql, _params, opts) => {
+      const txt = String(opts?.d1Text || _sql);
+      const d1Params = Array.isArray(opts?.d1Params) ? opts.d1Params.map((p) => String(p).toLowerCase()) : [];
+      if (d1Params.some((p) => p.includes('cables'))) return { rows: [] };
+      if (d1Params.some((p) => p.includes('tmt bars'))) {
+        return {
+          rows: Array.from({ length: 55 }, (_, i) => ({
+            id: `tmt-${i + 1}`,
+            created_at: '2026-01-01T00:00:00Z',
+            raw: JSON.stringify({
+              id: `tmt-${i + 1}`,
+              name: `TMT ${i + 1}`,
+              majorCategory: 'Civil Works',
+              minorCategories: ['TMT BARS'],
+              source: 'procucev_network',
+              status: 'ACTIVE',
+              pincode: '560066',
+            }),
+          })),
+        };
+      }
+      if (txt.includes('FROM evaluations')) return { rows: [] };
+      if (txt.includes('FROM vendors')) return { rows: [] };
+      throw new Error('simulated bucket failure');
+    });
+
+    try {
+      const rfq02 = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
+        buckets: [
+          { division: 'Engineering Spares - Electrical', category: 'Cables' },
+          { division: 'Civil Works', category: 'TMT BARS' },
+        ],
+        pincode: '560066',
+        limit: 50,
+        storeService: { isProcucevVendor: () => true },
+      });
+      expect(rfq02).toHaveLength(50);
+      expect(rfq02.every((v) => v.matchType === 'exact')).toBe(true);
+      expect(rfq02.every((v) => v.matchedBucketCategory === 'TMT BARS')).toBe(true);
+
+      expect((await mode3VendorQueries.fetchMinorCategoryBucketsViaPoolSequential(['A'], [], 10)).size).toBe(0);
+      querySpy.mockResolvedValueOnce({
+        rows: [
+          { id: 'mf-1', created_at: '2026-03-01T00:00:00Z', raw: '{}' },
+          { raw: JSON.stringify({ id: 'mf-2', createdAt: '2026-03-02T00:00:00Z', created_at: '2026-03-02T00:00:00Z' }) },
+        ],
+      });
+      const mfOk = await mode3VendorQueries.fetchMajorFallbackBucketsViaPoolSequential(['', 'IT'], 10, {
+        pincode: '560066',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        bucketErrors: errors,
+      });
+      expect(mfOk.get('IT')).toHaveLength(2);
+      expect(mfOk.get('IT')[0]).toMatchObject({ id: 'mf-1', createdAt: '2026-03-01T00:00:00Z' });
+
+      querySpy.mockResolvedValueOnce({ rows: null });
+      expect((await mode3VendorQueries.fetchMajorFallbackBucketsViaPoolSequential(['IT'], 10, { bucketErrors: errors })).get('IT')).toEqual([]);
+
+      querySpy.mockRejectedValueOnce(new Error('major fallback timeout'));
+      expect((await mode3VendorQueries.fetchMajorFallbackBucketsViaPoolSequential(['IT'], 10, { bucketErrors: errors })).get('IT')).toEqual([]);
+
+      querySpy.mockResolvedValueOnce({
+        rows: [
+          { id: 'mi-1', created_at: '2026-03-01T00:00:00Z', raw: '{}' },
+          { raw: JSON.stringify({ id: 'mi-2', createdAt: '2026-03-02T00:00:00Z', created_at: '2026-03-02T00:00:00Z' }) },
+        ],
+      });
+      const miOk = await mode3VendorQueries.fetchMinorCategoryBucketsViaPoolSequential(
+        [{ key: 'it::ok', division: 'IT', category: 'Laptop', majorFilters: ['IT'] }],
+        ['IT'],
+        10,
+        { pincode: '560066', city: 'Bengaluru', state: 'Karnataka', bucketErrors: errors }
+      );
+      expect(miOk.get('it::ok')).toHaveLength(2);
+
+      querySpy.mockRejectedValueOnce(new Error('D1 timeout'));
+      const errMap = await mode3VendorQueries.fetchMinorCategoryBucketsViaPoolSequential(
+        [{ key: 'it::fail', division: 'IT', category: 'FailCat', majorFilters: ['IT'] }, ''],
+        ['IT'],
+        10,
+        { bucketErrors: errors }
+      );
+      expect(errMap.get('it::fail')).toEqual([]);
+      expect(errors.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      pool.hasStorage = origHasStorage;
+      querySpy.mockRestore();
     }
   });
 });

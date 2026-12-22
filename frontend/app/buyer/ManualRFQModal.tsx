@@ -451,6 +451,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     if (isMode3 ? (mode3CategoryFilters.majors.length === 0 && mode3CategoryFilters.minors.length === 0) : !key) {
       mode3FetchSeqRef.current += 1;
       setFetchedCategoryVendors([]);
+      setSelectedMode3VendorIds([]);
       setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
       lastFetchedCategorySignalsRef.current = '';
       return;
@@ -466,6 +467,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
             category: String(it.minorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim(),
           }))
           .filter((b) => b.category.length > 0 && b.category.toLowerCase() !== 'all');
+        setSelectedMode3VendorIds([]);
         setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
         void fetchAllVendors({
           page: 1,
@@ -2903,7 +2905,14 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                                         : Array.isArray(vMeta.matchedRfqCategories)
                                           ? vMeta.matchedRfqCategories.length
                                           : isMajorFb ? 0 : 1;
-                                    const totalK = Math.max(mode3CategoryFilters.minors.length, exactCount, 1);
+                                    const distinctLineItemMinors = Array.from(
+                                      new Set(
+                                        (Array.isArray(form.lineItems) ? form.lineItems : [])
+                                          .map((it) => String(it?.minorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase())
+                                          .filter((m) => m.length > 0 && m !== 'all')
+                                      )
+                                    );
+                                    const totalK = Math.max(distinctLineItemMinors.length || mode3CategoryFilters.minors.length, exactCount, 1);
                                     const matchBadge = isMajorFb
                                       ? 'Broader Category Match'
                                       : (vMeta.matchType === 'exact' || !vMeta.matchType) && (totalK === 1 || exactCount === totalK)

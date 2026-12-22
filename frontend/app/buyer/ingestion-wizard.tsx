@@ -865,6 +865,7 @@ export default function IngestionWizard({
   useEffect(() => {
     if (!shouldLoadProcucevRanked) {
       setProcucevV3Candidates([]);
+      setSelectedProcucevV3Ids([]);
       setProcucevV3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
       return;
     }
