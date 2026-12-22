@@ -5945,15 +5945,18 @@ describe('app/buyer/vendor-summary.tsx', () => {
       // the shared scrollbar class, AND the new no-bottom-scrollbar modifier.
       const tableContainer = screen.getByTestId('vendor-directory-table-container');
       expect(tableContainer).toBeInTheDocument();
-      expect(tableContainer).toHaveClass('overflow-x-hidden');
+      expect(tableContainer).toHaveClass('overflow-x-auto');
       expect(tableContainer).toHaveClass('overflow-y-auto');
       expect(tableContainer).toHaveClass('vendor-directory-table-scroll');
       expect(tableContainer).toHaveClass('vendor-directory-main-scroll');
       expect(tableContainer).toHaveAttribute('role', 'region');
       expect(tableContainer).toHaveAttribute('aria-label', 'Vendor Directory Table');
 
-      // Default 7 columns hide horizontal top scroller until an extra column is enabled
-      expect(screen.queryByTestId('vendor-directory-top-scroller')).not.toBeInTheDocument();
+      // Top scroller is always visible, even with the default 7 columns
+      const initialTopScroller = screen.getByTestId('vendor-directory-top-scroller');
+      expect(initialTopScroller).toBeInTheDocument();
+      expect(initialTopScroller).toHaveClass('overflow-x-scroll');
+      expect(initialTopScroller).toHaveStyle({ overflowX: 'scroll' });
       const colSettingsBtn = screen.getByRole('button', { name: /column settings/i });
       expect(colSettingsBtn).toBeInTheDocument();
       expect(colSettingsBtn.textContent?.trim()).toBe('');
@@ -5965,10 +5968,10 @@ describe('app/buyer/vendor-summary.tsx', () => {
 
       expect(tableContainer).toHaveClass('overflow-x-auto');
 
-      // Top scroller: visible, aria-hidden proxy bar that drives horizontal sync when extra columns are enabled.
+      // Top scroller: visible, aria-hidden proxy bar that drives horizontal sync.
       const topScroller = screen.getByTestId('vendor-directory-top-scroller');
       expect(topScroller).toBeInTheDocument();
-      expect(topScroller).toHaveClass('overflow-x-auto');
+      expect(topScroller).toHaveClass('overflow-x-scroll');
       expect(topScroller).toHaveClass('vendor-directory-table-scroll');
       expect(topScroller).not.toHaveClass('vendor-directory-main-scroll');
       expect(topScroller).toHaveAttribute('aria-hidden', 'true');
