@@ -4286,7 +4286,33 @@ function findVendorOnRfq(rfq, { vendorId, vendorName }) {
   );
   const assigned = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
   const roster = Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : [];
-  const onRfq = assigned.find(matches) || roster.find(matches);
+  let onRfq = assigned.find(matches) || roster.find(matches);
+
+  // Buyers see confidential Procucev vendors as "Procucev Verified Vendor #<N>".
+  // Resolve that masked label back to the N-th confidential vendor on the RFQ.
+  if (!onRfq && !id && name) {
+    const maskedMatch = /^(?:procucev\s+)?verified\s+vendor\s*#\s*(\d+)$/i.exec(name);
+    if (maskedMatch) {
+      const targetIndex = Number(maskedMatch[1]);
+      let counter = 0;
+      const seenKeys = new Set();
+      for (const entry of [...assigned, ...roster]) {
+        if (!entry || typeof entry !== 'object') continue;
+        const entryId = entry.id || entry.vendorId;
+        const master = entryId ? storeService.getVendorById(entryId, 'all') : null;
+        if (isBuyerOwnedVendorEntry(entry, rfq, master)) continue;
+        const key = String(entryId || entry.vendorName || entry.name || '').trim().toLowerCase();
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        counter += 1;
+        if (counter === targetIndex) {
+          onRfq = entry;
+          break;
+        }
+      }
+    }
+  }
+
   if (!onRfq) return null;
 
   const resolvedId = onRfq.id || onRfq.vendorId;

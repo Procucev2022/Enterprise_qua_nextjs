@@ -1230,6 +1230,27 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: 'Line busy', vendorName: 'Vendor One' }));
     });
 
+    test('resolves masked "Procucev Verified Vendor #<N>" label when buyer initiates manual call', async () => {
+      const rfq = callRfq();
+      rfq.sourcingMode = 'mode_3';
+      storeService.rfqs = [rfq];
+      const dispatchSpy = jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({
+        success: true,
+        status: 'sent',
+        campaignId: 'camp-masked-1',
+      });
+      const res = mockRes();
+      await rfqController.initiateVendorCall(
+        { user: cm, params: { id: 'rfq-call-1' }, body: { vendorName: 'Procucev Verified Vendor #1' } },
+        res,
+        jest.fn()
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+        vendor: expect.objectContaining({ id: 'v-1', phone: '9876543210' }),
+      }));
+    });
+
     test('passes errors to next()', async () => {
       jest.spyOn(storeService, 'getRFQByIdAsync').mockRejectedValueOnce(new Error('Async error'));
       const next = jest.fn();
