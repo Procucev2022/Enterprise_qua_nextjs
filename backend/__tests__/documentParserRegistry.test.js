@@ -315,5 +315,25 @@ describe('documentParserRegistry', () => {
       buffer: new Uint8Array(Buffer.from('Hello uint8')),
     });
     expect(u8Doc[0].text).toBe('Hello uint8');
+
+    // Empty/null/non-buffer inputs, normalizeChunk defaults, and oversized file/request
+    const emptyTextRes = await parseDocument({ document_id: 'e_t', filename: 'f.txt', mime_type: 'text/plain', content: '   ' });
+    expect(emptyTextRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    const numBufRes = await parseDocument({ document_id: 'n_b', filename: 'f.txt', mime_type: 'text/plain', buffer: 12345 });
+    expect(numBufRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    const emptyChunk = await parseDocument({});
+    expect(emptyChunk[0].filename).toBe('document');
+    expect(validateUploadFile({ filename: 'f.pdf', mimeType: 'application/octet-stream', sizeBytes: 10 }).mimeType).toBe('application/pdf');
+    expect(validateUploadFile({ filename: 'f.unknownext', mimeType: '', sizeBytes: 10 }).valid).toBe(false);
+    const { normalizeChunk, resolveMimeType } = require('../src/services/documentParserRegistry');
+    expect(normalizeChunk({}).inferred_doc_authority).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(resolveMimeType('', '')).toBe('application/octet-stream');
+
+    // Default extractHeading empty fallback & readMultipartRequest 413 guard
+    const emptyHeading = parsePlainTextDocument({ documentId: 'eh', filename: 'eh.txt', mimeType: 'text/plain', buffer: Buffer.from('\n  \n') });
+    expect(emptyHeading[0].section_heading).toBe('eh.txt');
+    const tinyOverLimit = Readable.from([Buffer.from('1234567890')]);
+    tinyOverLimit.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+    await expect(readMultipartRequest(tinyOverLimit, 5)).rejects.toMatchObject({ statusCode: 413 });
   });
 });

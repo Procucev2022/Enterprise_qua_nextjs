@@ -404,5 +404,55 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect((await request(adminApp).patch('/api/evaluations/e1/evidence/M1-Q1/override').send({ overridden_score: 9, override_reason: 'valid reason' })).status).toBe(400);
     jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValueOnce({ run_id: 'r1', rubric_version: 'v1.0', evidence: [], overrides: {} });
     expect((await request(adminApp).patch('/api/evaluations/e1/evidence/BAD-Q9/override').send({ overridden_score: 5, override_reason: 'valid reason' })).status).toBe(400);
+
+    // createEvaluation: vendor mismatch on pre-check (403) + self_scores & questionBreakdown extraction
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'r_other_vendor', vendor_id: 'vend_other', evaluation_id: null,
+    });
+    const vendorApp = createTestApp({ role: 'vendor', email: 'real@apex.in', name: 'Apex' });
+    expect((await request(vendorApp).post('/api/evaluations').send({ documents: [{ name: 'a.pdf' }], run_id: 'r_other_vendor' })).status).toBe(403);
+
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'r_ok_link', vendor_id: 'vend_1', evaluation_id: null,
+    });
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({ id: 'eval_linked', vendorId: 'vend_1' });
+    jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockResolvedValueOnce({
+      linked: true, run: { run_id: 'r_ok_link', verified_overall_score: 80 },
+    });
+    const linkedRes = await request(vendorApp).post('/api/evaluations').send({
+      documents: [{ name: 'a.pdf' }],
+      run_id: 'r_ok_link',
+      self_scores: { 'M1-Q1': 5 },
+      questionBreakdown: [{ refId: 'M1-Q2', score: 5 }],
+    });
+    expect(linkedRes.status).toBe(201);
+    expect(linkedRes.body.data.run_id).toBe('r_ok_link');
+
+    // getEvaluations when getLatestRunsByEvaluationIds throws -> degrades cleanly
+    const domainQueries = require('../src/db/domainQueries');
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([{ id: 'ev_err_run' }]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockRejectedValueOnce(new Error('db blip'));
+    const listRes = await request(adminApp).get('/api/evaluations');
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data[0].evidenceRun).toBeNull();
+
+    // analyzeDocuments with invalid self_scores JSON & pending download
+    const invalidJsonRes = await request(adminApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        self_scores: '{bad-json',
+        files: [{ filename: 'terms.txt', mimeType: 'text/plain', text: 'Net 60' }],
+      });
+    expect(invalidJsonRes.status).toBe(200);
+
+    // downloadEvaluationDocument with 'pending' evaluation_id and doc.evaluation_id = null
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'd_pend', evaluation_id: null, vendor_id: 'vend_1', filename: 'p.pdf', mime_type: 'application/pdf', storage_key: 'k', storage_provider: 'r2',
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValueOnce({
+      meta: { id: 'd_pend', fileName: 'p.pdf', mimeType: 'application/pdf', size: 4 },
+      content: Buffer.from('%PDF'),
+    });
+    expect((await request(adminApp).get('/api/evaluations/pending/documents/d_pend')).status).toBe(200);
   });
 });

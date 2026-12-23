@@ -133,6 +133,23 @@ describe('Vendor Evaluation Rubric Registry & Prompt v2.0', () => {
     expect(runIdentityGate([makeChunk({ text: 'PAN: AABCA1234F' })], { pan: 'AABCA1234F' }).identity_status).toBe('PARTIAL_MATCH');
     expect(runIdentityGate([makeChunk({ text: 'GSTIN: 29AABCA1234F1Z5' })], { legal_name: 'Other Co' }).identity_status).toBe('PARTIAL_MATCH');
     expect(runIdentityGate([makeChunk({ text: 'GSTIN: 29AABCA1234F1Z5' })], { gstin: '27ZZZZZ9999Z1Z1' }).identity_status).toBe('MISMATCH');
+
+    // Additional branch coverage for scoreEvaluationRun defaults & helper functions
+    const { extractEmailDomain, extractIsoDateOnly } = require('../src/services/vendorEvaluationPipeline');
+    expect(extractEmailDomain('')).toBeNull();
+    expect(extractEmailDomain('no-at-sign')).toBeNull();
+    expect(extractIsoDateOnly(null)).toBeNull();
+    expect(extractIsoDateOnly('2027-05-01T00:00:00Z')).toBe('2027-05-01');
+    expect(extractIsoDateOnly('not-a-date')).toBeNull();
+
+    const emptyScored = scoreEvaluationRun({});
+    expect(emptyScored.verified_overall_score).toBe(0);
+    expect(emptyScored.indicator_score_found_only).toBeNull();
+    expect(emptyScored.manual_review_required).toBe(false);
+
+    const noChunkRes = await runEvaluationPipeline({});
+    expect(noChunkRes.used_fallback).toBe(true);
+    expect(noChunkRes.identity_status).toBe('NOT_FOUND_IN_DOC');
   });
 
   test('exports exact prompt v2.0 with untrusted_document_chunks marker', () => {

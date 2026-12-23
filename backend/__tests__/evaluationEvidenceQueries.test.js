@@ -386,4 +386,63 @@ describe('evaluationEvidenceQueries — Dual-DB (.rows normalization) & SQLite M
     const map = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['e1', 'e1']);
     expect(map.get('e1').run_id).toBe('r1');
   });
+
+  test('covers minimal/default field branches in saveEvaluationRun, linkRunAndDocumentsToEvaluation, and updateRunSummaryAfterOverride', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const calls = [];
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      calls.push(sql);
+      if (sql.includes('WHERE run_id = $1 LIMIT 1')) {
+        return {
+          rows: [{
+            run_id: 'r_min', evaluation_id: null, vendor_id: 'v1',
+            rubric_version: 'v1.0', prompt_version: 'v2.0', model_id: 'm',
+            threshold_config_version: 'v1.0', identity_status: 'MATCHED',
+          }],
+        };
+      }
+      if (sql.includes('FROM vendor_evaluation_evidence')) {
+        return { rows: [{ run_id: 'r_min', ref_id: 'M1-Q1', module: 'M1', raw_score: null, match_status: 'NOT_FOUND', confidence: 'LOW' }] };
+      }
+      if (sql.includes('FROM vendor_evaluation_overrides')) {
+        return { rows: [{ id: 1, run_id: 'r_min', ref_id: 'M1-Q1', overridden_score: 4, overridden_by: 'a', override_reason: 'r' }, { id: 2, run_id: 'r_min', ref_id: 'M1-Q1', overridden_score: 3, overridden_by: 'a', override_reason: 'r' }] };
+      }
+      if (sql.includes('FROM vendor_evaluation_documents')) {
+        return { rows: [{ doc_id: 'd_min' }] };
+      }
+      return { rows: [] };
+    });
+
+    await evaluationEvidenceQueries.saveEvaluationRun({
+      run_id: 'r_min',
+      evaluation_id: 'e_min',
+      vendor_id: 'v_min',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'm',
+      threshold_config_version: 'v1.0',
+      identity_status: 'NOT_FOUND_IN_DOC',
+      criteria_results: [{ ref_id: 'M1-Q1', module: 'M1' }],
+      extracted_facts: [{ fact_key: 'pan' }],
+    });
+
+    await evaluationEvidenceQueries.saveEvaluationDocumentRecord({ doc_id: 'd_min' });
+    await evaluationEvidenceQueries.updateRunSummaryAfterOverride('r_min', {
+      verified_overall_score: 0,
+      evidence_coverage_pct: 0,
+    });
+    await evaluationEvidenceQueries.updateRunSummaryAfterOverride(null, null);
+    expect(await evaluationEvidenceQueries.getLatestOverridesForRun('r_min')).toHaveProperty('M1-Q1');
+    const docs = await evaluationEvidenceQueries.getEvaluationDocumentsForRun('r_min');
+    expect(docs[0].filename).toBe('document');
+    expect(docs[0].storage_available).toBe(false);
+    const linked = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'r_min',
+      evaluationId: 'e_min',
+      vendorId: 'v1',
+      submittedSelfScores: { 'M1-Q1': '' },
+    });
+    expect(linked.linked).toBe(true);
+    expect(calls.length).toBeGreaterThan(5);
+  });
 });

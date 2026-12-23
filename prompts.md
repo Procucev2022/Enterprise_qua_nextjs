@@ -11629,3 +11629,19 @@ Fix the 8 files below 90% coverage and the 6 backend + 1 frontend test failures 
 ```text
 Resolve the remaining 7 files below 90% coverage and Gemini review thread r5029515432 on PR #714 (all 14,356 tests passing).
 ```
+
+
+### Prompt 582
+- **Timestamp**: `2026-12-23 15:07:18 IST`
+- **User Prompt**:
+```text
+please check the root cause and fix and pass all the coverages and run till the pr is merge
+```
+
+
+### Prompt 583
+- **Timestamp**: `2026-12-23 15:45:33 IST`
+- **User Prompt**:
+```text
+why in vendor follow deatils not showing 24 vendor and aother in mode 0 it is showing buyer vendor please check and what is the root cause
+```

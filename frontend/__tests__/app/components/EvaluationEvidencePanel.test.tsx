@@ -276,5 +276,48 @@ describe('EvaluationEvidencePanel', () => {
     expect(screen.getByText(/Human Override: 4\/5/i)).toBeInTheDocument();
     fireEvent.click(screen.getAllByText('Download')[0]);
     await waitFor(() => expect(evalClient.fetchEvaluationDocumentBlob).toHaveBeenCalledWith('pending', 'doc_alt', true));
+
+    // Also cover run with no criteria_results/evidence, no uploaded_documents, no security_flags, unknown identity/match status
+    render(
+      <EvaluationEvidencePanel
+        evaluationId="eval_empty"
+        allowOverride={true}
+        run={{
+          ...BASE_RUN,
+          identity_status: 'UNKNOWN_ID' as EvaluationAnalysisRun['identity_status'],
+          criteria_results: undefined,
+          evidence: undefined,
+          uploaded_documents: undefined,
+          security_flags: undefined as unknown as string[],
+        }}
+      />
+    );
+    expect(screen.getByText(/View Evidence \(0\)/i)).toBeInTheDocument();
+
+    // Cover fallback doc key (no doc_id/document_id) and unknown match_status + empty override/raw_score
+    render(
+      <EvaluationEvidencePanel
+        evaluationId="eval_fallback"
+        allowOverride={true}
+        run={{
+          ...BASE_RUN,
+          uploaded_documents: [{ filename: 'no_id.pdf', mime_type: 'application/pdf', size_bytes: 10, storage_available: false }],
+          criteria_results: [
+            {
+              ...BASE_RUN.criteria_results![1],
+              ref_id: 'M6-Q1',
+              match_status: 'UNKNOWN_MATCH' as never,
+              evidence_quote: 'Some quote',
+              filename: 'no_id.pdf',
+              unit_type: null,
+              unit_ref: null,
+            },
+          ],
+        }}
+      />
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: /View Evidence/i })[1]);
+    expect(screen.getByText('M6-Q1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Override Score/i }));
   });
 });

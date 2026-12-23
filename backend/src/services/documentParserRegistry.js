@@ -561,14 +561,13 @@ function parseMultipartBuffer(rawBuffer, contentTypeHeader) {
   return { fields, files };
 }
 
-async function readMultipartRequest(req) {
+async function readMultipartRequest(req, maxTotalBytes = ACCOUNT_DOCUMENT_MAX_BYTES * 5) {
   const contentType = req.headers?.['content-type'] || '';
   if (Buffer.isBuffer(req.body)) {
     return parseMultipartBuffer(req.body, contentType);
   }
   const chunks = [];
   let totalBytes = 0;
-  const maxTotalBytes = ACCOUNT_DOCUMENT_MAX_BYTES * 5;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
