@@ -2007,7 +2007,6 @@ export default function IngestionWizard({
           <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Notification Timing Mode">
             <label
               data-testid="notification-mode-normal"
-              title="Standard AI voice call (6 hrs) & WhatsApp (12 hrs) schedule"
               className={`group relative inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 cursor-pointer transition-colors ${form.notificationMode !== 'fast'
                 ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
                 : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:border-slate-300'
@@ -2031,7 +2030,6 @@ export default function IngestionWizard({
             </label>
             <label
               data-testid="notification-mode-fast"
-              title="AI Voice Call in 1 hr & WhatsApp in 2 hrs after invitation"
               className={`group relative inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 cursor-pointer transition-colors ${form.notificationMode === 'fast'
                 ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
                 : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:border-slate-300'
