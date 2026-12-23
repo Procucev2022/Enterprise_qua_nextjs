@@ -56,6 +56,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
+import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 
 const SUMMARY = UI_STRINGS.vendorEvaluationSummary;
 const NOT_RECORDED = UI_STRINGS.recordPlaceholders.notRecorded;
@@ -1425,6 +1426,24 @@ export default function VendorEvaluationSummary({
           </table>
         </div>
       </div>
+
+      {/* AI Evidence Verification Panel (shown when an analysis run exists; legacy rows stay unchanged) */}
+      {(() => {
+        const activeRecord =
+          evaluationRecord ??
+          (summary.vendorId
+            ? findEvaluation(effectiveEvaluations, summary.vendorId, summary.vendorName, summary.email)
+            : null);
+        const activeRun = activeRecord?.evidenceRun || activeRecord?.analysisRun;
+        if (!activeRecord || !activeRun) return null;
+        return (
+          <EvaluationEvidencePanel
+            evaluationId={activeRecord.id}
+            run={activeRun}
+            allowOverride={isManagementMode}
+          />
+        );
+      })()}
 
       {/* Mandatory Compliance Documents Table */}
       <div className="glass-panel p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900 shadow-sm space-y-2 min-w-0 max-w-full overflow-hidden">

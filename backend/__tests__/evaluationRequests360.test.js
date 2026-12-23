@@ -691,6 +691,6 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
     await evalCtrl.getEvaluations({ user: { role: 'vendor', email: 'fb@v.com' }, query: {} }, fbRes, jest.fn());
     storeService.getVendorByIdWithDBFallback = origFallback;
     expect(fbVendorSpy).toHaveBeenCalledWith('v-fallback-1', 100);
-    expect(fbRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: [{ id: 'ev-fb-1', vendorId: 'v-fallback-1' }] }));
+    expect(fbRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: [expect.objectContaining({ id: 'ev-fb-1', vendorId: 'v-fallback-1' })] }));
   });
 });

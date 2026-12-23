@@ -112,6 +112,6 @@ describe('Backend anti-stale headers & fresh DB session/evaluation reads', () =>
     const res = createMockRes();
     await evaluationController.getEvaluations({ query: { limit: '25' } }, res, jest.fn());
     expect(spy).toHaveBeenCalledWith(25);
-    expect(res.body.data).toEqual([dbEval]);
+    expect(res.body.data).toEqual([expect.objectContaining(dbEval)]);
   });
 });

@@ -5,6 +5,9 @@ import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { createBackdropClickHandler } from '@/lib/constants';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { ALLOWED_EVALUATION_EXTENSIONS, type EvaluationAnalysisRun } from '@/lib/evaluationRubric';
+import { analyzeEvaluationDocuments } from '@/lib/vendorEvaluation360Client';
+import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 import type { QuestionEvaluationItem, VendorEntry, VendorEvaluationRecord } from '@/lib/types';
 import {
   FileCheck,
@@ -170,6 +173,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const [existingEvalId, setExistingEvalId] = useState<string | null>(null);
   const [previousSubmission, setPreviousSubmission] = useState<{ submissionDate: string; overallScore: number; status: string } | null>(null);
   const [showDetailedReportModal, setShowDetailedReportModal] = useState(false);
+  const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
+  const [analyzingDocs, setAnalyzingDocs] = useState(false);
+  const [analysisRun, setAnalysisRun] = useState<EvaluationAnalysisRun | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   // 24 Detailed Question States with their specific descriptive options
   const [qState, setQState] = useState<Record<string, QuestionFormState>>({
@@ -390,15 +397,43 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     }));
   };
 
-  const handleFileUpload = (refId: string, filename: string) => {
+  const handleFileUpload = (refId: string, filename: string, fileObj?: File) => {
     setQState((prev) => ({
       ...prev,
       [refId]: { ...prev[refId], attachmentName: filename }
     }));
-    // Was claiming "AI OCR verified" here — this only ever reads the picked
-    // file's name, never its contents, and there is no OCR/verification
-    // backend anywhere in this app to have actually checked it.
+    if (fileObj) {
+      setUploadedFiles((prev) => (prev.some((f) => f.name === fileObj.name && f.size === fileObj.size) ? prev : [...prev, fileObj]));
+    }
     showToast('File Attached', `Document "${filename}" attached to ${refId}.`, 'success');
+  };
+
+  const handleScanAndMatchDocuments = async () => {
+    if (uploadedFiles.length === 0) {
+      setAnalysisError('Please upload at least one supporting document (PDF, TXT, CSV, DOCX, XLSX, or image) first.');
+      return;
+    }
+    setAnalyzingDocs(true);
+    setAnalysisError(null);
+    const selfScores: Record<string, number> = {};
+    for (const [refId, q] of Object.entries(qState)) {
+      selfScores[refId] = q.score;
+    }
+    const res = await analyzeEvaluationDocuments({
+      files: uploadedFiles,
+      selfScores,
+    });
+    setAnalyzingDocs(false);
+    if (!res.success || !res.data) {
+      setAnalysisError(res.error || 'Document analysis failed. You can still review and submit manually.');
+      return;
+    }
+    setAnalysisRun(res.data);
+    showToast(
+      'Document Scan Complete',
+      `Identity: ${res.data.identity_status} • Verified Score: ${res.data.verified_overall_score}% • Coverage: ${res.data.evidence_coverage_pct}%`,
+      res.data.manual_review_required ? 'warning' : 'success'
+    );
   };
 
   // Stepper calculations
@@ -486,16 +521,30 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         financial: { score: getPillarTotal('M5').avg, maxScore: 5, weight: 10, weightedScore: getPillarTotal('M5').weighted, remarks: qState['M5-Q1']?.remarks || '' },
         governance: { score: getPillarTotal('M6').avg, maxScore: 5, weight: 10, weightedScore: getPillarTotal('M6').weighted, remarks: qState['M6-Q1']?.remarks || '' },
       },
-      documents: Object.values(qState).map((q) => ({
-        id: `doc-${q.refId}`,
-        name: q.attachmentName || 'Not Provided (Optional)',
-        type: q.criteria,
+      documents: Object.values(qState)
+        .filter((q) => Boolean(q.attachmentName))
+        .map((q) => ({
+          id: `doc-${q.refId}`,
+          name: q.attachmentName,
+          type: q.criteria,
+          uploadDate: new Date().toISOString().substring(0, 10),
+          verified: false,
+          status: 'Pending Review' as const,
+        })),
+      questionBreakdown: questionItems,
+      ...(analysisRun?.run_id ? { run_id: analysisRun.run_id } : {}),
+    };
+    // Preserve backward compatibility with POST /api/evaluations non-empty document gate
+    if (record.documents.length === 0) {
+      record.documents = [{
+        id: 'doc-self-assessment',
+        name: 'Self-Assessment Declaration',
+        type: 'Self-Assessment',
         uploadDate: new Date().toISOString().substring(0, 10),
         verified: false,
-        status: (q.attachmentName ? 'Pending Review' : 'Missing') as 'Verified' | 'Pending Review' | 'Missing',
-      })),
-      questionBreakdown: questionItems,
-    };
+        status: 'Missing',
+      }];
+    }
 
     // The evaluation is saved through the real endpoint. Success is shown only when
     // that call confirms the save. The server stores the record as sent and does not
@@ -615,6 +664,81 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             <span>View Detailed Report</span>
           </button>
         </div>
+      </div>
+
+      {/* Multi-File Evidence Upload & Scan Panel */}
+      <div className="p-4 rounded-2xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <UploadCloud size={16} className="text-blue-600" />
+              Upload Supporting Documents &amp; Run Evidence Match
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-gray-400">
+              Accepted formats: {ALLOWED_EVALUATION_EXTENSIONS.join(', ')} (max 25 MB per file). Verify vendor identity and extract verbatim evidence quotes before submitting.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <label className="btn btn-secondary btn-sm cursor-pointer inline-flex items-center gap-1.5 font-bold">
+              <Paperclip size={13} />
+              <span>Add Files ({uploadedFiles.length})</span>
+              <input
+                type="file"
+                multiple
+                accept={ALLOWED_EVALUATION_EXTENSIONS.join(',')}
+                className="hidden"
+                onChange={(e) => {
+                  const picked = e.target.files ? Array.from(e.target.files) : [];
+                  if (picked.length > 0) {
+                    setUploadedFiles((prev) => [
+                      ...prev,
+                      ...picked.filter((p) => !prev.some((x) => x.name === p.name && x.size === p.size)),
+                    ]);
+                  }
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={analyzingDocs || uploadedFiles.length === 0}
+              onClick={() => void handleScanAndMatchDocuments()}
+              className="btn btn-primary btn-sm inline-flex items-center gap-1.5 font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Sparkles size={13} />
+              <span>{analyzingDocs ? 'Scanning...' : 'Scan & Match Documents'}</span>
+            </button>
+          </div>
+        </div>
+        {uploadedFiles.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {uploadedFiles.map((file, idx) => (
+              <span
+                key={`${file.name}-${idx}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-gray-800 text-[11px] font-mono text-slate-700 dark:text-gray-300"
+              >
+                <FileText size={11} />
+                {file.name}
+                <button
+                  type="button"
+                  onClick={() => setUploadedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                  aria-label={`Remove ${file.name}`}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        {analysisError && (
+          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+            <AlertTriangle size={14} />
+            <span>{analysisError}</span>
+          </div>
+        )}
+        {analysisRun && (
+          <EvaluationEvidencePanel run={analysisRun} allowOverride={false} />
+        )}
       </div>
 
       {/* ── MODULE TABS BAR ── */}
@@ -763,7 +887,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 className="hidden"
                                 onChange={(e) => {
                                   if (e.target.files && e.target.files[0]) {
-                                    handleFileUpload(q.refId, e.target.files[0].name);
+                                    handleFileUpload(q.refId, e.target.files[0].name, e.target.files[0]);
                                   }
                                 }}
                               />

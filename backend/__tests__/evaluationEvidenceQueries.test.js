@@ -1,0 +1,448 @@
+const fs = require('fs');
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
+const pool = require('../src/db/pool');
+const evaluationEvidenceQueries = require('../src/db/evaluationEvidenceQueries');
+
+describe('evaluationEvidenceQueries — Dual-DB (.rows normalization) & SQLite Migration', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('12. Dual-DB helper reads normalized .rows on Worker D1 style mocks as well as PostgreSQL', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('FROM vendor_evaluation_runs') && sql.includes('LIMIT 1')) {
+        return {
+          rows: [
+            {
+              run_id: 'run_d1_1',
+              evaluation_id: 'eval_1',
+              vendor_id: 'vend_1',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'gemini-2.5-flash',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              identity_details_json: JSON.stringify({ extracted_gstin: '29AABCA1234F1Z5' }),
+              verified_overall_score: 82.5,
+              indicator_score_found_only: 88,
+              evidence_coverage_pct: 91.67,
+              status: 'PREFERRED ENTERPRISE SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags_json: '[]',
+              manual_review_required: 0,
+              created_at: '2026-12-23T05:00:00Z',
+            },
+          ],
+          // Deliberately include .results to verify helpers read .rows, NOT raw .results
+          results: [],
+        };
+      }
+      if (sql.includes('FROM vendor_evaluation_evidence')) {
+        return {
+          rows: [
+            {
+              run_id: 'run_d1_1',
+              ref_id: 'M1-Q1',
+              module: 'M1',
+              raw_score: 5,
+              weighted_score: 6.25,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              quote_verified: 1,
+              is_contradiction: 0,
+            },
+          ],
+        };
+      }
+      if (sql.includes('FROM vendor_evaluation_overrides')) {
+        return {
+          rows: [
+            {
+              id: 1,
+              run_id: 'run_d1_1',
+              evaluation_id: 'eval_1',
+              ref_id: 'M1-Q1',
+              overridden_score: 4,
+              overridden_by: 'admin@procucev.com',
+              override_reason: 'Adjusted after audit call',
+              overridden_at: '2026-12-23T06:00:00Z',
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const latest = await evaluationEvidenceQueries.getLatestRunForEvaluation('eval_1');
+    expect(latest).not.toBeNull();
+    expect(latest.run_id).toBe('run_d1_1');
+    expect(latest.manual_review_required).toBe(false);
+    expect(latest.evidence).toHaveLength(1);
+    expect(latest.evidence[0].quote_verified).toBe(true);
+    expect(latest.overrides['M1-Q1'].overridden_score).toBe(4);
+    expect(querySpy).toHaveBeenCalled();
+
+    const byIds = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['eval_1']);
+    expect(byIds instanceof Map).toBe(true);
+  });
+
+  test('saveEvaluationRun writes run, evidence, and reusable facts sequentially', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const calls = [];
+    jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+      calls.push({ sql, params });
+      return { rows: [] };
+    });
+
+    const runId = await evaluationEvidenceQueries.saveEvaluationRun(
+      {
+        run_id: 'run_save_1',
+        rubric_version: 'v1.0',
+        prompt_version: 'v2.0',
+        model_id: 'mock',
+        threshold_config_version: 'v1.0',
+        identity_status: 'MATCHED',
+        verified_overall_score: 12.5,
+        indicator_score_found_only: 100,
+        evidence_coverage_pct: 8.33,
+        criteria_results: [
+          {
+            ref_id: 'M1-Q1',
+            module: 'M1',
+            raw_score: 5,
+            weighted_score: 6.25,
+            match_status: 'VERIFIED_MATCH',
+            confidence: 'HIGH',
+            quote_verified: true,
+            is_contradiction: false,
+          },
+        ],
+        extracted_facts: [
+          {
+            fact_key: 'gstin',
+            value_normalized: '29AABCA1234F1Z5',
+            doc_authority: 'OFFICIAL_CERT_OR_GOV',
+          },
+        ],
+      },
+      { evaluationId: 'eval_1', vendorId: 'vend_1' }
+    );
+
+    expect(runId).toBe('run_save_1');
+    expect(calls).toHaveLength(3);
+    expect(calls[0].sql).toContain('INSERT INTO vendor_evaluation_runs');
+    expect(calls[1].sql).toContain('INSERT INTO vendor_evaluation_evidence');
+    expect(calls[2].sql).toContain('INSERT INTO vendor_extracted_facts');
+  });
+
+  test('0063 D1 migration applies cleanly on node:sqlite and serves indexed lookups', () => {
+    const db = new DatabaseSync(':memory:');
+    const migrationSql = fs.readFileSync(
+      path.resolve(__dirname, '../src/db/migrations/0064_vendor_evaluation_evidence_pipeline.d1.sql'),
+      'utf8'
+    );
+    db.exec(migrationSql);
+
+    const planRun = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM vendor_evaluation_runs WHERE evaluation_id = ? ORDER BY created_at DESC LIMIT 1')
+      .all('eval_1');
+    expect(planRun.map((r) => r.detail).join(' ')).toContain('idx_eval_runs_evaluation_id');
+
+    const planEv = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM vendor_evaluation_evidence WHERE run_id = ? ORDER BY ref_id ASC')
+      .all('run_1');
+    expect(planEv.map((r) => r.detail).join(' ')).toContain('SEARCH vendor_evaluation_evidence USING INDEX');
+
+    const planFacts = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM vendor_extracted_facts WHERE vendor_id = ?')
+      .all('vend_1');
+    expect(planFacts.map((r) => r.detail).join(' ')).toContain('idx_vendor_extracted_facts_vendor');
+  });
+
+  test('covers override insert, run summary update, document helpers, reusable facts, and linkRunAndDocumentsToEvaluation branches', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+    let mockRunRow = {
+      run_id: 'run_link_1',
+      evaluation_id: null,
+      vendor_id: 'vend_1',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'mock',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 0,
+      evidence_coverage_pct: 0,
+      contradiction_count: 0,
+      conflict_count: 0,
+      manual_review_required: 0,
+    };
+
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('SELECT * FROM vendor_evaluation_runs WHERE run_id = $1')) {
+        return { rows: mockRunRow ? [mockRunRow] : [] };
+      }
+      if (sql.includes('SELECT * FROM vendor_evaluation_evidence')) {
+        return {
+          rows: [
+            { run_id: 'run_link_1', ref_id: 'M1-Q1', module: 'M1', raw_score: 2, weighted_score: 2.5, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', quote_verified: 1, is_contradiction: 0 },
+            { run_id: 'run_link_1', ref_id: 'M1-Q2', module: 'M1', raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', quote_verified: 1, is_contradiction: 0 },
+          ],
+        };
+      }
+      if (sql.includes('SELECT * FROM vendor_evaluation_documents')) {
+        return {
+          rows: [
+            {
+              doc_id: 'doc_1',
+              run_id: 'run_link_1',
+              evaluation_id: 'eval_1',
+              vendor_id: 'vend_1',
+              filename: 'iso.pdf',
+              mime_type: 'application/pdf',
+              size_bytes: 512,
+              storage_key: 'doc_1',
+              storage_provider: 'r2',
+              uploaded_by: 'v@apex.in',
+            },
+          ],
+        };
+      }
+      if (sql.includes('SELECT * FROM vendor_extracted_facts')) {
+        return { rows: [{ vendor_id: 'vend_1', fact_key: 'gstin', value_normalized: '29AABCA1234F1Z5' }] };
+      }
+      return { rows: [] };
+    });
+
+    // Override insert & summary update
+    const ov = await evaluationEvidenceQueries.insertEvidenceOverride({
+      runId: 'run_link_1',
+      evaluationId: 'eval_1',
+      refId: 'M1-Q1',
+      overriddenScore: 5,
+      overriddenBy: 'admin@procucev.com',
+      overrideReason: 'Verified addendum',
+    });
+    expect(ov.overridden_score).toBe(5);
+
+    await evaluationEvidenceQueries.updateRunSummaryAfterOverride('run_link_1', {
+      verified_overall_score: 62.5,
+      indicator_score_found_only: 100,
+      evidence_coverage_pct: 50,
+      status: 'DISQUALIFIED SUPPLIER',
+      contradiction_count: 1,
+      conflict_count: 0,
+      manual_review_required: true,
+    });
+
+    // Reusable facts
+    const facts = await evaluationEvidenceQueries.getReusableFactsForVendor('vend_1');
+    expect(facts).toHaveLength(1);
+
+    // Document CRUD helpers
+    await evaluationEvidenceQueries.saveEvaluationDocumentRecord({
+      doc_id: 'doc_1',
+      run_id: 'run_link_1',
+      vendor_id: 'vend_1',
+      filename: 'iso.pdf',
+      mime_type: 'application/pdf',
+      size_bytes: 512,
+      storage_key: 'doc_1',
+      storage_provider: 'r2',
+    });
+    const doc = await evaluationEvidenceQueries.getEvaluationDocumentById('doc_1');
+    expect(doc.storage_available).toBe(true);
+    const runDocs = await evaluationEvidenceQueries.getEvaluationDocumentsForRun('run_link_1');
+    expect(runDocs).toHaveLength(1);
+    const evalDocs = await evaluationEvidenceQueries.getEvaluationDocumentsForEvaluation('eval_1');
+    expect(evalDocs).toHaveLength(1);
+
+    // linkRunAndDocumentsToEvaluation: success with contradiction recomputation
+    const linked = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'run_link_1',
+      evaluationId: 'eval_1',
+      vendorId: 'vend_1',
+      submittedSelfScores: { 'M1-Q1': 5, 'M1-Q2': 5 },
+    });
+    expect(linked.linked).toBe(true);
+    expect(linked.run.contradiction_count).toBe(1);
+    expect(linked.run.manual_review_required).toBe(true);
+
+    // linkRunAndDocumentsToEvaluation: VENDOR_MISMATCH
+    const mismatch = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'run_link_1',
+      evaluationId: 'eval_1',
+      vendorId: 'vend_other',
+    });
+    expect(mismatch.reason).toBe('VENDOR_MISMATCH');
+
+    // linkRunAndDocumentsToEvaluation: ALREADY_LINKED
+    mockRunRow = { ...mockRunRow, evaluation_id: 'eval_existing' };
+    const already = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'run_link_1',
+      evaluationId: 'eval_new',
+      vendorId: 'vend_1',
+    });
+    expect(already.reason).toBe('ALREADY_LINKED');
+
+    // linkRunAndDocumentsToEvaluation: RUN_NOT_FOUND
+    mockRunRow = null;
+    const missing = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'run_missing',
+      evaluationId: 'eval_new',
+      vendorId: 'vend_1',
+    });
+    expect(missing.reason).toBe('RUN_NOT_FOUND');
+
+    // No-storage guard paths
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    expect(await evaluationEvidenceQueries.getRunById('run_1')).toBeNull();
+    expect(await evaluationEvidenceQueries.getLatestRunForEvaluation('eval_1')).toBeNull();
+    expect(await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['eval_1'])).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.getEvidenceForRun('run_1')).toEqual([]);
+    expect(await evaluationEvidenceQueries.getLatestOverridesForRun('run_1')).toEqual({});
+    expect(await evaluationEvidenceQueries.insertEvidenceOverride({})).toBeNull();
+    expect(await evaluationEvidenceQueries.getReusableFactsForVendor('v')).toEqual([]);
+    expect(await evaluationEvidenceQueries.saveEvaluationDocumentRecord({ doc_id: 'd' })).toBeNull();
+    expect(await evaluationEvidenceQueries.getEvaluationDocumentById('d')).toBeNull();
+    expect(await evaluationEvidenceQueries.getEvaluationDocumentsForRun('r')).toEqual([]);
+    expect(await evaluationEvidenceQueries.getEvaluationDocumentsForEvaluation('e')).toEqual([]);
+    expect((await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({ runId: 'r', evaluationId: 'e' })).linked).toBe(false);
+  });
+
+  test('normalizers handle null and invalid JSON gracefully', () => {
+    expect(evaluationEvidenceQueries.normalizeRunRow(null)).toBeNull();
+    expect(evaluationEvidenceQueries.normalizeEvidenceRow(null)).toBeNull();
+    expect(evaluationEvidenceQueries.normalizeOverrideRow(null)).toBeNull();
+    const run = evaluationEvidenceQueries.normalizeRunRow({
+      run_id: 'r1',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'm',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      identity_details_json: '{invalid-json',
+      security_flags_json: { already: 'object' },
+      manual_review_required: true,
+    });
+    expect(run.identity_details).toBeNull();
+    expect(run.manual_review_required).toBe(true);
+
+    // Populated & minimal normalizer branches
+    const fullEv = evaluationEvidenceQueries.normalizeEvidenceRow({
+      run_id: 'r1',
+      ref_id: 'M1-Q1',
+      module: 'M1',
+      raw_score: 5,
+      weighted_score: 6.25,
+      selected_option: 'Net 60',
+      extracted_value: '60',
+      match_status: 'VERIFIED_MATCH',
+      confidence: 'HIGH',
+      doc_authority: 'OFFICIAL_CERT_OR_GOV',
+      document_id: 'd1',
+      filename: 'f.pdf',
+      unit_type: 'page',
+      unit_ref: '1',
+      evidence_quote: 'Net 60 days',
+      quote_verified: true,
+      expiry_date: '2029-01-01',
+      conflict_notes: 'none',
+      reasoning: 'ok',
+      self_claimed_score: 5,
+      is_contradiction: true,
+      created_at: '2026-12-23T00:00:00Z',
+    });
+    expect(fullEv.is_contradiction).toBe(true);
+    expect(fullEv.self_claimed_score).toBe(5);
+
+    const minOv = evaluationEvidenceQueries.normalizeOverrideRow({
+      run_id: 'r1',
+      ref_id: 'M1-Q1',
+      overridden_score: 4,
+      overridden_by: 'admin',
+      override_reason: 'ok',
+    });
+    expect(minOv.id).toBeNull();
+    expect(minOv.evaluation_id).toBeNull();
+  });
+
+  test('covers getLatestRunsByEvaluationIds empty/duplicate and saveEvaluationRun without storage', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    expect(await evaluationEvidenceQueries.saveEvaluationRun(null)).toBeNull();
+    expect(await evaluationEvidenceQueries.getLatestRunsByEvaluationIds([])).toEqual(new Map());
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    expect(await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['', null])).toEqual(new Map());
+    jest.spyOn(pool, 'query').mockResolvedValue({
+      rows: [
+        { run_id: 'r1', evaluation_id: 'e1', rubric_version: 'v1.0', prompt_version: 'v2.0', model_id: 'm', threshold_config_version: 'v1.0', identity_status: 'MATCHED' },
+        { run_id: 'r0', evaluation_id: 'e1', rubric_version: 'v1.0', prompt_version: 'v2.0', model_id: 'm', threshold_config_version: 'v1.0', identity_status: 'MATCHED' },
+      ],
+    });
+    const map = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['e1', 'e1']);
+    expect(map.get('e1').run_id).toBe('r1');
+  });
+
+  test('covers minimal/default field branches in saveEvaluationRun, linkRunAndDocumentsToEvaluation, and updateRunSummaryAfterOverride', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const calls = [];
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      calls.push(sql);
+      if (sql.includes('WHERE run_id = $1 LIMIT 1')) {
+        return {
+          rows: [{
+            run_id: 'r_min', evaluation_id: null, vendor_id: 'v1',
+            rubric_version: 'v1.0', prompt_version: 'v2.0', model_id: 'm',
+            threshold_config_version: 'v1.0', identity_status: 'MATCHED',
+          }],
+        };
+      }
+      if (sql.includes('FROM vendor_evaluation_evidence')) {
+        return { rows: [{ run_id: 'r_min', ref_id: 'M1-Q1', module: 'M1', raw_score: null, match_status: 'NOT_FOUND', confidence: 'LOW' }] };
+      }
+      if (sql.includes('FROM vendor_evaluation_overrides')) {
+        return { rows: [{ id: 1, run_id: 'r_min', ref_id: 'M1-Q1', overridden_score: 4, overridden_by: 'a', override_reason: 'r' }, { id: 2, run_id: 'r_min', ref_id: 'M1-Q1', overridden_score: 3, overridden_by: 'a', override_reason: 'r' }] };
+      }
+      if (sql.includes('FROM vendor_evaluation_documents')) {
+        return { rows: [{ doc_id: 'd_min' }] };
+      }
+      return { rows: [] };
+    });
+
+    await evaluationEvidenceQueries.saveEvaluationRun({
+      run_id: 'r_min',
+      evaluation_id: 'e_min',
+      vendor_id: 'v_min',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'm',
+      threshold_config_version: 'v1.0',
+      identity_status: 'NOT_FOUND_IN_DOC',
+      criteria_results: [{ ref_id: 'M1-Q1', module: 'M1' }],
+      extracted_facts: [{ fact_key: 'pan' }],
+    });
+
+    await evaluationEvidenceQueries.saveEvaluationDocumentRecord({ doc_id: 'd_min' });
+    await evaluationEvidenceQueries.updateRunSummaryAfterOverride('r_min', {
+      verified_overall_score: 0,
+      evidence_coverage_pct: 0,
+    });
+    await evaluationEvidenceQueries.updateRunSummaryAfterOverride(null, null);
+    expect(await evaluationEvidenceQueries.getLatestOverridesForRun('r_min')).toHaveProperty('M1-Q1');
+    const docs = await evaluationEvidenceQueries.getEvaluationDocumentsForRun('r_min');
+    expect(docs[0].filename).toBe('document');
+    expect(docs[0].storage_available).toBe(false);
+    const linked = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'r_min',
+      evaluationId: 'e_min',
+      vendorId: 'v1',
+      submittedSelfScores: { 'M1-Q1': '' },
+    });
+    expect(linked.linked).toBe(true);
+    expect(calls.length).toBeGreaterThan(5);
+  });
+});

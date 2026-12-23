@@ -1,0 +1,434 @@
+const {
+  DOC_AUTHORITY,
+  EXTRACTION_STATUS,
+  classifyDocumentAuthority,
+  validateUploadFile,
+  parseDocument,
+  parsePdfDocument,
+  parsePlainTextDocument,
+  parseCsvDocument,
+  registerDocumentParser,
+  parseMultipartBuffer,
+  countReadableChars,
+} = require('../src/services/documentParserRegistry');
+
+describe('documentParserRegistry', () => {
+  test('classifies document authority across all 3 tiers and supports override', () => {
+    expect(classifyDocumentAuthority('GST_Registration_Cert.pdf', '')).toBe(DOC_AUTHORITY.OFFICIAL_CERT_OR_GOV);
+    expect(classifyDocumentAuthority('Signed_Anti_Bribery_Policy.pdf', '')).toBe(DOC_AUTHORITY.SIGNED_POLICY_OR_CONTRACT);
+    expect(classifyDocumentAuthority('company_brochure.pdf', 'We are a leading manufacturer')).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(classifyDocumentAuthority('brochure.pdf', '', DOC_AUTHORITY.OFFICIAL_CERT_OR_GOV)).toBe(DOC_AUTHORITY.OFFICIAL_CERT_OR_GOV);
+  });
+
+  test('validates file extensions, MIME types, and max size using repo constants', () => {
+    expect(validateUploadFile({ filename: 'iso.pdf', mimeType: 'application/pdf', sizeBytes: 1024 }).valid).toBe(true);
+    expect(validateUploadFile({ filename: 'notes.txt', mimeType: 'text/plain', sizeBytes: 100 }).valid).toBe(true);
+    expect(validateUploadFile({ filename: 'malware.exe', mimeType: 'application/x-msdownload', sizeBytes: 100 }).valid).toBe(false);
+    expect(validateUploadFile({ filename: 'huge.pdf', mimeType: 'application/pdf', sizeBytes: 50 * 1024 * 1024 }).valid).toBe(false);
+  });
+
+  test('parses PDF with 1-indexed pages and routes low-text pages to OCR or OCR_REQUIRED', async () => {
+    const buffer = Buffer.from('%PDF-1.4 mock');
+    const chunks = await parsePdfDocument({
+      documentId: 'doc_pdf',
+      filename: 'dossier.pdf',
+      mimeType: 'application/pdf',
+      buffer,
+      pdfExtractor: async () => [
+        'This is page one with plenty of readable digital text describing ISO 9001:2015 certification and GSTIN details.',
+        'Scan', // < 50 readable chars
+      ],
+      ocrRunner: async ({ pageNumber }) => (pageNumber === 2 ? 'OCR extracted text from scanned page 2.' : null),
+    });
+
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0].unit_ref).toBe('1');
+    expect(chunks[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(chunks[0].ocr_used).toBe(false);
+
+    expect(chunks[1].unit_ref).toBe('2');
+    expect(chunks[1].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+    expect(chunks[1].ocr_used).toBe(true);
+    expect(chunks[1].text).toContain('OCR extracted text');
+
+    const noOcrChunks = await parsePdfDocument({
+      documentId: 'doc_pdf_2',
+      filename: 'scanned.pdf',
+      mimeType: 'application/pdf',
+      buffer,
+      pdfExtractor: async () => [''],
+      ocrRunner: async () => null,
+    });
+    expect(noOcrChunks[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    expect(noOcrChunks[0].ocr_used).toBe(false);
+  });
+
+  test('parses TXT and CSV documents and returns typed stubs for binary formats', async () => {
+    const txt = parsePlainTextDocument({
+      documentId: 'd1',
+      filename: 'terms.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Payment Terms\nNet 60 days.'),
+    });
+    expect(txt[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(txt[0].unit_type).toBe('section');
+
+    const csv = parseCsvDocument({
+      documentId: 'd2',
+      filename: 'metrics.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('metric,value\nOTIF,96%'),
+    });
+    expect(csv[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(csv[0].unit_type).toBe('sheet');
+
+    const xlsxStub = await parseDocument({
+      document_id: 'd3',
+      filename: 'boq.xlsx',
+      mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from('stub'),
+    });
+    expect(xlsxStub[0].extraction_status).toBe(EXTRACTION_STATUS.STUB_UNIMPLEMENTED);
+    expect(xlsxStub[0].unit_type).toBe('sheet');
+
+    const imgNoOcr = await parseDocument(
+      {
+        document_id: 'd4',
+        filename: 'cert.png',
+        mime_type: 'image/png',
+        buffer: Buffer.from('pngbytes'),
+      },
+      { ocrRunner: async () => null }
+    );
+    expect(imgNoOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+  });
+
+  test('supports registering custom parsers and parsing direct pre-extracted text', async () => {
+    registerDocumentParser('application/x-custom-eval', async ({ documentId, filename, mimeType }) => [
+      {
+        document_id: documentId,
+        filename,
+        mime_type: mimeType,
+        inferred_doc_authority: DOC_AUTHORITY.SELF_DECLARED_PROFILE,
+        unit_type: 'section',
+        unit_ref: '1',
+        section_heading: 'Custom',
+        text: 'Parsed by custom adapter',
+        ocr_used: false,
+        extraction_status: EXTRACTION_STATUS.OK,
+      },
+    ]);
+
+    const res = await parseDocument({
+      document_id: 'd_custom',
+      filename: 'sample.custom',
+      mime_type: 'application/x-custom-eval',
+      buffer: Buffer.from('abc'),
+    });
+    expect(res[0].text).toBe('Parsed by custom adapter');
+
+    const direct = await parseDocument({
+      document_id: 'd_direct',
+      filename: 'direct.pdf',
+      mime_type: 'application/pdf',
+      text: 'Direct pre-parsed text content.',
+    });
+    expect(direct[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(countReadableChars('a b c')).toBe(3);
+  });
+
+  test('parses RFC 7578 multipart/form-data buffers cleanly', () => {
+    const boundary = '----TestBoundary123';
+    const raw = Buffer.from(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="vendor_id"',
+        '',
+        'vendor-42',
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="files"; filename="terms.txt"',
+        'Content-Type: text/plain',
+        '',
+        'Payment terms: Net 60',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n')
+    );
+
+    const parsed = parseMultipartBuffer(raw, `multipart/form-data; boundary=${boundary}`);
+    expect(parsed.fields.vendor_id).toBe('vendor-42');
+    expect(parsed.files).toHaveLength(1);
+    expect(parsed.files[0].filename).toBe('terms.txt');
+    expect(parsed.files[0].buffer.toString('utf8')).toBe('Payment terms: Net 60');
+
+    // Missing boundary returns empty
+    expect(parseMultipartBuffer(raw, 'application/json')).toEqual({ fields: {}, files: [] });
+  });
+
+  test('covers PDF empty buffer, PDF extractor failure with OCR & fallback, image OCR success, unknown MIME, and invalid parser registration', async () => {
+    const emptyPdf = await parsePdfDocument({
+      documentId: 'empty_pdf',
+      filename: 'empty.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.alloc(0),
+    });
+    expect(emptyPdf[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+
+    const failOcrSuccess = await parsePdfDocument({
+      documentId: 'fail_pdf_1',
+      filename: 'corrupt.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('not-a-pdf'),
+      pdfExtractor: async () => {
+        throw new Error('corrupt PDF');
+      },
+      ocrRunner: async () => 'Recovered via OCR',
+    });
+    expect(failOcrSuccess[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+
+    const failOcrNone = await parsePdfDocument({
+      documentId: 'fail_pdf_2',
+      filename: 'corrupt2.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('not-a-pdf'),
+      pdfExtractor: async () => {
+        throw new Error('corrupt PDF');
+      },
+      ocrRunner: async () => null,
+    });
+    expect(failOcrNone[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    const imgOcr = await parseDocument(
+      { document_id: 'img_ok', filename: 'cert.png', mime_type: 'image/png', buffer: Buffer.from('png') },
+      { ocrRunner: async () => 'ISO 9001:2015 Verified' }
+    );
+    expect(imgOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+
+    const unknownMime = await parseDocument({
+      document_id: 'unk_1',
+      filename: 'file.unknown',
+      mime_type: 'application/x-unknown-type',
+      buffer: Buffer.from('abc'),
+    });
+    expect(unknownMime[0].extraction_status).toBe(EXTRACTION_STATUS.STUB_UNIMPLEMENTED);
+
+    expect(() => registerDocumentParser('', null)).toThrow();
+    expect(validateUploadFile({ filename: 'noext', mimeType: 'application/x-bad', sizeBytes: 10 }).valid).toBe(false);
+    expect(parsePlainTextDocument({ documentId: 'e1', filename: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(parseCsvDocument({ documentId: 'e2', filename: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+
+    // Additional branch coverage: xlsx/docx/eml/msg stubs, readMultipartRequest, and fallback MIME resolution
+    for (const [fn, mime] of [
+      ['book.xls', 'application/vnd.ms-excel'],
+      ['policy.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      ['policy.doc', 'application/msword'],
+      ['mail.eml', 'message/rfc822'],
+      ['mail.msg', 'application/vnd.ms-outlook'],
+      ['photo.jpg', ''],
+      ['photo.webp', 'application/octet-stream'],
+    ]) {
+      const res = await parseDocument({ document_id: `s_${fn}`, filename: fn, mime_type: mime, buffer: Buffer.from('x') }, { ocrRunner: async () => null });
+      expect(res.length).toBeGreaterThan(0);
+    }
+
+    const { Readable } = require('stream');
+    const boundary = '----StreamB';
+    const streamPayload = Buffer.from(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="note"',
+        '',
+        'one',
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="note"',
+        '',
+        'two',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n')
+    );
+    const { readMultipartRequest } = require('../src/services/documentParserRegistry');
+    const bufReq = { headers: { 'content-type': `multipart/form-data; boundary="${boundary}"` }, body: streamPayload };
+    expect((await readMultipartRequest(bufReq)).fields.note).toEqual(['one', 'two']);
+
+    const streamReq = Readable.from([streamPayload]);
+    streamReq.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+    expect((await readMultipartRequest(streamReq)).fields.note).toEqual(['one', 'two']);
+
+    // defaultOcrRunner via geminiService (not configured, success, empty, error)
+    const geminiService = require('../src/services/geminiService');
+    const cfgSpy = jest.spyOn(geminiService, 'isConfigured').mockReturnValue(false);
+    const pdfNotCfg = await parsePdfDocument({
+      documentId: 'def_1',
+      filename: 'scan.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(pdfNotCfg[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    cfgSpy.mockReturnValue(true);
+    const genSpy = jest.spyOn(geminiService, 'generateJson').mockResolvedValueOnce({ data: { text: 'OCR from Gemini' } });
+    const pdfOcrOk = await parsePdfDocument({
+      documentId: 'def_2',
+      filename: 'scan2.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(pdfOcrOk[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+
+    genSpy.mockRejectedValueOnce(new Error('Gemini down'));
+    const pdfOcrErr = await parsePdfDocument({
+      documentId: 'def_3',
+      filename: 'scan3.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(pdfOcrErr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    cfgSpy.mockRestore();
+    genSpy.mockRestore();
+
+    // Long heading truncation & base64 data URI / Uint8Array buffer handling
+    const longTxt = parsePlainTextDocument({
+      documentId: 'long_1',
+      filename: 'long.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('A'.repeat(160)),
+    });
+    expect(longTxt[0].section_heading.length).toBeLessThanOrEqual(120);
+
+    const b64Doc = await parseDocument({
+      document_id: 'b64_1',
+      filename: 'note.txt',
+      mime_type: 'text/plain',
+      content: `data:text/plain;base64,${Buffer.from('Hello base64').toString('base64')}`,
+    });
+    expect(b64Doc[0].text).toBe('Hello base64');
+
+    const u8Doc = await parseDocument({
+      document_id: 'u8_1',
+      filename: 'note2.txt',
+      mime_type: 'text/plain',
+      buffer: new Uint8Array(Buffer.from('Hello uint8')),
+    });
+    expect(u8Doc[0].text).toBe('Hello uint8');
+
+    // Empty/null/non-buffer inputs, normalizeChunk defaults, and oversized file/request
+    const emptyTextRes = await parseDocument({ document_id: 'e_t', filename: 'f.txt', mime_type: 'text/plain', content: '   ' });
+    expect(emptyTextRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    const numBufRes = await parseDocument({ document_id: 'n_b', filename: 'f.txt', mime_type: 'text/plain', buffer: 12345 });
+    expect(numBufRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    const emptyChunk = await parseDocument({});
+    expect(emptyChunk[0].filename).toBe('document');
+    expect(validateUploadFile({ filename: 'f.pdf', mimeType: 'application/octet-stream', sizeBytes: 10 }).mimeType).toBe('application/pdf');
+    expect(validateUploadFile({ filename: 'f.unknownext', mimeType: '', sizeBytes: 10 }).valid).toBe(false);
+    const { normalizeChunk, resolveMimeType } = require('../src/services/documentParserRegistry');
+    expect(normalizeChunk({}).inferred_doc_authority).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(resolveMimeType('', '')).toBe('application/octet-stream');
+
+    // Default extractHeading empty fallback & readMultipartRequest 413 guard
+    const emptyHeading = parsePlainTextDocument({ documentId: 'eh', filename: 'eh.txt', mimeType: 'text/plain', buffer: Buffer.from('\n  \n') });
+    expect(emptyHeading[0].section_heading).toBe('eh.txt');
+    const tinyOverLimit = Readable.from([Buffer.from('1234567890')]);
+    tinyOverLimit.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+    await expect(readMultipartRequest(tinyOverLimit, 5)).rejects.toMatchObject({ statusCode: 413 });
+
+    // Hit remaining branches: empty filename/text, defaultOcrRunner returning non-string/empty, PDF extractor returning string, parseMultipart with CRLF edge & no filename
+    expect(classifyDocumentAuthority('', '')).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(validateUploadFile({ filename: 'f.pdf', mimeType: 'application/pdf' }).valid).toBe(true);
+    expect(validateUploadFile({ filename: 'f.exe', mimeType: '' }).valid).toBe(false);
+
+    const cfgSpy2 = jest.spyOn(geminiService, 'isConfigured').mockReturnValue(true);
+    const genSpy2 = jest.spyOn(geminiService, 'generateJson').mockResolvedValue({ data: { text: '   ' } });
+    const emptyOcr = await parsePdfDocument({
+      documentId: 'def_empty',
+      filename: 'scan.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(emptyOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    cfgSpy2.mockRestore();
+    genSpy2.mockRestore();
+
+    // PDF extractor returning empty array + page with null text + no ocrRunner
+    const emptyArrPdf = await parsePdfDocument({
+      documentId: 'ea_1',
+      filename: 'ea.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [],
+      ocrRunner: null,
+    });
+    expect(emptyArrPdf[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // PDF extractor throwing with ocrRunner: null
+    const throwNullOcr = await parsePdfDocument({
+      documentId: 'tn_1',
+      filename: 'tn.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => { throw new Error('boom'); },
+      ocrRunner: null,
+    });
+    expect(throwNullOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // PDF parse with valid text and default authority
+    const okPdf = await parsePdfDocument({
+      documentId: 'ok_1',
+      filename: 'ok.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => ['This is a clean digital PDF page with more than fifty readable characters describing payment terms Net 60 days.'],
+    });
+    expect(okPdf[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+
+    // Multipart buffer with malformed part (no header end) & file without Content-Type & empty trailing
+    const weirdMp = Buffer.from(
+      `--${boundary}\r\nNoHeaderEndHere\r\n--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="a.txt"\r\n\r\nhello\r\n--${boundary}--\r\n`
+    );
+    const parsedWeird = parseMultipartBuffer(weirdMp, `multipart/form-data; boundary=${boundary}`);
+    expect(parsedWeird.files).toHaveLength(1);
+    expect(parsedWeird.files[0].mimeType).toBe('text/plain');
+
+    // readMultipartRequest with string chunk in stream
+    const strStream = Readable.from([
+      `--${boundary}\r\nContent-Disposition: form-data; name="k"\r\n\r\nv\r\n--${boundary}--\r\n`,
+    ]);
+    strStream.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+    expect((await readMultipartRequest(strStream)).fields.k).toBe('v');
+
+    // Direct text with fileName alias & documentId alias & no text
+    const aliasDoc = await parseDocument({ id: 'alias_1', fileName: 'sub/dir/doc.txt', mimeType: 'text/plain', text: 'Pre-parsed line' });
+    expect(aliasDoc[0].filename).toBe('doc.txt');
+    expect(aliasDoc[0].document_id).toBe('alias_1');
+
+    // Image stub with empty ocr result & undefined ocrRunner fallback
+    const emptyImg = await parseDocument({ document_id: 'im_e', filename: 'p.jpeg', mime_type: 'image/jpeg', buffer: Buffer.alloc(0) }, { ocrRunner: null });
+    expect(emptyImg[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // Final branch push: default params on classifyDocumentAuthority/normalizeChunk/parsePdfDocument, non-array pdfExtractor return, multipart no-name/no-boundary
+    expect(classifyDocumentAuthority()).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(normalizeChunk({ text: '' }).section_heading).toBe('General');
+    expect(resolveMimeType('text/plain; charset=utf-8', 'a.txt')).toBe('text/plain');
+    expect(validateUploadFile({ filename: '', mimeType: 'application/pdf', sizeBytes: 10 }).valid).toBe(true);
+    const nonArrPdf = await parsePdfDocument({
+      documentId: 'na_1',
+      filename: 'na.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => 'Single string page with more than fifty readable characters describing payment terms and ISO 9001.',
+    });
+    expect(nonArrPdf[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    const noNameMp = parseMultipartBuffer(
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; foo="bar"\r\n\r\nval\r\n--${boundary}\r\nContent-Disposition: form-data; name="files"; filename=""\r\n\r\nval\r\n--${boundary}--\r\n`),
+      `multipart/form-data; boundary=${boundary}`
+    );
+    expect(noNameMp.files).toHaveLength(0);
+    expect(Object.keys(noNameMp.fields)).toEqual(['files']);
+    expect(await readMultipartRequest({ body: Buffer.from('x') })).toEqual({ fields: {}, files: [] });
+  });
+});

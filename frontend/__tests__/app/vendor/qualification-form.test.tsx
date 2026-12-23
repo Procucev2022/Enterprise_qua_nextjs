@@ -436,12 +436,13 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
 
     expect(screen.getAllByText('No File Attached').length).toBeGreaterThan(0);
 
-    const fileInput = document.querySelectorAll('input[type="file"]')[0] as HTMLInputElement;
+    const fileInputs = document.querySelectorAll('input[type="file"]');
+    const fileInput = fileInputs[1] as HTMLInputElement;
     const file = new File(['dummy'], 'evidence.pdf', { type: 'application/pdf' });
     fireEvent.change(fileInput, { target: { files: [file] } });
 
     // The file name is recorded, but its contents are never checked, so the attachment is never labelled verified.
-    expect(screen.getByText('evidence.pdf')).toBeInTheDocument();
+    expect(screen.getAllByText('evidence.pdf').length).toBeGreaterThan(0);
     expect(screen.getByText('📎 File Attached (Not OCR-Verified)')).toBeInTheDocument();
     expect(screen.getByText('Change File')).toBeInTheDocument();
   });
@@ -503,6 +504,116 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
       });
       expect(screen.getByText(/saved-iso\.pdf/i)).toBeInTheDocument();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('supports adding/removing files and running Scan & Match (success and error paths)', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/api/evaluations/analyze-documents')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_scan_1',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              verified_overall_score: 50,
+              indicator_score_found_only: 80,
+              evidence_coverage_pct: 50,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: false,
+              criteria_results: [],
+              uploaded_documents: [],
+            },
+          }),
+        } as unknown as Response;
+      }
+      if (target.includes('/api/evaluations')) {
+        return { ok: true, json: async () => ({ success: true, data: { id: 'ev-new' } }) } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+
+      const multiInput = document.querySelectorAll('input[type="file"]')[0] as HTMLInputElement;
+      const pdfFile = new File(['ISO 9001'], 'iso_cert.pdf', { type: 'application/pdf' });
+      const txtFile = new File(['Net 60'], 'terms.txt', { type: 'text/plain' });
+
+      // Add files including duplicate
+      fireEvent.change(multiInput, { target: { files: [pdfFile, txtFile, pdfFile] } });
+      expect(screen.getAllByText('iso_cert.pdf').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('terms.txt').length).toBeGreaterThan(0);
+
+      // Remove one file
+      fireEvent.click(screen.getByLabelText('Remove terms.txt'));
+      expect(screen.queryByText('terms.txt')).not.toBeInTheDocument();
+
+      // Trigger Scan & Match
+      fireEvent.click(screen.getByRole('button', { name: /Scan & Match Documents/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/Evidence Verification Summary/i)).toBeInTheDocument();
+      });
+
+      // Trigger error path on next scan (both explicit error and manual_review_required=true)
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({ success: false, error: 'Analysis failed' }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Scan & Match Documents/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/Analysis failed/i)).toBeInTheDocument();
+      });
+
+      // Success with manual_review_required: true warning toast
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            run_id: 'run_scan_warn',
+            rubric_version: 'v1.0',
+            prompt_version: 'v2.0',
+            model_id: 'mock',
+            threshold_config_version: 'v1.0',
+            identity_status: 'MISMATCH',
+            verified_overall_score: 20,
+            indicator_score_found_only: 40,
+            evidence_coverage_pct: 25,
+            status: 'DISQUALIFIED SUPPLIER',
+            contradiction_count: 1,
+            conflict_count: 0,
+            security_flags: [],
+            manual_review_required: true,
+            criteria_results: [],
+            uploaded_documents: [],
+          },
+        }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Scan & Match Documents/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/Identity:\s*MISMATCH/i)).toBeInTheDocument();
+      });
+
+      // Submit evaluation with linked run_id
+      const submitBtn = screen.getByRole('button', { name: /Submit Final Qualification/i });
+      fireEvent.click(submitBtn);
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalled();
+      });
     } finally {
       global.fetch = originalFetch;
     }
