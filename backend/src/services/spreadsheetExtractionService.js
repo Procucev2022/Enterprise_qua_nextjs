@@ -582,6 +582,7 @@ function buildItemFromRow(cells, colMap, context) {
       extraSpecs.push(remVal);
     }
   }
+  // extraSpecs already contains Code: <itemCode> (e.g. Mfg Part ID) and remarks; append Brand when no spec column exists.
   if (!spec && brandIdx !== undefined && cells[brandIdx]) {
     const brandVal = cells[brandIdx].trim();
     if (brandVal && !cleanItemName.includes(brandVal)) {
