@@ -118,12 +118,18 @@ function matchHeaderField(headerText) {
   }
 
   if (
-    /^(?:qty|quantity|purchaseqty|orderqty|count|volume|reqqty|requiredqty|reqdqty|orderquantity|totalqty|totalquantity|orderedqty|requiredquantity|quantityrequired|qtyrequired|boqqty|indentqty|indentedqty|rfqqty|noofunits|numberofunits|scopeqty|quantities|qtyuom|quantityunit|noofitems|numberofitems|approxqty|estqty|estimatedqty|proposedqty|tentativeqty|annualqty|monthlyqty)$/.test(
+    /^(?:qty|quantity|quantty|qunatity|quantiy|purchaseqty|orderqty|ordqty|count|volume|reqqty|requiredqty|reqdqty|orderquantity|totalqty|totalquantity|orderedqty|requiredquantity|quantityrequired|qtyrequired|boqqty|indentqty|indentedqty|rfqqty|noofunits|numberofunits|scopeqty|quantities|qtyuom|quantityunit|noofitems|numberofitems|approxqty|estqty|estimatedqty|proposedqty|tentativeqty|annualqty|monthlyqty|moq|minqty|minorderqty|minimumorderqty)$/.test(
       clean
     ) ||
-    /^(?:qty|quantity|orderqty|reqqty|totalqty|estqty|boqqty)(?:in)?(?:nos|units|pcs|pieces|mtr|mtrs|meters|metres|kg|kgs|sets|bags|boxes|pairs|pkts|tons|numbers|ltr|ltrs|mt|rolls|sheets|sqm|sqft|cum)$/.test(
+    /^(?:qty|quantity|q)\d+$/.test(clean) ||
+    /^(?:qty|quantity|orderqty|reqqty|totalqty|estqty|boqqty)(?:in)?(?:nos|units|pcs|pieces|mtr|mtrs|meters|metres|kg|kgs|sets|bags|boxes|pairs|pkts|tons|numbers|ltr|ltrs|mt|rolls|sheets|sqm|sqft|cum|ea|each)$/.test(
       clean
-    )
+    ) ||
+    ((clean.includes('qty') || clean.includes('quant')) &&
+      !clean.includes('price') &&
+      !clean.includes('rate') &&
+      !clean.includes('amount') &&
+      !clean.includes('value'))
   ) {
     return 'quantity';
   }
@@ -544,8 +550,31 @@ function buildItemFromRow(cells, colMap, context) {
   const rawDesc = cells[descIdx] || '';
   const rawQty = cells[qtyIdx];
 
-  const validQty = parseValidQuantity(rawQty);
-  if (validQty === null) return null;
+  const isExplicitNonPositive =
+    rawQty !== undefined &&
+    rawQty !== null &&
+    /^\s*-?\d+(?:\.\d+)?\s*$/.test(String(rawQty)) &&
+    Number(String(rawQty).trim()) <= 0;
+  if (isExplicitNonPositive) return null;
+
+  let validQty = parseValidQuantity(rawQty);
+  let quantityDefaulted = false;
+  if (validQty === null) {
+    // Fallback: try alternate numeric columns (e.g. QTY 2, MOQ) excluding sNo and description
+    for (let i = 0; i < cells.length; i += 1) {
+      if (i === descIdx || i === colMap.get('sNo') || i === unitPriceIdx || i === totalPriceIdx) continue;
+      const altQty = parseValidQuantity(cells[i]);
+      if (altQty !== null) {
+        validQty = altQty;
+        break;
+      }
+    }
+  }
+  if (validQty === null) {
+    // Smart fallback: never drop a valid procurement item solely due to missing quantity
+    validQty = 1;
+    quantityDefaulted = true;
+  }
 
   const itemName = String(rawDesc).trim();
   if (!itemName) return null;
@@ -600,7 +629,7 @@ function buildItemFromRow(cells, colMap, context) {
     headerQtyUnit ||
     extractUnitFromText(itemName) ||
     extractUnitFromText(spec) ||
-    null;
+    (quantityDefaulted ? 'EA' : null);
 
   const sheetCategoryHint = !isGenericSheetName(context.sheetName) ? context.sheetName : '';
   const explicitRowCategory = catIdx !== undefined && cells[catIdx] ? cells[catIdx].trim() : '';
