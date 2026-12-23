@@ -324,4 +324,175 @@ describe('Email Quote Rate-Only, Zero Vendor ACK, Company-Name-Only Quotes & CM 
     expect(conflictRes.status).toBe(INGESTION_OUTCOME.VENDOR_ATTRIBUTION_CONFLICT);
     expect(failSpy).not.toHaveBeenCalled();
   });
+
+  test('covers explicit vendor company matching, legal suffix stripping, duplicates, and fallback branches', async () => {
+    expect(emailGateway.normalizeCompanyName('  Apex-Valves, Pvt. Ltd.! ')).toBe('apex valves pvt ltd');
+    expect(emailGateway.stripCompanyLegalSuffixes('Apex Valves Pvt. Ltd.')).toBe('apex valves');
+
+    // Empty / blank company name
+    expect(await emailGateway.resolveVendorByCompanyName('')).toEqual({ vendor: null, conflict: false });
+
+    const vExact = { id: 'v-ex', name: 'Omega Pumps Pvt Ltd', email: 'omega@example.test' };
+    const vDup1 = { id: 'v-d1', name: 'Delta Motors', email: 'd1@example.test' };
+    const vDup2 = { id: 'v-d2', name: 'Delta Motors', email: 'd2@example.test' };
+    const vSuffix1 = { id: 'v-s1', name: 'Kilo Gears Pvt Ltd', email: 's1@example.test' };
+    const vSuffix2 = { id: 'v-s2', name: 'Kilo Gears LLP', email: 's2@example.test' };
+    const vUniqueSuffix = { id: 'v-us', name: 'Zeta Seals Private Limited', email: 'zs@example.test' };
+    jest.spyOn(storeService, 'getVendors').mockResolvedValue([
+      vExact, vDup1, vDup2, vSuffix1, vSuffix2, vUniqueSuffix,
+      { id: 'v-ex', name: 'Omega Pumps Pvt Ltd' }, // dedupe by id
+      null,
+    ]);
+
+    expect(await emailGateway.resolveVendorByCompanyName('Omega Pumps Pvt Ltd')).toEqual({ vendor: vExact, conflict: false });
+    expect(await emailGateway.resolveVendorByCompanyName('Delta Motors')).toEqual({ vendor: null, conflict: true });
+    expect(await emailGateway.resolveVendorByCompanyName('Kilo Gears')).toEqual({ vendor: null, conflict: true });
+    expect(await emailGateway.resolveVendorByCompanyName('Zeta Seals Corp')).toEqual({ vendor: vUniqueSuffix, conflict: false });
+    expect(await emailGateway.resolveVendorByCompanyName('Totally Unknown LLC')).toEqual({ vendor: null, conflict: false });
+
+    // resolveVendorByCompanyName when getVendors throws
+    jest.spyOn(storeService, 'getVendors').mockRejectedValueOnce(new Error('db err'));
+    expect(await emailGateway.resolveVendorByCompanyName('No Match Co')).toEqual({ vendor: null, conflict: false });
+
+    // extractExplicitVendorDetails with text fallback and Regards-less / email / phone fields
+    const d1 = emailGateway.extractExplicitVendorDetails({
+      text: 'Company Name: Nova Pipes\nEmail: nova@pipes.test\nContact Person: Priya\nMobile: +91 98765 43210',
+    });
+    expect(d1).toEqual({
+      explicitVendorCompanyName: 'Nova Pipes',
+      explicitVendorEmail: 'nova@pipes.test',
+      contactName: 'Priya',
+      contactPhone: '+91 98765 43210',
+    });
+    expect(emailGateway.extractExplicitVendorDetails({})).toEqual({
+      explicitVendorCompanyName: null,
+      explicitVendorEmail: null,
+      contactName: null,
+      contactPhone: null,
+    });
+  });
+
+  test('covers escalateEmailFailureToCm missing CM email and mailer error branches', async () => {
+    const savedCm = process.env.CATEGORY_MANAGER_EMAIL;
+    delete process.env.CATEGORY_MANAGER_EMAIL;
+    try {
+      expect(await emailGateway.escalateEmailFailureToCm({ status: 'RFQ_CLOSED', detail: 'Closed' })).toBe(false);
+
+      jest.spyOn(mailerService, 'deliver').mockRejectedValueOnce(new Error('smtp fail'));
+      expect(await emailGateway.escalateEmailFailureToCm({
+        targetRfq: { rfqNumber: 'RFQ-ESC-1', assignedCategoryManagerEmail: CM_EMAIL },
+        message: { fromAddress: 'v@example.test', subject: 'Quote' },
+        status: 'QUOTE_VALIDATION_FAILED',
+        detail: 'Bad price',
+      })).toBe(false);
+    } finally {
+      if (savedCm === undefined) delete process.env.CATEGORY_MANAGER_EMAIL;
+      else process.env.CATEGORY_MANAGER_EMAIL = savedCm;
+    }
+  });
+
+  test('covers processCompanyNameOnlyQuoteMessage extraction error, validation failure, total/line derivations, and partial edit', async () => {
+    const cmSpy = jest.spyOn(mailerService, 'deliver').mockResolvedValue({ sent: true });
+    const rfq = {
+      id: 'rfq-unreg-cov',
+      rfqNumber: 'RFQ-UNREG-COV',
+      title: 'Motors',
+      status: 'Quotes Pending',
+      currency: 'INR',
+      assignedCategoryManagerEmail: CM_EMAIL,
+      extractedEntities: [{ itemName: 'Motor', quantity: 4, unit: 'Nos' }],
+      quotes: [],
+    };
+    jest.spyOn(storeService, 'updateRFQ').mockImplementation((_id, patch) => {
+      Object.assign(rfq, patch);
+      return rfq;
+    });
+
+    // AI extraction throws -> QUOTE_VALIDATION_FAILED + CM escalation
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockRejectedValueOnce(new Error('gemini down'));
+    const errRes = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', textBody: 'quote' },
+      rfq,
+      { explicitVendorCompanyName: 'Unreg Co' }
+    );
+    expect(errRes.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
+    expect(cmSpy).toHaveBeenCalled();
+
+    // Derive unitPrice from totalPrice when unitPrice is missing
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+      success: true,
+      unitPrice: 0,
+      totalPrice: 8000,
+      warranty: '18 Months',
+    });
+    const totalRes = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'Total 8000', messageId: '<u-tot@t>' },
+      rfq,
+      { explicitVendorCompanyName: 'Unreg Co' }
+    );
+    expect(totalRes.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    expect(totalRes.quote.unitPrice).toBe(2000);
+    expect(totalRes.quote.warranty).toBe('18 Months');
+
+    // Partial edit without unitPrice updates existing qid
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+      success: true,
+      unitPrice: null,
+      totalPrice: null,
+      leadTimeDays: 12,
+      paymentTerms: 'Net 60',
+      remarks: 'Updated terms',
+    });
+    const editRes = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'Update terms', messageId: '<u-edit@t>' },
+      rfq,
+      { explicitVendorCompanyName: 'Unreg Co' }
+    );
+    expect(editRes.status).toBe(INGESTION_OUTCOME.QUOTE_UPDATED);
+    expect(editRes.quote.id).toBe(totalRes.quote.id);
+    expect(editRes.quote.unitPrice).toBe(2000);
+    expect(editRes.quote.leadTimeDays).toBe(12);
+
+    // Derive unitPrice from lineItemQuotes
+    const rfqLine = { ...rfq, id: 'rfq-unreg-line', quotes: [], extractedEntities: undefined, lineItems: [{ itemName: 'M', quantity: 2 }] };
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+      success: true,
+      unitPrice: 0,
+      totalPrice: 0,
+      lineItemQuotes: [{ itemName: 'M', unitPrice: 750 }],
+    });
+    const lineRes = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'Line quote' },
+      rfqLine,
+      { explicitVendorCompanyName: 'Line Unreg Co' }
+    );
+    expect(lineRes.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    expect(lineRes.quote.unitPrice).toBe(750);
+    expect(lineRes.quote.totalPrice).toBe(1500);
+
+    // Closed RFQ for company-name-only quote logs RFQ_CLOSED and escalates to CM
+    const closedCompanyRes = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'Quote' },
+      { ...rfq, status: 'Closed' },
+      { explicitVendorCompanyName: 'Closed Unreg Co', explicitVendorEmail: 'closed@unreg.test' }
+    );
+    expect(closedCompanyRes.status).toBe(INGESTION_OUTCOME.RFQ_CLOSED);
+    expect(cmSpy).toHaveBeenCalled();
+
+    // resolveVendorAttribution explicit registered email and explicit registered company name
+    const regVendor = { id: 'v-reg-exp', name: 'Exact Registered Co', email: 'exact@reg.test' };
+    jest.spyOn(storeService, 'getVendorById').mockImplementation((k) => (String(k).toLowerCase() === regVendor.email ? regVendor : undefined));
+    jest.spyOn(storeService, 'getVendors').mockResolvedValue([regVendor]);
+    const attrByEmail = await emailGateway.resolveVendorAttribution(
+      { fromAddress: 'cm@example.test', bodyText: 'Vendor Email: exact@reg.test\nPrice 100' },
+      rfqLine
+    );
+    expect(attrByEmail.vendorRecord).toBe(regVendor);
+
+    const attrByName = await emailGateway.resolveVendorAttribution(
+      { fromAddress: 'cm@example.test', bodyText: 'Vendor Name: Exact Registered Co\nPrice 100' },
+      rfqLine
+    );
+    expect(attrByName.vendorRecord).toBe(regVendor);
+  });
 });

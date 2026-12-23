@@ -3237,7 +3237,7 @@ async function processCompanyNameOnlyQuoteMessage(message, targetRfq, attributio
 
   const effectiveDiscount = extraction.discountPercent != null ? Number(extraction.discountPercent) : (existingQuote?.discountPercent ?? 0);
   const effectiveGst = extraction.gstPercent != null ? Number(extraction.gstPercent) : (existingQuote?.gstPercent ?? 0);
-  const totalPrice = extraction.totalPrice ?? (
+  const totalPrice = (Number(extraction.totalPrice) > 0 ? Number(extraction.totalPrice) : null) ?? (
     rfqQty > 0
       ? Math.round(unitPriceNum * rfqQty * (1 - Math.max(0, Math.min(100, Number(effectiveDiscount) || 0)) / 100) * (1 + Math.max(0, Number(effectiveGst) || 0) / 100) * 100) / 100
       : null
@@ -3879,7 +3879,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   const fallbackScalarTotal = rfqQty > 0
     ? Math.round(unitPriceNum * rfqQty * (1 - Math.max(0, Math.min(100, Number(effectiveDiscount) || 0)) / 100) * (1 + Math.max(0, Number(effectiveGst) || 0) / 100) * 100) / 100
     : null;
-  const computedTotalPrice = extraction.totalPrice ?? autoTotalFromLines ?? fallbackScalarTotal;
+  const computedTotalPrice = (Number(extraction.totalPrice) > 0 ? Number(extraction.totalPrice) : null) ?? autoTotalFromLines ?? fallbackScalarTotal;
 
   const savedQuoteAttachments =
     Array.isArray(message.attachments) && message.attachments.length > 0 && typeof quoteAttachmentService.saveQuoteAttachment === 'function'
