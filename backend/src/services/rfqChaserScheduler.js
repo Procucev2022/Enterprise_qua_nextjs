@@ -80,6 +80,10 @@ const completedMemoryComparisonJobs = new Set();
 const FAST_MODE_CALL_DELAY_MS = 60 * 60 * 1000;
 const FAST_MODE_WHATSAPP_DELAY_MS = 2 * 60 * 60 * 1000;
 
+function _isChaserChannelEnabled(envName) {
+  const raw = (globalThis.__CF_ENV__ && globalThis.__CF_ENV__[envName]) ?? process.env[envName];
+  return String(raw ?? 'true').trim().toLowerCase() !== 'false';
+}
 // Maps `${dayKey}:${dailyVendorKey}` → { handle, fireAtMs, jobId, rfqNumber }
 const dailyVendorCallTimers = new Map();
 // Tracks `${dayKey}:${dailyVendorKey}` keys that already received today's automatic call.
@@ -497,6 +501,15 @@ function _updateLiveFollowUpStats(rfqNumber, channel, vendor, fallbackRfq = null
 
 async function _dispatchWhatsApp(rfq, vendor, jobId, attempt = 1, followUpOptions = {}) {
   if (process.env.NODE_ENV === 'test') return { channel: 'whatsapp', skipped: true };
+  if (!_isChaserChannelEnabled('CHASER_WHATSAPP_ENABLED')) {
+    logger.info(
+      `[CHASER] WhatsApp disabled via CHASER_WHATSAPP_ENABLED for ${vendor.name} on ${rfq.rfqNumber}`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id },
+      'RFQ_CHASER'
+    );
+    await _recordChaserJobFired(jobId, followUpOptions);
+    return { channel: 'whatsapp', skipped: true, reason: 'disabled' };
+  }
   const storeService = require('./storeService');
   const liveRfq = (!followUpOptions.preferFallback && (rfq?.id || rfq?.rfqNumber) && typeof storeService.getRFQById === 'function'
     ? storeService.getRFQById(rfq.id || rfq.rfqNumber)
@@ -567,6 +580,15 @@ async function _dispatchWhatsApp(rfq, vendor, jobId, attempt = 1, followUpOption
  */
 async function _dispatchSms(rfq, vendor, jobId, attempt = 1, followUpOptions = {}) {
   if (process.env.NODE_ENV === 'test') return { channel: 'sms', skipped: true };
+  if (!_isChaserChannelEnabled('CHASER_SMS_ENABLED')) {
+    logger.info(
+      `[CHASER] SMS disabled via CHASER_SMS_ENABLED for ${vendor.name} on ${rfq.rfqNumber}`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id },
+      'RFQ_CHASER'
+    );
+    await _recordChaserJobFired(jobId, followUpOptions);
+    return { channel: 'sms', skipped: true, reason: 'disabled' };
+  }
   let phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
   if (!phone && vendor.id) {
     try {

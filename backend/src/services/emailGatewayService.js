@@ -4769,6 +4769,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
     totalNeedsReview += classification.needsReview;
 
     const confirmationWindowMs = EMAIL_GATEWAY_CONFIG.BUYER_CONFIRMATION_WINDOW_MS || 60 * 60 * 1000;
+    const notificationMode = detectEmailNotificationMode(message, sourcingMode);
     const rfqData = {
       // The message-group ledger may fail after the RFQ write commits. A
       // stable ID lets a retry find and reuse that record instead of raising
@@ -4779,6 +4780,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
       title: draft.title,
       category: draft.category,
       sourcingMode,
+      notificationMode,
       // The gateway records the same active quote state used by the configured
       // buyer sourcing plan; the create workflow handles routing after save.
       // When quantity was missing, hold in Pending Buyer Confirmation before vendor dispatch.
@@ -6013,6 +6015,7 @@ const emailGateway = {
   extractNormalizedCcEmails,
   buildCcReplyRecipients,
   resolveVendorAttribution,
+  detectEmailNotificationMode,
   normalizeCompanyName,
   stripCompanyLegalSuffixes,
   extractExplicitVendorDetails,
@@ -6020,5 +6023,25 @@ const emailGateway = {
   escalateEmailFailureToCm,
   processCompanyNameOnlyQuoteMessage,
 };
+
+function detectEmailNotificationMode(message, sourcingMode) {
+  const mode = String(sourcingMode || '').trim().toLowerCase();
+  if (mode === 'mode_0' || mode === 'v0' || mode === 'version_0') return 'normal';
+  const subject = String(message?.subject || '');
+  const rawBody = String(message?.bodyText || message?.text || '');
+  const htmlText = !rawBody && message?.html
+    ? String(message.html).replace(/<[^>]+>/g, ' ')
+    : '';
+  const combined = `${subject}\n${rawBody || htmlText}`;
+  if (
+    /\bexpress\s+mode\b/i.test(combined)
+    || /\bfast\s+mode\b/i.test(combined)
+    || /\bnotification\s*mode\s*[:=-]\s*(?:express|fast)\b/i.test(combined)
+    || /\bmode\s*[:=-]\s*express\b/i.test(combined)
+  ) {
+    return 'fast';
+  }
+  return 'normal';
+}
 
 module.exports = emailGateway;

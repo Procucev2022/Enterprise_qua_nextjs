@@ -1995,6 +1995,68 @@ export default function IngestionWizard({
         </div>
       )}
 
+      {form.sourcingMode !== 'mode_0' && entitledModes.some((m) => m !== 'mode_0') && !(form.sourcingMode === 'mode_3' && !ENABLE_MODE_3) && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs"
+          data-testid="notification-mode-section"
+        >
+          <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+            <CheckCircle2 size={14} className="text-indigo-600 dark:text-indigo-400" />
+            Notification Timing Mode
+          </span>
+          <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Notification Timing Mode">
+            <label
+              data-testid="notification-mode-normal"
+              title="Standard AI voice call (6 hrs) & WhatsApp (12 hrs) schedule"
+              className={`group relative inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 cursor-pointer transition-colors ${form.notificationMode !== 'fast'
+                ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
+                : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:border-slate-300'
+                }`}
+            >
+              <input
+                type="radio"
+                name="wizard-notification-mode"
+                value="normal"
+                checked={form.notificationMode !== 'fast'}
+                onChange={() => patchForm('notificationMode', 'normal')}
+                className="h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span className="text-xs font-semibold">Normal Mode</span>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 transition-opacity absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-30 w-max max-w-xs rounded-lg bg-slate-900 dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-lg"
+              >
+                Standard AI voice call (6 hrs) &amp; WhatsApp (12 hrs) schedule
+              </span>
+            </label>
+            <label
+              data-testid="notification-mode-fast"
+              title="AI Voice Call in 1 hr & WhatsApp in 2 hrs after invitation"
+              className={`group relative inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 cursor-pointer transition-colors ${form.notificationMode === 'fast'
+                ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
+                : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:border-slate-300'
+                }`}
+            >
+              <input
+                type="radio"
+                name="wizard-notification-mode"
+                value="fast"
+                checked={form.notificationMode === 'fast'}
+                onChange={() => patchForm('notificationMode', 'fast')}
+                className="h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span className="text-xs font-semibold">Express Mode</span>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 transition-opacity absolute right-0 top-full mt-1.5 z-30 w-max max-w-xs rounded-lg bg-slate-900 dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-lg"
+              >
+                AI Voice Call in 1 hr &amp; WhatsApp in 2 hrs after invitation
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
+
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* ROW 1 (100% FULL WIDTH): UPLOAD & AI EXTRACTION                 */}
       {/* ═══════════════════════════════════════════════════════════════ */}
@@ -4008,66 +4070,6 @@ export default function IngestionWizard({
           </div>
         )}
       </section>
-
-      {form.sourcingMode !== 'mode_0' && entitledModes.some((m) => m !== 'mode_0') && !(form.sourcingMode === 'mode_3' && !ENABLE_MODE_3) && (
-        <section
-          className="glass-panel p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs"
-          data-testid="notification-mode-section"
-        >
-          <div className="border-b border-slate-100 dark:border-gray-800 pb-2.5">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <CheckCircle2 size={16} className="text-indigo-600 dark:text-indigo-400" />
-              4. Vendor Notification Timing Mode
-            </h2>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Notification Timing Mode">
-            <label
-              data-testid="notification-mode-normal"
-              className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition-colors ${form.notificationMode !== 'fast'
-                ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40'
-                : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800'
-                }`}
-            >
-              <input
-                type="radio"
-                name="wizard-notification-mode"
-                value="normal"
-                checked={form.notificationMode !== 'fast'}
-                onChange={() => patchForm('notificationMode', 'normal')}
-                className="mt-0.5 h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
-              />
-              <span className="flex flex-col">
-                <span className="text-xs font-semibold text-slate-900 dark:text-white">Normal Mode</span>
-                <span className="text-[11px] text-slate-500 dark:text-gray-400">
-                  Standard AI voice call (6 hrs) &amp; WhatsApp (12 hrs) schedule
-                </span>
-              </span>
-            </label>
-            <label
-              data-testid="notification-mode-fast"
-              className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition-colors ${form.notificationMode === 'fast'
-                ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40'
-                : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800'
-                }`}
-            >
-              <input
-                type="radio"
-                name="wizard-notification-mode"
-                value="fast"
-                checked={form.notificationMode === 'fast'}
-                onChange={() => patchForm('notificationMode', 'fast')}
-                className="mt-0.5 h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
-              />
-              <span className="flex flex-col">
-                <span className="text-xs font-semibold text-slate-900 dark:text-white">Express Mode</span>
-                <span className="text-[11px] text-slate-500 dark:text-gray-400">
-                  AI Voice Call in 1 hr &amp; WhatsApp in 2 hrs after invitation
-                </span>
-              </span>
-            </label>
-          </div>
-        </section>
-      )}
 
       {submitError && (
         <p role="alert" className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300 text-xs">
