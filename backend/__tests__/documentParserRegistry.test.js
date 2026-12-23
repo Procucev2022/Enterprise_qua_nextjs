@@ -1,0 +1,220 @@
+const {
+  DOC_AUTHORITY,
+  EXTRACTION_STATUS,
+  classifyDocumentAuthority,
+  validateUploadFile,
+  parseDocument,
+  parsePdfDocument,
+  parsePlainTextDocument,
+  parseCsvDocument,
+  registerDocumentParser,
+  parseMultipartBuffer,
+  countReadableChars,
+} = require('../src/services/documentParserRegistry');
+
+describe('documentParserRegistry', () => {
+  test('classifies document authority across all 3 tiers and supports override', () => {
+    expect(classifyDocumentAuthority('GST_Registration_Cert.pdf', '')).toBe(DOC_AUTHORITY.OFFICIAL_CERT_OR_GOV);
+    expect(classifyDocumentAuthority('Signed_Anti_Bribery_Policy.pdf', '')).toBe(DOC_AUTHORITY.SIGNED_POLICY_OR_CONTRACT);
+    expect(classifyDocumentAuthority('company_brochure.pdf', 'We are a leading manufacturer')).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(classifyDocumentAuthority('brochure.pdf', '', DOC_AUTHORITY.OFFICIAL_CERT_OR_GOV)).toBe(DOC_AUTHORITY.OFFICIAL_CERT_OR_GOV);
+  });
+
+  test('validates file extensions, MIME types, and max size using repo constants', () => {
+    expect(validateUploadFile({ filename: 'iso.pdf', mimeType: 'application/pdf', sizeBytes: 1024 }).valid).toBe(true);
+    expect(validateUploadFile({ filename: 'notes.txt', mimeType: 'text/plain', sizeBytes: 100 }).valid).toBe(true);
+    expect(validateUploadFile({ filename: 'malware.exe', mimeType: 'application/x-msdownload', sizeBytes: 100 }).valid).toBe(false);
+    expect(validateUploadFile({ filename: 'huge.pdf', mimeType: 'application/pdf', sizeBytes: 50 * 1024 * 1024 }).valid).toBe(false);
+  });
+
+  test('parses PDF with 1-indexed pages and routes low-text pages to OCR or OCR_REQUIRED', async () => {
+    const buffer = Buffer.from('%PDF-1.4 mock');
+    const chunks = await parsePdfDocument({
+      documentId: 'doc_pdf',
+      filename: 'dossier.pdf',
+      mimeType: 'application/pdf',
+      buffer,
+      pdfExtractor: async () => [
+        'This is page one with plenty of readable digital text describing ISO 9001:2015 certification and GSTIN details.',
+        'Scan', // < 50 readable chars
+      ],
+      ocrRunner: async ({ pageNumber }) => (pageNumber === 2 ? 'OCR extracted text from scanned page 2.' : null),
+    });
+
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0].unit_ref).toBe('1');
+    expect(chunks[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(chunks[0].ocr_used).toBe(false);
+
+    expect(chunks[1].unit_ref).toBe('2');
+    expect(chunks[1].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+    expect(chunks[1].ocr_used).toBe(true);
+    expect(chunks[1].text).toContain('OCR extracted text');
+
+    const noOcrChunks = await parsePdfDocument({
+      documentId: 'doc_pdf_2',
+      filename: 'scanned.pdf',
+      mimeType: 'application/pdf',
+      buffer,
+      pdfExtractor: async () => [''],
+      ocrRunner: async () => null,
+    });
+    expect(noOcrChunks[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    expect(noOcrChunks[0].ocr_used).toBe(false);
+  });
+
+  test('parses TXT and CSV documents and returns typed stubs for binary formats', async () => {
+    const txt = parsePlainTextDocument({
+      documentId: 'd1',
+      filename: 'terms.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Payment Terms\nNet 60 days.'),
+    });
+    expect(txt[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(txt[0].unit_type).toBe('section');
+
+    const csv = parseCsvDocument({
+      documentId: 'd2',
+      filename: 'metrics.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('metric,value\nOTIF,96%'),
+    });
+    expect(csv[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(csv[0].unit_type).toBe('sheet');
+
+    const xlsxStub = await parseDocument({
+      document_id: 'd3',
+      filename: 'boq.xlsx',
+      mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from('stub'),
+    });
+    expect(xlsxStub[0].extraction_status).toBe(EXTRACTION_STATUS.STUB_UNIMPLEMENTED);
+    expect(xlsxStub[0].unit_type).toBe('sheet');
+
+    const imgNoOcr = await parseDocument(
+      {
+        document_id: 'd4',
+        filename: 'cert.png',
+        mime_type: 'image/png',
+        buffer: Buffer.from('pngbytes'),
+      },
+      { ocrRunner: async () => null }
+    );
+    expect(imgNoOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+  });
+
+  test('supports registering custom parsers and parsing direct pre-extracted text', async () => {
+    registerDocumentParser('application/x-custom-eval', async ({ documentId, filename, mimeType }) => [
+      {
+        document_id: documentId,
+        filename,
+        mime_type: mimeType,
+        inferred_doc_authority: DOC_AUTHORITY.SELF_DECLARED_PROFILE,
+        unit_type: 'section',
+        unit_ref: '1',
+        section_heading: 'Custom',
+        text: 'Parsed by custom adapter',
+        ocr_used: false,
+        extraction_status: EXTRACTION_STATUS.OK,
+      },
+    ]);
+
+    const res = await parseDocument({
+      document_id: 'd_custom',
+      filename: 'sample.custom',
+      mime_type: 'application/x-custom-eval',
+      buffer: Buffer.from('abc'),
+    });
+    expect(res[0].text).toBe('Parsed by custom adapter');
+
+    const direct = await parseDocument({
+      document_id: 'd_direct',
+      filename: 'direct.pdf',
+      mime_type: 'application/pdf',
+      text: 'Direct pre-parsed text content.',
+    });
+    expect(direct[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+    expect(countReadableChars('a b c')).toBe(3);
+  });
+
+  test('parses RFC 7578 multipart/form-data buffers cleanly', () => {
+    const boundary = '----TestBoundary123';
+    const raw = Buffer.from(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="vendor_id"',
+        '',
+        'vendor-42',
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="files"; filename="terms.txt"',
+        'Content-Type: text/plain',
+        '',
+        'Payment terms: Net 60',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n')
+    );
+
+    const parsed = parseMultipartBuffer(raw, `multipart/form-data; boundary=${boundary}`);
+    expect(parsed.fields.vendor_id).toBe('vendor-42');
+    expect(parsed.files).toHaveLength(1);
+    expect(parsed.files[0].filename).toBe('terms.txt');
+    expect(parsed.files[0].buffer.toString('utf8')).toBe('Payment terms: Net 60');
+
+    // Missing boundary returns empty
+    expect(parseMultipartBuffer(raw, 'application/json')).toEqual({ fields: {}, files: [] });
+  });
+
+  test('covers PDF empty buffer, PDF extractor failure with OCR & fallback, image OCR success, unknown MIME, and invalid parser registration', async () => {
+    const emptyPdf = await parsePdfDocument({
+      documentId: 'empty_pdf',
+      filename: 'empty.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.alloc(0),
+    });
+    expect(emptyPdf[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+
+    const failOcrSuccess = await parsePdfDocument({
+      documentId: 'fail_pdf_1',
+      filename: 'corrupt.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('not-a-pdf'),
+      pdfExtractor: async () => {
+        throw new Error('corrupt PDF');
+      },
+      ocrRunner: async () => 'Recovered via OCR',
+    });
+    expect(failOcrSuccess[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+
+    const failOcrNone = await parsePdfDocument({
+      documentId: 'fail_pdf_2',
+      filename: 'corrupt2.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('not-a-pdf'),
+      pdfExtractor: async () => {
+        throw new Error('corrupt PDF');
+      },
+      ocrRunner: async () => null,
+    });
+    expect(failOcrNone[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    const imgOcr = await parseDocument(
+      { document_id: 'img_ok', filename: 'cert.png', mime_type: 'image/png', buffer: Buffer.from('png') },
+      { ocrRunner: async () => 'ISO 9001:2015 Verified' }
+    );
+    expect(imgOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+
+    const unknownMime = await parseDocument({
+      document_id: 'unk_1',
+      filename: 'file.unknown',
+      mime_type: 'application/x-unknown-type',
+      buffer: Buffer.from('abc'),
+    });
+    expect(unknownMime[0].extraction_status).toBe(EXTRACTION_STATUS.STUB_UNIMPLEMENTED);
+
+    expect(() => registerDocumentParser('', null)).toThrow();
+    expect(validateUploadFile({ filename: 'noext', mimeType: 'application/x-bad', sizeBytes: 10 }).valid).toBe(false);
+    expect(parsePlainTextDocument({ documentId: 'e1', filename: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(parseCsvDocument({ documentId: 'e2', filename: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+  });
+});

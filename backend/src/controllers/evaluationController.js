@@ -1,11 +1,24 @@
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
 const evaluation360Queries = require('../db/evaluation360Queries');
+const evaluationEvidenceQueries = require('../db/evaluationEvidenceQueries');
+const rfqAttachmentService = require('../services/rfqAttachmentService');
+const crypto = require('crypto');
 const accountDocumentQueries = require('../db/accountDocumentQueries');
 const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
 const pool = require('../db/pool');
 const { logger } = require('../services/loggerService');
 const { VALIDATION_SCHEMAS, validatePayload } = require('../config/validationSchemas');
+const {
+  validateUploadFile,
+  parseDocument,
+  readMultipartRequest,
+} = require('../services/documentParserRegistry');
+const {
+  runEvaluationPipeline,
+  scoreEvaluationRun,
+} = require('../services/vendorEvaluationPipeline');
+const { getRubric, getThresholdConfig } = require('../config/evaluationRubricRegistry');
 
 function normalizeText(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -531,12 +544,41 @@ async function getEvaluationRequests(req, res, next) {
       avgScore,
     };
 
-    const filtered = applyRequestFilters(records, cleanQuery);
+    const filtered = applyRequestFilters(records, cleanQuery).slice(0, limit);
+
+    // Enrich with latest immutable AI evidence run metrics (graceful null defaults for legacy rows)
+    const evalIds = filtered.map((r) => r.evaluation?.id).filter(Boolean);
+    let runsByEvalId = new Map();
+    if (hasStorage && evalIds.length > 0) {
+      try {
+        runsByEvalId = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(evalIds);
+      } catch (err) {
+        logger.warn('Could not load evaluation evidence runs for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
+      }
+    }
+
+    const enriched = filtered.map((rec) => {
+      const run = rec.evaluation?.id ? runsByEvalId.get(rec.evaluation.id) || null : null;
+      return {
+        ...rec,
+        evidenceRun: run,
+        verifiedOverallScore: run ? run.verified_overall_score : null,
+        indicatorScoreFoundOnly: run ? run.indicator_score_found_only : null,
+        evidenceCoveragePct: run ? run.evidence_coverage_pct : null,
+        identityStatus: run ? run.identity_status : null,
+        contradictionCount: run ? run.contradiction_count : 0,
+        conflictCount: run ? run.conflict_count : 0,
+        securityFlags: run ? run.security_flags : [],
+        manualReviewRequired: run ? run.manual_review_required : false,
+        rubricVersion: run ? run.rubric_version : null,
+        promptVersion: run ? run.prompt_version : null,
+      };
+    });
 
     return res.json({
       success: true,
       source: hasStorage ? 'persisted' : 'in_memory',
-      data: filtered.slice(0, limit),
+      data: enriched,
       summary,
     });
   } catch (err) {
@@ -595,7 +637,35 @@ async function getEvaluations(req, res, next) {
     } else {
       evals = storeService.getEvaluations(limit);
     }
-    return res.json({ success: true, source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory', data: evals });
+    // Attach latest immutable evidence run metadata safely (null for legacy rows)
+    const evalIds = (evals || []).map((ev) => ev?.id).filter(Boolean);
+    let runsByEvalId = new Map();
+    if (pool.hasStorage() && evalIds.length > 0) {
+      try {
+        runsByEvalId = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(evalIds);
+      } catch (err) {
+        logger.warn('Could not load evaluation evidence runs for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
+      }
+    }
+    const enrichedEvals = (evals || []).map((ev) => {
+      const run = ev?.id ? runsByEvalId.get(ev.id) || null : null;
+      return {
+        ...ev,
+        evidenceRun: run,
+        verifiedOverallScore: run ? run.verified_overall_score : null,
+        indicatorScoreFoundOnly: run ? run.indicator_score_found_only : null,
+        evidenceCoveragePct: run ? run.evidence_coverage_pct : null,
+        identityStatus: run ? run.identity_status : null,
+        contradictionCount: run ? run.contradiction_count : 0,
+        conflictCount: run ? run.conflict_count : 0,
+        securityFlags: run ? run.security_flags : [],
+        manualReviewRequired: run ? run.manual_review_required : false,
+        rubricVersion: run ? run.rubric_version : null,
+        promptVersion: run ? run.prompt_version : null,
+      };
+    });
+
+    return res.json({ success: true, source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory', data: enrichedEvals });
   } catch (err) {
     logger.error('Error fetching vendor evaluations', err, 'EVALUATION_CONTROLLER');
     return next(err);
@@ -642,12 +712,430 @@ async function createEvaluation(req, res, next) {
       category: vendorRecord ? vendorRecord.majorCategory : (body.category || 'Uncategorized'),
     };
 
+    // Pre-validate run_id ownership & prevent re-linking a run already attached to a different evaluation (409)
+    const incomingRunId = firstText(body.run_id, body.analysisRunId);
+    if (incomingRunId && pool.hasStorage()) {
+      const existingRun = await evaluationEvidenceQueries.getRunById(incomingRunId).catch(() => null);
+      if (existingRun) {
+        if (existingRun.vendor_id && identity.vendorId && existingRun.vendor_id !== identity.vendorId) {
+          return res.status(403).json({ success: false, error: 'You cannot link an analysis run owned by another vendor.' });
+        }
+        const intendedEvalId = firstText(body.id);
+        if (existingRun.evaluation_id && (!intendedEvalId || existingRun.evaluation_id !== intendedEvalId)) {
+          return res.status(409).json({
+            success: false,
+            error: `Analysis run "${incomingRunId}" is already linked to another evaluation.`,
+          });
+        }
+      }
+    }
+
+    // Collect submitted self-scores from self_scores / responses / questionBreakdown
+    const submittedSelfScores = {};
+    if (body.self_scores && typeof body.self_scores === 'object') {
+      Object.assign(submittedSelfScores, body.self_scores);
+    }
+    if (Array.isArray(body.questionBreakdown)) {
+      for (const q of body.questionBreakdown) {
+        if (q && q.refId && typeof q.score === 'number') {
+          submittedSelfScores[q.refId] = q.score;
+        }
+      }
+    }
+
     logger.info(`Creating vendor evaluation for: ${identity.vendorName}`, { vendorName: identity.vendorName }, 'EVALUATION_CONTROLLER');
     const created = await storeService.createEvaluationDurably({ ...body, ...identity });
-    res.status(201).json({ success: true, data: created });
+
+    // Link ONLY a server-persisted run_id belonging to the authenticated vendor.
+    // Never blindly trust client-supplied analysisRun/evidenceRun JSON or scores from the browser.
+    let linkedRun = null;
+    if (incomingRunId && pool.hasStorage()) {
+      try {
+        const linkRes = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+          runId: incomingRunId,
+          evaluationId: created.id,
+          vendorId: identity.vendorId || null,
+          submittedSelfScores,
+        });
+        if (linkRes.reason === 'ALREADY_LINKED') {
+          return res.status(409).json({
+            success: false,
+            error: `Analysis run "${incomingRunId}" is already linked to another evaluation.`,
+          });
+        }
+        if (linkRes.reason === 'VENDOR_MISMATCH') {
+          logger.warn('Rejected linking analysis run owned by a different vendor', {
+            evaluationId: created.id,
+            runId: incomingRunId,
+            vendorId: identity.vendorId,
+          }, 'EVALUATION_CONTROLLER');
+        } else if (linkRes.linked) {
+          linkedRun = linkRes.run;
+        }
+      } catch (err) {
+        logger.warn('Failed to link evaluation evidence run', { evaluationId: created.id, runId: incomingRunId, error: err?.message }, 'EVALUATION_CONTROLLER');
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      data: linkedRun ? { ...created, evidenceRun: linkedRun, run_id: linkedRun.run_id } : created,
+    });
   } catch (err) {
     logger.error('Error creating vendor evaluation', err, 'EVALUATION_CONTROLLER');
     next(err);
+  }
+}
+
+function parseJsonFieldSafe(value, fallback) {
+  if (!value) return fallback;
+  if (typeof value === 'object') return value;
+  try {
+    return JSON.parse(String(value));
+  } catch {
+    return fallback;
+  }
+}
+
+async function analyzeDocuments(req, res, next) {
+  try {
+    const contentType = String(req.headers?.['content-type'] || '').toLowerCase();
+    let files = [];
+    let fields = {};
+
+    if (contentType.includes('multipart/form-data')) {
+      const parsed = await readMultipartRequest(req);
+      files = parsed.files || [];
+      fields = parsed.fields || {};
+    } else {
+      const body = req.body || {};
+      fields = body;
+      const rawFiles = Array.isArray(body.files) ? body.files : [];
+      files = rawFiles.map((f, idx) => ({
+        fieldName: 'files',
+        filename: f.filename || f.fileName || `document_${idx + 1}`,
+        mimeType: f.mimeType || f.mime_type || '',
+        buffer: f.content ? Buffer.from(String(f.content).replace(/^data:[^;]+;base64,/, ''), 'base64') : null,
+        text: typeof f.text === 'string' ? f.text : undefined,
+        sizeBytes: f.sizeBytes ?? f.size ?? (f.content ? Buffer.byteLength(String(f.content), 'base64') : (f.text ? Buffer.byteLength(f.text, 'utf8') : 0)),
+        authorityOverride: f.authorityOverride || null,
+      }));
+    }
+
+    if (files.length === 0) {
+      return res.status(400).json({ success: false, error: 'At least one document file is required for analysis.' });
+    }
+
+    // Validate all uploaded files against repo constants
+    for (const file of files) {
+      const validation = validateUploadFile({
+        filename: file.filename,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes ?? (file.buffer ? file.buffer.length : 0),
+      });
+      if (!validation.valid) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+      file.mimeType = validation.mimeType;
+    }
+
+    // Resolve vendor identity: vendors may ONLY analyze against their own record;
+    // Admin / Category Manager may pass vendor_id to analyze for review.
+    let vendorRecord = null;
+    if (req.user.role === 'vendor') {
+      vendorRecord = await resolveVendorRecordForUser(req.user);
+    } else {
+      const requestedVendorId = normalizeText(fields.vendor_id || fields.vendorId);
+      if (requestedVendorId) {
+        if (typeof storeService.getVendorByIdWithDBFallback === 'function') {
+          vendorRecord = await storeService.getVendorByIdWithDBFallback(requestedVendorId, 'all').catch(() => null);
+        } else if (typeof storeService.getVendorById === 'function') {
+          vendorRecord = storeService.getVendorById(requestedVendorId, 'all');
+        }
+      }
+    }
+
+    const vendorProfile = {
+      legal_name: vendorRecord?.name || vendorRecord?.companyName || req.user.orgName || req.user.name || '',
+      gstin: vendorRecord?.gstin || vendorRecord?.gst || null,
+      pan: vendorRecord?.pan || null,
+      email: vendorRecord?.email || (req.user.role === 'vendor' ? req.user.email : null),
+    };
+
+    const targetContext = {
+      target_contract_value_inr: fields.target_contract_value_inr ?? fields.targetContractValueInr ?? null,
+      target_boq_summary: fields.target_boq_summary ?? fields.targetBoqSummary ?? null,
+    };
+
+    const selfScores = parseJsonFieldSafe(fields.self_scores || fields.selfScores, {});
+    const rubricVersion = normalizeText(fields.rubric_version || fields.rubricVersion) || undefined;
+
+    // Persist uploaded bytes through existing R2/S3 storage (rfqAttachmentService)
+    // and assign durable UUID doc_ids so every evidence citation resolves to a stored file.
+    const allChunks = [];
+    const storedDocs = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const f = files[i];
+      let docId = crypto.randomUUID();
+      let storageKey = null;
+      let storageProvider = 'unavailable';
+
+      if (f.buffer && f.buffer.length > 0) {
+        const stored = await rfqAttachmentService.saveAttachment(
+          {
+            fileName: f.filename,
+            mimeType: f.mimeType,
+            content: f.buffer.toString('base64'),
+          },
+          evaluationEvidenceQueries.EVALUATION_DOCUMENT_STORAGE_CONFIG
+        );
+        if (stored?.status === rfqAttachmentService.ATTACHMENT_STATUS.SAVED && stored.attachment?.id) {
+          docId = stored.attachment.id;
+          storageKey = stored.attachment.id;
+          storageProvider = 'r2';
+        }
+      }
+
+      storedDocs.push({
+        doc_id: docId,
+        filename: f.filename,
+        mime_type: f.mimeType,
+        size_bytes: f.sizeBytes ?? (f.buffer ? f.buffer.length : 0),
+        storage_key: storageKey,
+        storage_provider: storageProvider,
+        vendor_id: vendorRecord?.id || null,
+        uploaded_by: firstText(req.user?.email, req.user?.name, req.user?.id),
+      });
+
+      const docChunks = await parseDocument({
+        document_id: docId,
+        filename: f.filename,
+        mime_type: f.mimeType,
+        buffer: f.buffer,
+        text: f.text,
+        authorityOverride: f.authorityOverride || null,
+      });
+      allChunks.push(...docChunks);
+    }
+
+    const result = await runEvaluationPipeline({
+      chunks: allChunks,
+      vendorProfile,
+      targetContext,
+      selfScores,
+      rubricVersion,
+    });
+
+    // Persist the server-computed run & document metadata immediately so
+    // POST /api/evaluations can link by run_id without trusting client JSON.
+    if (pool.hasStorage()) {
+      try {
+        await evaluationEvidenceQueries.saveEvaluationRun(result, {
+          vendorId: vendorRecord?.id || null,
+        });
+        for (const docMeta of storedDocs) {
+          await evaluationEvidenceQueries.saveEvaluationDocumentRecord({
+            ...docMeta,
+            run_id: result.run_id,
+          });
+        }
+      } catch (err) {
+        logger.warn('Failed to persist evaluation analysis run/documents', { runId: result.run_id, error: err?.message }, 'EVALUATION_CONTROLLER');
+      }
+    }
+
+    const availByDocId = new Map(
+      storedDocs.map((d) => [d.doc_id, Boolean(d.storage_key) && d.storage_provider !== 'unavailable'])
+    );
+    const enrichedCriteria = (result.criteria_results || []).map((c) => ({
+      ...c,
+      storage_available: c.document_id ? Boolean(availByDocId.get(c.document_id)) : false,
+    }));
+
+    return res.json({
+      success: true,
+      data: {
+        ...result,
+        criteria_results: enrichedCriteria,
+        uploaded_documents: storedDocs.map((d) => {
+          const storageAvailable = Boolean(d.storage_key) && d.storage_provider !== 'unavailable';
+          return {
+            doc_id: d.doc_id,
+            document_id: d.doc_id,
+            filename: d.filename,
+            mime_type: d.mime_type,
+            size_bytes: d.size_bytes,
+            storage_provider: d.storage_provider,
+            storage_available: storageAvailable,
+            download_url: storageAvailable ? `/api/evaluations/pending/documents/${d.doc_id}` : null,
+          };
+        }),
+      },
+    });
+  } catch (err) {
+    if (err?.statusCode === 413) {
+      return res.status(413).json({ success: false, error: err.message });
+    }
+    logger.error('Error analyzing vendor evaluation documents', err, 'EVALUATION_CONTROLLER');
+    return next(err);
+  }
+}
+
+async function overrideEvidence(req, res, next) {
+  try {
+    const evaluationId = normalizeText(req.params?.id);
+    const refId = normalizeText(req.params?.refId);
+    const body = req.body || {};
+    const overriddenScore = Number(body.overridden_score ?? body.overriddenScore);
+    const overrideReason = normalizeText(body.override_reason ?? body.overrideReason);
+
+    if (!evaluationId || !refId) {
+      return res.status(400).json({ success: false, error: 'Evaluation id and criterion refId are required.' });
+    }
+    if (!Number.isInteger(overriddenScore) || overriddenScore < 0 || overriddenScore > 5) {
+      return res.status(400).json({ success: false, error: 'overridden_score must be an integer between 0 and 5.' });
+    }
+    if (!overrideReason || overrideReason.length < 3) {
+      return res.status(400).json({ success: false, error: 'override_reason is required (minimum 3 characters).' });
+    }
+
+    const latestRun = await evaluationEvidenceQueries.getLatestRunForEvaluation(evaluationId);
+    if (!latestRun) {
+      return res.status(404).json({ success: false, error: `No AI evidence run found for evaluation "${evaluationId}".` });
+    }
+
+    const rubric = getRubric(latestRun.rubric_version);
+    const criterion = rubric.criteria.find((c) => c.refId === refId);
+    if (!criterion) {
+      return res.status(400).json({ success: false, error: `Unknown criterion refId "${refId}" for rubric "${rubric.version}".` });
+    }
+
+    const allowedScores = criterion.allowedOptions.map((o) => o.score);
+    if (!allowedScores.includes(overriddenScore)) {
+      return res.status(400).json({
+        success: false,
+        error: `Score ${overriddenScore} is not allowed for ${refId}. Allowed values: ${allowedScores.join(', ')}.`,
+      });
+    }
+
+    const reviewer = firstText(req.user?.email, req.user?.name, req.user?.id, 'reviewer');
+    const overrideRow = await evaluationEvidenceQueries.insertEvidenceOverride({
+      runId: latestRun.run_id,
+      evaluationId,
+      refId,
+      overriddenScore,
+      overriddenBy: reviewer,
+      overrideReason,
+    });
+
+    const updatedOverrides = {
+      ...(latestRun.overrides || {}),
+      [refId]: overrideRow,
+    };
+
+    const recalculated = scoreEvaluationRun({
+      rubric,
+      thresholdConfig: getThresholdConfig(latestRun.threshold_config_version),
+      criteriaEvidence: latestRun.evidence || [],
+      overridesByRefId: updatedOverrides,
+      identityStatus: latestRun.identity_status,
+      securityFlags: latestRun.security_flags || [],
+    });
+
+    await evaluationEvidenceQueries.updateRunSummaryAfterOverride(latestRun.run_id, recalculated);
+
+    logger.info('Recorded immutable human override on evaluation evidence', {
+      evaluationId,
+      runId: latestRun.run_id,
+      refId,
+      overriddenScore,
+      overriddenBy: reviewer,
+    }, 'EVALUATION_CONTROLLER');
+
+    return res.json({
+      success: true,
+      data: {
+        evaluation_id: evaluationId,
+        run_id: latestRun.run_id,
+        override: overrideRow,
+        verified_overall_score: recalculated.verified_overall_score,
+        indicator_score_found_only: recalculated.indicator_score_found_only,
+        evidence_coverage_pct: recalculated.evidence_coverage_pct,
+        status: recalculated.status,
+        manual_review_required: recalculated.manual_review_required,
+        criteria_results: recalculated.criteria_results,
+      },
+    });
+  } catch (err) {
+    logger.error('Error recording evaluation evidence override', err, 'EVALUATION_CONTROLLER');
+    return next(err);
+  }
+}
+
+const INLINE_SAFE_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+
+async function downloadEvaluationDocument(req, res, next) {
+  try {
+    const requestedEvalId = normalizeText(req.params?.id);
+    const docId = normalizeText(req.params?.docId);
+    if (!docId) {
+      return res.status(400).json({ success: false, error: 'Document ID is required.' });
+    }
+
+    const doc = await evaluationEvidenceQueries.getEvaluationDocumentById(docId);
+    if (!doc) {
+      return res.status(404).json({ success: false, error: 'Evaluation document not found.' });
+    }
+
+    // Verify evaluation_id matches the requested route id (allow 'pending' only before submission when doc.evaluation_id is null)
+    const isPendingPreview = requestedEvalId === 'pending' && !doc.evaluation_id;
+    if (!isPendingPreview && doc.evaluation_id !== requestedEvalId) {
+      return res.status(404).json({ success: false, error: 'Evaluation document not found for this evaluation.' });
+    }
+
+    // Authorization: Admin & Category Manager allowed; Vendors ONLY for their own vendor_id
+    const role = String(req.user?.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'category_manager') {
+      if (role !== 'vendor') {
+        return res.status(403).json({ success: false, error: 'You are not authorized to access this evaluation document.' });
+      }
+      const vendorRecord = await resolveVendorRecordForUser(req.user);
+      if (!vendorRecord || !doc.vendor_id || vendorRecord.id !== doc.vendor_id) {
+        return res.status(403).json({ success: false, error: 'You can only access your own evaluation documents.' });
+      }
+    }
+
+    if (!doc.storage_key || doc.storage_provider === 'unavailable') {
+      return res.status(404).json({ success: false, error: 'No file stored for this evaluation document.' });
+    }
+
+    const loaded = await rfqAttachmentService.loadAttachment(
+      doc.storage_key,
+      evaluationEvidenceQueries.EVALUATION_DOCUMENT_STORAGE_CONFIG
+    );
+    if (!loaded || !loaded.content) {
+      return res.status(404).json({ success: false, error: 'Stored file could not be retrieved from object storage.' });
+    }
+
+    const mimeType = String(doc.mime_type || loaded.meta?.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    const wantsDownload = String(req.query?.download || '') === '1' || String(req.query?.download || '') === 'true';
+    const allowInline = !wantsDownload && INLINE_SAFE_MIME_TYPES.has(mimeType);
+    const disposition = allowInline ? 'inline' : 'attachment';
+    const safeName = String(doc.filename || loaded.meta?.fileName || 'document').replace(/[\r\n"]/g, '_');
+
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.status(200).send(loaded.content);
+  } catch (err) {
+    logger.error('Error downloading evaluation document', err, 'EVALUATION_CONTROLLER');
+    return next(err);
   }
 }
 
@@ -655,4 +1143,7 @@ module.exports = {
   getEvaluations,
   getEvaluationRequests,
   createEvaluation,
+  analyzeDocuments,
+  overrideEvidence,
+  downloadEvaluationDocument,
 };

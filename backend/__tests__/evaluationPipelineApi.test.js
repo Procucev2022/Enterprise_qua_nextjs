@@ -1,0 +1,323 @@
+const express = require('express');
+const request = require('supertest');
+const pool = require('../src/db/pool');
+const storeService = require('../src/services/storeService');
+const evaluationEvidenceQueries = require('../src/db/evaluationEvidenceQueries');
+const evaluationController = require('../src/controllers/evaluationController');
+const rfqAttachmentService = require('../src/services/rfqAttachmentService');
+
+function createTestApp(mockUser) {
+  const app = express();
+  app.use(express.json({ limit: '5mb' }));
+  app.use((req, _res, next) => {
+    req.user = mockUser;
+    next();
+  });
+  app.get('/api/evaluations', evaluationController.getEvaluations);
+  app.post('/api/evaluations/analyze-documents', evaluationController.analyzeDocuments);
+  app.get('/api/evaluations/:id/documents/:docId', evaluationController.downloadEvaluationDocument);
+  app.patch('/api/evaluations/:id/evidence/:refId/override', evaluationController.overrideEvidence);
+  app.post('/api/evaluations', evaluationController.createEvaluation);
+  app.use((err, _req, res, _next) => {
+    res.status(500).json({ success: false, error: err.message });
+  });
+  return app;
+}
+
+describe('evaluationController — Pipeline API Endpoints', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('POST /api/evaluations/analyze-documents rejects missing files and unsupported types', async () => {
+    const app = createTestApp({ role: 'vendor', email: 'sales@apex.in', name: 'Apex Pvt Ltd' });
+
+    const noFileRes = await request(app).post('/api/evaluations/analyze-documents').send({ files: [] });
+    expect(noFileRes.status).toBe(400);
+
+    const badTypeRes = await request(app)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        files: [
+          {
+            filename: 'script.exe',
+            mimeType: 'application/x-msdownload',
+            content: Buffer.from('MZ').toString('base64'),
+          },
+        ],
+      });
+    expect(badTypeRes.status).toBe(400);
+  });
+
+  test('POST /api/evaluations/analyze-documents accepts JSON text/plain and returns deterministic preview', async () => {
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_1',
+      name: 'Apex Precision Engineering Pvt Ltd',
+      gstin: '29AABCA1234F1Z5',
+      pan: 'AABCA1234F',
+      email: 'sales@apexprecision.in',
+    });
+
+    const app = createTestApp({ role: 'vendor', email: 'sales@apexprecision.in', name: 'Apex' });
+    const res = await request(app)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        files: [
+          {
+            filename: 'terms.txt',
+            mimeType: 'text/plain',
+            text: 'Apex Precision Engineering Pvt Ltd GSTIN: 29AABCA1234F1Z5. Payment terms Net 60 days.',
+          },
+        ],
+        self_scores: { 'M1-Q1': 5 },
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.rubric_version).toBe('v1.0');
+    expect(res.body.data.prompt_version).toBe('v2.0');
+    expect(res.body.data.threshold_config_version).toBe('v1.0');
+    expect(res.body.data.identity_status).toBe('MATCHED');
+  });
+
+  test('PATCH /api/evaluations/:id/evidence/:refId/override validates reason & score and recalculates totals', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValue({
+      run_id: 'run_1',
+      rubric_version: 'v1.0',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      security_flags: [],
+      evidence: [
+        {
+          ref_id: 'M1-Q1',
+          module: 'M1',
+          raw_score: 2,
+          match_status: 'VERIFIED_MATCH',
+          confidence: 'HIGH',
+        },
+      ],
+      overrides: {},
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'insertEvidenceOverride').mockResolvedValue({
+      run_id: 'run_1',
+      evaluation_id: 'eval_1',
+      ref_id: 'M1-Q1',
+      overridden_score: 5,
+      overridden_by: 'admin@procucev.com',
+      override_reason: 'Verified Net 60 addendum',
+      overridden_at: '2026-12-23T06:00:00Z',
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'updateRunSummaryAfterOverride').mockResolvedValue();
+
+    const app = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+
+    const missingReason = await request(app)
+      .patch('/api/evaluations/eval_1/evidence/M1-Q1/override')
+      .send({ overridden_score: 5, override_reason: '' });
+    expect(missingReason.status).toBe(400);
+
+    const disallowedScore = await request(app)
+      .patch('/api/evaluations/eval_1/evidence/M1-Q1/override')
+      .send({ overridden_score: 3, override_reason: 'Invalid tier for M1-Q1' });
+    expect(disallowedScore.status).toBe(400);
+
+    const ok = await request(app)
+      .patch('/api/evaluations/eval_1/evidence/M1-Q1/override')
+      .send({ overridden_score: 5, override_reason: 'Verified Net 60 addendum' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.success).toBe(true);
+    expect(ok.body.data.verified_overall_score).toBe(6.25);
+  });
+
+  test('POST /api/evaluations remains restricted to role === vendor', async () => {
+    const app = createTestApp({ role: 'buyer', email: 'buyer@corp.com', name: 'Buyer' });
+    const res = await request(app).post('/api/evaluations').send({ documents: [{ name: 'doc.pdf' }] });
+    expect(res.status).toBe(403);
+  });
+
+  test('analyze-documents persists uploaded file bytes to R2 and records doc metadata', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_1',
+      name: 'Apex Precision Engineering Pvt Ltd',
+      gstin: '29AABCA1234F1Z5',
+      pan: 'AABCA1234F',
+      email: 'sales@apexprecision.in',
+    });
+    const saveAttachmentSpy = jest.spyOn(rfqAttachmentService, 'saveAttachment').mockResolvedValue({
+      status: rfqAttachmentService.ATTACHMENT_STATUS.SAVED,
+      attachment: {
+        id: '11111111-1111-4111-8111-111111111111',
+        fileName: 'iso_cert.txt',
+        mimeType: 'text/plain',
+        size: 42,
+      },
+      error: null,
+    });
+    const saveRunSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRun').mockResolvedValue('run_1');
+    const saveDocSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationDocumentRecord').mockResolvedValue({});
+
+    const app = createTestApp({ role: 'vendor', email: 'sales@apexprecision.in', name: 'Apex' });
+    const res = await request(app)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        files: [
+          {
+            filename: 'iso_cert.txt',
+            mimeType: 'text/plain',
+            content: Buffer.from('ISO 9001:2015 GSTIN 29AABCA1234F1Z5').toString('base64'),
+          },
+        ],
+      });
+
+    expect(res.status).toBe(200);
+    expect(saveAttachmentSpy).toHaveBeenCalledTimes(1);
+    expect(saveRunSpy).toHaveBeenCalledTimes(1);
+    expect(saveDocSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        doc_id: '11111111-1111-4111-8111-111111111111',
+        storage_key: '11111111-1111-4111-8111-111111111111',
+        storage_provider: 'r2',
+        vendor_id: 'vend_1',
+      })
+    );
+    expect(res.body.data.uploaded_documents[0].storage_available).toBe(true);
+  });
+
+  test('GET /api/evaluations/:id/documents/:docId authorizes Category Manager & Admin (200), blocks unrelated vendor (403), and handles legacy missing files (404)', async () => {
+    const storedDoc = {
+      doc_id: '11111111-1111-4111-8111-111111111111',
+      run_id: 'run_1',
+      evaluation_id: 'eval_1',
+      vendor_id: 'vend_owner',
+      filename: 'iso_cert.pdf',
+      mime_type: 'application/pdf',
+      storage_key: '11111111-1111-4111-8111-111111111111',
+      storage_provider: 'r2',
+    };
+
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockImplementation(async (docId) => {
+      if (docId === 'legacy_no_file') {
+        return { ...storedDoc, doc_id: 'legacy_no_file', storage_key: null, storage_provider: 'unavailable' };
+      }
+      return storedDoc;
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValue({
+      meta: { id: storedDoc.doc_id, fileName: 'iso_cert.pdf', mimeType: 'application/pdf', size: 12 },
+      content: Buffer.from('%PDF-1.4 ok'),
+    });
+
+    // (b) Category Manager -> 200
+    const cmApp = createTestApp({ role: 'category_manager', email: 'cm@procucev.com', name: 'CM' });
+    const cmRes = await request(cmApp).get(`/api/evaluations/eval_1/documents/${storedDoc.doc_id}?download=1`);
+    expect(cmRes.status).toBe(200);
+    expect(cmRes.headers['content-type']).toContain('application/pdf');
+    expect(cmRes.headers['content-disposition']).toContain('attachment; filename="iso_cert.pdf"');
+    expect(cmRes.headers['x-content-type-options']).toBe('nosniff');
+
+    // (c) Admin -> 200
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const adminRes = await request(adminApp).get(`/api/evaluations/eval_1/documents/${storedDoc.doc_id}`);
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.headers['content-disposition']).toContain('inline; filename="iso_cert.pdf"');
+
+    // (d) Another vendor -> 403
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ id: 'vend_other', email: 'other@vendor.com' });
+    const otherVendorApp = createTestApp({ role: 'vendor', email: 'other@vendor.com', name: 'Other' });
+    const otherRes = await request(otherVendorApp).get(`/api/evaluations/eval_1/documents/${storedDoc.doc_id}`);
+    expect(otherRes.status).toBe(403);
+
+    // (e) Legacy filename-only entry (no storage_key) -> 404
+    const legacyRes = await request(adminApp).get('/api/evaluations/eval_1/documents/legacy_no_file');
+    expect(legacyRes.status).toBe(404);
+  });
+
+  test('POST /api/evaluations links ONLY server-persisted run_id and ignores untrusted client analysisRun JSON', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_owner',
+      name: 'Apex Pvt Ltd',
+      email: 'sales@apex.in',
+    });
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValue({ id: 'eval_new', vendorId: 'vend_owner' });
+    const linkSpy = jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockResolvedValue({
+      linked: true,
+      run: { run_id: 'run_server_1', verified_overall_score: 45 },
+    });
+    const saveRunSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRun').mockResolvedValue();
+
+    const app = createTestApp({ role: 'vendor', email: 'sales@apex.in', name: 'Apex' });
+    const res = await request(app)
+      .post('/api/evaluations')
+      .send({
+        documents: [{ name: 'iso.pdf' }],
+        run_id: 'run_server_1',
+        // Untrusted spoofed client JSON — must NOT be saved!
+        analysisRun: { run_id: 'run_spoofed', verified_overall_score: 100 },
+      });
+
+    expect(res.status).toBe(201);
+    expect(saveRunSpy).not.toHaveBeenCalled();
+    expect(linkSpy).toHaveBeenCalledWith({
+      runId: 'run_server_1',
+      evaluationId: 'eval_new',
+      vendorId: 'vend_owner',
+      submittedSelfScores: {},
+    });
+  });
+
+  test('POST /api/evaluations returns 409 when run_id is already linked to a different evaluation_id', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_owner',
+      name: 'Apex Pvt Ltd',
+      email: 'sales@apex.in',
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValue({
+      run_id: 'run_taken',
+      evaluation_id: 'eval_existing_other',
+      vendor_id: 'vend_owner',
+    });
+    const createSpy = jest.spyOn(storeService, 'createEvaluationDurably');
+
+    const app = createTestApp({ role: 'vendor', email: 'sales@apex.in', name: 'Apex' });
+    const res = await request(app)
+      .post('/api/evaluations')
+      .send({
+        documents: [{ name: 'iso.pdf' }],
+        run_id: 'run_taken',
+      });
+
+    expect(res.status).toBe(409);
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  test('GET /api/evaluations/:id/documents/:docId rejects mismatched evaluation_id (404) and forces attachment for non-PDF/image MIME types', async () => {
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValue({
+      doc_id: '22222222-2222-4222-8222-222222222222',
+      run_id: 'run_2',
+      evaluation_id: 'eval_actual',
+      vendor_id: 'vend_owner',
+      filename: 'terms.txt',
+      mime_type: 'text/plain',
+      storage_key: '22222222-2222-4222-8222-222222222222',
+      storage_provider: 'r2',
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValue({
+      meta: { id: '22222222-2222-4222-8222-222222222222', fileName: 'terms.txt', mimeType: 'text/plain', size: 10 },
+      content: Buffer.from('hello text'),
+    });
+
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+
+    // Mismatched evaluation id -> 404
+    const mismatchRes = await request(adminApp).get('/api/evaluations/eval_wrong/documents/22222222-2222-4222-8222-222222222222');
+    expect(mismatchRes.status).toBe(404);
+
+    // Matching evaluation id with text/plain -> MUST force attachment even without ?download=1
+    const textRes = await request(adminApp).get('/api/evaluations/eval_actual/documents/22222222-2222-4222-8222-222222222222');
+    expect(textRes.status).toBe(200);
+    expect(textRes.headers['content-disposition']).toContain('attachment; filename="terms.txt"');
+  });
+});

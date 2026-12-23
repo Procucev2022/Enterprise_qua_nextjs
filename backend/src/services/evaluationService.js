@@ -162,8 +162,17 @@ function calculateRevisedRating({ qualityScore, costScore, deliveryScore, previo
   };
 }
 
+const {
+  scoreEvaluationRun,
+  runEvaluationPipeline,
+  runIdentityGate,
+} = require('./vendorEvaluationPipeline');
+
 module.exports = {
   evaluateQuotes,
   calculate360Evaluation,
   calculateRevisedRating,
+  scoreEvaluationRun,
+  runEvaluationPipeline,
+  runIdentityGate,
 };

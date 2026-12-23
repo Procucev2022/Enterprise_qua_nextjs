@@ -1204,6 +1204,18 @@ export interface VendorEvaluationRecord {
   capaNotes?: string;
   systemAction: string;
   responses?: Record<string, string | number>;
+  analysisRun?: import('./evaluationRubric').EvaluationAnalysisRun | null;
+  evidenceRun?: import('./evaluationRubric').EvaluationAnalysisRun | null;
+  verifiedOverallScore?: number | null;
+  indicatorScoreFoundOnly?: number | null;
+  evidenceCoveragePct?: number | null;
+  identityStatus?: 'MATCHED' | 'PARTIAL_MATCH' | 'MISMATCH' | 'NOT_FOUND_IN_DOC' | null;
+  contradictionCount?: number;
+  conflictCount?: number;
+  securityFlags?: string[];
+  manualReviewRequired?: boolean;
+  rubricVersion?: string | null;
+  promptVersion?: string | null;
 }
 
 /** Outcome of asking the server for a vendor evaluation. */
@@ -3112,6 +3124,17 @@ export interface VendorEvaluation360Record {
   evaluatedAt: string | null;
   vendorCreatedAt: string | null;
   latestActivityAt: string | null;
+  evidenceRun?: import('./evaluationRubric').EvaluationAnalysisRun | null;
+  verifiedOverallScore?: number | null;
+  indicatorScoreFoundOnly?: number | null;
+  evidenceCoveragePct?: number | null;
+  identityStatus?: 'MATCHED' | 'PARTIAL_MATCH' | 'MISMATCH' | 'NOT_FOUND_IN_DOC' | null;
+  contradictionCount?: number;
+  conflictCount?: number;
+  securityFlags?: string[];
+  manualReviewRequired?: boolean;
+  rubricVersion?: string | null;
+  promptVersion?: string | null;
 }
 
 export interface VendorEvaluation360Summary {

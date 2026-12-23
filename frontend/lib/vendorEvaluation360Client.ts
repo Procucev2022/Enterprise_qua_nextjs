@@ -102,6 +102,142 @@ export function exportVendorEvaluation360Csv(records: VendorEvaluation360Record[
   exportReportToCsv(rows, `vendor_evaluation_360_${new Date().toISOString().slice(0, 10)}`);
 }
 
+import type { EvaluationAnalysisRun } from './evaluationRubric';
+
+export interface AnalyzeDocumentsResult {
+  success: boolean;
+  data: EvaluationAnalysisRun | null;
+  error?: string;
+}
+
+export interface OverrideEvidenceResult {
+  success: boolean;
+  data?: {
+    evaluation_id: string;
+    run_id: string;
+    verified_overall_score: number;
+    indicator_score_found_only: number | null;
+    evidence_coverage_pct: number;
+    status: string;
+    manual_review_required: boolean;
+    override: {
+      overridden_score: number;
+      overridden_by: string;
+      override_reason: string;
+      overridden_at: string;
+    };
+  };
+  error?: string;
+}
+
+export async function analyzeEvaluationDocuments(params: {
+  files: File[];
+  vendorId?: string;
+  targetContractValueInr?: number | null;
+  targetBoqSummary?: string | null;
+  selfScores?: Record<string, number>;
+  rubricVersion?: string;
+}): Promise<AnalyzeDocumentsResult> {
+  try {
+    const token = authClient.getToken();
+    const formData = new FormData();
+    params.files.forEach((file) => {
+      formData.append('files', file, file.name);
+    });
+    if (params.vendorId) formData.append('vendor_id', params.vendorId);
+    if (params.targetContractValueInr !== undefined && params.targetContractValueInr !== null) {
+      formData.append('target_contract_value_inr', String(params.targetContractValueInr));
+    }
+    if (params.targetBoqSummary) formData.append('target_boq_summary', params.targetBoqSummary);
+    if (params.selfScores) formData.append('self_scores', JSON.stringify(params.selfScores));
+    if (params.rubricVersion) formData.append('rubric_version', params.rubricVersion);
+
+    const res = await fetch('/api/evaluations/analyze-documents', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+    const json = await res.json().catch((): { success?: boolean; data?: EvaluationAnalysisRun; error?: string } => ({}));
+    if (!res.ok || !json.success || !json.data) {
+      return {
+        success: false,
+        data: null,
+        error: json.error || `Document analysis failed (HTTP ${res.status}).`,
+      };
+    }
+    return { success: true, data: json.data };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      data: null,
+      error: err instanceof Error ? err.message : 'Network error analyzing evaluation documents.',
+    };
+  }
+}
+
+export async function submitEvidenceOverride(params: {
+  evaluationId: string;
+  refId: string;
+  overriddenScore: number;
+  overrideReason: string;
+}): Promise<OverrideEvidenceResult> {
+  try {
+    const res = await fetch(
+      `/api/evaluations/${encodeURIComponent(params.evaluationId)}/evidence/${encodeURIComponent(params.refId)}/override`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          overridden_score: params.overriddenScore,
+          override_reason: params.overrideReason,
+        }),
+      }
+    );
+    const json = await res.json().catch((): { success?: boolean; data?: OverrideEvidenceResult['data']; error?: string } => ({}));
+    if (!res.ok || !json.success || !json.data) {
+      return {
+        success: false,
+        error: json.error || `Failed to save override (HTTP ${res.status}).`,
+      };
+    }
+    return { success: true, data: json.data };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Network error saving evidence override.',
+    };
+  }
+}
+
+export async function fetchEvaluationDocumentBlob(
+  evaluationId: string,
+  docId: string,
+  download = false
+): Promise<{ blob: Blob; filename: string; contentType: string } | { error: string }> {
+  try {
+    const token = authClient.getToken();
+    const qs = download ? '?download=1' : '';
+    const res = await fetch(
+      `/api/evaluations/${encodeURIComponent(evaluationId || 'pending')}/documents/${encodeURIComponent(docId)}${qs}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!res.ok) {
+      const errBody = await res.json().catch((): { error?: string } => ({}));
+      return { error: errBody.error || `Failed to load file (HTTP ${res.status}).` };
+    }
+    const contentType = res.headers.get('content-type') || 'application/octet-stream';
+    const disp = res.headers.get('content-disposition') || '';
+    const nameMatch = /filename="([^"]+)"/i.exec(disp);
+    const filename = nameMatch ? nameMatch[1] : docId;
+    const blob = await res.blob();
+    return { blob, filename, contentType };
+  } catch (err: unknown) {
+    return { error: err instanceof Error ? err.message : 'Network error loading evaluation file.' };
+  }
+}
+
 export function exportBatchDocumentCsv(doc: VendorEvaluation360Document): void {
   if (!doc.records || doc.records.length === 0) return;
   const baseName = (doc.fileName || doc.documentName || 'buyer_vendor_upload')

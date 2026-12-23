@@ -1,0 +1,492 @@
+/**
+ * Dual-DB Query Helpers for Vendor Evaluation Evidence Pipeline
+ * (PostgreSQL & Cloudflare D1 / SQLite)
+ *
+ * Always reads normalized `.rows` from `pool.query` (never raw `.results`).
+ * AI run & evidence rows are immutable; reviewer overrides live in
+ * `vendor_evaluation_overrides` so original AI citations are never mutated.
+ */
+
+const pool = require('./pool');
+const { logger } = require('../services/loggerService');
+const {
+  ACCOUNT_DOCUMENT_MAX_BYTES,
+  RFQ_ATTACHMENT_CONFIG,
+} = require('../config/constants');
+
+const EVALUATION_DOCUMENT_STORAGE_CONFIG = Object.freeze({
+  STORAGE_DIR: process.env.EVALUATION_DOCUMENT_DIR || 'uploads/evaluation-documents',
+  MAX_BYTES: ACCOUNT_DOCUMENT_MAX_BYTES,
+  ALLOWED_MIME_TYPES: [...RFQ_ATTACHMENT_CONFIG.ALLOWED_MIME_TYPES],
+  ID_PATTERN: RFQ_ATTACHMENT_CONFIG.ID_PATTERN,
+});
+
+function parseJsonSafe(val, fallback) {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'object') return val;
+  try {
+    return JSON.parse(String(val));
+  } catch {
+    return fallback;
+  }
+}
+
+function toBool(val) {
+  return val === true || val === 1 || val === '1' || val === 'true';
+}
+
+function normalizeRunRow(row) {
+  if (!row) return null;
+  return {
+    run_id: row.run_id,
+    evaluation_id: row.evaluation_id || null,
+    vendor_id: row.vendor_id || null,
+    rubric_version: row.rubric_version,
+    prompt_version: row.prompt_version,
+    model_id: row.model_id,
+    threshold_config_version: row.threshold_config_version,
+    identity_status: row.identity_status,
+    identity_details: parseJsonSafe(row.identity_details_json, null),
+    verified_overall_score: Number(row.verified_overall_score ?? 0),
+    indicator_score_found_only:
+      row.indicator_score_found_only === null || row.indicator_score_found_only === undefined
+        ? null
+        : Number(row.indicator_score_found_only),
+    evidence_coverage_pct: Number(row.evidence_coverage_pct ?? 0),
+    status: row.status || null,
+    contradiction_count: Number(row.contradiction_count ?? 0),
+    conflict_count: Number(row.conflict_count ?? 0),
+    security_flags: parseJsonSafe(row.security_flags_json, []),
+    manual_review_required: toBool(row.manual_review_required),
+    created_at: row.created_at || null,
+  };
+}
+
+function normalizeEvidenceRow(row) {
+  if (!row) return null;
+  return {
+    run_id: row.run_id,
+    ref_id: row.ref_id,
+    module: row.module,
+    raw_score: row.raw_score === null || row.raw_score === undefined ? null : Number(row.raw_score),
+    weighted_score: Number(row.weighted_score ?? 0),
+    selected_option: row.selected_option || null,
+    extracted_value: row.extracted_value || null,
+    match_status: row.match_status,
+    confidence: row.confidence,
+    doc_authority: row.doc_authority || null,
+    document_id: row.document_id || null,
+    filename: row.filename || null,
+    unit_type: row.unit_type || null,
+    unit_ref: row.unit_ref || null,
+    evidence_quote: row.evidence_quote || null,
+    quote_verified: toBool(row.quote_verified),
+    expiry_date: row.expiry_date || null,
+    conflict_notes: row.conflict_notes || null,
+    reasoning: row.reasoning || '',
+    self_claimed_score:
+      row.self_claimed_score === null || row.self_claimed_score === undefined
+        ? null
+        : Number(row.self_claimed_score),
+    is_contradiction: toBool(row.is_contradiction),
+    created_at: row.created_at || null,
+  };
+}
+
+function normalizeOverrideRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id ?? null,
+    run_id: row.run_id,
+    evaluation_id: row.evaluation_id || null,
+    ref_id: row.ref_id,
+    overridden_score: Number(row.overridden_score),
+    overridden_by: row.overridden_by,
+    override_reason: row.override_reason,
+    overridden_at: row.overridden_at || null,
+  };
+}
+
+async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } = {}) {
+  if (!pool.hasStorage() || !run || !run.run_id) return null;
+
+  const pgRunSql = `INSERT INTO vendor_evaluation_runs (
+      run_id, evaluation_id, vendor_id, rubric_version, prompt_version, model_id,
+      threshold_config_version, identity_status, identity_details_json,
+      verified_overall_score, indicator_score_found_only, evidence_coverage_pct,
+      status, contradiction_count, conflict_count, security_flags_json, manual_review_required
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`;
+
+  const d1RunSql = `INSERT INTO vendor_evaluation_runs (
+      run_id, evaluation_id, vendor_id, rubric_version, prompt_version, model_id,
+      threshold_config_version, identity_status, identity_details_json,
+      verified_overall_score, indicator_score_found_only, evidence_coverage_pct,
+      status, contradiction_count, conflict_count, security_flags_json, manual_review_required
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`;
+
+  await pool.query(
+    pgRunSql,
+    [
+      run.run_id,
+      evaluationId || run.evaluation_id || null,
+      vendorId || run.vendor_id || null,
+      run.rubric_version,
+      run.prompt_version,
+      run.model_id,
+      run.threshold_config_version,
+      run.identity_status,
+      JSON.stringify(run.identity_details || null),
+      run.verified_overall_score ?? 0,
+      run.indicator_score_found_only ?? null,
+      run.evidence_coverage_pct ?? 0,
+      run.status || null,
+      run.contradiction_count ?? 0,
+      run.conflict_count ?? 0,
+      JSON.stringify(run.security_flags || []),
+      run.manual_review_required ? 1 : 0,
+    ],
+    { d1: true, d1Text: d1RunSql }
+  );
+
+  // Persist immutable per-criterion evidence rows sequentially (D1-safe)
+  const evSql = `INSERT INTO vendor_evaluation_evidence (
+      run_id, ref_id, module, raw_score, weighted_score, selected_option,
+      extracted_value, match_status, confidence, doc_authority, document_id,
+      filename, unit_type, unit_ref, evidence_quote, quote_verified,
+      expiry_date, conflict_notes, reasoning, self_claimed_score, is_contradiction
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+    ON CONFLICT (run_id, ref_id) DO NOTHING`;
+
+  for (const item of run.criteria_results || []) {
+    await pool.query(
+      evSql,
+      [
+        run.run_id,
+        item.ref_id,
+        item.module,
+        item.raw_score ?? null,
+        item.weighted_score ?? 0,
+        item.selected_option || null,
+        item.extracted_value || null,
+        item.match_status || 'NOT_FOUND',
+        item.confidence || 'LOW',
+        item.doc_authority || null,
+        item.document_id || null,
+        item.filename || null,
+        item.unit_type || null,
+        item.unit_ref || null,
+        item.evidence_quote || null,
+        item.quote_verified ? 1 : 0,
+        item.expiry_date || null,
+        item.conflict_notes || null,
+        item.reasoning || '',
+        item.self_claimed_score ?? null,
+        item.is_contradiction ? 1 : 0,
+      ],
+      { d1: true, d1Text: evSql }
+    );
+  }
+
+  // Persist reusable vendor extracted facts
+  const resolvedVendorId = vendorId || run.vendor_id || null;
+  if (resolvedVendorId && Array.isArray(run.extracted_facts) && run.extracted_facts.length > 0) {
+    const factSql = `INSERT INTO vendor_extracted_facts (
+        vendor_id, fact_key, value_normalized, unit, cert_number, issuer,
+        expiry_date, doc_authority, source_document_id, filename, unit_ref, evidence_quote, run_id
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`;
+    for (const fact of run.extracted_facts) {
+      await pool.query(
+        factSql,
+        [
+          resolvedVendorId,
+          fact.fact_key,
+          fact.value_normalized === null || fact.value_normalized === undefined ? null : String(fact.value_normalized),
+          fact.unit || null,
+          fact.cert_number || null,
+          fact.issuer || null,
+          fact.expiry_date || null,
+          fact.doc_authority || 'SELF_DECLARED_PROFILE',
+          fact.source_document_id || null,
+          fact.filename || null,
+          fact.unit_ref || null,
+          fact.evidence_quote || null,
+          run.run_id,
+        ],
+        { d1: true, d1Text: factSql }
+      );
+    }
+  }
+
+  logger.info('Saved immutable vendor evaluation evidence run', { runId: run.run_id, evaluationId, vendorId: resolvedVendorId }, 'EVAL_EVIDENCE_QUERIES');
+  return run.run_id;
+}
+
+async function getLatestRunForEvaluation(evaluationId) {
+  if (!pool.hasStorage() || !evaluationId) return null;
+  const sql = `SELECT * FROM vendor_evaluation_runs WHERE evaluation_id = $1 ORDER BY created_at DESC LIMIT 1`;
+  const res = await pool.query(sql, [evaluationId], { d1: true, d1Text: sql });
+  const runRow = (res?.rows || [])[0];
+  if (!runRow) return null;
+
+  const run = normalizeRunRow(runRow);
+  const evidence = await getEvidenceForRun(run.run_id);
+  const overrides = await getLatestOverridesForRun(run.run_id);
+  const uploaded_documents = await getEvaluationDocumentsForRun(run.run_id);
+  const availByDocId = new Map(uploaded_documents.map((d) => [d.doc_id, d.storage_available]));
+  const enrichedEvidence = evidence.map((ev) => ({
+    ...ev,
+    storage_available: ev.document_id ? Boolean(availByDocId.get(ev.document_id)) : false,
+  }));
+  return { ...run, evidence: enrichedEvidence, overrides, uploaded_documents };
+}
+
+async function getLatestRunsByEvaluationIds(evaluationIds = []) {
+  if (!pool.hasStorage() || !Array.isArray(evaluationIds) || evaluationIds.length === 0) {
+    return new Map();
+  }
+  const uniqueIds = Array.from(new Set(evaluationIds.filter(Boolean))).slice(0, 100);
+  if (uniqueIds.length === 0) return new Map();
+
+  const placeholders = uniqueIds.map((_, idx) => `$${idx + 1}`).join(', ');
+  const sql = `SELECT * FROM vendor_evaluation_runs WHERE evaluation_id IN (${placeholders}) ORDER BY created_at DESC`;
+  const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
+
+  const map = new Map();
+  for (const row of res?.rows || []) {
+    if (row?.evaluation_id && !map.has(row.evaluation_id)) {
+      map.set(row.evaluation_id, normalizeRunRow(row));
+    }
+  }
+  return map;
+}
+
+async function getEvidenceForRun(runId) {
+  if (!pool.hasStorage() || !runId) return [];
+  const sql = `SELECT * FROM vendor_evaluation_evidence WHERE run_id = $1 ORDER BY ref_id ASC`;
+  const res = await pool.query(sql, [runId], { d1: true, d1Text: sql });
+  return (res?.rows || []).map(normalizeEvidenceRow);
+}
+
+async function getLatestOverridesForRun(runId) {
+  if (!pool.hasStorage() || !runId) return {};
+  const sql = `SELECT * FROM vendor_evaluation_overrides WHERE run_id = $1 ORDER BY overridden_at DESC, id DESC`;
+  const res = await pool.query(sql, [runId], { d1: true, d1Text: sql });
+  const byRef = {};
+  for (const row of res?.rows || []) {
+    const normalized = normalizeOverrideRow(row);
+    if (normalized && !byRef[normalized.ref_id]) {
+      byRef[normalized.ref_id] = normalized;
+    }
+  }
+  return byRef;
+}
+
+async function insertEvidenceOverride({ runId, evaluationId, refId, overriddenScore, overriddenBy, overrideReason }) {
+  if (!pool.hasStorage()) return null;
+  const overriddenAt = new Date().toISOString();
+  const sql = `INSERT INTO vendor_evaluation_overrides (
+      run_id, evaluation_id, ref_id, overridden_score, overridden_by, override_reason, overridden_at
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7)`;
+  await pool.query(
+    sql,
+    [runId, evaluationId || null, refId, overriddenScore, overriddenBy, overrideReason, overriddenAt],
+    { d1: true, d1Text: sql }
+  );
+  return {
+    run_id: runId,
+    evaluation_id: evaluationId || null,
+    ref_id: refId,
+    overridden_score: Number(overriddenScore),
+    overridden_by: overriddenBy,
+    override_reason: overrideReason,
+    overridden_at: overriddenAt,
+  };
+}
+
+async function updateRunSummaryAfterOverride(runId, summary) {
+  if (!pool.hasStorage() || !runId || !summary) return;
+  const sql = `UPDATE vendor_evaluation_runs
+    SET verified_overall_score = $1,
+        indicator_score_found_only = $2,
+        evidence_coverage_pct = $3,
+        status = $4,
+        contradiction_count = $5,
+        conflict_count = $6,
+        manual_review_required = $7
+    WHERE run_id = $8`;
+  await pool.query(
+    sql,
+    [
+      summary.verified_overall_score,
+      summary.indicator_score_found_only ?? null,
+      summary.evidence_coverage_pct,
+      summary.status || null,
+      summary.contradiction_count ?? 0,
+      summary.conflict_count ?? 0,
+      summary.manual_review_required ? 1 : 0,
+      runId,
+    ],
+    { d1: true, d1Text: sql }
+  );
+}
+
+async function getReusableFactsForVendor(vendorId) {
+  if (!pool.hasStorage() || !vendorId) return [];
+  const sql = `SELECT * FROM vendor_extracted_facts WHERE vendor_id = $1 ORDER BY updated_at DESC`;
+  const res = await pool.query(sql, [vendorId], { d1: true, d1Text: sql });
+  return res?.rows || [];
+}
+
+async function getRunById(runId) {
+  if (!pool.hasStorage() || !runId) return null;
+  const sql = `SELECT * FROM vendor_evaluation_runs WHERE run_id = $1 LIMIT 1`;
+  const res = await pool.query(sql, [runId], { d1: true, d1Text: sql });
+  return normalizeRunRow((res?.rows || [])[0] || null);
+}
+
+async function saveEvaluationDocumentRecord(doc) {
+  if (!pool.hasStorage() || !doc || !doc.doc_id) return null;
+  const sql = `INSERT INTO vendor_evaluation_documents (
+      doc_id, run_id, evaluation_id, vendor_id, filename, mime_type,
+      size_bytes, storage_key, storage_provider, uploaded_by
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT (doc_id) DO NOTHING`;
+  await pool.query(
+    sql,
+    [
+      doc.doc_id,
+      doc.run_id || null,
+      doc.evaluation_id || null,
+      doc.vendor_id || null,
+      doc.filename || 'document',
+      doc.mime_type || 'application/octet-stream',
+      Number(doc.size_bytes) || 0,
+      doc.storage_key || null,
+      doc.storage_provider || 'unavailable',
+      doc.uploaded_by || null,
+    ],
+    { d1: true, d1Text: sql }
+  );
+  return doc;
+}
+
+function mapDocumentRow(row) {
+  const storageKey = row.storage_key || null;
+  const storageProvider = row.storage_provider || 'unavailable';
+  return {
+    doc_id: row.doc_id,
+    run_id: row.run_id || null,
+    evaluation_id: row.evaluation_id || null,
+    vendor_id: row.vendor_id || null,
+    filename: row.filename || 'document',
+    mime_type: row.mime_type || 'application/octet-stream',
+    size_bytes: Number(row.size_bytes) || 0,
+    storage_key: storageKey,
+    storage_provider: storageProvider,
+    storage_available: Boolean(storageKey) && storageProvider !== 'unavailable',
+    uploaded_by: row.uploaded_by || null,
+    created_at: row.created_at || null,
+  };
+}
+
+async function getEvaluationDocumentById(docId) {
+  if (!pool.hasStorage() || !docId) return null;
+  const sql = `SELECT * FROM vendor_evaluation_documents WHERE doc_id = $1 LIMIT 1`;
+  const res = await pool.query(sql, [docId], { d1: true, d1Text: sql });
+  const row = (res?.rows || [])[0];
+  return row ? mapDocumentRow(row) : null;
+}
+
+async function getEvaluationDocumentsForRun(runId) {
+  if (!pool.hasStorage() || !runId) return [];
+  const sql = `SELECT * FROM vendor_evaluation_documents WHERE run_id = $1 ORDER BY created_at ASC`;
+  const res = await pool.query(sql, [runId], { d1: true, d1Text: sql });
+  return (res?.rows || []).map(mapDocumentRow);
+}
+
+async function getEvaluationDocumentsForEvaluation(evaluationId) {
+  if (!pool.hasStorage() || !evaluationId) return [];
+  const sql = `SELECT * FROM vendor_evaluation_documents WHERE evaluation_id = $1 ORDER BY created_at DESC`;
+  const res = await pool.query(sql, [evaluationId], { d1: true, d1Text: sql });
+  return (res?.rows || []).map(mapDocumentRow);
+}
+
+async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, submittedSelfScores = null }) {
+  if (!pool.hasStorage() || !runId || !evaluationId) return { linked: false, run: null };
+  const run = await getRunById(runId);
+  if (!run) return { linked: false, run: null, reason: 'RUN_NOT_FOUND' };
+  if (run.vendor_id && vendorId && run.vendor_id !== vendorId) {
+    return { linked: false, run: null, reason: 'VENDOR_MISMATCH' };
+  }
+  if (run.evaluation_id && run.evaluation_id !== evaluationId) {
+    return { linked: false, run: null, reason: 'ALREADY_LINKED' };
+  }
+
+  const updateRunSql = `UPDATE vendor_evaluation_runs SET evaluation_id = $1 WHERE run_id = $2`;
+  await pool.query(updateRunSql, [evaluationId, runId], { d1: true, d1Text: updateRunSql });
+
+  const updateDocsSql = `UPDATE vendor_evaluation_documents SET evaluation_id = $1 WHERE run_id = $2`;
+  await pool.query(updateDocsSql, [evaluationId, runId], { d1: true, d1Text: updateDocsSql });
+
+  // Recompute contradiction flags deterministically from submitted self-scores vs server-stored AI raw_scores
+  let contradictionCount = run.contradiction_count;
+  let manualReviewRequired = run.manual_review_required;
+  if (submittedSelfScores && typeof submittedSelfScores === 'object' && Object.keys(submittedSelfScores).length > 0) {
+    const evidenceRows = await getEvidenceForRun(runId);
+    contradictionCount = 0;
+    for (const ev of evidenceRows) {
+      const rawSelf = submittedSelfScores[ev.ref_id];
+      const selfNum = rawSelf !== undefined && rawSelf !== null && rawSelf !== '' ? Number(rawSelf) : null;
+      const isContra =
+        selfNum !== null &&
+        Number.isFinite(selfNum) &&
+        typeof ev.raw_score === 'number' &&
+        selfNum !== ev.raw_score;
+      if (isContra) contradictionCount += 1;
+      const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2 WHERE run_id = $3 AND ref_id = $4`;
+      await pool.query(
+        updateEvSql,
+        [Number.isFinite(selfNum) ? selfNum : null, isContra ? 1 : 0, runId, ev.ref_id],
+        { d1: true, d1Text: updateEvSql }
+      );
+    }
+    manualReviewRequired = Boolean(manualReviewRequired || contradictionCount > 0);
+    const updateCountsSql = `UPDATE vendor_evaluation_runs SET contradiction_count = $1, manual_review_required = $2 WHERE run_id = $3`;
+    await pool.query(
+      updateCountsSql,
+      [contradictionCount, manualReviewRequired ? 1 : 0, runId],
+      { d1: true, d1Text: updateCountsSql }
+    );
+  }
+
+  return {
+    linked: true,
+    run: {
+      ...run,
+      evaluation_id: evaluationId,
+      contradiction_count: contradictionCount,
+      manual_review_required: manualReviewRequired,
+    },
+  };
+}
+
+module.exports = {
+  EVALUATION_DOCUMENT_STORAGE_CONFIG,
+  saveEvaluationRun,
+  getRunById,
+  getLatestRunForEvaluation,
+  getLatestRunsByEvaluationIds,
+  getEvidenceForRun,
+  getLatestOverridesForRun,
+  insertEvidenceOverride,
+  updateRunSummaryAfterOverride,
+  getReusableFactsForVendor,
+  saveEvaluationDocumentRecord,
+  getEvaluationDocumentById,
+  getEvaluationDocumentsForRun,
+  getEvaluationDocumentsForEvaluation,
+  linkRunAndDocumentsToEvaluation,
+  normalizeRunRow,
+  normalizeEvidenceRow,
+  normalizeOverrideRow,
+};

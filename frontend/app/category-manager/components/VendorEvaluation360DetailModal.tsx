@@ -22,6 +22,7 @@ import {
 import { VENDOR_EVALUATION_GATE_SCORE, VENDOR_EVALUATION_PILLARS } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { exportBatchDocumentCsv } from '@/lib/vendorEvaluation360Client';
+import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 import type { VendorEvaluation360Document, VendorEvaluation360Record } from '@/lib/types';
 
 interface VendorEvaluation360DetailModalProps {
@@ -392,6 +393,14 @@ export default function VendorEvaluation360DetailModal({
                 </div>
               )}
             </section>
+
+            {record.evidenceRun && (
+              <EvaluationEvidencePanel
+                evaluationId={evaluation?.id ?? null}
+                run={record.evidenceRun}
+                allowOverride={true}
+              />
+            )}
 
             {/* Buyer-Uploaded & Evaluation Documents */}
             <section className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
