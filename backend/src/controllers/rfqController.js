@@ -986,7 +986,7 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
         }
         const maskedLabel = getMaskedLabel(av, idx);
         if (typeof av === 'string') {
-          acc.push({ id: (master && master.id) || av, name: maskedLabel, companyName: maskedLabel, email: null, phone: null, contactPerson: null, vendorCategory: 'Procucev Network' });
+          acc.push({ id: (master && master.id) || av, name: maskedLabel, companyName: maskedLabel, email: null, phone: null, contactPerson: null, vendorCategory: 'Procucev Network', isProcucevNetwork: true });
           return acc;
         }
         if (!av || typeof av !== 'object') {
@@ -1003,6 +1003,8 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
           mobile: null,
           mobileNumber: null,
           contactPerson: null,
+          vendorCategory: 'Procucev Network',
+          isProcucevNetwork: true,
         });
         return acc;
       }, [])
@@ -1023,9 +1025,6 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
                 const master = resolveVendorMasterRecord(v, dbVendorMap);
                 const isQuoted = isFollowUpVendorQuoted(v, rfq, inlineMatch, master);
                 const isOwn = isBuyerOwnedVendorEntry(v, rfq, master);
-                if (isMode2 && !isOwn) {
-                  return acc;
-                }
                 const hasChannelEmailObj = Boolean(v.email && typeof v.email === 'object');
                 const nextEmail24h = v.email24h
                   ? sanitizeChannelObj(v.email24h)
@@ -1038,6 +1037,7 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
                   vendorName: maskedName,
                   ...(v.name !== undefined ? { name: maskedName } : {}),
                   ...(v.companyName !== undefined || !isOwn ? { companyName: isOwn ? v.companyName : maskedName } : {}),
+                  ...(!isOwn ? { vendorCategory: 'Procucev Network', isProcucevNetwork: true } : {}),
                   email: null,
                   vendorEmail: null,
                   ...(v.corporateEmail !== undefined ? { corporateEmail: null } : {}),

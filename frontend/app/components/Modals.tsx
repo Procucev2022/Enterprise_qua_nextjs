@@ -19,6 +19,7 @@ import {
   STORE_MESSAGES,
   resolveFollowUpVendorEmail,
   resolveFollowUpVendorPhone,
+  MASKED_CONFIDENTIAL_VENDOR_PREFIX,
 } from '@/lib/constants';
 import {
   computeRFQFollowUpTimes,
@@ -1154,7 +1155,8 @@ function isProcucevAssignedVendor(av: unknown): boolean {
     entry.source === 'category_manager_upload' ||
     entry.source === 'self_onboarded' ||
     entry.source === 'self_registration' ||
-    entry.source === 'platform_roster'
+    entry.source === 'platform_roster' ||
+    entry.source === 'excel'
   );
 }
 
@@ -1225,14 +1227,28 @@ function classifyOutreachVendor(
     const avName = String(avObj.name || avObj.companyName || avObj.vendorName || '').trim().toLowerCase();
     return (vId !== '' && avId === vId) || (vName !== '' && avName === vName);
   });
-  if (matchedProcucev) return 'procucev';
+  if (matchedProcucev || isProcucevAssignedVendor(v)) return 'procucev';
   if (isBuyerOwnedOutreachRecord(v)) return 'buyer';
   const addedByBuyer =
     (vId !== '' && buyerOwnedKeys.has(vId)) ||
     (vName !== '' && buyerOwnedKeys.has(vName)) ||
     (vEmail !== '' && buyerOwnedKeys.has(vEmail));
   if (addedByBuyer) return 'buyer';
-  return rfq.sourcingMode === 'mode_2' || rfq.sourcingMode === 'mode_3' ? 'procucev' : 'buyer';
+  const candidateName = String(
+    v.vendorName ||
+    (v as { companyName?: string; name?: string }).companyName ||
+    (v as { name?: string }).name ||
+    ''
+  ).trim();
+  if (candidateName.startsWith(MASKED_CONFIDENTIAL_VENDOR_PREFIX)) return 'procucev';
+  const rawMode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  if (
+    rawMode === 'mode_2' || rawMode === 'v2' || rawMode === 'version_2' ||
+    rawMode === 'mode_3' || rawMode === 'v3' || rawMode === 'version_3'
+  ) {
+    return 'procucev';
+  }
+  return 'buyer';
 }
 
 function getFollowUpSmsStatusLabel(status: string, isQuoted: boolean): { label: string; className: string } {
@@ -1475,10 +1491,10 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
     };
   });
 
-  const smsTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED'].includes(r.smsPill.label)).length || formatFollowUpCount(metrics.smsTotal);
-  const callTabCount = enrichedRows.filter((r) => ['CONNECTED', 'NO ANSWER'].includes(r.callPill.label)).length || formatFollowUpCount(metrics.callTotal);
-  const waTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED', 'READ'].includes(r.waPill.label)).length || formatFollowUpCount(metrics.waTotal);
-  const emailTabCount = enrichedRows.filter((r) => r.emailPill.label === 'REMINDER SENT').length || formatFollowUpCount(metrics.emailEscalationsSent);
+  const smsTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED'].includes(r.smsPill.label)).length;
+  const callTabCount = enrichedRows.filter((r) => ['CONNECTED', 'NO ANSWER'].includes(r.callPill.label)).length;
+  const waTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED', 'READ'].includes(r.waPill.label)).length;
+  const emailTabCount = enrichedRows.filter((r) => r.emailPill.label === 'REMINDER SENT').length;
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredRows = enrichedRows.filter((row) => {

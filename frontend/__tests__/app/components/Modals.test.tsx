@@ -3673,5 +3673,105 @@ describe('Modals.tsx', () => {
       expect(screen.getByText('Unmasked Motors Pvt Ltd')).toBeInTheDocument();
       expect(screen.queryByText('Buyer Private Co')).not.toBeInTheDocument();
     });
+
+    it('classifies Mode 0, excel-source, and masked rows as Procucev Vendors and keeps unsent tab counts at 0', () => {
+      const mode0Rfq = {
+        id: 'rfq-m0-source',
+        rfqNumber: 'RFQ-M0-SRC',
+        title: 'Mode 0 Source Check',
+        sourcingMode: 'mode_0',
+        status: 'Quotes Pending',
+        createdAt: '2026-12-23T09:53:00.000Z',
+        targetDeliveryDate: '2026-12-24',
+        assignedVendors: [],
+        quotes: [],
+        followUpData: {
+          rfqNumber: 'RFQ-M0-SRC',
+          totalInvited: 3,
+          smsStats: { total: 3, delivered: 0, sent: 0, clicked: 0 },
+          whatsappStats: { total: 3, delivered: 0, sent: 0, read: 0, replied: 0 },
+          callStats: { total: 0, connected: 0, avgDuration: null },
+          emailStats: { total: 3, delivered: 0, sent24h: 0, opened: 0 },
+          vendors: [
+            {
+              vendorId: 'v-m0-fallback',
+              vendorName: 'Procucev Verified Vendor #1',
+              companyName: 'Procucev Verified Vendor #1',
+              sms: { status: 'pending', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+            },
+            {
+              vendorId: 'v-m0-excel',
+              vendorName: 'Legacy Excel Network Supplier',
+              companyName: 'Legacy Excel Network Supplier',
+              source: 'excel',
+              sms: { status: 'pending', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+            },
+            {
+              vendorId: 'v-m0-stamped',
+              vendorName: 'Procucev Verified Vendor #3',
+              companyName: 'Procucev Verified Vendor #3',
+              vendorCategory: 'Procucev Network',
+              isProcucevNetwork: true,
+              sms: { status: 'pending', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+            },
+          ],
+        },
+      } as unknown as RFQItem;
+
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        rfqs: [mode0Rfq],
+        buyerVendors: [],
+        activeBuyerAccount: { id: 'b-ext', rfqMode: 'mode_0' },
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'buyer@externalcorp.com', emailVerified: true },
+        triggerChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+        setSelectedRFQForDeepDive: jest.fn(),
+      });
+
+      const { unmount } = render(<RFQFollowUpDeepDiveModal isOpen rfq={mode0Rfq} onClose={jest.fn()} />);
+
+      expect(screen.getByTestId('vendor-type-v-m0-fallback')).toHaveTextContent('Procucev Vendors');
+      expect(screen.getByTestId('vendor-type-v-m0-excel')).toHaveTextContent('Procucev Vendors');
+      expect(screen.getByTestId('vendor-type-v-m0-stamped')).toHaveTextContent('Procucev Vendors');
+
+      // All unsent channel tabs consistently show (0) instead of falling back to total (3)
+      expect(screen.getByRole('button', { name: /All Channels \(3\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /SMS 5m \(0\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /AI Call 6h \(0\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /WhatsApp 12h \(0\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /24h Reminder \(0\)/i })).toBeInTheDocument();
+      unmount();
+
+      // Last-resort fallback: masked prefix classifies as Procucev even under mode_1 with no flags
+      const maskedMode1Rfq = {
+        ...mode0Rfq,
+        id: 'rfq-m1-masked',
+        rfqNumber: 'RFQ-M1-MASK',
+        sourcingMode: 'mode_1',
+        followUpData: {
+          ...mode0Rfq.followUpData,
+          totalInvited: 1,
+          vendors: [
+            {
+              vendorId: 'v-m1-masked',
+              vendorName: 'Procucev Verified Vendor #1',
+              sms: { status: 'pending', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+            },
+          ],
+        },
+      } as unknown as RFQItem;
+
+      render(<RFQFollowUpDeepDiveModal isOpen rfq={maskedMode1Rfq} onClose={jest.fn()} />);
+      expect(screen.getByTestId('vendor-type-v-m1-masked')).toHaveTextContent('Procucev Vendors');
+    });
   });
 });
