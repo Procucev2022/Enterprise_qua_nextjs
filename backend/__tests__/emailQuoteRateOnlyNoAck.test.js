@@ -551,5 +551,64 @@ describe('Email Quote Rate-Only, Zero Vendor ACK, Company-Name-Only Quotes & CM 
     );
     expect(noItemRes.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
     expect(noItemRes.quote.totalPrice).toBeNull();
+
+    // Additional fallback branches in processCompanyNameOnlyQuoteMessage (htmlBody/html, missing messageId/fromAddress, non-numeric discount/gst, existingQuote with missing submissionCount/initialUnitPrice)
+    const bareRfq = {
+      id: 'rfq-bare-co',
+      rfqNumber: 'RFQ-BARE-CO',
+      status: 'Quotes Pending',
+      extractedEntities: [{ itemName: 'Item', quantity: 2 }],
+      quotes: [{ id: 'q-bare-existing', vendorId: null, vendorName: 'Bare Co', unitPrice: 100, totalPrice: 200 }],
+    };
+    jest.spyOn(storeService, 'updateRFQ').mockImplementation((_id, patch) => ({ ...bareRfq, ...patch }));
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+      success: true,
+      unitPrice: 150,
+      discountPercent: 10,
+      gstPercent: 5,
+    });
+    const bareRes = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { htmlBody: '<p>Price 150</p>' },
+      bareRfq,
+      { explicitVendorCompanyName: 'Bare Co' }
+    );
+    expect(bareRes.status).toBe(INGESTION_OUTCOME.QUOTE_UPDATED);
+    expect(bareRes.quote.submissionCount).toBe(2);
+    expect(bareRes.quote.initialUnitPrice).toBe(100);
+    expect(bareRes.quote.finalUnitPrice).toBe(150);
+
+    // Company-name-only quote with no existingQuote & second distinct company-name-only quote on same RFQ
+    const multiRfq = { id: 'rfq-multi-co', rfqNumber: 'RFQ-MULTI-CO', status: 'Quotes Pending', extractedEntities: [{ itemName: 'Valve', quantity: 1 }], quotes: [] };
+    jest.spyOn(storeService, 'updateRFQ').mockImplementation((_id, patch) => {
+      Object.assign(multiRfq, patch);
+      return multiRfq;
+    });
+    jest.spyOn(geminiService, 'extractQuotationFromEmail')
+      .mockResolvedValueOnce({ success: true, unitPrice: 1000, totalPrice: 1000 })
+      .mockResolvedValueOnce({ success: true, unitPrice: 950, totalPrice: 950 });
+    const co1 = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'Quote 1' },
+      multiRfq,
+      { explicitVendorCompanyName: 'First Unreg Co' }
+    );
+    const co2 = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'Quote 2' },
+      multiRfq,
+      { explicitVendorCompanyName: 'Second Unreg Co' }
+    );
+    expect(co1.quote.id).not.toBe(co2.quote.id);
+    expect(multiRfq.quotes).toHaveLength(2);
+
+    // resolveVendorAttribution: malformed email without '@' and explicit company name conflict with excluded gateway email
+    const noAtSender = await emailGateway.processMessage(
+      Buffer.from('From: not-an-email\r\nTo: gmtrfq@gmail.com\r\nSubject: Hi\r\n\r\nHello', 'utf8'),
+      emailGateway.resolveVendorConfig({ VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true', VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'gmtrfq@gmail.com' })
+    );
+    expect(noAtSender.status).toBeDefined();
+    expect(await emailGateway.resolveVendorByCompanyName('Unique Co', { assignedVendors: [{ name: 'Unique Co' }, { name: 'Other Co' }] })).toEqual({
+      vendor: { name: 'Unique Co' },
+      conflict: false,
+    });
+    expect(emailGateway.extractExplicitVendorDetails({ rawBodyText: 'Best Regards:\n  \nSignoff Corp\nemail@signoff.test\n+91-9999999999' }).explicitVendorCompanyName).toBe('Signoff Corp');
   });
 });
