@@ -11645,3 +11645,40 @@ please check the root cause and fix and pass all the coverages and run till the 
 ```text
 why in vendor follow deatils not showing 24 vendor and aother in mode 0 it is showing buyer vendor please check and what is the root cause
 ```
+
+
+### Prompt 584
+- **Timestamp**: `2026-12-23 15:54:05 IST`
+- **User Prompt**:
+```text
+Please verify first (or confirm from the code/test fixtures) whether anything else could cause RFQ262312167620 to drop from 24 to 4, then apply these fixes:
+
+1. Mode 2 external buyers (RFQ262312167620):
+   - [Option A: Keep the 20 Procucev vendors hidden per PR #643. Make counts and copy consistent — show "4 buyer vendors shown (20 Procucev Network vendors hidden for privacy)" instead of "Showing 4 of 4 empanelled vendors", and clearly align/label the KPI card totals so 4 vs 24 isn't confusing.]
+   - [Option B: Show the 20 Procucev vendors masked as "Procucev Verified Vendor #N" in followUpData.vendors to match Mode 0, keeping real names/contact info redacted, and update procucevVendorContactVisibility.test.js accordingly.]
+
+2. Mode 0 source labels (RFQ262312936164):
+   - Stamp vendorCategory: 'Procucev Network' and isProcucevNetwork: true on redacted non-buyer rows in rfqController.js.
+   - Update classifyOutreachVendor to handle mode_0 / v0 / version_0 (and masked Procucev Verified Vendor # names only as a last-resort fallback).
+   - Before adding 'excel' to isProcucevAssignedVendor, verify that buyer-uploaded vendor lists cannot also have source: 'excel'; only add it if 'excel' is strictly Procucev network imports.
+   - Check whether the Call/WhatsApp/SMS/Email action buttons are safely disabled/guarded on masked Procucev rows.
+
+3. Tab count consistency (both Mode 0 and Mode 2):
+   - Fix the `filteredSentCount || formatFollowUpCount(metrics.*Total)` fallback where `0` falls back to total (e.g., SMS 5m (24)/(75) and WhatsApp 12h (24)/(75) while 24h Reminder shows (0)). Use consistent logic across all channel tabs (`??` instead of `||` if showing sent count, or explicit eligible counts across all tabs).
+```
+
+
+### Prompt 585
+- **Timestamp**: `2026-12-23 15:58:27 IST`
+- **User Prompt**:
+```text
+continue
+```
+
+
+### Prompt 583
+- **Timestamp**: `2026-12-23 15:58:42 IST`
+- **User Prompt**:
+```text
+continue
+```

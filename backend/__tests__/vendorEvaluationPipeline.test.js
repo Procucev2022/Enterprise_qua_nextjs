@@ -150,6 +150,62 @@ describe('Vendor Evaluation Rubric Registry & Prompt v2.0', () => {
     const noChunkRes = await runEvaluationPipeline({});
     expect(noChunkRes.used_fallback).toBe(true);
     expect(noChunkRes.identity_status).toBe('NOT_FOUND_IN_DOC');
+
+    // Hit remaining branches in runIdentityGate, splitLongChunk, verifyQuoteInChunk, detectSecurityFlags, validateLlmOutput, runEvaluationPipeline
+    expect(runIdentityGate([{ text: '' }], { gstin: '29AABCA1234F1Z5' }).identity_status).toBe('NOT_FOUND_IN_DOC');
+    expect(runIdentityGate([makeChunk({ text: 'Apex Precision Engineering Pvt Ltd GSTIN 29AABCA1234F1Z5 PAN AABCA1234F' })], { gstin: '29AABCA1234F1Z5', pan: 'AABCA1234F', legal_name: 'Apex Precision Engineering' }).identity_status).toBe('MATCHED');
+    expect(runIdentityGate([makeChunk({ text: 'GSTIN 29AABCA1234F1Z5' })], { gstin: '29AABCA1234F1Z5' }).identity_status).toBe('MATCHED');
+    expect(runIdentityGate([makeChunk({ text: 'PAN AABCA1234F Apex Precision Engineering' })], { pan: 'AABCA1234F', legal_name: 'Apex Precision Engineering' }).identity_status).toBe('MATCHED');
+    expect(runIdentityGate([makeChunk({ text: 'PAN AABCA1234F' })], { gstin: '27AABCA1234F1Z5' }).identity_status).toBe('PARTIAL_MATCH');
+    expect(runIdentityGate([makeChunk({ text: 'Just company text with no ids' })], { legal_name: 'NoMatch Corp' }).identity_status).toBe('NOT_FOUND_IN_DOC');
+
+    expect(splitLongChunk({ document_id: 'd', unit_ref: '1', text: '' })).toHaveLength(1);
+    expect(verifyQuoteInChunk('ab', makeChunk({ text: 'abcdef' }))).toBe(false);
+    expect(verifyQuoteInChunk('ISO 9001:2015, certificate!', makeChunk({ text: 'ISO 9001 2015 certificate' }))).toBe(true);
+    expect(verifyQuoteInChunk('q', null)).toBe(false);
+    expect(detectSecurityFlags([{ filename: 'f.pdf', unit_ref: '1', text: '' }], null)).toEqual([]);
+
+    // LLM runner returning raw object (no .data wrapper), array invalid, missing criteria_results, null fields
+    const directRes = await runEvaluationPipeline({
+      chunks: [makeChunk({ text: 'Payment terms Net 60' }), makeChunk({ document_id: 'doc_2', unit_ref: '2', text: 'ISO 9001:2015 certified' })],
+      vendorProfile: { legal_name: 'Apex', gstin: '29AABCA1234F1Z5' },
+      targetContext: { target_contract_value_inr: null, target_boq_summary: null },
+      currentDate: new Date('2026-12-23T00:00:00Z'),
+      modelIdOverride: 'custom-model',
+      llmRunner: async () => ({
+        vendor_identity: { identity_status: 'INVALID_STATUS' },
+        extracted_facts: [{ fact_key: 'iso', value_normalized: null, expiry_date: null }],
+        criteria_results: [
+          null,
+          { ref_id: 'M1-Q1', raw_score: 5, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', document_id: 'doc_1', unit_ref: '1', evidence_quote: 'Payment terms Net 60' },
+          { ref_id: 'M3-Q1', raw_score: 5, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', document_id: 'doc_2', unit_ref: '2', evidence_quote: 'ISO 9001:2015 certified' },
+        ],
+        security_flags: [],
+      }),
+    });
+    expect(directRes.model_id).toBe('custom-model');
+    expect(directRes.criteria_results.find((c) => c.ref_id === 'M1-Q1').quote_verified).toBe(true);
+
+    // Deterministic fallback when criteria has no chunk match & OCR_REQUIRED chunk flag
+    const ocrRes = await runEvaluationPipeline({
+      chunks: [makeChunk({ text: 'Unrelated line item', extraction_status: 'OCR_REQUIRED' })],
+      vendorProfile: { companyName: 'Apex', gst: '29AABCA1234F1Z5' },
+      llmRunner: async () => [],
+    });
+    expect(ocrRes.has_ocr_required).toBe(true);
+    expect(ocrRes.manual_review_required).toBe(true);
+
+    // scoreEvaluationRun with numeric self_claimed_score embedded on evidence & contradiction
+    const scoredEmbedded = scoreEvaluationRun({
+      rubric: getRubric('v1.0'),
+      criteriaEvidence: [
+        { ref_id: 'M1-Q1', module: 'M1', raw_score: 2, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', self_claimed_score: 5 },
+      ],
+      selfScores: { 'M1-Q1': '' },
+      identityStatus: 'MATCHED',
+      securityFlags: null,
+    });
+    expect(scoredEmbedded.contradiction_count).toBe(1);
   });
 
   test('exports exact prompt v2.0 with untrusted_document_chunks marker', () => {

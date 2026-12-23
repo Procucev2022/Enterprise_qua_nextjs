@@ -455,4 +455,103 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     });
     expect((await request(adminApp).get('/api/evaluations/pending/documents/d_pend')).status).toBe(200);
   });
+
+  test('covers enriched run fields on getEvaluations/getEvaluationRequests, createEvaluation link error branches, and category_manager analyzeDocuments', async () => {
+    const domainQueries = require('../src/db/domainQueries');
+    const evaluation360Queries = require('../src/db/evaluation360Queries');
+    const accountDocumentQueries = require('../src/db/accountDocumentQueries');
+    const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const mockRun = {
+      run_id: 'run_enrich_1',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'gemini',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 85,
+      indicator_score_found_only: 90,
+      evidence_coverage_pct: 95,
+      contradiction_count: 1,
+      conflict_count: 0,
+      security_flags: ['Flag 1'],
+      manual_review_required: true,
+    };
+    const runsMap = new Map([['ev_enriched', mockRun]]);
+
+    // getEvaluations with enriched run metadata
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([{ id: 'ev_enriched', vendorId: 'v1' }]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(runsMap);
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const listRes = await request(adminApp).get('/api/evaluations');
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data[0].verifiedOverallScore).toBe(85);
+    expect(listRes.body.data[0].rubricVersion).toBe('v1.0');
+
+    // getEvaluationRequests with enriched run metadata & error fallback
+    const fullApp = express();
+    fullApp.use(express.json());
+    fullApp.use((req, _res, next) => { req.user = { role: 'admin', email: 'a@p.com' }; next(); });
+    fullApp.get('/api/evaluations/requests', evaluationController.getEvaluationRequests);
+
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([]);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([{ id: 'ev_enriched', vendorId: 'v1', overallScore: 85, submissionDate: '2026-12-20T00:00:00Z' }]);
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValue({ accounts: [] });
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValue([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValue([]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(runsMap);
+
+    const reqRes = await request(fullApp).get('/api/evaluations/requests');
+    expect(reqRes.status).toBe(200);
+    expect(reqRes.body.data[0].verifiedOverallScore).toBe(85);
+    expect(reqRes.body.data[0].identityStatus).toBe('MATCHED');
+
+    // getEvaluationRequests when getLatestRunsByEvaluationIds throws
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([{ id: 'ev_enriched', vendorId: 'v1', overallScore: 85 }]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockRejectedValueOnce(new Error('run err'));
+    const reqErrRes = await request(fullApp).get('/api/evaluations/requests');
+    expect(reqErrRes.status).toBe(200);
+    expect(reqErrRes.body.data[0].evidenceRun).toBeNull();
+
+    // createEvaluation link returning ALREADY_LINKED (409), VENDOR_MISMATCH, and throwing
+    const vendorApp = createTestApp({ role: 'vendor', email: 'v@apex.in', name: 'Apex' });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ id: 'vend_1', name: 'Apex', email: 'v@apex.in' });
+
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce(null);
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({ id: 'e_409', vendorId: 'vend_1' });
+    jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockResolvedValueOnce({ linked: false, reason: 'ALREADY_LINKED' });
+    expect((await request(vendorApp).post('/api/evaluations').send({ documents: [{ name: 'a.pdf' }], run_id: 'r_race' })).status).toBe(409);
+
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce(null);
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({ id: 'e_vm', vendorId: 'vend_1' });
+    jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockResolvedValueOnce({ linked: false, reason: 'VENDOR_MISMATCH' });
+    expect((await request(vendorApp).post('/api/evaluations').send({ documents: [{ name: 'a.pdf' }], run_id: 'r_vm' })).status).toBe(201);
+
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce(null);
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({ id: 'e_throw', vendorId: 'vend_1' });
+    jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockRejectedValueOnce(new Error('link boom'));
+    expect((await request(vendorApp).post('/api/evaluations').send({ documents: [{ name: 'a.pdf' }], run_id: 'r_throw' })).status).toBe(201);
+
+    // category_manager analyzeDocuments using getVendorById fallback & saveEvaluationRun throwing
+    const origFallback = storeService.getVendorByIdWithDBFallback;
+    storeService.getVendorByIdWithDBFallback = undefined;
+    jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce({ id: 'vend_cm', name: 'CM Vendor', email: 'cmv@test.com' });
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRun').mockRejectedValueOnce(new Error('save run fail'));
+    const cmApp = createTestApp({ role: 'category_manager', email: 'cm@procucev.com', name: 'CM' });
+    const cmRes = await request(cmApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        vendor_id: 'vend_cm',
+        self_scores: { 'M1-Q1': 5 },
+        files: [{ fileName: 'notes.txt', mime_type: 'text/plain', text: 'Net 60 days' }],
+      });
+    storeService.getVendorByIdWithDBFallback = origFallback;
+    expect(cmRes.status).toBe(200);
+    expect(cmRes.body.data.uploaded_documents[0].storage_available).toBe(false);
+
+    // downloadEvaluationDocument with empty filename fallback & missing docId branch & catch branch
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockRejectedValueOnce(new Error('db down'));
+    expect((await request(adminApp).get('/api/evaluations/e1/documents/d1')).status).toBe(500);
+  });
 });

@@ -335,5 +335,79 @@ describe('documentParserRegistry', () => {
     const tinyOverLimit = Readable.from([Buffer.from('1234567890')]);
     tinyOverLimit.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
     await expect(readMultipartRequest(tinyOverLimit, 5)).rejects.toMatchObject({ statusCode: 413 });
+
+    // Hit remaining branches: empty filename/text, defaultOcrRunner returning non-string/empty, PDF extractor returning string, parseMultipart with CRLF edge & no filename
+    expect(classifyDocumentAuthority('', '')).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(validateUploadFile({ filename: 'f.pdf', mimeType: 'application/pdf' }).valid).toBe(true);
+    expect(validateUploadFile({ filename: 'f.exe', mimeType: '' }).valid).toBe(false);
+
+    const cfgSpy2 = jest.spyOn(geminiService, 'isConfigured').mockReturnValue(true);
+    const genSpy2 = jest.spyOn(geminiService, 'generateJson').mockResolvedValue({ data: { text: '   ' } });
+    const emptyOcr = await parsePdfDocument({
+      documentId: 'def_empty',
+      filename: 'scan.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(emptyOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    cfgSpy2.mockRestore();
+    genSpy2.mockRestore();
+
+    // PDF extractor returning empty array + page with null text + no ocrRunner
+    const emptyArrPdf = await parsePdfDocument({
+      documentId: 'ea_1',
+      filename: 'ea.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [],
+      ocrRunner: null,
+    });
+    expect(emptyArrPdf[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // PDF extractor throwing with ocrRunner: null
+    const throwNullOcr = await parsePdfDocument({
+      documentId: 'tn_1',
+      filename: 'tn.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => { throw new Error('boom'); },
+      ocrRunner: null,
+    });
+    expect(throwNullOcr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // PDF parse with valid text and default authority
+    const okPdf = await parsePdfDocument({
+      documentId: 'ok_1',
+      filename: 'ok.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => ['This is a clean digital PDF page with more than fifty readable characters describing payment terms Net 60 days.'],
+    });
+    expect(okPdf[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+
+    // Multipart buffer with malformed part (no header end) & file without Content-Type & empty trailing
+    const weirdMp = Buffer.from(
+      `--${boundary}\r\nNoHeaderEndHere\r\n--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="a.txt"\r\n\r\nhello\r\n--${boundary}--\r\n`
+    );
+    const parsedWeird = parseMultipartBuffer(weirdMp, `multipart/form-data; boundary=${boundary}`);
+    expect(parsedWeird.files).toHaveLength(1);
+    expect(parsedWeird.files[0].mimeType).toBe('text/plain');
+
+    // readMultipartRequest with string chunk in stream
+    const strStream = Readable.from([
+      `--${boundary}\r\nContent-Disposition: form-data; name="k"\r\n\r\nv\r\n--${boundary}--\r\n`,
+    ]);
+    strStream.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+    expect((await readMultipartRequest(strStream)).fields.k).toBe('v');
+
+    // Direct text with fileName alias & documentId alias & no text
+    const aliasDoc = await parseDocument({ id: 'alias_1', fileName: 'sub/dir/doc.txt', mimeType: 'text/plain', text: 'Pre-parsed line' });
+    expect(aliasDoc[0].filename).toBe('doc.txt');
+    expect(aliasDoc[0].document_id).toBe('alias_1');
+
+    // Image stub with empty ocr result & undefined ocrRunner fallback
+    const emptyImg = await parseDocument({ document_id: 'im_e', filename: 'p.jpeg', mime_type: 'image/jpeg', buffer: Buffer.alloc(0) }, { ocrRunner: null });
+    expect(emptyImg[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
   });
 });
