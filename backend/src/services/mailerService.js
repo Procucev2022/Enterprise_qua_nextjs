@@ -1172,7 +1172,8 @@ function getDeliveryHealth() {
 }
 
 /** Shared frame so every Procucev email reads consistently. No invented data. */
-function wrapEmail(headline, subline, innerHtml) {
+function wrapEmail(headline, subline, innerHtml, options = {}) {
+  const showSubtitle = options.showSubtitle !== false;
   const frontendUrl = getPublicFrontendUrl();
   const logoUrl = getLogoUrl();
   return `
@@ -1192,11 +1193,11 @@ function wrapEmail(headline, subline, innerHtml) {
                     <a href="${frontendUrl}" target="_blank" style="text-decoration: none; display: inline-block;">
                       <img src="${logoUrl}" alt="Procucev Enterprise" height="38" style="height: 38px; max-height: 42px; width: auto; display: block; border: 0;" />
                     </a>
-                    <div style="font-size: 11px; font-weight: 600; color: #64748b; letter-spacing: 0.5px; margin-top: 4px;">ENTERPRISE PROCUREMENT</div>
+                    ${showSubtitle ? '<div style="font-size: 11px; font-weight: 600; color: #64748b; letter-spacing: 0.5px; margin-top: 4px;">ENTERPRISE PROCUREMENT</div>' : ''}
                   </td>
                   <td class="headline-cell" style="text-align: right; vertical-align: middle;">
                     <div style="font-size: 14px; font-weight: 600; color: #0f172a; word-break: break-word;">${headline}</div>
-                    <div style="font-size: 12px; color: #64748b; margin-top: 4px; word-break: break-word;">${subline}</div>
+                    ${subline ? `<div style="font-size: 12px; color: #64748b; margin-top: 4px; word-break: break-word;">${subline}</div>` : ''}
                   </td>
                 </tr>
               </table>
@@ -1457,8 +1458,7 @@ function buildRfqInviteEmail(to, context = {}) {
           <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #475569;">${escapeHtml(rowItem.uom)}</td>
           <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #0284c7; background: #f8fafc;">[Enter Rate]</td>
           <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #0284c7; background: #f8fafc;">[0]</td>
-          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #0284c7; background: #f8fafc;">[18]</td>
-          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #0284c7; background: #f8fafc;">[Amount]</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #0284c7; background: #f8fafc;">[Optional]</td>
         </tr>`
     )
     .join('');
@@ -1502,23 +1502,25 @@ function buildRfqInviteEmail(to, context = {}) {
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">UOM</th>
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Unit Price (${rfqCurrencyTag})*</th>
             <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">Discount (%)</th>
-            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">GST (%)*</th>
-            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Total Amount (${rfqCurrencyTag})</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">GST (%)</th>
           </tr>
         </thead>
         <tbody>
           ${replyTableRowsHtml}
         </tbody>
       </table>
+      <p style="margin: 8px 0 0 0; font-size: 11px; color: #475569;"><em>Total Amount is calculated automatically on the portal from your quoted Unit Price (Rate) and optional Discount / GST.</em></p>
       ${commercialTermsHtml}
     </div>`;
 
   const replyPipeTableText = [
-    `S.No | Item Description | Specs | Qty | UOM | Unit Price (${rfqCurrencyTag})* | Discount (%) | GST (%)* | Total Amount (${rfqCurrencyTag})`,
+    `S.No | Item Description | Specs | Qty | UOM | Unit Price (${rfqCurrencyTag})* | Discount (%) | GST (%)`,
     ...replyItems.map(
       (rowItem) =>
-        `${rowItem.sNo} | ${rowItem.desc} | ${rowItem.specs} | ${rowItem.qty} | ${rowItem.uom} | [Enter Rate] | [0] | [18] | [Amount]`
+        `${rowItem.sNo} | ${rowItem.desc} | ${rowItem.specs} | ${rowItem.qty} | ${rowItem.uom} | [Enter Rate] | [0] | [Optional]`
     ),
+    '',
+    'Total Amount is calculated automatically on the portal from your quoted Unit Price (Rate) and optional Discount / GST.',
     '',
     'Commercial Terms',
     ...commercialTermsRows.map(([label, placeholder]) => `${label} | ${placeholder}`),
@@ -1556,15 +1558,15 @@ function buildRfqInviteEmail(to, context = {}) {
         }
       </p>
 
-      <p style="margin: 12px 0 6px 0; font-size: 13px; font-weight: 700; color: #1e293b;">Mandatory Quotation Information Required:</p>
+      <p style="margin: 12px 0 6px 0; font-size: 13px; font-weight: 700; color: #1e293b;">Quotation Information:</p>
       <ul style="margin: 0 0 12px 0; padding-left: 20px; font-size: 13px; color: #334155; line-height: 1.6;">
         <li><strong>Unit Price (${rfqCurrencyTag})*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Quoted unit price (must be greater than ${rfqCurrencyZeroPrefix}0) for each line item.</li>
         <li><strong>Discount (%)</strong> — Optional: Discount percentage offered per item (enter <code>0</code> if none).</li>
-        <li><strong>GST (%)*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Applicable GST percentage per item (e.g., <code>5</code>, <code>12</code>, <code>18</code>, <code>28</code>).</li>
-        <li><strong>Lead Time (Days)</strong> — Expected delivery timeline from PO issuance.</li>
-        <li><strong>Warranty (Years)</strong> — Product warranty period.</li>
-        <li><strong>Payment Terms</strong> — Commercial terms (e.g., Net 30 Days, 50% Advance).</li>
-        <li><strong>Remarks</strong> — Any inclusions, exclusions, freight, or delivery notes.</li>
+        <li><strong>GST (%)</strong> — Optional: Applicable GST percentage per item (e.g., <code>5</code>, <code>12</code>, <code>18</code>, <code>28</code>).</li>
+        <li><strong>Lead Time (Days)</strong> — Optional: Expected delivery timeline from PO issuance.</li>
+        <li><strong>Warranty (Years)</strong> — Optional: Product warranty period.</li>
+        <li><strong>Payment Terms</strong> — Optional: Commercial terms (e.g., Net 30 Days, 50% Advance).</li>
+        <li><strong>Remarks</strong> — Optional: Any inclusions, exclusions, freight, or delivery notes.</li>
       </ul>
 
       ${
@@ -1664,14 +1666,14 @@ function buildRfqInviteEmail(to, context = {}) {
         : [
             `Reply directly to ${gatewayEmail} (keep #${rfq.rfqNumber || ''} in the subject line) or submit online at ${quotationFormUrl}.`,
             '',
-            'Mandatory Quotation Information Required:',
+            'Quotation Information:',
             `- Unit Price (${rfqCurrencyTag})* — Mandatory: Quoted unit price (must be greater than ${rfqCurrencyZeroPrefix}0) for each line item.`,
             '- Discount (%) — Optional: Discount percentage offered per item (enter 0 if none).',
-            '- GST (%)* — Mandatory: Applicable GST percentage per item (e.g., 5, 12, 18, 28).',
-            '- Lead Time (Days) — Expected delivery timeline from PO issuance.',
-            '- Warranty (Years) — Product warranty period.',
-            '- Payment Terms — Commercial terms (e.g., Net 30 Days, 50% Advance).',
-            '- Remarks — Any inclusions, exclusions, freight, or delivery notes.',
+            '- GST (%) — Optional: Applicable GST percentage per item (e.g., 5, 12, 18, 28).',
+            '- Lead Time (Days) — Optional: Expected delivery timeline from PO issuance.',
+            '- Warranty (Years) — Optional: Product warranty period.',
+            '- Payment Terms — Optional: Commercial terms (e.g., Net 30 Days, 50% Advance).',
+            '- Remarks — Optional: Any inclusions, exclusions, freight, or delivery notes.',
             '',
             'Email Reply Format (Copy, Fill & Send):',
             replyPipeTableText,
@@ -1689,7 +1691,7 @@ function buildRfqInviteEmail(to, context = {}) {
     ...(messageId ? { messageId } : {}),
     subject,
     text: plainTextLines.join('\n'),
-    html: wrapEmail('PROCUCEV ENTERPRISE', isReminder ? 'RFQ Reminder' : 'New Sourcing Enquiry', inner),
+    html: wrapEmail(isReminder ? 'RFQ Reminder' : 'RFQ Invitation', '', inner, { showSubtitle: false }),
   };
 }
 

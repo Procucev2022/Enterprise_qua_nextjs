@@ -81,6 +81,8 @@ const { INGESTION_OUTCOME } = emailGatewayQueries;
 const SUCCESS_LEDGER_STATUSES = new Set([
   INGESTION_OUTCOME.INGESTED,
   INGESTION_OUTCOME.QUOTE_INGESTED,
+  INGESTION_OUTCOME.QUOTE_UPDATED,
+  INGESTION_OUTCOME.INQUIRY_LOGGED,
   INGESTION_OUTCOME.RFQ_GROUP_CREATED,
   INGESTION_OUTCOME.ACK_PENDING,
   INGESTION_OUTCOME.ACK_SENT,
@@ -1875,8 +1877,15 @@ function isOutgoingSystemMessage(message, config = {}) {
   const senderEmail = String(message.fromAddress).trim().toLowerCase();
   const normalizeAddress = (value) => {
     const address = String(value || '').trim().match(/<\s*([^<>]+)\s*>/);
-    return (address ? address[1] : String(value || '')).trim().toLowerCase();
+    const bare = (address ? address[1] : String(value || '')).trim().toLowerCase();
+    const atIdx = bare.indexOf('@');
+    if (atIdx === -1) return bare;
+    const local = bare.slice(0, atIdx).split('+')[0];
+    const domain = bare.slice(atIdx + 1);
+    const normalizedLocal = domain === 'gmail.com' || domain === 'googlemail.com' ? local.replace(/\./g, '') : local;
+    return `${normalizedLocal}@${domain}`;
   };
+  const normalizedSender = normalizeAddress(senderEmail);
   const platformSenders = [
     config.user,
     config.address,
@@ -1895,7 +1904,7 @@ function isOutgoingSystemMessage(message, config = {}) {
     .map(normalizeAddress)
     .filter(Boolean);
 
-  return platformSenders.includes(senderEmail);
+  return platformSenders.includes(normalizedSender);
 }
 
 /**
@@ -2986,6 +2995,329 @@ async function resolveVendorDirectMatch(rawEmail, targetRfq = null) {
   return null;
 }
 
+function normalizeCompanyName(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripCompanyLegalSuffixes(value) {
+  return normalizeCompanyName(value)
+    .replace(/\b(?:private|pvt|limited|ltd|llp|llc|inc|incorporated|corp|corporation|company|co)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractExplicitVendorDetails(message = {}) {
+  const rawBody = String(message.bodyText || message.rawBodyText || message.text || '');
+  const lines = rawBody.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let explicitVendorCompanyName = null;
+  let explicitVendorEmail = null;
+  let contactName = null;
+  let contactPhone = null;
+
+  const companyField = rawBody.match(/(?:vendor|supplier|company)\s*name\s*[:\-]\s*([^\r\n]+)/i);
+  if (companyField && companyField[1]) {
+    explicitVendorCompanyName = companyField[1].trim();
+  }
+  const emailField = rawBody.match(/(?:vendor|supplier)?\s*e-?mail\s*[:\-]\s*([^\s,;<>]+@[^\s,;<>]+)/i);
+  if (emailField && emailField[1]) {
+    explicitVendorEmail = emailField[1].trim().toLowerCase();
+  }
+  const contactField = rawBody.match(/contact(?:\s*person|\s*name)?\s*[:\-]\s*([^\r\n]+)/i);
+  if (contactField && contactField[1]) {
+    contactName = contactField[1].trim();
+  }
+  const phoneField = rawBody.match(/(?:phone|mobile|tel|contact\s*no\.?)\s*[:\-]\s*([+\d][\d\s\-()]{6,20})/i);
+  if (phoneField && phoneField[1]) {
+    contactPhone = phoneField[1].trim();
+  }
+
+  const regardsIdx = lines.findIndex((l) => /^(?:best\s+|warm\s+|kind\s+)?regards[\s,:]*$/i.test(l));
+  if (regardsIdx !== -1) {
+    const tail = lines.slice(regardsIdx + 1, regardsIdx + 6);
+    for (const line of tail) {
+      if (!explicitVendorEmail) {
+        const m = line.match(/([^\s,;<>]+@[^\s,;<>]+)/);
+        if (m) explicitVendorEmail = m[1].trim().toLowerCase();
+      }
+      if (!contactPhone) {
+        const p = line.match(/(?:phone|mobile|tel)?\s*[:\-]?\s*([+]?\d[\d\s\-()]{7,18})/i);
+        if (p && !p[1].includes('@')) contactPhone = p[1].trim();
+      }
+      if (!explicitVendorCompanyName && !/@/.test(line) && !/^(?:contact|email|phone|mobile|tel)\s*[:\-]/i.test(line)) {
+        const cleaned = line.trim();
+        if (cleaned && cleaned.length >= 2 && cleaned.length <= 140) {
+          explicitVendorCompanyName = cleaned;
+        }
+      }
+    }
+  }
+
+  return {
+    explicitVendorCompanyName,
+    explicitVendorEmail,
+    contactName,
+    contactPhone,
+  };
+}
+
+async function resolveVendorByCompanyName(companyName, targetRfq = null) {
+  const exactNorm = normalizeCompanyName(companyName);
+  if (!exactNorm) return { vendor: null, conflict: false };
+  const strippedNorm = stripCompanyLegalSuffixes(companyName);
+
+  const candidates = [];
+  if (targetRfq && Array.isArray(targetRfq.assignedVendors)) {
+    candidates.push(...targetRfq.assignedVendors);
+  }
+  const allVendors = typeof storeService.getVendors === 'function'
+    ? await storeService.getVendors().catch(() => [])
+    : [];
+  const seenIds = new Set();
+  const uniquePool = [];
+  for (const v of [...candidates, ...(Array.isArray(allVendors) ? allVendors : [])]) {
+    if (!v) continue;
+    const key = v.id ? `id:${v.id}` : `name:${normalizeCompanyName(v.name || v.companyName)}`;
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    uniquePool.push(v);
+  }
+
+  const exactMatches = uniquePool.filter(
+    (v) => normalizeCompanyName(v.name || v.companyName || v.organizationName) === exactNorm
+  );
+  if (exactMatches.length === 1) return { vendor: exactMatches[0], conflict: false };
+  if (exactMatches.length > 1) return { vendor: null, conflict: true };
+
+  if (strippedNorm) {
+    const strippedMatches = uniquePool.filter(
+      (v) => stripCompanyLegalSuffixes(v.name || v.companyName || v.organizationName) === strippedNorm
+    );
+    if (strippedMatches.length === 1) return { vendor: strippedMatches[0], conflict: false };
+    if (strippedMatches.length > 1) return { vendor: null, conflict: true };
+  }
+  return { vendor: null, conflict: false };
+}
+
+async function escalateEmailFailureToCm({ targetRfq = null, message = {}, status, detail = '' } = {}) {
+  const cmEmail = String(
+    targetRfq?.assignedCategoryManagerEmail ||
+    targetRfq?.categoryManagerEmail ||
+    process.env.CATEGORY_MANAGER_EMAIL ||
+    ''
+  ).trim();
+  if (!cmEmail) {
+    logger.warn('Email quote failure logged; no assigned Category Manager email configured for escalation', {
+      status,
+      rfqNumber: targetRfq?.rfqNumber || null,
+      fromAddress: message?.fromAddress || null,
+    }, 'EMAIL_GATEWAY');
+    return false;
+  }
+  try {
+    if (typeof mailerService.deliver === 'function') {
+      await mailerService.deliver({
+        from: typeof mailerService.fromAddress === 'function' ? mailerService.fromAddress() : undefined,
+        to: cmEmail,
+        subject: `[Action Required] Email Quote Processing Failure (${status})${targetRfq?.rfqNumber ? ` - ${targetRfq.rfqNumber}` : ''}`,
+        text: [
+          `Status: ${status}`,
+          `RFQ: ${targetRfq?.rfqNumber || 'Unknown'}`,
+          `From: ${message?.fromAddress || 'Unknown'}`,
+          `Subject: ${message?.subject || ''}`,
+          `Detail: ${detail || ''}`,
+        ].join('\n'),
+      }, 'email quote failure CM escalation');
+    }
+    return true;
+  } catch (err) {
+    logger.warn('Failed to send CM failure escalation email', {
+      error: err?.message,
+      cmEmail,
+      status,
+      rfqNumber: targetRfq?.rfqNumber || null,
+    }, 'EMAIL_GATEWAY');
+    return false;
+  }
+}
+
+async function processCompanyNameOnlyQuoteMessage(message, targetRfq, attribution = {}) {
+  const vendorName = String(attribution.explicitVendorCompanyName || '').trim();
+  const normalizedRfqStatus = String(targetRfq.status || '').trim().toLowerCase();
+  const closedStatuses = new Set(['closed', 'expired', 'cancelled', 'canceled', 'awarded', 'po generated']);
+  if (closedStatuses.has(normalizedRfqStatus) || targetRfq.poFinalised === true) {
+    const detail = `RFQ ${targetRfq.rfqNumber} is ${targetRfq.status || 'Closed'} and no longer accepts email quotations.`;
+    await escalateEmailFailureToCm({ targetRfq, message, status: INGESTION_OUTCOME.RFQ_CLOSED, detail });
+    return {
+      status: INGESTION_OUTCOME.RFQ_CLOSED,
+      detail,
+      message,
+      rfq: targetRfq,
+      vendorId: null,
+      actualVendorEmail: attribution.explicitVendorEmail || message.fromAddress || null,
+    };
+  }
+
+  const normalizedVendorName = normalizeCompanyName(vendorName);
+  const existingQuotes = Array.isArray(targetRfq.quotes) ? targetRfq.quotes : [];
+  const existingQuote = existingQuotes.find(
+    (q) => q && !q.vendorId && normalizeCompanyName(q.vendorName) === normalizedVendorName
+  ) || null;
+  const isResubmission = Boolean(existingQuote);
+
+  const rfqItems =
+    Array.isArray(targetRfq.extractedEntities) && targetRfq.extractedEntities.length > 0
+      ? targetRfq.extractedEntities
+      : Array.isArray(targetRfq.lineItems)
+        ? targetRfq.lineItems
+        : [];
+  let extraction = null;
+  try {
+    extraction = await geminiService.extractQuotationFromEmail(
+      {
+        bodyText: message.bodyText || message.textBody || message.text,
+        bodyHtml: message.bodyHtml || message.htmlBody || message.html,
+        subject: message.subject,
+        fromAddress: message.fromAddress,
+        attachments: message.attachments || [],
+      },
+      targetRfq
+    );
+  } catch (err) {
+    logger.error('AI quotation extraction failed for company-name quote', err, 'EMAIL_GATEWAY');
+    extraction = null;
+  }
+
+  const rfqQuantities = rfqItems.map((it) => Number(it.quantity));
+  const rfqQty = rfqQuantities.length > 0 && rfqQuantities.every((q) => Number.isFinite(q) && q > 0)
+    ? rfqQuantities.reduce((acc, q) => acc + q, 0)
+    : 0;
+
+  let unitPriceNum = Number(extraction?.unitPrice);
+  if ((!unitPriceNum || isNaN(unitPriceNum) || unitPriceNum <= 0) && Number(extraction?.totalPrice) > 0 && rfqQty > 0) {
+    unitPriceNum = Math.round(Number(extraction.totalPrice) / rfqQty);
+  }
+  if ((!unitPriceNum || isNaN(unitPriceNum) || unitPriceNum <= 0) && Array.isArray(extraction?.lineItemQuotes)) {
+    const firstPriced = extraction.lineItemQuotes.find((lq) => Number(lq?.unitPrice) > 0);
+    if (firstPriced) unitPriceNum = Number(firstPriced.unitPrice);
+  }
+  const hasOptionalEditField = Boolean(
+    isResubmission && extraction && (
+      extraction.leadTimeDays != null ||
+      extraction.warrantyYears != null ||
+      Boolean(extraction.warranty) ||
+      extraction.gstPercent != null ||
+      extraction.discountPercent != null ||
+      Boolean(extraction.paymentTerms) ||
+      Boolean(extraction.remarks)
+    )
+  );
+  if ((!unitPriceNum || isNaN(unitPriceNum) || unitPriceNum <= 0) && hasOptionalEditField) {
+    unitPriceNum = Number(existingQuote.unitPrice);
+  }
+
+  if (!extraction || !unitPriceNum || isNaN(unitPriceNum) || unitPriceNum <= 0) {
+    const detail = EMAIL_GATEWAY_MESSAGES.QUOTE_VALIDATION_FAILED_DETAIL
+      .replace('{rfqNumber}', targetRfq.rfqNumber)
+      .replace('{vendorName}', vendorName)
+      .replace('{reason}', 'Missing mandatory unit price');
+    await escalateEmailFailureToCm({ targetRfq, message, status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED, detail });
+    return {
+      status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
+      detail,
+      message,
+      rfq: targetRfq,
+      vendorId: null,
+      actualVendorEmail: attribution.explicitVendorEmail || message.fromAddress || null,
+    };
+  }
+
+  const effectiveDiscount = extraction.discountPercent != null ? Number(extraction.discountPercent) : (existingQuote?.discountPercent ?? 0);
+  const effectiveGst = extraction.gstPercent != null ? Number(extraction.gstPercent) : (existingQuote?.gstPercent ?? 0);
+  const totalPrice = (Number(extraction.totalPrice) > 0 ? Number(extraction.totalPrice) : null) ?? (
+    rfqQty > 0
+      ? Math.round(unitPriceNum * rfqQty * (1 - Math.max(0, Math.min(100, Number(effectiveDiscount) || 0)) / 100) * (1 + Math.max(0, Number(effectiveGst) || 0) / 100) * 100) / 100
+      : null
+  );
+  const quoteId = existingQuote?.id || `q-unreg-${crypto.randomUUID()}`;
+  const quoteCurrency = normalizeCurrencyCode(extraction.currency || targetRfq.currency);
+  const incomingQuote = {
+    id: quoteId,
+    vendorId: null,
+    vendorName,
+    isRegisteredVendor: false,
+    vendorCategory: 'Unregistered Email Supplier',
+    currency: quoteCurrency,
+    unitPrice: unitPriceNum,
+    totalPrice,
+    discountPercent: effectiveDiscount,
+    gstPercent: effectiveGst,
+    leadTimeDays: extraction.leadTimeDays ?? existingQuote?.leadTimeDays ?? null,
+    warrantyYears: extraction.warrantyYears ?? existingQuote?.warrantyYears ?? null,
+    ...(extraction.warranty || existingQuote?.warranty ? { warranty: extraction.warranty || existingQuote.warranty } : {}),
+    paymentTerms: extraction.paymentTerms || existingQuote?.paymentTerms || '',
+    remarks: extraction.remarks || existingQuote?.remarks || 'Email quotation submitted',
+    submittedAt: new Date().toISOString(),
+    source: 'email',
+    submissionMethod: 'Email Submission',
+    sourceMessageId: message.messageId || null,
+    submittedByEmail: message.fromAddress || null,
+    ...(attribution.explicitVendorEmail ? { contactEmail: attribution.explicitVendorEmail } : {}),
+    ...(attribution.contactName ? { contactName: attribution.contactName } : {}),
+    ...(attribution.contactPhone ? { contactPhone: attribution.contactPhone } : {}),
+    lineItemQuotes: Array.isArray(extraction.lineItemQuotes) ? extraction.lineItemQuotes : (existingQuote?.lineItemQuotes || []),
+  };
+
+  // Update rfqs.raw -> $.quotes[] directly WITHOUT creating vendors, rfq_vendor_invites,
+  // vendor_credit_transactions, or rfq_unlocks rows.
+  const trackedQuote = typeof storeService.applyQuoteBidPriceHistory === 'function'
+    ? storeService.applyQuoteBidPriceHistory(incomingQuote, existingQuote ? [{ ...existingQuote, vendorId: undefined }] : [], targetRfq.currency, targetRfq.currencyName)
+    : incomingQuote;
+  trackedQuote.id = quoteId;
+  trackedQuote.vendorId = null;
+  trackedQuote.isRegisteredVendor = false;
+  if (existingQuote) {
+    const prevCount = Number(existingQuote.submissionCount) >= 1 ? Math.floor(Number(existingQuote.submissionCount)) : 1;
+    trackedQuote.submissionCount = prevCount + 1;
+    trackedQuote.revisionCount = prevCount;
+    trackedQuote.hasResubmitted = true;
+    trackedQuote.initialUnitPrice = existingQuote.initialUnitPrice ?? existingQuote.unitPrice;
+    trackedQuote.initialQuotedPrice = existingQuote.initialQuotedPrice ?? existingQuote.totalPrice;
+    trackedQuote.initialTotalAmount = existingQuote.initialTotalAmount ?? existingQuote.totalPrice;
+    trackedQuote.finalUnitPrice = unitPriceNum;
+    trackedQuote.finalNegotiatedPrice = totalPrice;
+  }
+
+  const nextQuotes = existingQuote
+    ? existingQuotes.map((q) => (q && q.id === existingQuote.id ? trackedQuote : q))
+    : [...existingQuotes, trackedQuote];
+  const updatedRFQ = typeof storeService.updateRFQ === 'function'
+    ? storeService.updateRFQ(targetRfq.id, { quotes: nextQuotes, quotesCount: nextQuotes.length })
+    : { ...targetRfq, quotes: nextQuotes, quotesCount: nextQuotes.length };
+
+  storeService.addAuditLog({
+    userEmail: message.fromAddress || SYSTEM_ACTOR_EMAIL,
+    action: `Quotation for ${targetRfq.rfqNumber} received via email for unregistered supplier ${vendorName} (no vendor account or credit created)`,
+    rfqNumber: targetRfq.rfqNumber,
+  });
+
+  // Zero outbound vendor ACKs and zero CM escalations on success.
+  return {
+    status: isResubmission ? INGESTION_OUTCOME.QUOTE_UPDATED : INGESTION_OUTCOME.QUOTE_INGESTED,
+    detail: EMAIL_GATEWAY_MESSAGES.QUOTE_INGESTED_DETAIL
+      .replace('{rfqNumber}', targetRfq.rfqNumber)
+      .replace('{vendorName}', vendorName),
+    message,
+    quote: trackedQuote,
+    rfq: updatedRFQ || targetRfq,
+    vendorId: null,
+    actualVendorEmail: attribution.explicitVendorEmail || message.fromAddress || null,
+  };
+}
+
 async function resolveVendorAttribution(message, targetRfq = null, config = {}) {
   const fromEmail = String(message.fromAddress || '').trim().toLowerCase();
   const inboundCc = extractNormalizedCcEmails(message, config);
@@ -3001,7 +3333,65 @@ async function resolveVendorAttribution(message, targetRfq = null, config = {}) 
 
   const emailOf = (v, fallback) => String(v.email || v.corporateEmail || fallback).trim().toLowerCase();
 
-  // Step A: Direct From: match
+  // Priority 1 & 2: Explicit vendor email ID and/or explicit company name (from body/Regards).
+  const explicit = extractExplicitVendorDetails(message);
+  let explicitEmailVendor = null;
+  if (explicit.explicitVendorEmail && !getExcludedGatewayAddresses(config).includes(explicit.explicitVendorEmail)) {
+    explicitEmailVendor = await resolveVendorDirectMatch(explicit.explicitVendorEmail, targetRfq);
+  }
+  let explicitCompanyResult = { vendor: null, conflict: false };
+  if (explicit.explicitVendorCompanyName) {
+    explicitCompanyResult = await resolveVendorByCompanyName(explicit.explicitVendorCompanyName, targetRfq);
+  }
+  if (
+    explicitCompanyResult.conflict ||
+    (explicitEmailVendor && explicitCompanyResult.vendor && String(explicitEmailVendor.id) !== String(explicitCompanyResult.vendor.id))
+  ) {
+    return {
+      vendorRecord: null,
+      conflict: true,
+      isCcAttributed: false,
+      actualVendorEmail: explicit.explicitVendorEmail || null,
+      submittedByEmail: fromEmail,
+      ccRecipients: inboundCc,
+      ...explicit,
+    };
+  }
+  if (explicitEmailVendor) {
+    return {
+      vendorRecord: explicitEmailVendor,
+      isCcAttributed: false,
+      actualVendorEmail: emailOf(explicitEmailVendor, explicit.explicitVendorEmail),
+      submittedByEmail: fromEmail,
+      ccRecipients: inboundCc,
+      ...explicit,
+    };
+  }
+  if (explicitCompanyResult.vendor) {
+    return {
+      vendorRecord: explicitCompanyResult.vendor,
+      isCcAttributed: false,
+      actualVendorEmail: emailOf(explicitCompanyResult.vendor, explicit.explicitVendorEmail || fromEmail),
+      submittedByEmail: fromEmail,
+      ccRecipients: inboundCc,
+      ...explicit,
+    };
+  }
+  // If explicit company name did NOT match any registered vendor (and no conflicting registered email),
+  // allow company-name-only quote WITHOUT creating any vendor account or invite row.
+  if (explicit.explicitVendorCompanyName && !explicitEmailVendor) {
+    return {
+      vendorRecord: null,
+      isUnregisteredCompanyQuote: true,
+      isCcAttributed: false,
+      actualVendorEmail: explicit.explicitVendorEmail || fromEmail,
+      submittedByEmail: fromEmail,
+      ccRecipients: inboundCc,
+      ...explicit,
+    };
+  }
+
+  // Priority 3: Direct From: match
   const directMatch = await resolveVendorDirectMatch(fromEmail, targetRfq);
   if (directMatch) {
     return {
@@ -3055,7 +3445,9 @@ async function resolveVendorAttribution(message, targetRfq = null, config = {}) 
         };
       }
     }
-    if (assigned.length === 1) {
+    const bodyTextForGuard = String(message.bodyText || message.rawBodyText || '');
+    const hasExplicitVendorMentionOrRegards = /\b(regards|vendor\s+name|supplier\s+name|vendor\s+email|supplier\s+email|company\s+name)\b/i.test(bodyTextForGuard);
+    if (assigned.length === 1 && !hasExplicitVendorMentionOrRegards) {
       return {
         vendorRecord: assigned[0],
         isCcAttributed: false,
@@ -3194,6 +3586,37 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     ? Array.from(new Set([...QUOTE_FAILURE_ALERT.CC_RECIPIENTS, ...replyRecipients.ccList].filter(Boolean))).join(', ')
     : QUOTE_FAILURE_ALERT.CC_RECIPIENTS.join(', ');
 
+  // Close/expired/cancelled/awarded RFQs reject new or updated email quotes silently (0 vendor emails).
+  const normalizedRfqStatus = String(targetRfq.status || '').trim().toLowerCase();
+  const closedStatuses = new Set(['closed', 'expired', 'cancelled', 'canceled', 'awarded', 'po generated']);
+  if (closedStatuses.has(normalizedRfqStatus) || targetRfq.poFinalised === true) {
+    logger.warn(
+      `Vendor quote email from ${vendorRecord.name} rejected: RFQ ${targetRfq.rfqNumber} is ${targetRfq.status}`,
+      { rfqNumber: targetRfq.rfqNumber, rfqStatus: targetRfq.status, vendorId: vendorRecord.id, fromAddress: message.fromAddress },
+      'EMAIL_GATEWAY'
+    );
+    storeService.addAuditLog({
+      userEmail: message.fromAddress || SYSTEM_ACTOR_EMAIL,
+      action: `Quotation email from ${vendorRecord.name} for ${targetRfq.rfqNumber} rejected: RFQ is ${targetRfq.status}`,
+      rfqNumber: targetRfq.rfqNumber,
+    });
+    const detail = `RFQ ${targetRfq.rfqNumber} is ${targetRfq.status || 'Closed'} and no longer accepts email quotations.`;
+    await escalateEmailFailureToCm({ targetRfq, message, status: INGESTION_OUTCOME.RFQ_CLOSED, detail });
+    return {
+      status: INGESTION_OUTCOME.RFQ_CLOSED,
+      detail,
+      message,
+      rfq: targetRfq,
+      vendorId: vendorRecord.id,
+      actualVendorEmail,
+    };
+  }
+
+  const existingVendorQuote = Array.isArray(targetRfq.quotes)
+    ? targetRfq.quotes.find((q) => q && String(q.vendorId) === String(vendorRecord.id))
+    : null;
+  const isResubmission = Boolean(existingVendorQuote);
+
   const handleCreditsExhausted = async (subscriptionPlanLabel = 'free_trial') => {
     logger.warn(
       `Vendor quote reply from ${vendorRecord.name} for RFQ ${targetRfq.rfqNumber} rejected: quotation credits exhausted (subscriptionPlan: ${subscriptionPlanLabel})`,
@@ -3207,33 +3630,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       rfqNumber: targetRfq.rfqNumber,
     });
 
-    await sendAutoReply(
-      message,
-      AUTO_REPLY_KIND.CREDITS_EXHAUSTED,
-      () =>
-        mailerService.sendVendorCreditsExhaustedEmail(replyRecipients.to || message.fromAddress, {
-          rfq: targetRfq,
-          rfqNumber: targetRfq.rfqNumber,
-          rfqTitle: targetRfq.title,
-          vendorName: vendorRecord.name,
-          upgradeUrl: typeof mailerService.vendorUpgradeUrl === 'function' ? mailerService.vendorUpgradeUrl() : undefined,
-          cc: failureCc,
-        }),
-      {
-        rfqNumber: targetRfq.rfqNumber,
-        failureLog: 'Failed to send vendor credits exhausted email',
-        retryDelivery: {
-          deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_CREDITS_EXHAUSTED,
-          payload: {
-            rfqNumber: targetRfq.rfqNumber,
-            rfqTitle: targetRfq.title,
-            vendorName: vendorRecord.name,
-            cc: failureCc,
-          },
-        },
-      }
-    );
-
+    // Zero outbound vendor emails on VENDOR_DIRECT_RFQ_EMAIL_ADDRESS.
     return {
       status: INGESTION_OUTCOME.CREDITS_EXHAUSTED,
       detail: (EMAIL_GATEWAY_MESSAGES.CREDITS_EXHAUSTED_DETAIL || 'Vendor quotation credits exhausted')
@@ -3241,13 +3638,17 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
         .replace('{vendorName}', vendorRecord.name),
       message,
       rfq: targetRfq,
+      vendorId: vendorRecord.id,
+      actualVendorEmail,
     };
   };
 
   // Validate vendor quotation eligibility: buyer-mapped vendors get unlimited quotations on their buyer's RFQs;
-  // otherwise 5 free quotation credits, then active subscription required
+  // otherwise 5 free quotation credits, then active subscription required.
+  // Allow 0-credit vendors to submit clarification inquiries or resubmit an already-quoted RFQ.
   const eligibility = storeService.checkVendorQuotationEligibility(vendorRecord, targetRfq);
-  if (!eligibility.eligible) {
+  const looksLikeInquiry = isVendorIssueOrQueryMessage(message);
+  if (!eligibility.eligible && !isResubmission && !looksLikeInquiry) {
     return handleCreditsExhausted(eligibility.subscriptionPlan);
   }
 
@@ -3284,43 +3685,19 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       'EMAIL_GATEWAY'
     );
 
-    await sendAutoReply(
-      message,
-      AUTO_REPLY_KIND.QUOTE_FAILURE,
-      () =>
-        mailerService.sendQuoteFailureEmail(message.fromAddress, {
-          rfqNumber: targetRfq.rfqNumber,
-          rfqTitle: targetRfq.title,
-          vendorName: vendorRecord.name,
-          reason: 'Quotation parsing failed due to AI extraction errors. Please ensure all quotation parameters are clearly stated.',
-          missingFields: ['Quotation Details / AI Extraction'],
-          cc: quoteFailureCc,
-        }),
-      {
-        rfqNumber: targetRfq.rfqNumber,
-        failureLog: 'Failed to send vendor quote failure email',
-        retryDelivery: {
-          deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_QUOTE_FAILURE,
-          payload: {
-            rfqNumber: targetRfq.rfqNumber,
-            rfqTitle: targetRfq.title,
-            vendorName: vendorRecord.name,
-            reason: 'Quotation parsing failed due to AI extraction errors. Please ensure all quotation parameters are clearly stated.',
-            missingFields: ['Quotation Details / AI Extraction'],
-            cc: quoteFailureCc,
-          },
-        },
-      }
-    );
-
+    // Zero outbound vendor emails on VENDOR_DIRECT_RFQ_EMAIL_ADDRESS.
+    const detail = EMAIL_GATEWAY_MESSAGES.QUOTE_VALIDATION_FAILED_DETAIL
+      .replace('{rfqNumber}', targetRfq.rfqNumber)
+      .replace('{vendorName}', vendorRecord.name)
+      .replace('{reason}', 'AI extraction error');
+    await escalateEmailFailureToCm({ targetRfq, message, status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED, detail });
     return {
       status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
-      detail: EMAIL_GATEWAY_MESSAGES.QUOTE_VALIDATION_FAILED_DETAIL
-        .replace('{rfqNumber}', targetRfq.rfqNumber)
-        .replace('{vendorName}', vendorRecord.name)
-        .replace('{reason}', 'AI extraction error'),
+      detail,
       message,
       rfq: targetRfq,
+      vendorId: vendorRecord.id,
+      actualVendorEmail,
     };
   }
 
@@ -3383,41 +3760,14 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       });
     }
 
-    await sendAutoReply(
-      message,
-      AUTO_REPLY_KIND.VENDOR_ISSUE,
-      () =>
-        mailerService.sendVendorIssueAcknowledgementEmail(message.fromAddress, {
-          rfq: targetRfq,
-          rfqNumber: targetRfq.rfqNumber,
-          rfqTitle: targetRfq.title,
-          vendorName: vendorRecord.name,
-          issueMessage: emailText.slice(0, 500),
-          reason: EMAIL_GATEWAY_MESSAGES.VENDOR_ISSUE_REPLY_REASON,
-          cc: failureCc,
-        }),
-      {
-        rfqNumber: targetRfq.rfqNumber,
-        failureLog: 'Failed to send vendor issue acknowledgment email',
-        retryDelivery: pool.hasStorage() && inquiryResult?.inquiry?.id && inquiryResult?.inquiryMessageId
-          ? {
-            deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_INQUIRY_ACK,
-            payload: {
-              rfqId: targetRfq.id,
-              rfqNumber: targetRfq.rfqNumber,
-              inquiryId: inquiryResult.inquiry.id,
-              inquiryMessageId: inquiryResult.inquiryMessageId,
-            },
-          }
-          : null,
-      }
-    );
-
+    // Zero outbound vendor emails on VENDOR_DIRECT_RFQ_EMAIL_ADDRESS.
     return {
-      status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
-      detail: `Quotation creation failed for RFQ ${targetRfq.rfqNumber} from ${vendorRecord.name}: Vendor replied with an issue or query. Quotation has not been generated and buyer has been notified in CC.`,
+      status: INGESTION_OUTCOME.INQUIRY_LOGGED,
+      detail: `Clarification inquiry logged for RFQ ${targetRfq.rfqNumber} from ${vendorRecord.name}. Quotation was not generated.`,
       message,
       rfq: targetRfq,
+      vendorId: vendorRecord.id,
+      actualVendorEmail,
       isIssueOrQuery: true,
     };
   }
@@ -3430,37 +3780,14 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       'EMAIL_GATEWAY'
     );
 
-    await sendAutoReply(
-      message,
-      AUTO_REPLY_KIND.PORTAL_REDIRECT,
-      () =>
-        mailerService.sendComplexRfqPortalRedirectEmail(message.fromAddress, {
-          rfq: targetRfq,
-          vendorName: vendorRecord.name,
-          itemCount,
-          cc: failureCc,
-        }),
-      {
-        rfqNumber: targetRfq.rfqNumber,
-        failureLog: 'Failed to send complex RFQ portal redirect email',
-        retryDelivery: {
-          deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_PORTAL_REDIRECT,
-          payload: {
-            rfqNumber: targetRfq.rfqNumber,
-            rfqTitle: targetRfq.title,
-            vendorName: vendorRecord.name,
-            itemCount,
-            cc: failureCc,
-          },
-        },
-      }
-    );
-
+    // Zero outbound vendor emails on VENDOR_DIRECT_RFQ_EMAIL_ADDRESS.
     return {
       status: INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED,
       detail: `RFQ ${targetRfq.rfqNumber} has ${itemCount} line items (>10 limit for email bidding). Vendor directed to Procucev Portal for Excel template upload.`,
       message,
       rfq: targetRfq,
+      vendorId: vendorRecord.id,
+      actualVendorEmail,
     };
   }
 
@@ -3477,60 +3804,82 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     }
   }
 
+  // Partial edit exemption: on follow-up edits targeting an existing qid, allow omitting unitPrice
+  // when updating optional terms (warranty, lead time, GST, payment terms, remarks).
+  const hasOptionalEditField = Boolean(
+    isResubmission && extraction && (
+      extraction.leadTimeDays != null ||
+      extraction.warrantyYears != null ||
+      Boolean(extraction.warranty) ||
+      extraction.gstPercent != null ||
+      extraction.discountPercent != null ||
+      Boolean(extraction.paymentTerms) ||
+      Boolean(extraction.remarks)
+    )
+  );
+  if ((!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) && hasOptionalEditField) {
+    extraction.unitPrice = Number(existingVendorQuote.unitPrice);
+    unitPriceNum = extraction.unitPrice;
+  }
+
   if (!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) {
     const rfqCurrencyCode = normalizeCurrencyCode(targetRfq.currency);
     const rfqCurrencyName = resolveCurrencyNameForCode(rfqCurrencyCode, targetRfq.currencyName);
     const rfqCurrencyTag = getCurrencyHeaderTag(rfqCurrencyCode, rfqCurrencyName);
-    const currencyPayload = rfqCurrencyName ? { currencyName: rfqCurrencyName } : {};
     logger.warn(
       `Vendor quote from ${vendorRecord.name} for RFQ ${targetRfq.rfqNumber} failed validation: missing or invalid unit price (${extraction.unitPrice})`,
-      { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id, fromAddress: message.fromAddress },
+      { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id, fromAddress: message.fromAddress, expectedCurrency: rfqCurrencyTag },
       'EMAIL_GATEWAY'
     );
 
-    await sendAutoReply(
-      message,
-      AUTO_REPLY_KIND.QUOTE_FAILURE,
-      () =>
-        mailerService.sendQuoteFailureEmail(message.fromAddress, {
-          rfqNumber: targetRfq.rfqNumber,
-          rfqTitle: targetRfq.title,
-          vendorName: vendorRecord.name,
-          currency: rfqCurrencyCode,
-          ...currencyPayload,
-          reason: `Unit Price (${rfqCurrencyTag}) is mandatory and must be greater than 0.`,
-          missingFields: [`Unit Price (${rfqCurrencyTag})`],
-          cc: quoteFailureCc,
-        }),
-      {
-        rfqNumber: targetRfq.rfqNumber,
-        failureLog: 'Failed to send vendor quote failure email',
-        retryDelivery: {
-          deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_QUOTE_FAILURE,
-          payload: {
-            rfqNumber: targetRfq.rfqNumber,
-            rfqTitle: targetRfq.title,
-            currency: rfqCurrencyCode,
-            ...currencyPayload,
-            vendorName: vendorRecord.name,
-            reason: `Unit Price (${rfqCurrencyTag}) is mandatory and must be greater than 0.`,
-            missingFields: [`Unit Price (${rfqCurrencyTag})`],
-            cc: quoteFailureCc,
-          },
-        },
-      }
-    );
-
+    // Zero outbound vendor emails on VENDOR_DIRECT_RFQ_EMAIL_ADDRESS.
+    const detail = EMAIL_GATEWAY_MESSAGES.QUOTE_VALIDATION_FAILED_DETAIL
+      .replace('{rfqNumber}', targetRfq.rfqNumber)
+      .replace('{vendorName}', vendorRecord.name)
+      .replace('{reason}', 'Missing mandatory unit price');
+    await escalateEmailFailureToCm({ targetRfq, message, status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED, detail });
     return {
       status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
-      detail: EMAIL_GATEWAY_MESSAGES.QUOTE_VALIDATION_FAILED_DETAIL
-        .replace('{rfqNumber}', targetRfq.rfqNumber)
-        .replace('{vendorName}', vendorRecord.name)
-        .replace('{reason}', 'Missing mandatory unit price'),
+      detail,
       message,
       rfq: targetRfq,
+      vendorId: vendorRecord.id,
+      actualVendorEmail,
     };
   }
+
+  // Automatic backend Total Amount calculation when omitted:
+  // unitPrice * qty * (1 - discount/100) * (1 + gst/100), defaulting discount & GST to 0.
+  const effectiveDiscount = extraction.discountPercent != null ? Number(extraction.discountPercent) : (existingVendorQuote?.discountPercent ?? 0);
+  const effectiveGst = extraction.gstPercent != null ? Number(extraction.gstPercent) : (existingVendorQuote?.gstPercent ?? 0);
+  const computedLines = Array.isArray(extraction.lineItemQuotes) && extraction.lineItemQuotes.length > 0
+    ? extraction.lineItemQuotes.map((lq, idx) => {
+        const matchedRfqItem = rfqItems[idx] || null;
+        const qty = Number(lq.quantity ?? matchedRfqItem?.quantity ?? 1);
+        const rate = Number(lq.unitPrice ?? unitPriceNum);
+        const disc = Number(lq.discountPercent ?? effectiveDiscount ?? 0);
+        const gst = Number(lq.gstPercent ?? effectiveGst ?? 0);
+        const computedLineTotal = Number.isFinite(qty) && qty > 0 && Number.isFinite(rate) && rate > 0
+          ? Math.round(qty * rate * (1 - Math.max(0, Math.min(100, disc)) / 100) * (1 + Math.max(0, gst) / 100) * 100) / 100
+          : null;
+        return {
+          ...lq,
+          quantity: qty,
+          unitPrice: rate,
+          discountPercent: disc,
+          gstPercent: gst,
+          totalPrice: lq.totalPrice ?? computedLineTotal,
+          amount: lq.amount ?? lq.totalPrice ?? computedLineTotal,
+        };
+      })
+    : [];
+  const autoTotalFromLines = computedLines.length > 0 && computedLines.every((l) => l.totalPrice != null)
+    ? Math.round(computedLines.reduce((sum, l) => sum + Number(l.totalPrice || 0), 0) * 100) / 100
+    : null;
+  const fallbackScalarTotal = rfqQty > 0
+    ? Math.round(unitPriceNum * rfqQty * (1 - Math.max(0, Math.min(100, Number(effectiveDiscount) || 0)) / 100) * (1 + Math.max(0, Number(effectiveGst) || 0) / 100) * 100) / 100
+    : null;
+  const computedTotalPrice = (Number(extraction.totalPrice) > 0 ? Number(extraction.totalPrice) : null) ?? autoTotalFromLines ?? fallbackScalarTotal;
 
   const savedQuoteAttachments =
     Array.isArray(message.attachments) && message.attachments.length > 0 && typeof quoteAttachmentService.saveQuoteAttachment === 'function'
@@ -3543,23 +3892,24 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   const quoteCurrency = normalizeCurrencyCode(extraction.currency || targetRfq.currency);
   const quoteCurrencyName = resolveCurrencyNameForCode(quoteCurrency, extraction.currencyName || targetRfq.currencyName);
   const quote = {
+    ...(existingVendorQuote?.id ? { id: existingVendorQuote.id } : {}),
     vendorId: vendorRecord.id,
     vendorName: vendorRecord.name,
     vendorCategory: vendorRecord.category || 'Client List',
     currency: quoteCurrency,
     ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
     unitPrice: extraction.unitPrice,
-    totalPrice: extraction.totalPrice ?? null,
-    leadTimeDays: extraction.leadTimeDays ?? null,
+    totalPrice: computedTotalPrice,
+    leadTimeDays: extraction.leadTimeDays ?? existingVendorQuote?.leadTimeDays ?? null,
     // Not scored at ingestion. The UI derives its own score when this is null.
     aiMatchScore: null,
-    warrantyYears: extraction.warrantyYears ?? null,
-    ...(extraction.warranty ? { warranty: extraction.warranty } : {}),
-    ...(extraction.discountPercent != null ? { discountPercent: extraction.discountPercent } : {}),
-    ...(extraction.gstPercent != null ? { gstPercent: extraction.gstPercent } : {}),
-    complianceStatus: extraction.complianceStatus || null,
-    paymentTerms: extraction.paymentTerms || '',
-    remarks: extraction.remarks || 'Email quotation submitted',
+    warrantyYears: extraction.warrantyYears ?? existingVendorQuote?.warrantyYears ?? null,
+    ...(extraction.warranty || existingVendorQuote?.warranty ? { warranty: extraction.warranty || existingVendorQuote.warranty } : {}),
+    discountPercent: effectiveDiscount,
+    gstPercent: effectiveGst,
+    complianceStatus: extraction.complianceStatus || existingVendorQuote?.complianceStatus || null,
+    paymentTerms: extraction.paymentTerms || existingVendorQuote?.paymentTerms || '',
+    remarks: extraction.remarks || existingVendorQuote?.remarks || 'Email quotation submitted',
     submittedAt: new Date().toISOString(),
     source: 'email',
     submissionMethod: 'Email Submission',
@@ -3567,11 +3917,11 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     submittedByEmail: message.fromAddress || null,
     ...(isCcAttributed ? { ccAttributed: true, actualVendorEmail } : {}),
     ...(replyRecipients.ccList.length > 0 ? { ccRecipients: replyRecipients.ccList } : {}),
-    lineItemQuotes: extraction.lineItemQuotes || [],
-    taxes: extraction.taxes ?? null,
-    deliveryCharges: extraction.deliveryCharges ?? null,
-    deliveryDate: extraction.deliveryDate || null,
-    quotationValidity: extraction.quotationValidity || null,
+    lineItemQuotes: computedLines.length > 0 ? computedLines : (extraction.lineItemQuotes || existingVendorQuote?.lineItemQuotes || []),
+    taxes: extraction.taxes ?? existingVendorQuote?.taxes ?? null,
+    deliveryCharges: extraction.deliveryCharges ?? existingVendorQuote?.deliveryCharges ?? null,
+    deliveryDate: extraction.deliveryDate || existingVendorQuote?.deliveryDate || null,
+    quotationValidity: extraction.quotationValidity || existingVendorQuote?.quotationValidity || null,
     ...(savedQuoteAttachments.length > 0 ? { attachments: savedQuoteAttachments } : {}),
   };
 
@@ -3582,25 +3932,12 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       String(targetRfq.sourcingMode || '').toLowerCase() === 'version_0')
   );
 
-  const quoteAckDecision = await emailGateway.shouldSendAutoReply(
-    message,
-    AUTO_REPLY_KIND.QUOTE_ACK,
-    { rfqNumber: targetRfq.rfqNumber }
-  );
+  // Zero outbound vendor quote acknowledgement emails or outbox rows on email quote flow.
   let quoteSubmission;
   try {
     quoteSubmission = await storeService.submitVendorQuoteDurably(targetRfq.id, quote, {
       includeDeliveryState: true,
       deferV0BuyerDispatch: isV0Target,
-      ...(quoteAckDecision.allowed ? {
-        vendorQuoteAcknowledgement: {
-          idempotencyKey: emailGatewayNoticeKey(message, 'VENDOR_QUOTE_ACK'),
-          recipientEmail: replyRecipients.to,
-          recipientName: vendorRecord.name,
-          buyerEmail,
-          cc: replyRecipients.cc,
-        },
-      } : {}),
     });
   } catch (submitErr) {
     if (submitErr?.code === 'VENDOR_QUOTE_CREDITS_EXHAUSTED') {
@@ -3635,44 +3972,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     }
   );
 
-  if (quoteSubmission?.vendorQuoteAcknowledgementQueued === true) {
-    logger.info('Vendor quote acknowledgement is queued in the durable event outbox', {
-      rfqId: targetRfq.id,
-      rfqNumber: targetRfq.rfqNumber,
-      vendorId: vendorRecord.id,
-      quoteId: quote.id || null,
-    }, 'EMAIL_GATEWAY');
-  } else {
-    await sendAutoReply(
-      message,
-      AUTO_REPLY_KIND.QUOTE_ACK,
-      () =>
-        mailerService.sendQuoteAcknowledgementEmail(replyRecipients.to, {
-          rfqNumber: targetRfq.rfqNumber,
-          rfqTitle: targetRfq.title,
-          vendorName: vendorRecord.name,
-          quote,
-          buyerEmail,
-          cc: replyRecipients.cc,
-        }),
-      {
-        rfqNumber: targetRfq.rfqNumber,
-        failureLog: 'Failed to send vendor quote acknowledgement email',
-        retryDelivery: pool.hasStorage() && quoteSubmission?.quoteId ? {
-          deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_QUOTE_ACK,
-          payload: {
-            rfqId: targetRfq.id,
-            rfqNumber: targetRfq.rfqNumber,
-            rfqTitle: targetRfq.title,
-            vendorName: vendorRecord.name,
-            quoteId: quoteSubmission.quoteId,
-            buyerEmail,
-            cc: replyRecipients.cc,
-          },
-        } : null,
-      }
-    );
-  }
+  // Vendor quote acknowledgement suppressed for email quote submissions (0 vendor emails).
 
   if (isV0Target) {
     try {
@@ -3775,13 +4075,15 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   }
 
   return {
-    status: INGESTION_OUTCOME.QUOTE_INGESTED,
+    status: isResubmission ? INGESTION_OUTCOME.QUOTE_UPDATED : INGESTION_OUTCOME.QUOTE_INGESTED,
     detail: EMAIL_GATEWAY_MESSAGES.QUOTE_INGESTED_DETAIL
       .replace('{rfqNumber}', targetRfq.rfqNumber)
       .replace('{vendorName}', vendorRecord.name),
     message,
     quote,
     rfq: updatedRFQ || targetRfq,
+    vendorId: vendorRecord.id,
+    actualVendorEmail,
   };
 }
 
@@ -4115,6 +4417,23 @@ async function processMessage(rawSource, config = resolveConfig()) {
 
   if (targetRfq && targetRfq.pendingBuyerConfirmation === true && isOwnerOfTargetRfq) {
     return await processBuyerConfirmationReply(message, targetRfq, buyerAccount);
+  }
+
+  if (targetRfq && vendorAttribution.conflict && !isOwnerOfTargetRfq) {
+    const detail = `Vendor attribution conflict on RFQ ${targetRfq.rfqNumber}: explicit email and company name match different or multiple vendors.`;
+    await escalateEmailFailureToCm({ targetRfq, message, status: INGESTION_OUTCOME.VENDOR_ATTRIBUTION_CONFLICT, detail });
+    return {
+      status: INGESTION_OUTCOME.VENDOR_ATTRIBUTION_CONFLICT,
+      detail,
+      message,
+      rfq: targetRfq,
+      vendorId: null,
+      actualVendorEmail: vendorAttribution.actualVendorEmail || null,
+    };
+  }
+
+  if (targetRfq && vendorAttribution.isUnregisteredCompanyQuote && !vendorRecord && !isOwnerOfTargetRfq) {
+    return await processCompanyNameOnlyQuoteMessage(message, targetRfq, vendorAttribution);
   }
 
   if (targetRfq && vendorRecord && !isOwnerOfTargetRfq) {
@@ -5030,11 +5349,15 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
                 : result.rfq
                   ? result.rfq.rfqNumber
                   : null,
+            vendorId: result.vendorId || result.quote?.vendorId || null,
+            actualVendorEmail: result.actualVendorEmail || result.quote?.actualVendorEmail || null,
           });
 
           const isSuccess =
             result.status === INGESTION_OUTCOME.INGESTED ||
-            result.status === INGESTION_OUTCOME.QUOTE_INGESTED;
+            result.status === INGESTION_OUTCOME.QUOTE_INGESTED ||
+            result.status === INGESTION_OUTCOME.QUOTE_UPDATED ||
+            result.status === INGESTION_OUTCOME.INQUIRY_LOGGED;
 
           if (isSuccess) {
             state.ingestedThisRun += 1;
@@ -5059,6 +5382,10 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
               INGESTION_OUTCOME.LINE_ITEMS_EXCEED_LIMIT,
               INGESTION_OUTCOME.INVALID_RFQ,
               INGESTION_OUTCOME.VENDOR_NOT_FOUND,
+              INGESTION_OUTCOME.VENDOR_ATTRIBUTION_CONFLICT,
+              INGESTION_OUTCOME.VENDOR_ATTRIBUTION_DENIED,
+              INGESTION_OUTCOME.VENDOR_DETAILS_INCOMPLETE,
+              INGESTION_OUTCOME.RFQ_CLOSED,
               INGESTION_OUTCOME.SELF_MAIL_IGNORED,
               INGESTION_OUTCOME.CREDITS_EXHAUSTED,
               INGESTION_OUTCOME.RFQ_CREDITS_EXHAUSTED,
@@ -5686,6 +6013,12 @@ const emailGateway = {
   extractNormalizedCcEmails,
   buildCcReplyRecipients,
   resolveVendorAttribution,
+  normalizeCompanyName,
+  stripCompanyLegalSuffixes,
+  extractExplicitVendorDetails,
+  resolveVendorByCompanyName,
+  escalateEmailFailureToCm,
+  processCompanyNameOnlyQuoteMessage,
 };
 
 module.exports = emailGateway;

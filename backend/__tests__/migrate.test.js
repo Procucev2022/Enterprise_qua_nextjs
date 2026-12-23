@@ -400,6 +400,7 @@ describe('PostgreSQL migration runner', () => {
         '0060_account_subscription_mode_columns',
         '0061_canonical_buyer_vendor_access_paths',
         '0062_admin_user_search_and_conversion_integrity',
+        '0063_email_ingestion_vendor_tracking',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

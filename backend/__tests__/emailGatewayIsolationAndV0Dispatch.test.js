@@ -531,7 +531,7 @@ describe('Email Gateway Mailbox Isolation, Vendor Protection & V0 Quote Dispatch
         inReplyTo: inv1.inviteMessageId,
         textBody: 'Revised Unit Price: 10500',
       }), BUYER_CONFIG);
-      expect(lateBidRes.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(lateBidRes.status).toBe(INGESTION_OUTCOME.QUOTE_UPDATED);
       expect(storeService.getRFQById(rfqV0.id).quotes.find((q) => q.vendorId === v1.id)?.unitPrice).toBe(10500);
       expect(comparisonMailSpy).toHaveBeenCalledTimes(1);
     });

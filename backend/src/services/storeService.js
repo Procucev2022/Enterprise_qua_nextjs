@@ -6794,15 +6794,51 @@ class StoreService {
     const quoteFinal = hasResubmitted
       ? (numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal)
       : null;
+    const revisionCount = Math.max(0, submissionCount - 1);
+    const initialLineItems = previousQuote?.initialLineItems
+      || (Array.isArray(incomingQuote?.initialLineItems) ? incomingQuote.initialLineItems : undefined)
+      || (normalizedLines ? normalizedLines.map((li) => ({ ...li })) : undefined);
+    const prevRevisionHistory = Array.isArray(previousQuote?.revisionHistory)
+      ? previousQuote.revisionHistory
+      : [];
+    const changedFields = previousQuote
+      ? [
+          ...(numOrNull(incomingQuote?.unitPrice) !== numOrNull(previousQuote?.unitPrice) ? ['unitPrice'] : []),
+          ...(numOrNull(incomingQuote?.totalPrice) !== numOrNull(previousQuote?.totalPrice) ? ['totalPrice'] : []),
+          ...(incomingQuote?.leadTimeDays !== undefined && incomingQuote?.leadTimeDays !== previousQuote?.leadTimeDays ? ['leadTimeDays'] : []),
+          ...(incomingQuote?.warrantyYears !== undefined && incomingQuote?.warrantyYears !== previousQuote?.warrantyYears ? ['warrantyYears'] : []),
+          ...(incomingQuote?.gstPercent !== undefined && incomingQuote?.gstPercent !== previousQuote?.gstPercent ? ['gstPercent'] : []),
+          ...(incomingQuote?.paymentTerms !== undefined && incomingQuote?.paymentTerms !== previousQuote?.paymentTerms ? ['paymentTerms'] : []),
+          ...(incomingQuote?.remarks !== undefined && incomingQuote?.remarks !== previousQuote?.remarks ? ['remarks'] : []),
+        ]
+      : [];
+    const revisionHistory = previousQuote
+      ? [
+          ...prevRevisionHistory,
+          {
+            submissionNumber: submissionCount,
+            timestamp: incomingQuote?.submittedAt || new Date().toISOString(),
+            submittedByEmail: incomingQuote?.submittedByEmail || null,
+            sourceMessageId: incomingQuote?.sourceMessageId || null,
+            source: incomingQuote?.source || 'portal',
+            changedFields,
+          },
+        ]
+      : prevRevisionHistory;
 
     return {
       ...incomingQuote,
+      ...(previousQuote?.id ? { id: previousQuote.id } : {}),
       currency: quoteCurrency,
       ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
       submissionCount,
+      revisionCount,
       hasResubmitted,
       ...(quoteInitialUnit !== null ? { initialUnitPrice: quoteInitialUnit } : {}),
       ...(quoteInitial !== null ? { initialQuotedPrice: quoteInitial } : {}),
+      ...(quoteInitial !== null ? { initialTotalAmount: quoteInitial } : {}),
+      ...(initialLineItems ? { initialLineItems } : {}),
+      ...(revisionHistory.length > 0 ? { revisionHistory } : {}),
       finalUnitPrice: quoteFinalUnit,
       finalNegotiatedPrice: quoteFinal,
       ...(normalizedLines ? { lineItemQuotes: normalizedLines } : {}),
@@ -7057,9 +7093,10 @@ class StoreService {
         throw persistError;
       }
 
-      const vendorHasSubmitted = Array.isArray(rfq.quotes) && rfq.quotes.some(
-        (existingQuote) => String(existingQuote.vendorId) === String(vendor.id)
-      );
+      const existingVendorQuote = Array.isArray(rfq.quotes)
+        ? rfq.quotes.find((existingQuote) => existingQuote && String(existingQuote.vendorId) === String(vendor.id))
+        : null;
+      const vendorHasSubmitted = Boolean(existingVendorQuote);
       const vendorHasCreditMarker = listContainsRfq(vendor.quotedRfqIds, rfq.id, rfq.rfqNumber);
       const isResubmission = vendorHasSubmitted || vendorHasCreditMarker;
       const eligibility = this.checkVendorQuotationEligibility(vendor, rfq);
@@ -7071,7 +7108,8 @@ class StoreService {
         throw error;
       }
 
-      const durableQuote = { ...quote, id: durableQuoteId };
+      const resolvedQuoteId = existingVendorQuote?.id || durableQuoteId;
+      const durableQuote = { ...quote, id: resolvedQuoteId };
       const cachedIndex = this.rfqs.findIndex((item) => item.id === rfq.id);
       const previousCached = cachedIndex === -1 ? null : this.rfqs[cachedIndex];
       if (cachedIndex === -1) this.rfqs.unshift(rfq);
@@ -7096,7 +7134,8 @@ class StoreService {
           rfq.id
         )
         : null;
-      const vendorQuoteAcknowledgementEventId = vendorQuoteAcknowledgement?.recipientEmail
+      const isEmailQuoteSource = String(quote?.source || '').trim().toLowerCase() === 'email';
+      const vendorQuoteAcknowledgementEventId = !isEmailQuoteSource && vendorQuoteAcknowledgement?.recipientEmail
         ? eventOutboxService.buildEventOutboxId(
           EVENT_OUTBOX_TYPES.RFQ_VENDOR_QUOTE_ACK_EMAIL,
           `${rfq.id}:${vendorQuoteAcknowledgement.idempotencyKey || durableQuoteId}`

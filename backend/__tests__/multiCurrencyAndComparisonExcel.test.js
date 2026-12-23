@@ -378,7 +378,7 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
       },
     });
     expect(invite.html).toContain('Unit Price (AED)*');
-    expect(invite.html).toContain('Total Amount (AED)');
+    expect(invite.html).not.toContain('Total Amount (AED)');
     expect(invite.html).toContain('AED 120,000');
 
     const jpyInvite = mailerService.buildRfqInviteEmail('vendor@acme.com', {
@@ -392,7 +392,7 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
       },
     });
     expect(jpyInvite.html).toContain('Unit Price (Japanese Yen, JPY)*');
-    expect(jpyInvite.html).toContain('Total Amount (Japanese Yen, JPY)');
+    expect(jpyInvite.html).not.toContain('Total Amount (Japanese Yen, JPY)');
     expect(jpyInvite.html).toContain('JPY 500,000');
 
     const ack = mailerService.buildQuoteAcknowledgementEmail('vendor@acme.com', {
@@ -712,14 +712,7 @@ describe('Email Gateway Multi-Currency Integration', () => {
     );
     const invalidRes = await emailGatewayService.processMessage(invalidQuoteEmail, vendorCfg);
     expect(invalidRes.status).toBe(emailGatewayQueries.INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failSpy).toHaveBeenCalledWith(
-      vendor.email,
-      expect.objectContaining({
-        currency: 'USD',
-        reason: 'Unit Price (USD, $) is mandatory and must be greater than 0.',
-        missingFields: ['Unit Price (USD, $)'],
-      })
-    );
+    expect(failSpy).not.toHaveBeenCalled();
 
     // Valid vendor quote omitting extraction.currency inherits targetRfq.currency ('EUR')
     const eurRfq = {
@@ -853,14 +846,7 @@ describe('Email Gateway Multi-Currency Integration', () => {
     );
     const badRes = await emailGatewayService.processMessage(badQuote, vendorCfg);
     expect(badRes.status).toBe(emailGatewayQueries.INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failSpy).toHaveBeenCalledWith(
-      vendor.email,
-      expect.objectContaining({
-        currency: 'JPY',
-        currencyName: 'Japanese Yen',
-        reason: 'Unit Price (Japanese Yen, JPY) is mandatory and must be greater than 0.',
-      })
-    );
+    expect(failSpy).not.toHaveBeenCalled();
 
     // Valid quote inherits JPY + Japanese Yen and optional discount/gst/warranty fields
     jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });

@@ -313,7 +313,7 @@ Lead Time: 3 days
 `;
       const result = await emailGatewayService.processMessage(Buffer.from(quoteEml, 'utf8'), vendorGatewayConfig);
       expect(result.status).toBe(emailGatewayQueries.INGESTION_OUTCOME.CREDITS_EXHAUSTED);
-      expect(exhaustedSpy).toHaveBeenCalledTimes(1);
+      expect(exhaustedSpy).not.toHaveBeenCalled();
       expect(storeService.getRFQById(testRfq.id).quotes).toHaveLength(0);
       expect(storeService.getVendorById(subscriberVendor.id, 'all').rfqDownloadsUsed).toBe(50);
     });
