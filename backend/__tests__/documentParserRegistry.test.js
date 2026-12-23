@@ -409,5 +409,26 @@ describe('documentParserRegistry', () => {
     // Image stub with empty ocr result & undefined ocrRunner fallback
     const emptyImg = await parseDocument({ document_id: 'im_e', filename: 'p.jpeg', mime_type: 'image/jpeg', buffer: Buffer.alloc(0) }, { ocrRunner: null });
     expect(emptyImg[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // Final branch push: default params on classifyDocumentAuthority/normalizeChunk/parsePdfDocument, non-array pdfExtractor return, multipart no-name/no-boundary
+    expect(classifyDocumentAuthority()).toBe(DOC_AUTHORITY.SELF_DECLARED_PROFILE);
+    expect(normalizeChunk({ text: '' }).section_heading).toBe('General');
+    expect(resolveMimeType('text/plain; charset=utf-8', 'a.txt')).toBe('text/plain');
+    expect(validateUploadFile({ filename: '', mimeType: 'application/pdf', sizeBytes: 10 }).valid).toBe(true);
+    const nonArrPdf = await parsePdfDocument({
+      documentId: 'na_1',
+      filename: 'na.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => 'Single string page with more than fifty readable characters describing payment terms and ISO 9001.',
+    });
+    expect(nonArrPdf[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    const noNameMp = parseMultipartBuffer(
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; foo="bar"\r\n\r\nval\r\n--${boundary}\r\nContent-Disposition: form-data; name="files"; filename=""\r\n\r\nval\r\n--${boundary}--\r\n`),
+      `multipart/form-data; boundary=${boundary}`
+    );
+    expect(noNameMp.files).toHaveLength(0);
+    expect(Object.keys(noNameMp.fields)).toEqual(['files']);
+    expect(await readMultipartRequest({ body: Buffer.from('x') })).toEqual({ fields: {}, files: [] });
   });
 });

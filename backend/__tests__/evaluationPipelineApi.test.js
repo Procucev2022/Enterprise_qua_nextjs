@@ -553,5 +553,64 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     // downloadEvaluationDocument with empty filename fallback & missing docId branch & catch branch
     jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockRejectedValueOnce(new Error('db down'));
     expect((await request(adminApp).get('/api/evaluations/e1/documents/d1')).status).toBe(500);
+
+    // Final branch push on evaluationController.js:
+    // - analyzeDocuments with default empty body, missing filename/mimeType/content, invalid self_scores, error 413
+    expect((await request(adminApp).post('/api/evaluations/analyze-documents').send({ files: 'not-array' })).status).toBe(400);
+    const noMetaRes = await request(adminApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        rubric_version: 'v1.0',
+        target_contract_value_inr: 500000,
+        target_boq_summary: 'Valves',
+        files: [{ text: 'Net 60 days', mimeType: 'text/plain' }],
+      });
+    expect(noMetaRes.status).toBe(200);
+    expect(noMetaRes.body.data.uploaded_documents[0].filename).toBe('document_1');
+
+    // - analyzeDocuments when request stream throws generic error
+    const errReq = { headers: { 'content-type': 'multipart/form-data; boundary=abc' }, user: { role: 'admin' }, async *[Symbol.asyncIterator]() { throw new Error('Stream fail'); } };
+    const nextErr = jest.fn();
+    await evaluationController.analyzeDocuments(errReq, { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() }, nextErr);
+    expect(nextErr).toHaveBeenCalled();
+
+    // - analyzeDocuments when request stream exceeds size (413)
+    const bigReq = { headers: { 'content-type': 'multipart/form-data; boundary=abc' }, user: { role: 'admin' }, async *[Symbol.asyncIterator]() { yield Buffer.alloc(130 * 1024 * 1024); } };
+    const bigRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await evaluationController.analyzeDocuments(bigReq, bigRes, jest.fn());
+    expect(bigRes.status).toHaveBeenCalledWith(413);
+
+    // - overrideEvidence catch branch & missing params branch
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockRejectedValueOnce(new Error('override db err'));
+    expect((await request(adminApp).patch('/api/evaluations/e1/evidence/M1-Q1/override').send({ overridden_score: 5, override_reason: 'valid reason' })).status).toBe(500);
+
+    // - overrideEvidence directly with empty params
+    const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await evaluationController.overrideEvidence({ params: {}, body: {}, user: { role: 'admin' } }, mockRes, jest.fn());
+    expect(mockRes.status).toHaveBeenCalledWith(400);
+
+    // - downloadEvaluationDocument directly with empty docId & filename/mime fallback
+    const mockResDl = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis(), setHeader: jest.fn(), send: jest.fn() };
+    await evaluationController.downloadEvaluationDocument({ params: { id: 'e1' }, query: {}, user: { role: 'admin' } }, mockResDl, jest.fn());
+    expect(mockResDl.status).toHaveBeenCalledWith(400);
+
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'd_fb', evaluation_id: 'e1', vendor_id: 'v1', filename: '', mime_type: '', storage_key: 'k', storage_provider: 'r2',
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValueOnce({
+      meta: { id: 'd_fb', fileName: 'fallback.pdf', mimeType: 'application/pdf', size: 4 },
+      content: Buffer.from('%PDF'),
+    });
+    const fbDlRes = await request(adminApp).get('/api/evaluations/e1/documents/d_fb');
+    expect(fbDlRes.status).toBe(200);
+    expect(fbDlRes.headers['content-type']).toContain('application/pdf');
+    expect(fbDlRes.headers['content-disposition']).toContain('inline; filename="fallback.pdf"');
+
+    // - createEvaluation when getRunById rejects (falls through cleanly)
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ id: 'vend_1', name: 'Apex', email: 'v@apex.in' });
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockRejectedValueOnce(new Error('lookup blip'));
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({ id: 'e_fall', vendorId: 'vend_1' });
+    jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockResolvedValueOnce({ linked: false, reason: 'RUN_NOT_FOUND' });
+    expect((await request(vendorApp).post('/api/evaluations').send({ documents: [{ name: 'a.pdf' }], run_id: 'r_miss' })).status).toBe(201);
   });
 });
