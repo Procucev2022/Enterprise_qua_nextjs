@@ -61,11 +61,17 @@ function errorHandler(err, req, res, next) {
   }
 
   // Ensure CORS headers are always present on error responses so browsers read the JSON error
-  // instead of surfacing a generic "Failed to fetch" network error.
+  // instead of surfacing a generic "Failed to fetch" network error. Avoid reflecting arbitrary
+  // Origin headers; allow only explicit CORS_ALLOWED_ORIGINS entries or fall back to '*'.
   if (typeof res.getHeader === 'function' && typeof res.setHeader === 'function') {
     if (!res.getHeader('Access-Control-Allow-Origin')) {
       const origin = req.headers?.origin;
-      res.setHeader('Access-Control-Allow-Origin', origin || '*');
+      const allowlist = String(process.env.CORS_ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const allowedOrigin = origin && allowlist.includes(origin) ? origin : '*';
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
     }
     if (!res.getHeader('Access-Control-Allow-Headers')) {
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With,Accept');

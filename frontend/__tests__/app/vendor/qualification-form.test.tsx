@@ -817,6 +817,21 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       await waitFor(() => {
         expect((global.fetch as jest.Mock).mock.calls.length).toBeGreaterThan(fetchCallsBeforeErr);
       });
+
+      // Empty file.type with .pdf extension still opens inline; attaching matching local file previews locally
+      const pdfNoMime = new File(['%PDF'], 'stored.pdf', { type: '' });
+      fireEvent.change(fileInput, { target: { files: [pdfNoMime] } });
+      await waitFor(() => {
+        expect(screen.getAllByRole('button', { name: 'View stored.pdf' }).length).toBeGreaterThan(1);
+      });
+      const rowViewBtns = screen.getAllByRole('button', { name: 'View stored.pdf' });
+      fireEvent.click(rowViewBtns[rowViewBtns.length - 1]);
+      expect(mockOpen).toHaveBeenCalled();
+
+      // When URL.createObjectURL is unavailable, handlePreviewLocalFile safely returns
+      Object.defineProperty(URL, 'createObjectURL', { value: undefined, configurable: true, writable: true });
+      fireEvent.click(rowViewBtns[0]);
+      Object.defineProperty(URL, 'createObjectURL', { value: mockCreate, configurable: true, writable: true });
     } finally {
       Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectURL, configurable: true, writable: true });
       Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectURL, configurable: true, writable: true });

@@ -143,8 +143,9 @@ export async function analyzeEvaluationDocuments(params: {
 }): Promise<AnalyzeDocumentsResult> {
   const controller = new AbortController();
   const timeoutMs = params.timeoutMs ?? ANALYZE_DOCUMENTS_TIMEOUT_MS;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    timer = setTimeout(() => controller.abort(), timeoutMs);
     const token = authClient.getToken();
     const formData = new FormData();
     params.files.forEach((file) => {
@@ -202,7 +203,7 @@ export async function analyzeEvaluationDocuments(params: {
       error: rawMsg,
     };
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 

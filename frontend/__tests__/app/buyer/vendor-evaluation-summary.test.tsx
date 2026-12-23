@@ -1513,6 +1513,26 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       });
       fireEvent.click(screen.getByLabelText(PICKER_LABEL));
       expect(screen.getByRole('button', { name: /Sort Latest Co/ })).toBeInTheDocument();
+
+      // Reverse order (newest first, oldest second) exercises setIfNewer non-overwrite branch
+      const vEmailFallback = buildVendor({ id: 'v-em-fb', name: 'Email Only Co', email: 'emailonly@test.com', source: 'buyer_uploaded' });
+      const evalByEmail = {
+        id: 'ev-em-1',
+        vendorId: 'different-id',
+        vendorName: 'Different Name',
+        email: 'emailonly@test.com',
+        overallScore: 72,
+        submissionDate: '2026-12-23T12:00:00Z',
+        moduleScores: {},
+      } as any;
+      mockStore({
+        buyerVendors: [vLatest, vEmailFallback],
+        vendorEvaluations: [evalNew, evalMid, evalOld, evalByEmail],
+      });
+      render(<VendorEvaluationSummary portalMode="management" />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('eval-kpi-total').length).toBeGreaterThan(0);
+      });
     });
   });
 });

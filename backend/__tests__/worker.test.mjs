@@ -379,6 +379,7 @@ describe('Worker cron jobs', () => {
   });
 
   test('attaches CORS and Expose-Headers on Response objects and returns JSON 500 with CORS on uncaught fetch errors', async () => {
+    process.env.CORS_ALLOWED_ORIGINS = 'https://qua.procucev.shop';
     const worker = await loadWorker();
     originalFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     const res = await worker.fetch(new Request('https://api.example.test/api/evaluations', {
@@ -386,6 +387,12 @@ describe('Worker cron jobs', () => {
     }), {}, {});
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://qua.procucev.shop');
     expect(res.headers.get('Access-Control-Expose-Headers')).toContain('Content-Disposition');
+
+    originalFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const evilRes = await worker.fetch(new Request('https://api.example.test/api/evaluations', {
+      headers: { Origin: 'https://evil.example' },
+    }), {}, {});
+    expect(evilRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
 
     originalFetch.mockResolvedValueOnce(new Response('ok', {
       status: 200,

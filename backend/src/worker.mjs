@@ -273,13 +273,22 @@ const WORKER_CORS_HEADERS = Object.freeze({
   'Access-Control-Expose-Headers': 'Content-Disposition',
 });
 
+function resolveAllowedCorsOrigin(request) {
+  const origin = request?.headers?.get?.('Origin');
+  if (!origin) return '*';
+  const allowlist = String(process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return allowlist.includes(origin) ? origin : '*';
+}
+
 function withWorkerCorsHeaders(response, request) {
   if (!(response instanceof Response)) return response;
   try {
     const headers = new Headers(response.headers);
     if (!headers.has('Access-Control-Allow-Origin')) {
-      const origin = request?.headers?.get?.('Origin');
-      headers.set('Access-Control-Allow-Origin', origin || '*');
+      headers.set('Access-Control-Allow-Origin', resolveAllowedCorsOrigin(request));
     }
     if (!headers.has('Access-Control-Allow-Methods')) {
       headers.set('Access-Control-Allow-Methods', WORKER_CORS_HEADERS['Access-Control-Allow-Methods']);
@@ -328,7 +337,6 @@ httpHandler.fetch = async function (request, workerEnv, ctx) {
       url: request?.url || null,
       method: request?.method || null,
     }));
-    const origin = request?.headers?.get?.('Origin') || '*';
     return new Response(JSON.stringify({
       success: false,
       error: 'The server encountered an unexpected error while processing your request. Please retry or upload smaller batches of files.',
@@ -336,9 +344,10 @@ httpHandler.fetch = async function (request, workerEnv, ctx) {
       status: 500,
       headers: {
         'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Origin': resolveAllowedCorsOrigin(request),
         'Access-Control-Allow-Methods': WORKER_CORS_HEADERS['Access-Control-Allow-Methods'],
         'Access-Control-Allow-Headers': WORKER_CORS_HEADERS['Access-Control-Allow-Headers'],
+        'Access-Control-Expose-Headers': WORKER_CORS_HEADERS['Access-Control-Expose-Headers'],
         'Cache-Control': 'no-store',
       },
     });

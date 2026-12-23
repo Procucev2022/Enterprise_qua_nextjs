@@ -705,12 +705,21 @@ describe('evaluationController — Pipeline API Endpoints', () => {
       next(e);
     });
     corsApp.use(errorHandler);
+    const prevAllowed = process.env.CORS_ALLOWED_ORIGINS;
+    process.env.CORS_ALLOWED_ORIGINS = 'https://qua.procucev.shop';
     const corsRes = await request(corsApp)
       .post('/api/evaluations/analyze-documents')
       .set('Origin', 'https://qua.procucev.shop');
     expect(corsRes.status).toBe(413);
     expect(corsRes.headers['access-control-allow-origin']).toBe('https://qua.procucev.shop');
     expect(corsRes.body.error).toContain('maximum allowed batch size');
+
+    const untrustedRes = await request(corsApp)
+      .post('/api/evaluations/analyze-documents')
+      .set('Origin', 'https://evil.example');
+    expect(untrustedRes.headers['access-control-allow-origin']).toBe('*');
+    if (prevAllowed === undefined) delete process.env.CORS_ALLOWED_ORIGINS;
+    else process.env.CORS_ALLOWED_ORIGINS = prevAllowed;
 
     // Batch count cap (> 10 files) returns clear 400 error
     const tooMany = Array.from({ length: 11 }, (_, i) => ({
@@ -838,5 +847,23 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     const tieRes = await request(adminApp).get('/api/evaluations');
     expect(tieRes.status).toBe(200);
     expect(tieRes.body.data[0].id).toBe('ev_b');
+
+    // download=true query branch + vendorId empty / whitespace + fallback filename
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'doc_dl',
+      evaluation_id: 'eval_dl',
+      vendor_id: 'vend_1',
+      filename: 'report.pdf',
+      mime_type: 'application/pdf',
+      storage_key: 'doc_dl',
+      storage_provider: 'r2',
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValueOnce({
+      content: Buffer.from('%PDF-1.4'),
+      meta: { fileName: 'report.pdf', mimeType: 'application/pdf' },
+    });
+    const dlRes = await request(adminApp).get('/api/evaluations/eval_dl/documents/doc_dl?download=true');
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers['content-disposition']).toMatch(/^attachment;/);
   });
 });
