@@ -213,8 +213,10 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     const cmRes = await request(cmApp).get(`/api/evaluations/eval_1/documents/${storedDoc.doc_id}?download=1`);
     expect(cmRes.status).toBe(200);
     expect(cmRes.headers['content-type']).toContain('application/pdf');
+    expect(cmRes.headers['content-length']).toBe(String(Buffer.from('%PDF-1.4 ok').length));
     expect(cmRes.headers['content-disposition']).toContain('attachment; filename="iso_cert.pdf"');
     expect(cmRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.from(cmRes.body || cmRes.text || '').toString('utf8')).toContain('%PDF-1.4 ok');
 
     // (c) Admin -> 200
     const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
@@ -346,5 +348,61 @@ describe('evaluationController — Pipeline API Endpoints', () => {
         files: [{ filename: 'terms.txt', mimeType: 'text/plain', text: 'Net 60' }],
       });
     expect(res.status).toBe(403);
+  });
+
+  test('covers admin vendor_id lookup, vendor email mismatch 403, missing doc 404, storage failure warning, and multipart upload', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_1',
+      name: 'Apex Pvt Ltd',
+      email: 'real@apex.in',
+      gstin: '29AABCA1234F1Z5',
+    });
+    jest.spyOn(rfqAttachmentService, 'saveAttachment').mockResolvedValue({
+      status: rfqAttachmentService.ATTACHMENT_STATUS.WRITE_FAILED,
+      attachment: null,
+      error: 'R2 offline',
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRun').mockResolvedValue('run_x');
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationDocumentRecord').mockResolvedValue({});
+
+    // Admin analyzes on behalf of vendor_id with failed R2 write -> storage_available must be false
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const adminRes = await request(adminApp)
+      .post('/api/evaluations/analyze-documents')
+      .field('vendor_id', 'vend_1')
+      .attach('files', Buffer.from('Payment terms Net 60'), { filename: 'terms.txt', contentType: 'text/plain' });
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.body.data.uploaded_documents[0].storage_available).toBe(false);
+
+    // Vendor session whose email does not match resolved record email -> 403
+    const mismatchVendorApp = createTestApp({ role: 'vendor', email: 'spoof@other.com', name: 'Spoof' });
+    const mismatchRes = await request(mismatchVendorApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({ files: [{ filename: 'terms.txt', mimeType: 'text/plain', text: 'Net 60' }] });
+    expect(mismatchRes.status).toBe(403);
+
+    // Missing document / buyer download / missing R2 object branches
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce(null);
+    expect((await request(adminApp).get('/api/evaluations/e1/documents/none')).status).toBe(404);
+
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'd_buyer', evaluation_id: 'e1', vendor_id: 'v1', storage_key: 'k', storage_provider: 'r2',
+    });
+    const buyerApp = createTestApp({ role: 'buyer', email: 'b@corp.com', name: 'Buyer' });
+    expect((await request(buyerApp).get('/api/evaluations/e1/documents/d_buyer')).status).toBe(403);
+
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'd_miss', evaluation_id: 'e1', vendor_id: 'v1', storage_key: 'k', storage_provider: 'r2',
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValueOnce(null);
+    expect((await request(adminApp).get('/api/evaluations/e1/documents/d_miss')).status).toBe(404);
+
+    // Override error branches: missing run (404), invalid score (400), unknown refId (400)
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValueOnce(null);
+    expect((await request(adminApp).patch('/api/evaluations/e1/evidence/M1-Q1/override').send({ overridden_score: 5, override_reason: 'valid reason' })).status).toBe(404);
+    expect((await request(adminApp).patch('/api/evaluations/e1/evidence/M1-Q1/override').send({ overridden_score: 9, override_reason: 'valid reason' })).status).toBe(400);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValueOnce({ run_id: 'r1', rubric_version: 'v1.0', evidence: [], overrides: {} });
+    expect((await request(adminApp).patch('/api/evaluations/e1/evidence/BAD-Q9/override').send({ overridden_score: 5, override_reason: 'valid reason' })).status).toBe(400);
   });
 });

@@ -231,4 +231,50 @@ describe('EvaluationEvidencePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
   });
+
+  test('covers plural warning badges, evidence fallback array, pre-existing override, and empty filename fallback', async () => {
+    (evalClient.fetchEvaluationDocumentBlob as jest.Mock).mockResolvedValueOnce({
+      blob: new Blob(['x']),
+      filename: '',
+      contentType: 'application/pdf',
+    });
+
+    const pluralRun: EvaluationAnalysisRun = {
+      ...BASE_RUN,
+      identity_status: 'MISMATCH',
+      contradiction_count: 2,
+      conflict_count: 3,
+      criteria_results: undefined,
+      evidence: [
+        {
+          ...BASE_RUN.criteria_results![0],
+          match_status: 'EXPIRED_CERT',
+          override: {
+            overridden_score: 4,
+            overridden_by: 'cm@procucev.com',
+            override_reason: 'Renewed certificate verified',
+            overridden_at: '2026-12-23T05:00:00Z',
+          },
+        },
+      ],
+      uploaded_documents: [
+        {
+          document_id: 'doc_alt',
+          filename: 'alt.pdf',
+          mime_type: 'application/pdf',
+          size_bytes: 100,
+          storage_provider: 'r2',
+          storage_available: true,
+        },
+      ],
+    };
+
+    render(<EvaluationEvidencePanel run={pluralRun} allowOverride={false} />);
+    expect(screen.getByText('2 Contradictions')).toBeInTheDocument();
+    expect(screen.getByText('3 Conflicts')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /View Evidence/i }));
+    expect(screen.getByText(/Human Override: 4\/5/i)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByText('Download')[0]);
+    await waitFor(() => expect(evalClient.fetchEvaluationDocumentBlob).toHaveBeenCalledWith('pending', 'doc_alt', true));
+  });
 });

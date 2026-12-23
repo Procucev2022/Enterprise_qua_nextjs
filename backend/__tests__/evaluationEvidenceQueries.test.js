@@ -330,5 +330,60 @@ describe('evaluationEvidenceQueries — Dual-DB (.rows normalization) & SQLite M
     });
     expect(run.identity_details).toBeNull();
     expect(run.manual_review_required).toBe(true);
+
+    // Populated & minimal normalizer branches
+    const fullEv = evaluationEvidenceQueries.normalizeEvidenceRow({
+      run_id: 'r1',
+      ref_id: 'M1-Q1',
+      module: 'M1',
+      raw_score: 5,
+      weighted_score: 6.25,
+      selected_option: 'Net 60',
+      extracted_value: '60',
+      match_status: 'VERIFIED_MATCH',
+      confidence: 'HIGH',
+      doc_authority: 'OFFICIAL_CERT_OR_GOV',
+      document_id: 'd1',
+      filename: 'f.pdf',
+      unit_type: 'page',
+      unit_ref: '1',
+      evidence_quote: 'Net 60 days',
+      quote_verified: true,
+      expiry_date: '2029-01-01',
+      conflict_notes: 'none',
+      reasoning: 'ok',
+      self_claimed_score: 5,
+      is_contradiction: true,
+      created_at: '2026-12-23T00:00:00Z',
+    });
+    expect(fullEv.is_contradiction).toBe(true);
+    expect(fullEv.self_claimed_score).toBe(5);
+
+    const minOv = evaluationEvidenceQueries.normalizeOverrideRow({
+      run_id: 'r1',
+      ref_id: 'M1-Q1',
+      overridden_score: 4,
+      overridden_by: 'admin',
+      override_reason: 'ok',
+    });
+    expect(minOv.id).toBeNull();
+    expect(minOv.evaluation_id).toBeNull();
+  });
+
+  test('covers getLatestRunsByEvaluationIds empty/duplicate and saveEvaluationRun without storage', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    expect(await evaluationEvidenceQueries.saveEvaluationRun(null)).toBeNull();
+    expect(await evaluationEvidenceQueries.getLatestRunsByEvaluationIds([])).toEqual(new Map());
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    expect(await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['', null])).toEqual(new Map());
+    jest.spyOn(pool, 'query').mockResolvedValue({
+      rows: [
+        { run_id: 'r1', evaluation_id: 'e1', rubric_version: 'v1.0', prompt_version: 'v2.0', model_id: 'm', threshold_config_version: 'v1.0', identity_status: 'MATCHED' },
+        { run_id: 'r0', evaluation_id: 'e1', rubric_version: 'v1.0', prompt_version: 'v2.0', model_id: 'm', threshold_config_version: 'v1.0', identity_status: 'MATCHED' },
+      ],
+    });
+    const map = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['e1', 'e1']);
+    expect(map.get('e1').run_id).toBe('r1');
   });
 });

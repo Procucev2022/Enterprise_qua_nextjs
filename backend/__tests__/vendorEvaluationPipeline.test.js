@@ -82,6 +82,57 @@ describe('Vendor Evaluation Rubric Registry & Prompt v2.0', () => {
     // Unknown version falls back to v1.0
     expect(getThresholdConfig('v9.9').version).toBe('v1.0');
     expect(getRubric('v9.9').version).toBe('v1.0');
+    expect(resolveQualificationStatus('not-a-number', config).status).toBe('DISQUALIFIED SUPPLIER');
+    expect(resolveQualificationStatus(90).status).toBe('PREFERRED ENTERPRISE SUPPLIER');
+  });
+
+  test('covers remaining pipeline branches: geminiService path, partial identity, zero matched criteria, and edge helpers', async () => {
+    const geminiService = require('../src/services/geminiService');
+    const isCfgSpy = jest.spyOn(geminiService, 'isConfigured').mockReturnValue(true);
+    const genSpy = jest.spyOn(geminiService, 'generateJson').mockResolvedValue({
+      model: 'gemini-test',
+      data: {
+        vendor_identity: { identity_status: 'PARTIAL_MATCH', extracted_legal_name: 'Apex' },
+        extracted_facts: [
+          { fact_key: 'turnover', value_normalized: 12.5, unit: 'Cr', expiry_date: '2029-01-01', doc_authority: 'OFFICIAL_CERT_OR_GOV', document_id: 'doc_1', filename: 'f.pdf', unit_ref: '1', evidence_quote: 'q' },
+          { fact_key: '   ' },
+        ],
+        criteria_results: [
+          { ref_id: 'M1-Q1', module: 'M1', raw_score: 5, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', document_id: 'doc_1', filename: 'f.pdf', unit_ref: '1', evidence_quote: 'Net 60 days', expiry_date: 'invalid-date' },
+          { ref_id: 'M1-Q2', module: 'M1', raw_score: 99, match_status: 'UNKNOWN_STATUS', confidence: 'UNKNOWN', document_id: null, unit_ref: null, evidence_quote: null },
+        ],
+        security_flags: ['  ', 'Flag A'],
+      },
+    });
+
+    const chunk = makeChunk({ text: 'Contact info@apexprecision.in. Net 60 days payment terms.' });
+    const res = await runEvaluationPipeline({
+      chunks: [chunk],
+      vendorProfile: { name: 'Apex Precision Engineering', email: 'sales@apexprecision.in' },
+      targetContext: { target_contract_value_inr: '500000', target_boq_summary: 'Valves' },
+      selfScores: { 'M1-Q1': '4' },
+    });
+    expect(res.model_id).toBe('gemini-test');
+    expect(res.contradiction_count).toBe(1);
+    expect(res.extracted_facts).toHaveLength(1);
+
+    genSpy.mockResolvedValueOnce(null);
+    const fallbackRes = await runEvaluationPipeline({
+      chunks: [makeChunk({ text: 'No matching terms here at all.' })],
+      vendorProfile: { name: '', email: '' },
+    });
+    expect(fallbackRes.used_fallback).toBe(true);
+    expect(fallbackRes.indicator_score_found_only).toBeNull();
+
+    isCfgSpy.mockRestore();
+    genSpy.mockRestore();
+
+    // Identity gate edge cases: no profile, domain-only, PAN-only, unmatched identifiers
+    expect(runIdentityGate([], {}).identity_status).toBe('NOT_FOUND_IN_DOC');
+    expect(runIdentityGate([makeChunk({ text: 'Reach us at ops@demo.io' })], { email: 'a@demo.io' }).identity_status).toBe('PARTIAL_MATCH');
+    expect(runIdentityGate([makeChunk({ text: 'PAN: AABCA1234F' })], { pan: 'AABCA1234F' }).identity_status).toBe('PARTIAL_MATCH');
+    expect(runIdentityGate([makeChunk({ text: 'GSTIN: 29AABCA1234F1Z5' })], { legal_name: 'Other Co' }).identity_status).toBe('PARTIAL_MATCH');
+    expect(runIdentityGate([makeChunk({ text: 'GSTIN: 29AABCA1234F1Z5' })], { gstin: '27ZZZZZ9999Z1Z1' }).identity_status).toBe('MISMATCH');
   });
 
   test('exports exact prompt v2.0 with untrusted_document_chunks marker', () => {

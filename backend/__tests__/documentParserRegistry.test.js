@@ -254,5 +254,66 @@ describe('documentParserRegistry', () => {
     const streamReq = Readable.from([streamPayload]);
     streamReq.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
     expect((await readMultipartRequest(streamReq)).fields.note).toEqual(['one', 'two']);
+
+    // defaultOcrRunner via geminiService (not configured, success, empty, error)
+    const geminiService = require('../src/services/geminiService');
+    const cfgSpy = jest.spyOn(geminiService, 'isConfigured').mockReturnValue(false);
+    const pdfNotCfg = await parsePdfDocument({
+      documentId: 'def_1',
+      filename: 'scan.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(pdfNotCfg[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    cfgSpy.mockReturnValue(true);
+    const genSpy = jest.spyOn(geminiService, 'generateJson').mockResolvedValueOnce({ data: { text: 'OCR from Gemini' } });
+    const pdfOcrOk = await parsePdfDocument({
+      documentId: 'def_2',
+      filename: 'scan2.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(pdfOcrOk[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+
+    genSpy.mockRejectedValueOnce(new Error('Gemini down'));
+    const pdfOcrErr = await parsePdfDocument({
+      documentId: 'def_3',
+      filename: 'scan3.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF'),
+      pdfExtractor: async () => [''],
+    });
+    expect(pdfOcrErr[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    cfgSpy.mockRestore();
+    genSpy.mockRestore();
+
+    // Long heading truncation & base64 data URI / Uint8Array buffer handling
+    const longTxt = parsePlainTextDocument({
+      documentId: 'long_1',
+      filename: 'long.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('A'.repeat(160)),
+    });
+    expect(longTxt[0].section_heading.length).toBeLessThanOrEqual(120);
+
+    const b64Doc = await parseDocument({
+      document_id: 'b64_1',
+      filename: 'note.txt',
+      mime_type: 'text/plain',
+      content: `data:text/plain;base64,${Buffer.from('Hello base64').toString('base64')}`,
+    });
+    expect(b64Doc[0].text).toBe('Hello base64');
+
+    const u8Doc = await parseDocument({
+      document_id: 'u8_1',
+      filename: 'note2.txt',
+      mime_type: 'text/plain',
+      buffer: new Uint8Array(Buffer.from('Hello uint8')),
+    });
+    expect(u8Doc[0].text).toBe('Hello uint8');
   });
 });

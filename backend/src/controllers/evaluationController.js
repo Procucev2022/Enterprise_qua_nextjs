@@ -1162,6 +1162,7 @@ async function downloadEvaluationDocument(req, res, next) {
     const safeName = String(doc.filename || loaded.meta?.fileName || 'document').replace(/[\r\n"]/g, '_');
 
     res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Length', String(loaded.content.length));
     res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
