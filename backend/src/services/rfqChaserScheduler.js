@@ -84,7 +84,6 @@ function _isChaserChannelEnabled(envName) {
   const raw = (globalThis.__CF_ENV__ && globalThis.__CF_ENV__[envName]) ?? process.env[envName];
   return String(raw ?? 'true').trim().toLowerCase() !== 'false';
 }
-
 // Maps `${dayKey}:${dailyVendorKey}` → { handle, fireAtMs, jobId, rfqNumber }
 const dailyVendorCallTimers = new Map();
 // Tracks `${dayKey}:${dailyVendorKey}` keys that already received today's automatic call.

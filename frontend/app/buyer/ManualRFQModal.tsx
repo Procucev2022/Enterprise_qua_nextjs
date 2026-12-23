@@ -217,24 +217,35 @@ export function rankTopMode3Vendors(
     deduped.set(key, v);
   }
 
-  return Array.from(deduped.values())
-    .map((vendor) => {
-      const vRaw = vendor as { isSubscribed?: unknown; isActiveAccount?: unknown; isActive?: unknown; locationTier?: unknown; locationReason?: unknown };
-      const loc = computeMode3LocationTier(vendor, effectiveDest);
-      return {
-        vendor,
-        evalScore: getVendorEvaluationScore(vendor, vendorEvaluations),
-        isSubscribed: vRaw.isSubscribed === true || isVendorSubscribedForMode3(vendor),
-        isActive:
-          typeof vRaw.isActiveAccount === 'boolean'
-            ? vRaw.isActiveAccount
-            : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE',
-        locationTier: typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier,
-        locationReason: typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason,
-      };
-    })
-    .sort((a, b) => compareMode3TierItems(a, b))
-    .slice(0, limit);
+  const items = Array.from(deduped.values()).map((vendor) => {
+    const vRaw = vendor as {
+      isSubscribed?: unknown;
+      isActiveAccount?: unknown;
+      isActive?: unknown;
+      locationTier?: unknown;
+      locationReason?: unknown;
+      matchedBucketCategory?: unknown;
+      matchedCategoryBucket?: unknown;
+    };
+    const loc = computeMode3LocationTier(vendor, effectiveDest);
+    return {
+      vendor,
+      evalScore: getVendorEvaluationScore(vendor, vendorEvaluations),
+      isSubscribed: vRaw.isSubscribed === true || isVendorSubscribedForMode3(vendor),
+      isActive:
+        typeof vRaw.isActiveAccount === 'boolean'
+          ? vRaw.isActiveAccount
+          : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE',
+      locationTier: typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier,
+      locationReason: typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason,
+      hasBucket: vRaw.matchedBucketCategory !== undefined || vRaw.matchedCategoryBucket !== undefined,
+    };
+  });
+  const preserveOrder = items.some((it) => it.hasBucket);
+  if (!preserveOrder) {
+    items.sort((a, b) => compareMode3TierItems(a, b));
+  }
+  return items.slice(0, limit).map(({ hasBucket: _hasBucket, ...rest }) => rest);
 }
 
 /** A field-level validation message, rendered only once the buyer has submitted. */
@@ -430,6 +441,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const mode3CategoryFilters = useMemo(() => extractRfqCategoryFilters(form), [form]);
   const [fetchedCategoryVendors, setFetchedCategoryVendors] = useState<VendorEntry[]>([]);
   const lastFetchedCategorySignalsRef = useRef<string>('');
+  const mode3FetchSeqRef = useRef(0);
   useEffect(() => {
     const isMode3 = form.sourcingMode === 'mode_3';
     const cleanPin = String(form.deliveryPincode || '').replace(/\D/g, '').slice(0, 6);
@@ -437,7 +449,9 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       ? `m3|${mode3CategoryFilters.majors.join(',')}|${mode3CategoryFilters.minors.join(',')}|${cleanPin}|${form.deliveryLocation || ''}`
       : categoryFetchSignals.slice().sort().join('|');
     if (isMode3 ? (mode3CategoryFilters.majors.length === 0 && mode3CategoryFilters.minors.length === 0) : !key) {
+      mode3FetchSeqRef.current += 1;
       setFetchedCategoryVendors([]);
+      setSelectedMode3VendorIds([]);
       setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
       lastFetchedCategorySignalsRef.current = '';
       return;
@@ -446,6 +460,14 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     const t = setTimeout(() => {
       lastFetchedCategorySignalsRef.current = key;
       if (isMode3) {
+        const seq = ++mode3FetchSeqRef.current;
+        const mode3Buckets = form.lineItems
+          .map((it) => ({
+            division: String(it.majorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim(),
+            category: String(it.minorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim(),
+          }))
+          .filter((b) => b.category.length > 0 && b.category.toLowerCase() !== 'all');
+        setSelectedMode3VendorIds([]);
         setMode3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
         void fetchAllVendors({
           page: 1,
@@ -454,9 +476,11 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
           mode3: true,
           ...(mode3CategoryFilters.majors.length > 0 ? { majors: mode3CategoryFilters.majors } : {}),
           ...(mode3CategoryFilters.minors.length > 0 ? { minors: mode3CategoryFilters.minors } : {}),
+          ...(mode3Buckets.length > 0 ? { buckets: mode3Buckets } : {}),
           ...(cleanPin.length >= 3 ? { preferredPincode: cleanPin } : {}),
           ...(form.deliveryLocation ? { preferredLocation: form.deliveryLocation } : {}),
         }).then((result) => {
+          if (seq !== mode3FetchSeqRef.current) return;
           if (result.success) {
             const activeRows = result.candidates.filter((v) => isVendorActive(v)) as unknown as VendorEntry[];
             setFetchedCategoryVendors(activeRows);
@@ -482,7 +506,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       });
     }, 350);
     return () => clearTimeout(t);
-  }, [categoryFetchSignals, form.sourcingMode, form.deliveryPincode, form.deliveryLocation, mode3CategoryFilters]);
+  }, [categoryFetchSignals, form.sourcingMode, form.deliveryPincode, form.deliveryLocation, form.lineItems, mode3CategoryFilters]);
 
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
@@ -2804,7 +2828,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                               </span>
                             </h4>
                             <p className="text-[10px] text-slate-500 dark:text-gray-400">
-                              Showing {visibleMode3Vendors.length} of {topMode3Vendors.length} vendors · Ranked by Subscribed, Evaluated, Active &amp; Nearby.
+                              Showing {visibleMode3Vendors.length} of {topMode3Vendors.length} vendors
                             </p>
                           </div>
                         </div>
@@ -2869,7 +2893,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                       ) : (
                         <>
                           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                            {visibleMode3Vendors.map(({ vendor, evalScore, isSubscribed, isActive, locationTier }, idx) => {
+                            {visibleMode3Vendors.map(({ vendor }, idx) => {
                               const isSelected = selectedMode3VendorIds.includes(vendor.id);
                               // Double-blind safeguard: backend `maskVendorResponseForCaller` masks public
                               // vendor contacts for non-staff callers, and the UI only renders contacts for
@@ -2901,40 +2925,10 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                                         {isSelected && <Check size={10} />}
                                       </span>
                                       <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
-                                        <span className="text-indigo-600 dark:text-indigo-400 mr-1">#{idx + 1}</span>
                                         {vendor.name}
                                       </span>
                                     </span>
-                                  </div>
-                                  <div className="flex items-center gap-1 flex-wrap">
-                                    {isSubscribed && (
-                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60">
-                                        Subscribed
-                                      </span>
-                                    )}
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded text-[8px] font-bold border shrink-0 ${
-                                        evalScore !== null
-                                          ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
-                                          : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
-                                      }`}
-                                    >
-                                      {evalScore !== null ? `Eval: ${evalScore}%` : 'Not Evaluated'}
-                                    </span>
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
-                                        isActive
-                                          ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60'
-                                          : 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60'
-                                      }`}
-                                    >
-                                      {isActive ? 'Active' : 'Pending'}
-                                    </span>
-                                    {locationTier > 0 && (
-                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200/60">
-                                        Nearby
-                                      </span>
-                                    )}
+                                    <span className="badge badge-indigo text-[8px] font-bold shrink-0">#{idx + 1}</span>
                                   </div>
                                   {showContacts && (
                                     <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
@@ -2958,10 +2952,52 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                                       )}
                                     </div>
                                   )}
-                                  <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[9px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
-                                    <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300">{vendor.majorCategory || UI_STRINGS.recordPlaceholders.notRecorded}</span>
-                                    <span className="truncate">{vendor.city || vendor.state || vendor.location || UI_STRINGS.recordPlaceholders.notRecorded}</span>
-                                  </div>
+                                  {(() => {
+                                    const vMeta = vendor as {
+                                      matchedBucketCategory?: string;
+                                      matchedCategoryBucket?: string;
+                                      matchedRfqCategories?: string[];
+                                      matchedExactCount?: number;
+                                      matchType?: string;
+                                    };
+                                    const chipCategory =
+                                      vMeta.matchedBucketCategory ||
+                                      vMeta.matchedCategoryBucket ||
+                                      vendor.majorCategory ||
+                                      UI_STRINGS.recordPlaceholders.notRecorded;
+                                    const isMajorFb = vMeta.matchType === 'major_fallback';
+                                    const exactCount =
+                                      typeof vMeta.matchedExactCount === 'number' && Number.isFinite(vMeta.matchedExactCount)
+                                        ? vMeta.matchedExactCount
+                                        : Array.isArray(vMeta.matchedRfqCategories)
+                                          ? vMeta.matchedRfqCategories.length
+                                          : isMajorFb ? 0 : 1;
+                                    const distinctLineItemMinors = Array.from(
+                                      new Set(
+                                        (Array.isArray(form.lineItems) ? form.lineItems : [])
+                                          .map((it) => String(it?.minorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase())
+                                          .filter((m) => m.length > 0 && m !== 'all')
+                                      )
+                                    );
+                                    const totalK = Math.max(distinctLineItemMinors.length || mode3CategoryFilters.minors.length, exactCount, 1);
+                                    const matchBadge = isMajorFb
+                                      ? 'Broader Category Match'
+                                      : (vMeta.matchType === 'exact' || !vMeta.matchType) && (totalK === 1 || exactCount === totalK)
+                                        ? 'Exact Match'
+                                        : exactCount > 0 && totalK > exactCount
+                                          ? `Matches ${exactCount}/${totalK} categories`
+                                          : 'Broader Category Match';
+                                    return (
+                                      <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[9px] text-slate-500 dark:text-gray-400 flex items-center justify-between gap-2">
+                                        <span className="truncate font-semibold text-indigo-700 dark:text-indigo-300" title={chipCategory}>
+                                          {chipCategory}
+                                        </span>
+                                        <span className="shrink-0 font-semibold text-emerald-600 dark:text-emerald-400">
+                                          {matchBadge}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                 </button>
                               );
                             })}

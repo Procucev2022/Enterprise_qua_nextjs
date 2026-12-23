@@ -867,6 +867,7 @@ export default function IngestionWizard({
   useEffect(() => {
     if (!shouldLoadProcucevRanked) {
       setProcucevV3Candidates([]);
+      setSelectedProcucevV3Ids([]);
       setProcucevV3VisibleCount(VENDOR_ASSIGNMENT_LIMITS.MODE3_PAGE_SIZE);
       return;
     }
@@ -875,6 +876,12 @@ export default function IngestionWizard({
     }
     const controller = new AbortController();
     const { majors, minors } = extractRfqCategoryFilters(form);
+    const mode3Buckets = form.lineItems
+      .map((it) => ({
+        division: String(it.majorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim(),
+        category: String(it.minorCategory || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim(),
+      }))
+      .filter((b) => b.category.length > 0 && b.category.toLowerCase() !== 'all');
     const seq = ++procucevV3FetchSeqRef.current;
     setProcucevV3Loading(true);
     setProcucevV3Error(null);
@@ -891,6 +898,7 @@ export default function IngestionWizard({
         mode3: true,
         ...(majors.length > 0 ? { majors } : {}),
         ...(minors.length > 0 ? { minors } : {}),
+        ...(mode3Buckets.length > 0 ? { buckets: mode3Buckets } : {}),
         ...(queryPreferredPincode.length >= 3 ? { preferredPincode: queryPreferredPincode } : {}),
         ...(debouncedDeliveryLocation ? { preferredLocation: debouncedDeliveryLocation } : {}),
       })
@@ -917,16 +925,64 @@ export default function IngestionWizard({
 
   const procucevV3Ranked = useMemo<RankedProcucevVendor[]>(() => {
     if (!shouldLoadProcucevRanked || procucevV3Candidates.length === 0) return [];
-    const baseItems = selectTopProcucevVendorsForMode3(
-      procucevV3Candidates,
-      form,
-      VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
-    );
-    if (baseItems.length === 0) return [];
     const dest = { location: form.deliveryLocation, pincode: form.deliveryPincode };
+    const hasServerRoundRobinOrder = procucevV3Candidates.some((v) => {
+      const candidate = v as { matchedBucketCategory?: unknown; matchedCategoryBucket?: unknown } | null | undefined;
+      return candidate?.matchedBucketCategory !== undefined || candidate?.matchedCategoryBucket !== undefined;
+    });
+    const baseItems: RankedProcucevVendor[] = hasServerRoundRobinOrder
+      ? procucevV3Candidates.map((vendor) => {
+          const vRaw = vendor as {
+            matchedBucketCategory?: unknown;
+            matchedCategoryBucket?: unknown;
+            matchedRfqCategories?: unknown;
+            matchType?: unknown;
+            locationReason?: unknown;
+            locationScore?: unknown;
+          };
+          const bucket =
+            (typeof vRaw.matchedBucketCategory === 'string' && vRaw.matchedBucketCategory.trim()) ||
+            (typeof vRaw.matchedCategoryBucket === 'string' ? vRaw.matchedCategoryBucket.trim() : '');
+          const matchedCats = Array.isArray(vRaw.matchedRfqCategories)
+            ? (vRaw.matchedRfqCategories as string[])
+            : bucket
+              ? [bucket]
+              : [];
+          const loc = computeMode3LocationTier(vendor, dest);
+          return {
+            vendor,
+            overallScore: 100,
+            categoryScore: vRaw.matchType === 'major_fallback' ? 80 : 100,
+            locationScore: typeof vRaw.locationScore === 'number' ? vRaw.locationScore : loc.tier * 20,
+            matchedCategories: matchedCats,
+            locationReason:
+              typeof vRaw.locationReason === 'string' && vRaw.locationReason
+                ? vRaw.locationReason
+                : loc.reason,
+            hasMinorMatch: vRaw.matchType !== 'major_fallback',
+            matchedMinorCategory: bucket || null,
+          };
+        })
+      : selectTopProcucevVendorsForMode3(
+          procucevV3Candidates,
+          form,
+          VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
+        );
+    if (baseItems.length === 0) return [];
     const enriched = baseItems.map((matched): RankedProcucevVendor & { isSubscribed: boolean; evalScore: number | null; isActive: boolean; locationTier: number } => {
       const vendor = matched.vendor;
-      const vRaw = vendor as { isSubscribed?: unknown; isActiveAccount?: unknown; isActive?: unknown; locationTier?: unknown; locationReason?: unknown; matchType?: unknown };
+      const vRaw = vendor as {
+        isSubscribed?: unknown;
+        isActiveAccount?: unknown;
+        isActive?: unknown;
+        locationTier?: unknown;
+        locationReason?: unknown;
+        matchType?: unknown;
+        matchedBucketCategory?: unknown;
+        matchedCategoryBucket?: unknown;
+        matchedRfqCategories?: unknown;
+        matchedExactCount?: unknown;
+      };
       const loc = computeMode3LocationTier(vendor, dest);
       const isSubscribed = vRaw.isSubscribed === true || isVendorSubscribedForMode3(vendor);
       const evalScore = getVendorEvaluationScore(vendor, vendorEvaluations);
@@ -936,9 +992,21 @@ export default function IngestionWizard({
           : vRaw.isActive === true || String(vendor.status || '').trim().toUpperCase() === 'ACTIVE';
       const locationTier = typeof vRaw.locationTier === 'number' ? vRaw.locationTier : loc.tier;
       const locationReason = typeof vRaw.locationReason === 'string' && vRaw.locationReason ? vRaw.locationReason : loc.reason;
-      const matchType = vRaw.matchType === 'minor' || vRaw.matchType === 'major' ? vRaw.matchType : (matched.hasMinorMatch ? 'minor' : 'major');
+      const rawMatchType = vRaw.matchType;
+      const matchType =
+        rawMatchType === 'major_fallback'
+          ? 'major'
+          : (rawMatchType === 'exact' || rawMatchType === 'minor' || matched.hasMinorMatch ? 'minor' : 'major');
+      const matchedCategories = Array.isArray(vRaw.matchedRfqCategories)
+        ? (vRaw.matchedRfqCategories as string[])
+        : matched.matchedCategories;
+      const bucketLabel =
+        (typeof vRaw.matchedBucketCategory === 'string' && vRaw.matchedBucketCategory.trim()) ||
+        (typeof vRaw.matchedCategoryBucket === 'string' ? vRaw.matchedCategoryBucket.trim() : '');
       return {
         ...matched,
+        matchedCategories,
+        matchedMinorCategory: bucketLabel || matched.matchedMinorCategory,
         locationReason,
         hasMinorMatch: matchType === 'minor',
         isSubscribed,
@@ -954,9 +1022,11 @@ export default function IngestionWizard({
       if (!key || deduped.has(key)) continue;
       deduped.set(key, item);
     }
-    return Array.from(deduped.values())
-      .sort((a, b) => compareMode3TierItems(a, b))
-      .slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS);
+    const ordered = Array.from(deduped.values());
+    if (!hasServerRoundRobinOrder) {
+      ordered.sort((a, b) => compareMode3TierItems(a, b));
+    }
+    return ordered.slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS);
   }, [shouldLoadProcucevRanked, procucevV3Candidates, vendorEvaluations, form]);
 
   const toggleProcucevV3 = (id: string) => {
@@ -3829,15 +3899,12 @@ export default function IngestionWizard({
                     )}
                   </div>
 
-                  {/* ── Top-50 Procucev Network Vendors (flat 4-tier ranking, 10 at a time) ── */}
+                  {/* ── Top-50 Procucev Network Vendors (4-tier round-robin, 10 at a time) ── */}
                   <div className="space-y-2 pt-1" data-testid="procucev-v3-panel">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
                         <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
                         <span>Top Procucev Network Vendors</span>
-                        <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
-                          (ranked by Subscribed, Evaluated, Active &amp; Nearby)
-                        </span>
                       </h4>
                       {procucevV3Ranked.length > 0 && (
                         <div className="flex items-center gap-3 text-[11px]">
@@ -3880,10 +3947,26 @@ export default function IngestionWizard({
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                           {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
                             const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
-                            const evalScore = r.evalScore !== undefined ? r.evalScore : getVendorEvaluationScore(r.vendor, vendorEvaluations);
-                            const isSubscribed = Boolean(r.isSubscribed);
-                            const isActive = Boolean(r.isActive);
-                            const isNearby = (r.locationTier || 0) > 0;
+                            const vMeta = r.vendor as {
+                              matchType?: string;
+                              matchedExactCount?: number;
+                              matchedBucketCategory?: string;
+                              matchedCategoryBucket?: string;
+                            };
+                            const isMajorFallback = vMeta.matchType === 'major_fallback';
+                            const isExactMatchType = vMeta.matchType === 'exact' || !vMeta.matchType;
+                            const exactMatchedCount =
+                              typeof vMeta.matchedExactCount === 'number' && Number.isFinite(vMeta.matchedExactCount)
+                                ? vMeta.matchedExactCount
+                                : r.matchedCategories.length;
+                            const totalRfqCatCount = Math.max(lineItemMinors.length, exactMatchedCount, 1);
+                            const matchLabel = isMajorFallback
+                              ? 'Broader Category Match'
+                              : isExactMatchType && (totalRfqCatCount === 1 || exactMatchedCount === totalRfqCatCount)
+                                ? 'Exact Match'
+                                : exactMatchedCount > 0 && totalRfqCatCount > exactMatchedCount
+                                  ? `Matches ${exactMatchedCount}/${totalRfqCatCount} categories`
+                                  : 'Broader Category Match';
                             return (
                               <button
                                 type="button"
@@ -3910,42 +3993,16 @@ export default function IngestionWizard({
                                   </span>
                                   <span className="badge badge-indigo text-[8px] font-bold shrink-0">#{i + 1}</span>
                                 </div>
-                                <div className="flex items-center gap-1 flex-wrap">
-                                  {isSubscribed && (
-                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60">
-                                      Subscribed
-                                    </span>
-                                  )}
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
-                                      evalScore !== null
-                                        ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
-                                        : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
-                                    }`}
-                                  >
-                                    {evalScore !== null ? `Eval: ${evalScore}%` : 'Not Evaluated'}
-                                  </span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
-                                      isActive
-                                        ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200/60'
-                                        : 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200/60'
-                                    }`}
-                                  >
-                                    {isActive ? 'Active' : 'Pending'}
-                                  </span>
-                                  {isNearby && (
-                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border-indigo-200/60">
-                                      Nearby
-                                    </span>
-                                  )}
-                                </div>
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   {(() => {
-                                    const vendorMinors = Array.isArray(r.vendor.minorCategories) && r.vendor.minorCategories.length > 0
-                                      ? r.vendor.minorCategories.join(', ')
-                                      : null;
-                                    const displayCat = r.matchedMinorCategory || vendorMinors || (r.hasMinorMatch ? lineItemMinors[0] : null) || r.vendor.majorCategory || r.matchedCategories[0] || 'General Industrial';
+                                    const displayCat =
+                                      vMeta.matchedBucketCategory ||
+                                      vMeta.matchedCategoryBucket ||
+                                      r.matchedMinorCategory ||
+                                      (r.hasMinorMatch ? lineItemMinors[0] : null) ||
+                                      r.vendor.majorCategory ||
+                                      r.matchedCategories[0] ||
+                                      'General Industrial';
                                     return (
                                       <span
                                         data-testid="procucev-v3-vendor-category"
@@ -3981,7 +4038,7 @@ export default function IngestionWizard({
                               )}
                               <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-gray-400">
                                 <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                  {r.overallScore}% match
+                                  {matchLabel}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span className="truncate">{r.locationReason}</span>

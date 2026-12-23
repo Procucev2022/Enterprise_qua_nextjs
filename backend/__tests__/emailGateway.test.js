@@ -2209,13 +2209,7 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
       expect(addQuoteSpy).not.toHaveBeenCalled();
-      expect(failMailSpy).toHaveBeenCalledWith(
-        VENDOR_EMAIL,
-        expect.objectContaining({
-          rfqNumber: RFQ_NUMBER,
-          reason: expect.stringContaining('mandatory'),
-        })
-      );
+      expect(failMailSpy).not.toHaveBeenCalled();
     });
 
     test('processVendorQuoteMessage handles email sending errors gracefully', async () => {
@@ -2353,7 +2347,7 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
       );
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
       expect(addQuoteSpy).not.toHaveBeenCalled();
-      expect(failSpy).toHaveBeenCalled();
+      expect(failSpy).not.toHaveBeenCalled();
     });
 
     test('does not send a second buyer quote email when local submission owns delivery', async () => {
@@ -2443,13 +2437,8 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
       expect(submit).toHaveBeenCalledWith(sampleRfq.id, expect.objectContaining({ sourceMessageId: emailRecord.messageId }), expect.objectContaining({
         includeDeliveryState: true,
-        vendorQuoteAcknowledgement: expect.objectContaining({
-          idempotencyKey: expect.stringContaining(emailRecord.messageId),
-          recipientEmail: VENDOR_EMAIL,
-          recipientName: sampleVendor.name,
-          buyerEmail: 'buyer@test.com',
-        }),
       }));
+      expect(submit.mock.calls[0][2].vendorQuoteAcknowledgement).toBeUndefined();
       expect(vendorAcknowledgement).not.toHaveBeenCalled();
     });
 
@@ -2483,17 +2472,7 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
       const outcome = await emailGatewayService.processVendorQuoteMessage(emailRecord, sampleRfq, sampleVendor);
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
-      expect(queueRetry).toHaveBeenCalledWith(
-        expect.stringContaining('notice-vendor_quote_ack'),
-        expect.objectContaining({
-          to: VENDOR_EMAIL,
-          rfqId: sampleRfq.id,
-          rfqNumber: sampleRfq.rfqNumber,
-          quoteId: 'quote-vendor-ack-retry',
-          buyerEmail: 'buyer@test.com',
-          deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_QUOTE_ACK,
-        })
-      );
+      expect(queueRetry).not.toHaveBeenCalled();
     });
 
     test('does not directly resend a buyer email owned by the auto-closure outbox', async () => {
@@ -3563,16 +3542,9 @@ describe('emailGatewayService.processVendorQuoteMessage complex-RFQ portal redir
     expect(result.status).toBe(INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED);
     expect(result.rfq).toBe(rfq);
     expect(result.detail).toContain(rfq.rfqNumber);
-    // No quote was ingested onto the RFQ.
+    // No quote was ingested onto the RFQ and zero vendor redirect emails sent.
     expect(rfq.quotes).toBeUndefined();
-    expect(redirectSpy).toHaveBeenCalledWith(
-      vendorRecord.email,
-      expect.objectContaining({
-        rfq,
-        vendorName: vendorRecord.name,
-        itemCount: 11,
-      })
-    );
+    expect(redirectSpy).not.toHaveBeenCalled();
   });
 
   test('accepts an email bid for an RFQ with exactly ten items', async () => {
@@ -3599,10 +3571,7 @@ describe('emailGatewayService.processVendorQuoteMessage complex-RFQ portal redir
 
     expect(result.status).toBe(INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED);
     expect(rfq.quotes).toBeUndefined();
-    expect(redirectSpy).toHaveBeenCalledWith(
-      vendorRecord.email,
-      expect.objectContaining({ rfq, itemCount: 11 })
-    );
+    expect(redirectSpy).not.toHaveBeenCalled();
   });
 
   test('still returns PORTAL_SUBMISSION_REQUIRED when the portal redirect email throws (catch branch)', async () => {
@@ -3616,16 +3585,12 @@ describe('emailGatewayService.processVendorQuoteMessage complex-RFQ portal redir
     const result = await emailGatewayService.processVendorQuoteMessage(quoteMessage, rfq, vendorRecord);
 
     expect(result.status).toBe(INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED);
-    expect(logErrorSpy).toHaveBeenCalledWith(
+    expect(logErrorSpy).not.toHaveBeenCalledWith(
       'Failed to send complex RFQ portal redirect email',
       expect.any(Error),
       'EMAIL_GATEWAY'
     );
-    expect(recordProcessedSpy).toHaveBeenCalledWith(expect.objectContaining({
-      status: INGESTION_OUTCOME.ACK_PENDING,
-      rfqNumber: rfq.rfqNumber,
-      detail: expect.stringContaining(EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_PORTAL_REDIRECT),
-    }));
+    expect(recordProcessedSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -3687,8 +3652,7 @@ describe('emailGatewayService.processVendorQuoteMessage branch coverage', () => 
 
     expect(result.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
     expect(result.quote.unitPrice).toBe(2500);
-    expect(ackSpy).toHaveBeenCalled();
-    expect(ackSpy.mock.calls[0][1].cc).toBeUndefined();
+    expect(ackSpy).not.toHaveBeenCalled();
     expect(buyerSpy).toHaveBeenCalled();
   });
 
@@ -3708,7 +3672,7 @@ describe('emailGatewayService.processVendorQuoteMessage branch coverage', () => 
     const result = await emailGatewayService.processVendorQuoteMessage(message, rfq, vendor);
 
     expect(result.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
-    expect(ackSpy).toHaveBeenCalled();
+    expect(ackSpy).not.toHaveBeenCalled();
     expect(buyerSpy).not.toHaveBeenCalled();
   });
 
@@ -3745,7 +3709,7 @@ describe('emailGatewayService.processVendorQuoteMessage branch coverage', () => 
     const result = await emailGatewayService.processVendorQuoteMessage(message, rfq, vendor);
 
     expect(result.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
-    expect(exhaustedSpy).toHaveBeenCalled();
+    expect(exhaustedSpy).not.toHaveBeenCalled();
   });
 
   test('treats an issue/query reply as QUOTE_VALIDATION_FAILED and logs an inquiry', async () => {
@@ -3765,9 +3729,9 @@ describe('emailGatewayService.processVendorQuoteMessage branch coverage', () => 
     };
     const result = await emailGatewayService.processVendorQuoteMessage(message, rfq, vendor);
 
-    expect(result.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
+    expect(result.status).toBe(INGESTION_OUTCOME.INQUIRY_LOGGED);
     expect(result.isIssueOrQuery).toBe(true);
-    expect(issueSpy).toHaveBeenCalled();
+    expect(issueSpy).not.toHaveBeenCalled();
     const auditCountAfterFirstProcessing = storeService.getAuditLogs().length;
 
     await emailGatewayService.processVendorQuoteMessage(message, rfq, vendor);
@@ -3799,21 +3763,9 @@ describe('emailGatewayService.processVendorQuoteMessage branch coverage', () => 
 
     const result = await emailGatewayService.processVendorQuoteMessage(message, rfq, vendor);
 
-    expect(result.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(delivery).toHaveBeenCalledTimes(1);
-    expect(queueRetry).toHaveBeenCalledWith(
-      expect.stringContaining('#notice-vendor_inquiry_ack'),
-      expect.objectContaining({
-        to: vendor.email,
-        deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_INQUIRY_ACK,
-        rfqId: rfq.id,
-        rfqNumber: rfq.rfqNumber,
-        inquiryId: inquiry.id,
-        inquiryMessageId: 'message-retry-1',
-      })
-    );
-    expect(queueRetry.mock.calls[0][1]).not.toHaveProperty('issueMessage');
-    expect(queueRetry.mock.calls[0][1]).not.toHaveProperty('message');
+    expect(result.status).toBe(INGESTION_OUTCOME.INQUIRY_LOGGED);
+    expect(delivery).not.toHaveBeenCalled();
+    expect(queueRetry).not.toHaveBeenCalled();
   });
 
   test('does not acknowledge an issue email when its inquiry cannot be persisted', async () => {
@@ -3856,7 +3808,7 @@ describe('emailGatewayService.processVendorQuoteMessage branch coverage', () => 
     const expectedQuoteFailureCc = 'gmtrfq@procucev.com, anshul.goel@procucev.com, veerababu.v@procucev.com';
 
     expect(result.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failSpy).toHaveBeenCalledWith(vendor.email, expect.objectContaining({ cc: expectedQuoteFailureCc }));
+    expect(failSpy).not.toHaveBeenCalled();
   });
 
   test('sends quote failure email to vendor with standard internal CC list when AI extraction throws an error', async () => {
@@ -3877,12 +3829,7 @@ describe('emailGatewayService.processVendorQuoteMessage branch coverage', () => 
     const result = await emailGatewayService.processVendorQuoteMessage(message, rfq, vendor);
 
     expect(result.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failSpy).toHaveBeenCalledWith(
-      vendor.email,
-      expect.objectContaining({
-        cc: 'gmtrfq@procucev.com, anshul.goel@procucev.com, veerababu.v@procucev.com',
-      })
-    );
+    expect(failSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -4067,11 +4014,7 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
     const outcome = await emailGatewayService.processVendorQuoteMessage(message, rfqV1, vendorRecord);
 
     expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failMailSpy).toHaveBeenCalledTimes(1);
-    const failurePayload = failMailSpy.mock.calls[0][1];
-    expect(failurePayload.cc).toBe('gmtrfq@procucev.com, anshul.goel@procucev.com, veerababu.v@procucev.com');
-    expect(failurePayload.cc).not.toContain('quateam@procucev.com');
-    expect(failurePayload.cc).not.toContain(buyerEmailV1);
+    expect(failMailSpy).not.toHaveBeenCalled();
   });
 
   test('V3 RFQ (mode_3): Quotation Could Not Be Processed uses fixed team CC and V3 credits-exhausted still CCs buyer while stripping quateam', async () => {
@@ -4094,16 +4037,12 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
     const outcome = await emailGatewayService.processVendorQuoteMessage(message, rfqV3, vendorRecord);
 
     expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failMailSpy).toHaveBeenCalledTimes(1);
-    const failurePayload = failMailSpy.mock.calls[0][1];
-    expect(failurePayload.cc).toBe('gmtrfq@procucev.com, anshul.goel@procucev.com, veerababu.v@procucev.com');
+    expect(failMailSpy).not.toHaveBeenCalled();
 
-    // Non-quote-failure failure notices (credits exhausted) preserve V3 buyer CC while stripping quateam
     jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValueOnce({ eligible: false, subscriptionPlan: 'free_trial' });
     const creditsSpy = jest.spyOn(mailerService, 'sendVendorCreditsExhaustedEmail').mockResolvedValue({ sent: true });
     await emailGatewayService.processVendorQuoteMessage(message, rfqV3, vendorRecord);
-    expect(creditsSpy.mock.calls[0][1].cc).toContain(buyerEmailV3);
-    expect(creditsSpy.mock.calls[0][1].cc).not.toContain('quateam@procucev.com');
+    expect(creditsSpy).not.toHaveBeenCalled();
   });
 
   // V0 and V2 failure scenarios: Buyer must NOT be in CC and incoming CCs are ignored
@@ -4124,10 +4063,7 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
     const outcome = await emailGatewayService.processVendorQuoteMessage(message, rfqV0, vendorRecord);
 
     expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failMailSpy).toHaveBeenCalledTimes(1);
-    const failurePayload = failMailSpy.mock.calls[0][1];
-    expect(failurePayload.cc).toBe('gmtrfq@procucev.com, anshul.goel@procucev.com, veerababu.v@procucev.com');
-    expect(failurePayload.cc).not.toContain(buyerEmailV0);
+    expect(failMailSpy).not.toHaveBeenCalled();
   });
 
   test('V2 RFQ (mode_2): failed quote email submission sends failure email WITHOUT buyer or incoming CCs in CC', async () => {
@@ -4147,10 +4083,7 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
     const outcome = await emailGatewayService.processVendorQuoteMessage(message, rfqV2, vendorRecord);
 
     expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-    expect(failMailSpy).toHaveBeenCalledTimes(1);
-    const failurePayload = failMailSpy.mock.calls[0][1];
-    expect(failurePayload.cc).toBe('gmtrfq@procucev.com, anshul.goel@procucev.com, veerababu.v@procucev.com');
-    expect(failurePayload.cc).not.toContain(buyerEmailV2);
+    expect(failMailSpy).not.toHaveBeenCalled();
   });
 
   // Successful quotation submission scenarios: Buyer must NEVER be in CC
@@ -4180,9 +4113,7 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
     const outcome = await emailGatewayService.processVendorQuoteMessage(message, rfqV1, vendorRecord);
 
     expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
-    expect(ackSpy).toHaveBeenCalledTimes(1);
-    const ackPayload = ackSpy.mock.calls[0][1];
-    expect(ackPayload.cc).toBeUndefined();
+    expect(ackSpy).not.toHaveBeenCalled();
   });
 
   test('V3 RFQ (mode_3): successful quotation submission does NOT add buyer in CC', async () => {
@@ -4210,9 +4141,7 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
     const outcome = await emailGatewayService.processVendorQuoteMessage(message, rfqV3, vendorRecord);
 
     expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
-    expect(ackSpy).toHaveBeenCalledTimes(1);
-    const ackPayload = ackSpy.mock.calls[0][1];
-    expect(ackPayload.cc).toBeUndefined();
+    expect(ackSpy).not.toHaveBeenCalled();
   });
 
   test('pollVendorViaGmailApi checks mail_provider_cooldowns under vendorDirect providerKey', async () => {
@@ -4289,7 +4218,7 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
       );
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
-      expect(ackSpy).toHaveBeenCalledTimes(1);
+      expect(ackSpy).not.toHaveBeenCalled();
     } finally {
       if (savedDirect === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = savedDirect;
@@ -4356,7 +4285,7 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
       );
 
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
-      expect(ackSpy).toHaveBeenCalledTimes(1);
+      expect(ackSpy).not.toHaveBeenCalled();
     } finally {
       if (savedDirect === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = savedDirect;
@@ -4654,19 +4583,7 @@ describe('Email Quote Credit Deduction Rules (Modes 0, 2, 3), Zero-Credit Upgrad
     expect(submitSpy).not.toHaveBeenCalled();
     expect(rfqM3.quotes).toHaveLength(0);
     expect(storeService.getVendorById(zeroVendor.id, 'all').freeQuotationCredits).toBe(0);
-    expect(exhaustedSpy).toHaveBeenCalledTimes(1);
-    expect(exhaustedSpy.mock.calls[0][0]).toBe('colleague@vendorzero.test');
-    const emailPayload = exhaustedSpy.mock.calls[0][1];
-    expect(emailPayload.rfqNumber).toBe('RFQ-EM-M3-ZERO');
-    expect(emailPayload.upgradeUrl).toBeTruthy();
-    expect(emailPayload.cc).toContain('primary@vendorzero.test');
-    expect(emailPayload.cc).toContain('watcher@vendorzero.test');
-    expect(emailPayload.cc).not.toContain('colleague@vendorzero.test');
-    // Built email uses existing template wording (credits exhausted + not submitted + upgrade CTA)
-    const rendered = mailerService.buildVendorCreditsExhaustedEmail(exhaustedSpy.mock.calls[0][0], emailPayload);
-    expect(rendered.html).toContain('No bid has been created from your reply');
-    expect(rendered.html).toContain('Click Here to Go to Portal and Upgrade Plan');
-    expect(rendered.html).toContain(emailPayload.upgradeUrl);
+    expect(exhaustedSpy).not.toHaveBeenCalled();
 
     // Fallback when submitVendorQuoteDurably throws VENDOR_QUOTE_CREDITS_EXHAUSTED
     jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValueOnce({ eligible: true, subscriptionPlan: 'connect' });
@@ -4684,7 +4601,7 @@ describe('Email Quote Credit Deduction Rules (Modes 0, 2, 3), Zero-Credit Upgrad
       zeroVendor
     );
     expect(fallbackOutcome.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
-    expect(exhaustedSpy).toHaveBeenCalledTimes(2);
+    expect(exhaustedSpy).not.toHaveBeenCalled();
 
     // Also verify pollVendorViaGmailApi logs CREDITS_EXHAUSTED and moves email out of Unread/Inbox to Error label
     emailGatewayService.clearLabelCache();

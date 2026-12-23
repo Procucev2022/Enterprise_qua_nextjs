@@ -1632,6 +1632,7 @@ const VALIDATION_SCHEMAS = {
     category: { type: 'string', required: false, maxLength: 200 },
     majors: { type: 'string', required: false, maxLength: 16000 },
     minors: { type: 'string', required: false, maxLength: 16000 },
+    buckets: { type: 'string', required: false, maxLength: 16000 },
     minor: { type: 'string', required: false, maxLength: 200 },
     state: { type: 'string', required: false, maxLength: 100 },
     city: { type: 'string', required: false, maxLength: 100 },

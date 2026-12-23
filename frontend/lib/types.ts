@@ -492,6 +492,8 @@ export interface FetchAllVendorsOptions {
   category?: string;
   majors?: string[];
   minors?: string[];
+  /** Paired (division, category) buckets for strict Mode 3 round-robin ranking. */
+  buckets?: Array<{ division: string; category: string }>;
   publicOnly?: boolean;
   state?: string;
   city?: string;

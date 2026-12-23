@@ -558,14 +558,113 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       expect(within(dataRows()[0]).getByText('RFQ-B')).toBeInTheDocument();
     });
 
-    it('renders dynamic table with hidden horizontal scrollbar and no duplicate scroller', () => {
-      renderScreen([buildRFQ()]);
-      const tableContainer = screen.getByTestId('rfq-summary-table-container');
-      expect(tableContainer).toHaveClass('overflow-auto');
-      expect(tableContainer).toHaveClass('no-scrollbar');
-      expect(screen.queryByTestId('rfq-summary-horizontal-scroller')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Scroll table right' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Scroll table left' })).not.toBeInTheDocument();
+    it('renders synced top horizontal scrollbar and hides native bottom scrollbar', () => {
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const rafSpy = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+      const observeSpy = jest.fn();
+      const disconnectSpy = jest.fn();
+      const originalResizeObserver = global.ResizeObserver;
+      global.ResizeObserver = class MockResizeObserver {
+        observe = observeSpy;
+        unobserve = jest.fn();
+        disconnect = disconnectSpy;
+      } as unknown as typeof ResizeObserver;
+
+      const cancelRafSpy = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+      const { unmount } = renderScreen([buildRFQ()]);
+      try {
+        const tableContainer = screen.getByTestId('rfq-summary-table-container');
+        const topScroller = screen.getByTestId('rfq-summary-top-scroller');
+
+        // Top scroller matches Vendor Directory styling and sits above table header
+        expect(topScroller).toBeInTheDocument();
+        expect(topScroller).toHaveClass('overflow-x-auto');
+        expect(topScroller).toHaveClass('vendor-directory-table-scroll');
+        expect(topScroller).not.toHaveClass('vendor-directory-main-scroll');
+        expect(topScroller).toHaveAttribute('aria-hidden', 'true');
+
+        // Main table container suppresses native scrollbars to avoid duplicate scrollbar
+        expect(tableContainer).toHaveClass('overflow-x-auto');
+        expect(tableContainer).toHaveClass('overflow-y-auto');
+        expect(tableContainer).toHaveClass('vendor-directory-table-scroll');
+        expect(tableContainer).toHaveClass('vendor-directory-main-scroll');
+        expect(tableContainer).toHaveAttribute('role', 'region');
+        expect(tableContainer).toHaveAttribute('aria-label', RFQ.tableCaption);
+        expect(screen.queryByTestId('rfq-summary-horizontal-scroller')).not.toBeInTheDocument();
+
+        // ResizeObserver observes both container and table to keep scroll width synced
+        expect(observeSpy).toHaveBeenCalledTimes(2);
+        Object.defineProperty(tableContainer, 'scrollWidth', { value: 1800, configurable: true });
+        Object.defineProperty(tableContainer, 'clientWidth', { value: 900, configurable: true });
+        Object.defineProperty(tableContainer, 'scrollHeight', { value: 1200, configurable: true });
+        Object.defineProperty(tableContainer, 'clientHeight', { value: 400, configurable: true });
+
+        fireEvent(window, new Event('resize'));
+        const innerSpacer = topScroller.firstElementChild as HTMLElement;
+        expect(innerSpacer.style.width).toBe('1800px');
+
+        // Vertical scroller appears when content overflows vertically
+        const verticalScroller = screen.getByTestId('rfq-summary-vertical-scroller');
+        expect(verticalScroller).toBeInTheDocument();
+
+        // Two-way horizontal scroll sync with rAF lock guard
+        topScroller.scrollLeft = 240;
+        fireEvent.scroll(topScroller);
+        expect(tableContainer.scrollLeft).toBe(240);
+
+        tableContainer.scrollLeft = 999;
+        fireEvent.scroll(tableContainer);
+        expect(topScroller.scrollLeft).toBe(240);
+
+        rafCallbacks.splice(0).forEach((cb) => cb(0));
+        tableContainer.scrollLeft = 410;
+        fireEvent.scroll(tableContainer);
+        expect(topScroller.scrollLeft).toBe(410);
+        rafCallbacks.splice(0).forEach((cb) => cb(0));
+
+        // Vertical scroll sync
+        verticalScroller.scrollTop = 180;
+        fireEvent.scroll(verticalScroller);
+        expect(tableContainer.scrollTop).toBe(180);
+        rafCallbacks.splice(0).forEach((cb) => cb(0));
+
+        // Shift + wheel horizontal scrolling
+        const wheelEvent = new WheelEvent('wheel', { deltaY: 100, deltaX: 0, shiftKey: true, cancelable: true });
+        tableContainer.dispatchEvent(wheelEvent);
+        expect(tableContainer.scrollLeft).toBe(510);
+
+        // DeltaMode 1 (line mode) multiplies step by 16
+        const lineWheelEvent = new WheelEvent('wheel', {
+          deltaY: 2,
+          deltaX: 0,
+          deltaMode: 1,
+          shiftKey: true,
+          cancelable: true,
+        });
+        tableContainer.dispatchEvent(lineWheelEvent);
+        expect(tableContainer.scrollLeft).toBe(542);
+
+        // No-op / sub-pixel sync guard avoids scheduling redundant rAF frames
+        const rafCallsBeforeNoOp = rafSpy.mock.calls.length;
+        topScroller.scrollLeft = 542.4;
+        fireEvent.scroll(topScroller);
+        expect(rafSpy.mock.calls.length).toBe(rafCallsBeforeNoOp);
+
+        // Pending horizontal and vertical rAF frames are cancelled on unmount
+        topScroller.scrollLeft = 600;
+        fireEvent.scroll(topScroller);
+        verticalScroller.scrollTop = 260;
+        fireEvent.scroll(verticalScroller);
+        unmount();
+        expect(cancelRafSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        rafSpy.mockRestore();
+        cancelRafSpy.mockRestore();
+        global.ResizeObserver = originalResizeObserver;
+      }
     });
   });
 

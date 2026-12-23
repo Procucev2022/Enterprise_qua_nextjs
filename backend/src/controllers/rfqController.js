@@ -52,6 +52,8 @@ const {
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
   resolveAttachmentContentType,
+  isProcucevCorporateEmail,
+  isMode3SourcingMode,
   canAccessUnmaskedVendorContacts,
   MASKED_CONFIDENTIAL_VENDOR_PREFIX,
   VENDOR_RFQ_HIDDEN_FIELDS,
@@ -563,9 +565,41 @@ function resolveVendorMasterRecord(entry, dbVendorMap = null) {
   return storeMatch || dbMatch || null;
 }
 
-async function hydrateVendorMasterMapForRfqs(rfqOrList, user) {
-  if (!canAccessUnmaskedVendorContacts(user)) return null;
-  const rfqs = Array.isArray(rfqOrList) ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
+async function resolveBuyerAccountForMode3(user, rfqOrList, existingBuyerAccount = null) {
+  if (existingBuyerAccount) return existingBuyerAccount;
+  if (!user || String(user.role || '').trim().toLowerCase() !== 'buyer') return null;
+  if (isProcucevCorporateEmail(user.email)) return null;
+  const list = Array.isArray(rfqOrList) ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
+  if (!list.some((r) => isMode3SourcingMode(r))) return null;
+  if (user.email && typeof storeService.getBuyerAccountByEmail === 'function') {
+    try {
+      return await storeService.getBuyerAccountByEmail(user.email, { user });
+    } catch (err) {
+      logger.warn('Failed to resolve buyer account for Mode 3 vendor visibility', { error: err.message }, 'RFQ_CONTROLLER');
+    }
+  }
+  return null;
+}
+
+function isMaskedConfidentialVendorName(value) {
+  return typeof value === 'string' && value.trim().startsWith(MASKED_CONFIDENTIAL_VENDOR_PREFIX);
+}
+
+function pickUnmaskedVendorName(...candidates) {
+  let fallback = '';
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    if (!fallback) fallback = candidate;
+    if (!isMaskedConfidentialVendorName(trimmed)) return candidate;
+  }
+  return fallback;
+}
+
+async function hydrateVendorMasterMapForRfqs(rfqOrList, user, buyerAccount = null) {
+  const allRfqs = Array.isArray(rfqOrList) ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
+  const rfqs = allRfqs.filter((rfq) => canAccessUnmaskedVendorContacts(user, { rfq, buyerAccount }));
   if (rfqs.length === 0) return null;
 
   const missingIds = new Set();
@@ -590,16 +624,25 @@ async function hydrateVendorMasterMapForRfqs(rfqOrList, user) {
         (typeof entry === 'object' ? pickVendorPhone(entry) : null) ||
         pickVendorPhone(inlineMatch) ||
         pickVendorPhone(storeMatch);
-      if (resolvedEmail && resolvedPhone) continue;
+      const rawEntryName =
+        typeof entry === 'object'
+          ? entry.companyName || entry.vendorName || entry.name || ''
+          : String(entry);
+      const hasMaskedName = isMaskedConfidentialVendorName(rawEntryName);
+      if (resolvedEmail && resolvedPhone && !hasMaskedName) continue;
 
       const idCandidate =
         typeof entry === 'string'
           ? cleanContactValue(entry)
           : cleanContactValue(String(entry.vendorId || entry.id || ''));
-      const nameCandidate =
+      const rawNameCandidate =
         typeof entry === 'object'
           ? cleanContactValue(entry.vendorName || entry.name || entry.companyName)
           : cleanContactValue(entry);
+      const nameCandidate =
+        rawNameCandidate && !isMaskedConfidentialVendorName(rawNameCandidate)
+          ? rawNameCandidate
+          : null;
       if (idCandidate) missingIds.add(idCandidate);
       if (idCandidate || nameCandidate) {
         pendingEntries.push({ entry, id: idCandidate, name: nameCandidate });
@@ -690,7 +733,7 @@ function isBuyerOwnedVendorEntry(entry, rfq, master) {
 function enrichAssignedVendorForAuthorized(entry, dbVendorMap = null) {
   const master = resolveVendorMasterRecord(entry, dbVendorMap);
   if (typeof entry === 'string') {
-    const resolvedName = (master && (master.name || master.companyName)) || entry;
+    const resolvedName = pickUnmaskedVendorName(master?.name, master?.companyName, entry) || entry;
     return {
       id: (master && master.id) || entry,
       name: resolvedName,
@@ -701,12 +744,24 @@ function enrichAssignedVendorForAuthorized(entry, dbVendorMap = null) {
     };
   }
   if (!entry || typeof entry !== 'object') return entry;
-  const resolvedName = entry.name || entry.vendorName || entry.companyName || (master && (master.name || master.companyName)) || '';
+  const resolvedName = pickUnmaskedVendorName(
+    entry.name,
+    entry.vendorName,
+    entry.companyName,
+    master && master.name,
+    master && master.companyName
+  );
+  const resolvedCompany = pickUnmaskedVendorName(
+    entry.companyName,
+    master && master.companyName,
+    master && master.name,
+    resolvedName
+  );
   return {
     ...entry,
     id: entry.id || entry.vendorId || (master && master.id) || undefined,
     name: resolvedName,
-    companyName: entry.companyName || (master && (master.companyName || master.name)) || resolvedName || null,
+    companyName: resolvedCompany || null,
     email: pickVendorEmail(entry) || pickVendorEmail(master),
     phone: pickVendorPhone(entry) || pickVendorPhone(master),
     contactPerson: entry.contactPerson || (master && master.contactPerson) || null,
@@ -730,23 +785,28 @@ function enrichFollowUpVendorForAuthorized(entry, dbVendorMap = null, rfqInlineM
     pickVendorPhone(inlineMatch) ||
     pickVendorPhone(master) ||
     null;
-  const resolvedName =
-    entry.vendorName ||
-    entry.name ||
-    entry.companyName ||
-    (master && (master.name || master.companyName)) ||
-    (inlineMatch && (inlineMatch.vendorName || inlineMatch.name || inlineMatch.companyName)) ||
-    '';
-  const resolvedCompany =
-    entry.companyName ||
-    (master && (master.companyName || master.name)) ||
-    (inlineMatch && (inlineMatch.companyName || inlineMatch.name)) ||
-    resolvedName ||
-    null;
+  const resolvedName = pickUnmaskedVendorName(
+    entry.vendorName,
+    entry.name,
+    entry.companyName,
+    master && master.name,
+    master && master.companyName,
+    inlineMatch && inlineMatch.vendorName,
+    inlineMatch && inlineMatch.name,
+    inlineMatch && inlineMatch.companyName
+  );
+  const resolvedCompany = pickUnmaskedVendorName(
+    entry.companyName,
+    master && master.companyName,
+    master && master.name,
+    inlineMatch && inlineMatch.companyName,
+    inlineMatch && inlineMatch.name,
+    resolvedName
+  );
   return {
     ...entry,
     vendorName: resolvedName,
-    companyName: resolvedCompany,
+    companyName: resolvedCompany || null,
     vendorEmail: resolvedEmail,
     email: hasChannelEmailObj ? entry.email : resolvedEmail,
     ...(hasChannelEmailObj && !entry.email24h ? { email24h: entry.email } : {}),
@@ -858,9 +918,9 @@ function applyQuotedStoppedChannels(vendorObj, isQuoted) {
  * - Restricted callers (external-domain or unverified buyers) receive null emails/phones
  *   in followUpData.vendors and masked names for Procucev network / confidential vendors.
  */
-function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
+function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerAccount = null) {
   if (!rfq || typeof rfq !== 'object') return rfq;
-  const allowUnmasked = canAccessUnmaskedVendorContacts(user);
+  const allowUnmasked = canAccessUnmaskedVendorContacts(user, { rfq, buyerAccount });
   const inlineMap = buildRfqVendorInlineMap(rfq);
   const scheduledTimes = rfqChaserScheduler.computeRFQFollowUpTimes(rfq.createdAt);
 
@@ -1011,19 +1071,19 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
  * Received quotes shall remain hidden from the buyer for 48 hours after RFQ release.
  * After 48 hours or upon RFQ closure, quotes become visible.
  */
-function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
+function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null, buyerAccount = null) {
   if (!rfq) return rfq;
   const effectiveUser = role && typeof role === 'object' ? role : user || { role };
   const effectiveRole = String(effectiveUser.role || role || '').trim().toLowerCase();
   if (effectiveRole === 'vendor') return rfq;
-  const hasUnmaskedContactAccess = canAccessUnmaskedVendorContacts(effectiveUser);
+  const hasUnmaskedContactAccess = canAccessUnmaskedVendorContacts(effectiveUser, { rfq, buyerAccount });
 
   if (effectiveRole !== 'buyer') {
     const enrichedQuotes = Array.isArray(rfq.quotes)
       ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
       : rfq.quotes;
     const withQuotes = Array.isArray(enrichedQuotes) ? { ...rfq, quotes: enrichedQuotes } : rfq;
-    return applyBuyerVendorContactVisibility(withQuotes, effectiveUser, dbVendorMap);
+    return applyBuyerVendorContactVisibility(withQuotes, effectiveUser, dbVendorMap, buyerAccount);
   }
 
   const isV0 =
@@ -1043,7 +1103,7 @@ function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
         ...(rfq.aiRecommendation !== undefined ? { aiRecommendation: null } : {}),
         quotesHidden: true,
         quotesHiddenReason: RFQ_QUOTES_SEALED_REASON,
-      }, effectiveUser, dbVendorMap);
+      }, effectiveUser, dbVendorMap, buyerAccount);
     }
 
     const enrichedV0Quotes = Array.isArray(rfq.quotes)
@@ -1055,7 +1115,7 @@ function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
       ...(Array.isArray(enrichedV0Quotes) ? { quotes: enrichedV0Quotes } : {}),
       ...(hasUnmaskedContactAccess ? {} : { assignedVendors: [] }),
       quotesHidden: false,
-    }, effectiveUser, dbVendorMap);
+    }, effectiveUser, dbVendorMap, buyerAccount);
   }
 
   const windowEndMs = resolveRfqBiddingWindowEndMs(rfq);
@@ -1070,7 +1130,7 @@ function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
       quotesHidden: true,
       quotesHiddenUntil: new Date(unsealMs).toISOString(),
       quotesHiddenReason: RFQ_QUOTES_SEALED_REASON,
-    }, effectiveUser, dbVendorMap);
+    }, effectiveUser, dbVendorMap, buyerAccount);
   }
 
   const enrichedQuotes = Array.isArray(rfq.quotes)
@@ -1081,18 +1141,19 @@ function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
     ...rfq,
     ...(Array.isArray(enrichedQuotes) ? { quotes: enrichedQuotes } : {}),
     quotesHidden: false,
-  }, effectiveUser, dbVendorMap);
+  }, effectiveUser, dbVendorMap, buyerAccount);
 }
 
-async function applyRfqVisibilityWithMasterContacts(rfqOrList, role, user = null) {
+async function applyRfqVisibilityWithMasterContacts(rfqOrList, role, user = null, buyerAccount = null) {
   const isList = Array.isArray(rfqOrList);
   const list = isList ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
   if (list.length === 0) return rfqOrList;
   const effectiveUser = role && typeof role === 'object' ? role : user || { role };
   const effectiveRole = String(effectiveUser.role || role || '').trim().toLowerCase();
   if (effectiveRole === 'vendor') return rfqOrList;
-  const dbVendorMap = await hydrateVendorMasterMapForRfqs(list, effectiveUser);
-  const processed = list.map((rfq) => applyQuotesVisibility(rfq, role, user, dbVendorMap));
+  const effectiveBuyerAccount = await resolveBuyerAccountForMode3(effectiveUser, list, buyerAccount);
+  const dbVendorMap = await hydrateVendorMasterMapForRfqs(list, effectiveUser, effectiveBuyerAccount);
+  const processed = list.map((rfq) => applyQuotesVisibility(rfq, role, user, dbVendorMap, effectiveBuyerAccount));
   return isList ? processed : processed[0];
 }
 
@@ -1485,11 +1546,17 @@ async function getRFQs(req, res, next) {
     rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     rfqs = rfqs.slice(0, limit);
     const summaryOnly = req.query && req.query.summary === 'true';
-    if (!summaryOnly && scope.role !== 'vendor' && canAccessUnmaskedVendorContacts(req.user || scope.user)) {
+    const shouldHydrateContacts =
+      !summaryOnly &&
+      scope.role !== 'vendor' &&
+      (canAccessUnmaskedVendorContacts(req.user || scope.user) ||
+        (scope.role === 'buyer' && rfqs.some((r) => isMode3SourcingMode(r))));
+    if (shouldHydrateContacts) {
       rfqs = await applyRfqVisibilityWithMasterContacts(
         rfqs,
         scope.role || (req.user && req.user.role),
-        req.user || scope.user || null
+        req.user || scope.user || null,
+        scope.buyerAccount || null
       );
     }
     const data = summaryOnly
@@ -1638,13 +1705,15 @@ async function getAllRFQs(req, res, next) {
           }),
         }));
     } else {
-      const dbVendorMap = await hydrateVendorMasterMapForRfqs(pageResult.rows, req.user || null);
+      const mode3BuyerAccount = await resolveBuyerAccountForMode3(req.user || null, pageResult.rows);
+      const dbVendorMap = await hydrateVendorMasterMapForRfqs(pageResult.rows, req.user || null, mode3BuyerAccount);
       data = pageResult.rows.map((r) => {
         if (!Array.isArray(r?.followUpData?.vendors)) return stripHeavyRfqListFields(r);
         const visibilityApplied = applyBuyerVendorContactVisibility(
           { followUpData: r.followUpData, sourcingMode: r.sourcingMode, assignedVendors: r.assignedVendors, quotes: r.quotes, createdAt: r.createdAt },
           req.user || null,
-          dbVendorMap
+          dbVendorMap,
+          mode3BuyerAccount
         );
         return stripHeavyRfqListFields({ ...r, followUpData: visibilityApplied.followUpData });
       });

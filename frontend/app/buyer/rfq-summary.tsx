@@ -261,7 +261,17 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   );
   const [showColumnSettings, setShowColumnSettings] = useState(false);
 
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
+  const verticalScrollRef = useRef<HTMLDivElement | null>(null);
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const isSyncingScroll = useRef(false);
+  const isSyncingVerticalScroll = useRef(false);
+  const scrollSyncRafRef = useRef<number | null>(null);
+  const verticalScrollSyncRafRef = useRef<number | null>(null);
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
+  const [tableScrollHeight, setTableScrollHeight] = useState(0);
+  const [hasVerticalOverflow, setHasVerticalOverflow] = useState(false);
 
   const sortedRFQs = useMemo(() => sortTableRows(filteredRFQs, tableSort), [filteredRFQs, tableSort]);
 
@@ -270,6 +280,99 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   const currentPage = Math.min(page, totalPages);
   const startIndex = (currentPage - 1) * pageSize;
   const visibleRFQs = sortedRFQs.slice(startIndex, startIndex + pageSize);
+
+  const syncScrollPosition = (
+    lockRef: React.MutableRefObject<boolean>,
+    rafRef: React.MutableRefObject<number | null>,
+    source: HTMLDivElement | null,
+    target: HTMLDivElement | null,
+    axis: 'scrollLeft' | 'scrollTop'
+  ) => {
+    if (lockRef.current || !source || !target) return;
+    const nextPos = source[axis];
+    if (Math.abs(target[axis] - nextPos) < 1) return;
+    lockRef.current = true;
+    target[axis] = nextPos;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      lockRef.current = false;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (scrollSyncRafRef.current !== null) {
+        cancelAnimationFrame(scrollSyncRafRef.current);
+      }
+      if (verticalScrollSyncRafRef.current !== null) {
+        cancelAnimationFrame(verticalScrollSyncRafRef.current);
+      }
+    };
+  }, []);
+
+  const handleTopScroll = () => {
+    syncScrollPosition(isSyncingScroll, scrollSyncRafRef, topScrollRef.current, tableContainerRef.current, 'scrollLeft');
+  };
+
+  const handleVerticalScroll = () => {
+    syncScrollPosition(
+      isSyncingVerticalScroll,
+      verticalScrollSyncRafRef,
+      verticalScrollRef.current,
+      tableContainerRef.current,
+      'scrollTop'
+    );
+  };
+
+  const handleTableScroll = () => {
+    syncScrollPosition(isSyncingScroll, scrollSyncRafRef, tableContainerRef.current, topScrollRef.current, 'scrollLeft');
+    syncScrollPosition(
+      isSyncingVerticalScroll,
+      verticalScrollSyncRafRef,
+      tableContainerRef.current,
+      verticalScrollRef.current,
+      'scrollTop'
+    );
+  };
+
+  useEffect(() => {
+    const el = tableContainerRef.current;
+    const tbl = tableRef.current;
+    const updateScrollMetrics = () => {
+      if (!tableContainerRef.current) return;
+      const { scrollWidth, scrollHeight, clientHeight } = tableContainerRef.current;
+      setTableScrollWidth(scrollWidth);
+      setTableScrollHeight(scrollHeight);
+      setHasVerticalOverflow(scrollHeight > clientHeight);
+    };
+    updateScrollMetrics();
+    window.addEventListener('resize', updateScrollMetrics);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateScrollMetrics);
+      if (el) observer.observe(el);
+      if (tbl) observer.observe(tbl);
+    }
+    return () => {
+      window.removeEventListener('resize', updateScrollMetrics);
+      observer?.disconnect();
+    };
+  }, [columns, visibleRFQs, isRFQListLoading]);
+
+  const hasVisibleRows = visibleRFQs.length > 0;
+  useEffect(() => {
+    const el = tableContainerRef.current;
+    if (!el) return;
+    const handleShiftWheel = (event: WheelEvent) => {
+      if (event.shiftKey && event.deltaX === 0 && event.deltaY !== 0 && el.scrollWidth > el.clientWidth) {
+        event.preventDefault();
+        const step = event.deltaMode === 1 ? 16 : 1;
+        el.scrollLeft += event.deltaY * step;
+      }
+    };
+    el.addEventListener('wheel', handleShiftWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleShiftWheel);
+  }, [hasVisibleRows]);
 
   const paginationItems = useMemo(
     () => getPaginationItems(currentPage, totalPages),
@@ -595,12 +698,39 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0 min-w-0 glass-panel rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 overflow-hidden w-full max-w-full">
-          <div
-            ref={tableContainerRef}
-            data-testid="rfq-summary-table-container"
-            className="flex-1 min-h-[360px] max-h-[calc(100vh-300px)] overflow-auto no-scrollbar w-full max-w-full min-w-0"
-          >
-            <table className="w-full text-left text-xs border-collapse">
+          {/* Top horizontal scroller matching Vendor Directory */}
+          <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50">
+            <div
+              ref={topScrollRef}
+              data-testid="rfq-summary-top-scroller"
+              onScroll={handleTopScroll}
+              className="w-full flex-1 min-w-0 overflow-x-auto overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
+              style={{ height: '14px' }}
+              tabIndex={-1}
+              aria-hidden="true"
+            >
+              <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, height: '1px' }} />
+            </div>
+            {hasVerticalOverflow && (
+              <div
+                className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
+                style={{ height: '14px' }}
+                aria-hidden="true"
+              />
+            )}
+          </div>
+
+          <div className="flex-1 flex items-stretch min-h-0 w-full">
+            <div
+              ref={tableContainerRef}
+              onScroll={handleTableScroll}
+              data-testid="rfq-summary-table-container"
+              className="flex-1 min-h-[360px] max-h-[calc(100vh-300px)] overflow-x-auto overflow-y-auto vendor-directory-table-scroll vendor-directory-main-scroll w-full max-w-full min-w-0 focus:outline-none"
+              tabIndex={0}
+              role="region"
+              aria-label={RFQ.tableCaption}
+            >
+              <table ref={tableRef} className="w-full text-left text-xs border-collapse">
               <caption className="sr-only">{RFQ.tableCaption}</caption>
               <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-gray-950 text-slate-700 dark:text-gray-300 text-[10px] uppercase tracking-wider font-bold border-b border-slate-200 dark:border-gray-800">
                 <tr>
@@ -797,6 +927,19 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                 )}
               </tbody>
             </table>
+            </div>
+            {hasVerticalOverflow && (
+              <div
+                ref={verticalScrollRef}
+                data-testid="rfq-summary-vertical-scroller"
+                onScroll={handleVerticalScroll}
+                className="w-[14px] shrink-0 max-h-[calc(100vh-300px)] border-l border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50 vendor-directory-table-scroll vendor-directory-firefox-vscroll focus:outline-none"
+                tabIndex={-1}
+                aria-hidden="true"
+              >
+                <div style={{ width: '1px', height: `${tableScrollHeight}px` }} />
+              </div>
+            )}
           </div>
 
           {/* ── Pinned Full-Width Pagination Bar ── */}

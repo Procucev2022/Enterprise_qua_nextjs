@@ -494,11 +494,12 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     expect(screen.getByTestId('vendor-category-extra-v-manual-1')).toHaveTextContent('+2');
     expect(screen.getByTestId('vendor-rating-pill-v-unassigned-rated')).toHaveTextContent('3.1');
 
-    // Default 7 columns fit without horizontal scrollbar
-    expect(screen.queryByTestId('vendor-directory-top-scroller')).not.toBeInTheDocument();
-    expect(screen.getByTestId('vendor-directory-table-container')).toHaveClass('overflow-x-hidden');
+    // Top horizontal scrollbar is always visible even with default 7 columns
+    expect(screen.getByTestId('vendor-directory-top-scroller')).toBeInTheDocument();
+    expect(screen.getByTestId('vendor-directory-top-scroller')).toHaveClass('overflow-x-scroll');
+    expect(screen.getByTestId('vendor-directory-table-container')).toHaveClass('overflow-x-auto');
 
-    // Enable an extra column via Gear icon -> horizontal scroll appears automatically
+    // Enable an extra column via Gear icon -> horizontal scroll remains visible and active
     const gearBtn = screen.getByRole('button', { name: /column settings/i });
     expect(gearBtn.querySelector('svg')).toBeInTheDocument();
     fireEvent.click(gearBtn);

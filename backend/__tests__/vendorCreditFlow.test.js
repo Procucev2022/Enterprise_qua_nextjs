@@ -227,27 +227,14 @@ Lead Time: 10 days
       expect(result.detail).toContain(rfq6.rfqNumber);
       expect(result.detail).toContain(testVendor.name);
 
-      // Verify exhaustion email sent with RFQ context and mandatory quotation requirements
-      expect(exhaustedEmailSpy).toHaveBeenCalledTimes(1);
-      expect(exhaustedEmailSpy).toHaveBeenCalledWith(
-        vendorEmail,
-        expect.objectContaining({
-          rfqNumber: rfq6.rfqNumber,
-          rfqTitle: rfq6.title,
-          vendorName: testVendor.name,
-          rfq: expect.objectContaining({
-            id: rfq6.id,
-            rfqNumber: rfq6.rfqNumber,
-            currency: 'INR',
-          }),
-        })
-      );
+      // Zero outbound vendor emails on VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
+      expect(exhaustedEmailSpy).not.toHaveBeenCalled();
 
       // Verify NO bid was created on RFQ 6
       expect(addQuoteSpy).not.toHaveBeenCalled();
       expect(rfq6.quotes).toHaveLength(0);
 
-      // Replying again to the email without subscribing: acknowledged with exhaustion email, NO BID created
+      // Replying again to the email without subscribing: NO outbound email, NO BID created
       const replyAgainEml = `From: ${vendorEmail}
 To: vendor-smtp@supplier.test
 Subject: Re: Action Required – 5 Free Quotation Credits Exhausted for RFQ #${rfq6.rfqNumber}
@@ -261,7 +248,7 @@ Please accept my quotation at INR 28,000.
       expect(resultAgain.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
       expect(addQuoteSpy).not.toHaveBeenCalled();
       expect(rfq6.quotes).toHaveLength(0);
-      expect(exhaustedEmailSpy).toHaveBeenCalledTimes(2);
+      expect(exhaustedEmailSpy).not.toHaveBeenCalled();
     });
 
     test('Step 4 & 5: Vendor upgrades subscription -> subsequent quotation succeeds and bid is created', async () => {
@@ -306,7 +293,7 @@ Remarks: Post-upgrade quotation
       expect(updatedRfq6.quotes).toHaveLength(1);
       expect(updatedRfq6.quotes[0].unitPrice).toBe(27500);
       expect(updatedRfq6.quotes[0].vendorName).toBe(testVendor.name);
-      expect(ackSpy).toHaveBeenCalled();
+      expect(ackSpy).not.toHaveBeenCalled();
     });
   });
 

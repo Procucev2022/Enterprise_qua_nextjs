@@ -760,6 +760,7 @@ export async function fetchAllVendors(
     category = '',
     majors = [],
     minors = [],
+    buckets = [],
     publicOnly = false,
     state = '',
     city = '',
@@ -810,6 +811,14 @@ export async function fetchAllVendors(
   if (cleanCategory) params.set('category', cleanCategory);
   if (cleanMajors.length > 0) params.set('majors', joinCappedFilterValues(cleanMajors));
   if (cleanMinors.length > 0) params.set('minors', joinCappedFilterValues(cleanMinors));
+  if (Array.isArray(buckets) && buckets.length > 0) {
+    const cleanBuckets = buckets
+      .map((b) => ({ division: toStoredCategory(b.division), category: toStoredCategory(b.category) }))
+      .filter((b) => b.category.length > 0);
+    if (cleanBuckets.length > 0) {
+      params.set('buckets', JSON.stringify(cleanBuckets));
+    }
+  }
   if (state.trim()) params.set('state', state.trim());
   if (city.trim()) params.set('city', city.trim());
   const cleanPincode = String(pincode || '').replace(/\s+/g, '');

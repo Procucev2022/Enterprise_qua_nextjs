@@ -6794,15 +6794,51 @@ class StoreService {
     const quoteFinal = hasResubmitted
       ? (numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal)
       : null;
+    const revisionCount = Math.max(0, submissionCount - 1);
+    const initialLineItems = previousQuote?.initialLineItems
+      || (Array.isArray(incomingQuote?.initialLineItems) ? incomingQuote.initialLineItems : undefined)
+      || (normalizedLines ? normalizedLines.map((li) => ({ ...li })) : undefined);
+    const prevRevisionHistory = Array.isArray(previousQuote?.revisionHistory)
+      ? previousQuote.revisionHistory
+      : [];
+    const changedFields = previousQuote
+      ? [
+          ...(numOrNull(incomingQuote?.unitPrice) !== numOrNull(previousQuote?.unitPrice) ? ['unitPrice'] : []),
+          ...(numOrNull(incomingQuote?.totalPrice) !== numOrNull(previousQuote?.totalPrice) ? ['totalPrice'] : []),
+          ...(incomingQuote?.leadTimeDays !== undefined && incomingQuote?.leadTimeDays !== previousQuote?.leadTimeDays ? ['leadTimeDays'] : []),
+          ...(incomingQuote?.warrantyYears !== undefined && incomingQuote?.warrantyYears !== previousQuote?.warrantyYears ? ['warrantyYears'] : []),
+          ...(incomingQuote?.gstPercent !== undefined && incomingQuote?.gstPercent !== previousQuote?.gstPercent ? ['gstPercent'] : []),
+          ...(incomingQuote?.paymentTerms !== undefined && incomingQuote?.paymentTerms !== previousQuote?.paymentTerms ? ['paymentTerms'] : []),
+          ...(incomingQuote?.remarks !== undefined && incomingQuote?.remarks !== previousQuote?.remarks ? ['remarks'] : []),
+        ]
+      : [];
+    const revisionHistory = previousQuote
+      ? [
+          ...prevRevisionHistory,
+          {
+            submissionNumber: submissionCount,
+            timestamp: incomingQuote?.submittedAt || new Date().toISOString(),
+            submittedByEmail: incomingQuote?.submittedByEmail || null,
+            sourceMessageId: incomingQuote?.sourceMessageId || null,
+            source: incomingQuote?.source || 'portal',
+            changedFields,
+          },
+        ]
+      : prevRevisionHistory;
 
     return {
       ...incomingQuote,
+      ...(previousQuote?.id ? { id: previousQuote.id } : {}),
       currency: quoteCurrency,
       ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
       submissionCount,
+      revisionCount,
       hasResubmitted,
       ...(quoteInitialUnit !== null ? { initialUnitPrice: quoteInitialUnit } : {}),
       ...(quoteInitial !== null ? { initialQuotedPrice: quoteInitial } : {}),
+      ...(quoteInitial !== null ? { initialTotalAmount: quoteInitial } : {}),
+      ...(initialLineItems ? { initialLineItems } : {}),
+      ...(revisionHistory.length > 0 ? { revisionHistory } : {}),
       finalUnitPrice: quoteFinalUnit,
       finalNegotiatedPrice: quoteFinal,
       ...(normalizedLines ? { lineItemQuotes: normalizedLines } : {}),
@@ -7057,9 +7093,10 @@ class StoreService {
         throw persistError;
       }
 
-      const vendorHasSubmitted = Array.isArray(rfq.quotes) && rfq.quotes.some(
-        (existingQuote) => String(existingQuote.vendorId) === String(vendor.id)
-      );
+      const existingVendorQuote = Array.isArray(rfq.quotes)
+        ? rfq.quotes.find((existingQuote) => existingQuote && String(existingQuote.vendorId) === String(vendor.id))
+        : null;
+      const vendorHasSubmitted = Boolean(existingVendorQuote);
       const vendorHasCreditMarker = listContainsRfq(vendor.quotedRfqIds, rfq.id, rfq.rfqNumber);
       const isResubmission = vendorHasSubmitted || vendorHasCreditMarker;
       const eligibility = this.checkVendorQuotationEligibility(vendor, rfq);
@@ -7071,7 +7108,8 @@ class StoreService {
         throw error;
       }
 
-      const durableQuote = { ...quote, id: durableQuoteId };
+      const resolvedQuoteId = existingVendorQuote?.id || durableQuoteId;
+      const durableQuote = { ...quote, id: resolvedQuoteId };
       const cachedIndex = this.rfqs.findIndex((item) => item.id === rfq.id);
       const previousCached = cachedIndex === -1 ? null : this.rfqs[cachedIndex];
       if (cachedIndex === -1) this.rfqs.unshift(rfq);
@@ -7096,7 +7134,8 @@ class StoreService {
           rfq.id
         )
         : null;
-      const vendorQuoteAcknowledgementEventId = vendorQuoteAcknowledgement?.recipientEmail
+      const isEmailQuoteSource = String(quote?.source || '').trim().toLowerCase() === 'email';
+      const vendorQuoteAcknowledgementEventId = !isEmailQuoteSource && vendorQuoteAcknowledgement?.recipientEmail
         ? eventOutboxService.buildEventOutboxId(
           EVENT_OUTBOX_TYPES.RFQ_VENDOR_QUOTE_ACK_EMAIL,
           `${rfq.id}:${vendorQuoteAcknowledgement.idempotencyKey || durableQuoteId}`
@@ -9630,7 +9669,8 @@ class StoreService {
     // instead of discarding the UI shortlist and auto-inviting MAX_PROCUCEV_PER_CATEGORY unevaluated vendors.
     const existingAssignedList = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
     const mode3MaxVendors = VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS || 50;
-    if (isV3) {
+    const isEmailMode3 = isV3 && rfq.source === 'email_gateway';
+    if (isV3 && !isEmailMode3) {
       const explicitProcucev = existingAssignedList.filter((v) => this.isProcucevVendor(this._storedVendorRecord(v)));
       if (explicitProcucev.length > 0) {
         const cappedIds = new Set();
@@ -9735,19 +9775,39 @@ class StoreService {
     let procucevShortfalls = [];
     if (isV3) {
       const mode3VendorQueries = require('../db/mode3VendorQueries');
+      // Email-originated Mode 3 RFQs assign up to 25 Procucev vendors per distinct category,
+      // capped globally at MODE3_MAX_VENDORS (50):
+      //   1 category  -> 25,  2 categories -> 50,  3+ categories -> 50.
+      const effectiveMode3Limit = isEmailMode3
+        ? Math.min(Math.max(targetCategories.length, 1) * maxProcucevPerCat, mode3MaxVendors)
+        : mode3MaxVendors;
       const lookupMajors = Array.from(new Set([
         ...categories,
         ...(minorScoped ? this._majorCategoriesForMinors(minors, { allMajors: true }) : []),
         ...signals.filter((s) => !minors.includes(s)),
       ].filter(Boolean)));
+      const mode3Buckets = [];
+      const seenMode3BucketKeys = new Set();
+      for (const entity of Array.isArray(rfq.extractedEntities) ? rfq.extractedEntities : []) {
+        const division = String(entity?.majorCategory || entity?.category || '').trim();
+        const category = String(entity?.minorCategory || entity?.minor || '').trim();
+        if (!category || category.toLowerCase() === 'all') continue;
+        const bKey = mode3VendorQueries.buildMode3BucketKey
+          ? mode3VendorQueries.buildMode3BucketKey(division, category)
+          : `${division.toLowerCase()}::${category.toLowerCase()}`;
+        if (seenMode3BucketKeys.has(bKey)) continue;
+        seenMode3BucketKeys.add(bKey);
+        mode3Buckets.push({ division, category });
+      }
       if (pool.hasStorage()) {
         try {
           sortedProcucev = await mode3VendorQueries.getMode3RankedPublicVendorsFromDB({
             minors,
             majors: lookupMajors,
+            ...(mode3Buckets.length > 0 ? { buckets: mode3Buckets } : {}),
             pincode: targetLocation.pincode || '',
             location: targetLocation.location || '',
-            limit: mode3MaxVendors,
+            limit: effectiveMode3Limit,
             domainQueries,
             storeService: this,
           });
@@ -9770,12 +9830,34 @@ class StoreService {
             if (sc !== null) evalMap.set(vid, sc);
           }
         }
-        sortedProcucev = mode3VendorQueries.annotateAndRankMode3Vendors(inMemory, {
-          evaluationScoresByVendorId: evalMap,
-          matchType: minorScoped ? 'minor' : 'major',
-          destination: targetLocation,
-          limit: mode3MaxVendors,
-        });
+        const bucketKeys = minorScoped && minors.length > 0 ? minors : categories;
+        if (bucketKeys.length > 1) {
+          const buckets = bucketKeys.map((cat) => {
+            const catPool = inMemory.filter((v) =>
+              minorScoped
+                ? this.vendorCoversMinorCategory(v, cat)
+                : String(v?.majorCategory || v?.category || '').trim().toLowerCase() === String(cat || '').trim().toLowerCase()
+            );
+            return {
+              category: cat,
+              vendors: mode3VendorQueries.annotateAndRankMode3Vendors(catPool, {
+                evaluationScoresByVendorId: evalMap,
+                matchType: minorScoped ? 'minor' : 'major',
+                destination: targetLocation,
+                limit: mode3VendorQueries.computePerCategoryLimit(bucketKeys.length, effectiveMode3Limit),
+              }),
+            };
+          });
+          sortedProcucev = mode3VendorQueries.interleaveMode3CategoryBuckets(buckets, { limit: effectiveMode3Limit });
+        }
+        if (!Array.isArray(sortedProcucev) || sortedProcucev.length === 0) {
+          sortedProcucev = mode3VendorQueries.annotateAndRankMode3Vendors(inMemory, {
+            evaluationScoresByVendorId: evalMap,
+            matchType: minorScoped ? 'minor' : 'major',
+            destination: targetLocation,
+            limit: effectiveMode3Limit,
+          });
+        }
       }
     } else if (!isV1) {
       let dbMatches = [];
