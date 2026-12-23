@@ -2178,6 +2178,12 @@ async function createRFQ(req, res, next) {
       body.sourcingMode = RFQ_MODE_MAP[normalizedKey] || body.sourcingMode;
     }
 
+    const effectiveMode = String(body.sourcingMode || 'mode_0').trim().toLowerCase();
+    const isMode0 = effectiveMode === 'mode_0' || effectiveMode === 'v0' || effectiveMode === 'version_0';
+    const isBuyerRole = !req.user?.role || req.user.role === 'buyer';
+    const rawNotifMode = String(body.notificationMode || '').trim().toLowerCase();
+    body.notificationMode = !isMode0 && isBuyerRole && rawNotifMode === 'fast' ? 'fast' : 'normal';
+
     // Server-side re-validation of the buyer's subscription entitlement —
     // mirrors the vendor download-quota check below (generateEmailPreview).
     // The frontend already gates on the same rules (store.tsx's addNewRFQ) for

@@ -922,6 +922,7 @@ const VALIDATION_SCHEMAS = {
     sharedBuyerAccountIds: { type: 'array', required: false },
     sharedBuyerEmails: { type: 'array', required: false },
     assignedVendors: { type: 'array', required: false },
+    notificationMode: { type: 'string', required: false, enum: ['normal', 'fast'] },
   },
 
   // Edit of an existing RFQ (PUT /api/rfqs/:id).

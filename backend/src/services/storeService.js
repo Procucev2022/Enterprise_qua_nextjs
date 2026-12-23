@@ -5150,6 +5150,13 @@ class StoreService {
     return candidate;
   }
 
+  _effectiveVendorLimitPerCategory(rfq, baseLimit) {
+    const mode = String(rfq?.sourcingMode || '').trim().toLowerCase();
+    const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
+    const isFast = !isV0 && String(rfq?.notificationMode || '').trim().toLowerCase() === 'fast';
+    return isFast ? Math.min(Number(baseLimit) || 25, 10) : baseLimit;
+  }
+
   createRFQ(rfqData, requestingBuyerAccount = null, { deferPersistence = false, deferSideEffects = false, deferVendorPlan = false } = {}) {
     const rfqTitle = String(rfqData.title ?? '').trim();
     if (!rfqTitle) {
@@ -5306,6 +5313,15 @@ class StoreService {
       sourcingMode: rfqData.source === 'email_gateway'
         ? (resolvedBuyer ? resolveBuyerSourcingMode(resolvedBuyer) : (rfqData.sourcingMode || 'mode_0'))
         : (rfqData.sourcingMode || (resolvedBuyer && resolvedBuyer.subscriptionPlan && resolvedBuyer.subscriptionPlan !== 'free_trial' ? resolveBuyerSourcingMode(resolvedBuyer) : 'mode_1')),
+      notificationMode: (() => {
+        const mode = rfqData.source === 'email_gateway'
+          ? (resolvedBuyer ? resolveBuyerSourcingMode(resolvedBuyer) : (rfqData.sourcingMode || 'mode_0'))
+          : (rfqData.sourcingMode || (resolvedBuyer && resolvedBuyer.subscriptionPlan && resolvedBuyer.subscriptionPlan !== 'free_trial' ? resolveBuyerSourcingMode(resolvedBuyer) : 'mode_1'));
+        const isV0Mode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
+        return !isV0Mode && String(rfqData.notificationMode || '').trim().toLowerCase() === 'fast'
+          ? 'fast'
+          : 'normal';
+      })(),
       quotesCount: rfqData.quotes ? rfqData.quotes.length : 0,
       chasingActive: rfqData.chasingActive !== undefined ? rfqData.chasingActive : true,
       allocatedTime: rfqData.allocatedTime || RFQ_DEFAULTS.ALLOCATED_TIME,
@@ -5700,8 +5716,8 @@ class StoreService {
     // the client-supplied assignedVendors already contains (the buyer's own
     // roster, category-filtered on the frontend).
     if (!deferVendorPlan && !newRFQ.needsCategoryManagerAssignment && !newRFQ.categoryNotAvailable && (newRFQ.sourcingMode === 'mode_2' || newRFQ.sourcingMode === 'v2' || newRFQ.sourcingMode === 'version_2' || newRFQ.source === 'email_gateway')) {
-      const maxClientPerCat = VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY;
-      const maxProcucevPerCat = VENDOR_ASSIGNMENT_LIMITS.MAX_PROCUCEV_PER_CATEGORY;
+      const maxClientPerCat = this._effectiveVendorLimitPerCategory(newRFQ, VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY);
+      const maxProcucevPerCat = this._effectiveVendorLimitPerCategory(newRFQ, VENDOR_ASSIGNMENT_LIMITS.MAX_PROCUCEV_PER_CATEGORY);
       const categories = this._rfqDistinctCategories(newRFQ);
       const targetCategories = categories.length > 0 ? categories : (newRFQ.category ? [newRFQ.category] : []);
       const targetLocation = {
@@ -5775,7 +5791,7 @@ class StoreService {
         newRFQ.sourcingMode === 'v3' ||
         newRFQ.sourcingMode === 'version_3')
     ) {
-      const maxProcucevPerCat = VENDOR_ASSIGNMENT_LIMITS.MAX_PROCUCEV_PER_CATEGORY;
+      const maxProcucevPerCat = this._effectiveVendorLimitPerCategory(newRFQ, VENDOR_ASSIGNMENT_LIMITS.MAX_PROCUCEV_PER_CATEGORY);
       const categories = this._rfqDistinctCategories(newRFQ);
       const targetCategories = categories.length > 0 ? categories : (newRFQ.category ? [newRFQ.category] : []);
       const procucevCandidates = (minorScoped ? this._visibleVendorsForRFQ(newRFQ) : this.candidateVendorsForRFQ(newRFQ))
@@ -9638,8 +9654,8 @@ class StoreService {
       }
     }
 
-    const maxClientPerCat = VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY || 5;
-    const maxProcucevPerCat = VENDOR_ASSIGNMENT_LIMITS.MAX_PROCUCEV_PER_CATEGORY || 5;
+    const maxClientPerCat = this._effectiveVendorLimitPerCategory(rfq, VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY || 5);
+    const maxProcucevPerCat = this._effectiveVendorLimitPerCategory(rfq, VENDOR_ASSIGNMENT_LIMITS.MAX_PROCUCEV_PER_CATEGORY || 5);
     const signals = this._rfqCategorySignals(rfq);
     const categories = this._rfqDistinctCategories(rfq);
     const minors = this._rfqMinorCategories(rfq);

@@ -370,6 +370,8 @@ export interface ManualRFQForm {
   attachments: RFQAttachment[];
   /** `null` until the buyer chooses a sourcing mode. No mode is preselected. */
   sourcingMode: SourcingMode | null;
+  /** Vendor notification timing mode for Mode 1/2/3 RFQs. Defaults to `'normal'`. */
+  notificationMode?: 'normal' | 'fast';
 }
 
 /**
@@ -598,6 +600,7 @@ export interface RFQCreatePayload {
   majorCategory?: string;
   minorCategory?: string;
   sourcingMode: SourcingMode;
+  notificationMode?: 'normal' | 'fast';
   status: string;
   source: RFQSource;
   sourceFileName?: string;

@@ -452,6 +452,52 @@ function nextRetryJobId(jobId) {
   return `${base}-retry${retryNumberFromJobId(jobId) + 1}`;
 }
 
+const DAILY_AGGREGATED_VOICE_FILES = Object.freeze([
+  { count: 1, fileId: '326460', fileName: '1_One_RFQ_raised.wav' },
+  { count: 2, fileId: '326461', fileName: '2_Two_RFQs_raised.wav' },
+  { count: 3, fileId: '326462', fileName: '3_Three_RFQs_raised.wav' },
+  { count: 4, fileId: '326463', fileName: '4_Four_RFQs_raised.wav' },
+  { count: 5, fileId: '326464', fileName: '5_Five_RFQs_raised.wav' },
+  { count: 6, fileId: '326465', fileName: '6_Six_RFQs_raised.wav' },
+  { count: 7, fileId: '326466', fileName: '7_Seven_RFQs_raised.wav' },
+  { count: 8, fileId: '326469', fileName: '8_Eight_RFQs_raised.wav' },
+  { count: 9, fileId: '326470', fileName: '9_Nine_RFQs_raised.wav' },
+  { count: 10, fileId: '326471', fileName: '10_Ten_RFQs_raised.wav' },
+]);
+
+const DAILY_AGGREGATED_VOICE_FILE_11_PLUS = Object.freeze({
+  count: 11,
+  fileId: '326472',
+  fileName: '11_Ten_plus_RFQs_raised.wav',
+});
+
+/**
+ * Resolves the exact approved voice file ID and `.wav` filename for a vendor's
+ * daily aggregated RFQ count (1..10 and 11+).
+ * @param {number} rfqCount
+ * @returns {{ count: number, fileId: string, fileName: string } | null}
+ */
+function resolveAggregatedRfqVoiceFile(rfqCount) {
+  const n = Math.floor(Number(rfqCount) || 0);
+  if (n <= 0) return null;
+  if (n >= 11) return { ...DAILY_AGGREGATED_VOICE_FILE_11_PLUS };
+  return { ...DAILY_AGGREGATED_VOICE_FILES[n - 1] };
+}
+
+/**
+ * Returns the YYYY-MM-DD day key in the configured OBD timezone (IST by default).
+ * @param {Date|string|number} [date]
+ * @param {number} [offsetMinutes]
+ * @returns {string}
+ */
+function formatIstDayKey(date = new Date(), offsetMinutes = getTimezoneOffsetMinutes()) {
+  const base = date instanceof Date ? date : new Date(date);
+  const valid = Number.isNaN(base.getTime()) ? new Date() : base;
+  const shifted = new Date(valid.getTime() + offsetMinutes * 60000);
+  const pad = (v) => String(v).padStart(2, '0');
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`;
+}
+
 module.exports = {
   VENDOR_TYPES,
   CONDITIONS,
@@ -462,6 +508,8 @@ module.exports = {
   DEFAULT_RULES,
   DEFAULT_CALL_HOURS,
   RETRYABLE_CALL_STATUSES,
+  DAILY_AGGREGATED_VOICE_FILES,
+  DAILY_AGGREGATED_VOICE_FILE_11_PLUS,
   parseRules,
   getRules,
   clearRulesCache,
@@ -471,6 +519,8 @@ module.exports = {
   DEFAULT_MAX_CALLS_PER_VENDOR_PER_DAY,
   getMaxCallsPerVendorPerDay,
   startOfCallDay,
+  formatIstDayKey,
+  resolveAggregatedRfqVoiceFile,
   decideDailyVendorCall,
   mergeVendorWithRfq,
   classifyVendor,

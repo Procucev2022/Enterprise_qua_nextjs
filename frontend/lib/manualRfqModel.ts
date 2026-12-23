@@ -229,6 +229,7 @@ export function createEmptyManualRFQForm(): ManualRFQForm {
     lineItems: [createEmptyManualRFQLineItem()],
     attachments: [],
     sourcingMode: null,
+    notificationMode: 'normal',
   };
 }
 
@@ -525,6 +526,32 @@ export function syncHeaderCategory(form: ManualRFQForm): ManualRFQForm {
 }
 
 /**
+ * Per-category client vendor limit: 10 in Express Mode (non-Mode-0), otherwise `baseLimit` (25).
+ */
+export function resolveClientVendorLimitPerCategory(
+  sourcingMode: SourcingMode | null,
+  notificationMode: 'normal' | 'fast' | undefined,
+  baseLimit: number
+): number {
+  return sourcingMode !== 'mode_0' && notificationMode === 'fast'
+    ? Math.min(baseLimit, 10)
+    : baseLimit;
+}
+
+/**
+ * Mode 3 auto-selection pool cap: 10 per line item in Express Mode, otherwise `poolLength`.
+ */
+export function resolveMode3AutoPoolLimit(
+  notificationMode: 'normal' | 'fast' | undefined,
+  lineItemCount: number,
+  poolLength: number
+): number {
+  return notificationMode === 'fast'
+    ? Math.max(lineItemCount, 1) * 10
+    : poolLength;
+}
+
+/**
  * Build the POST /api/rfqs body.
  *
  * Carries no RFQ number. The server allocates it so the id follows the same
@@ -576,6 +603,10 @@ export function toRFQCreatePayload(
     majorCategory: header.majorCategory,
     minorCategory: header.minorCategory,
     sourcingMode: form.sourcingMode,
+    notificationMode:
+      form.sourcingMode === 'mode_1' || form.sourcingMode === 'mode_2' || form.sourcingMode === 'mode_3'
+        ? (form.notificationMode === 'fast' ? 'fast' : 'normal')
+        : 'normal',
     status: MANUAL.defaultStatus,
     source: source || 'manual_entry',
     // Zero rather than null: the column is NOT NULL, and zero is rendered as

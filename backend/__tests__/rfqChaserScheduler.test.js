@@ -66,6 +66,7 @@ afterEach(() => {
   jest.clearAllTimers();
   // Cancel any timers left in the registry so they don't leak into other suites
   scheduler.pendingTimers.forEach((_, rfqNumber) => scheduler.clearScheduledChasers(rfqNumber));
+  scheduler.clearScheduledChasers();
   scheduler.pendingTimers.clear();
   scheduler.pendingComparisonTimers.forEach((handle) => clearTimeout(handle));
   scheduler.pendingComparisonTimers.clear();
@@ -140,11 +141,10 @@ describe('scheduleVendorChaser', () => {
       ]);
       scheduler.scheduleVendorChaser(RFQ, VENDOR);
       const rows = persistSpy.mock.calls[4][0];
-      expect(rows).toHaveLength(5);
-      const raisedRow = rows.find((row) => row.id.endsWith('-call-raised'));
-      expect(raisedRow).toMatchObject({ channel: 'call' });
-      expect(minutesUntil(raisedRow)).toBe(2);
-      expect(minutesUntil(rows.find((row) => row.id.endsWith('-call')))).toBe(360);
+      expect(rows).toHaveLength(4);
+      const scheduledCallRow = rows.find((row) => row.channel === 'call');
+      expect(scheduledCallRow.id).toMatch(/^daily-call-/);
+      expect(minutesUntil(scheduledCallRow)).toBe(360);
     } finally {
       dateNowSpy.mockRestore();
       if (previousRules === undefined) delete process.env.OBD_CALL_RULES;
@@ -721,7 +721,7 @@ describe('durable buyer comparison notifications', () => {
 
 describe('scheduleRFQChasers', () => {
   test('creates 4 timers per vendor (2 vendors → 8 timers)', () => {
-    const vendors = [VENDOR, { ...VENDOR, id: 'v-999', name: 'Beta Supplies' }];
+    const vendors = [VENDOR, { ...VENDOR, id: 'v-999', name: 'Beta Supplies', phone: '+91-9988776655' }];
     scheduler.scheduleRFQChasers(RFQ, vendors);
     expect(scheduler.pendingTimers.get(RFQ.rfqNumber)).toHaveLength(8);
   });
