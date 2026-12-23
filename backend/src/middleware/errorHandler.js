@@ -60,6 +60,18 @@ function errorHandler(err, req, res, next) {
     });
   }
 
+  // Ensure CORS headers are always present on error responses so browsers read the JSON error
+  // instead of surfacing a generic "Failed to fetch" network error.
+  if (typeof res.getHeader === 'function' && typeof res.setHeader === 'function') {
+    if (!res.getHeader('Access-Control-Allow-Origin')) {
+      const origin = req.headers?.origin;
+      res.setHeader('Access-Control-Allow-Origin', origin || '*');
+    }
+    if (!res.getHeader('Access-Control-Allow-Headers')) {
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With,Accept');
+    }
+  }
+
   if (databaseOverloaded) res.setHeader('Retry-After', String(D1_OVERLOAD_CONFIG.RETRY_AFTER_SECONDS));
   res.status(statusCode).json({
     success: false,

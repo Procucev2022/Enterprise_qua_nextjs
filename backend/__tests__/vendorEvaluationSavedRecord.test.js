@@ -45,7 +45,7 @@ describe('getEvaluationsForVendorFromDB', () => {
 
     await expect(domainQueries.getEvaluationsForVendorFromDB(' v-1 ', 1)).resolves.toEqual([saved]);
     expect(query).toHaveBeenCalledWith(
-      expect.stringContaining('WHERE vendor_id = $1 ORDER BY created_at DESC LIMIT $2'),
+      expect.stringContaining('WHERE vendor_id = $1 ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC, id DESC LIMIT $2'),
       ['v-1', 1]
     );
   });

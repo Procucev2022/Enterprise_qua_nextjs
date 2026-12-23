@@ -2947,7 +2947,7 @@ export const UI_STRINGS = {
     rfqNotInEnquiriesTitle: 'RFQ Not Available',
     rfqNotInEnquiriesMessage: 'RFQ {rfqNumber} is not in your enquiry list. Check the RFQ number, or open your enquiries to see the RFQs assigned to your supplier account.',
     viewAllEnquiriesAction: 'View all enquiries',
-    evaluationSavedNotice: 'Your answers and the names of attached evidence files are saved to your vendor record. The files themselves are not uploaded.',
+    evaluationSavedNotice: 'Your answers are saved to your vendor record. Upload PDFs/documents in the Scan & Match Documents panel above to store files securely and verify evidence.',
     rfqProfileLoadFailed: 'Your supplier profile could not be loaded, so your quotation for this RFQ cannot be shown. Try again in a moment.',
     publicDirectory: {
       filterOptionsUnavailable: 'Filter options could not be loaded, so the category and state lists are empty. Reload the page to try again.',

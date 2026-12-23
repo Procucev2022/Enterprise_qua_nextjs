@@ -461,7 +461,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     const originalFetch = global.fetch;
     global.fetch = jest.fn(async (url: RequestInfo | URL) => {
       const target = String(url);
-      if (target.includes('/api/evaluations?limit=10')) {
+      if (target.includes('/api/evaluations?limit=')) {
         return {
           ok: true,
           json: async () => ({
@@ -616,6 +616,173 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       });
     } finally {
       global.fetch = originalFetch;
+    }
+  });
+
+  it('previews queued top-panel files (inline PDF and download fallback) and revokes object URLs on remove/unmount', async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origOpen = window.open;
+    const mockCreate = jest.fn(() => 'blob:mock-url');
+    const mockRevoke = jest.fn();
+    const mockOpen = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: mockCreate, configurable: true, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: mockRevoke, configurable: true, writable: true });
+    window.open = mockOpen;
+
+    try {
+      const { unmount } = renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+      const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+      const pdfFile = new File(['%PDF-1.4'], 'cert.pdf', { type: 'application/pdf' });
+      const txtFile = new File(['notes'], 'notes.txt', { type: 'text/plain' });
+
+      fireEvent.change(fileInput, { target: { files: [pdfFile, txtFile] } });
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'View cert.pdf' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'View notes.txt' })).toBeInTheDocument();
+      });
+
+      // PDF opens inline via window.open
+      fireEvent.click(screen.getByRole('button', { name: 'View cert.pdf' }));
+      expect(mockCreate).toHaveBeenCalledWith(pdfFile);
+      expect(mockOpen).toHaveBeenCalledWith('blob:mock-url', '_blank', 'noopener,noreferrer');
+
+      // Non-inline TXT triggers download fallback
+      const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      fireEvent.click(screen.getByRole('button', { name: 'View notes.txt' }));
+      expect(clickSpy).toHaveBeenCalled();
+      clickSpy.mockRestore();
+
+      // Remove revokes object URL
+      fireEvent.click(screen.getByRole('button', { name: 'Remove cert.pdf' }));
+      expect(mockRevoke).toHaveBeenCalledWith('blob:mock-url');
+
+      unmount();
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectURL, configurable: true, writable: true });
+      Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectURL, configurable: true, writable: true });
+      window.open = origOpen;
+    }
+  });
+
+  it('previews per-row attached files via local blob and stored evaluation document endpoint', async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origOpen = window.open;
+    const origFetch = global.fetch;
+    const mockCreate = jest.fn(() => 'blob:row-url');
+    const mockRevoke = jest.fn();
+    const mockOpen = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: mockCreate, configurable: true, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: mockRevoke, configurable: true, writable: true });
+    window.open = mockOpen;
+
+    try {
+      const QualificationFormWithSession = () => {
+        const { setCurrentUserSession } = useApp();
+        React.useEffect(() => {
+          setCurrentUserSession({
+            name: 'Vendor User',
+            email: 'vendor@apex.test',
+            role: 'vendor',
+            orgName: 'Apex Test',
+          });
+        }, [setCurrentUserSession]);
+        return <VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />;
+      };
+
+      global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+        const target = String(url);
+        if (target.includes('/api/evaluations?limit=')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'ev-row-1',
+                  overallScore: 46,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-23T10:00:00.000Z',
+                  questionBreakdown: [{ refId: 'M1-Q1', score: 5, weightedScore: 6.25, attachmentName: 'stored.pdf', remarks: '' }],
+                  documents: [{ id: 'd1', type: 'Commercial Payment Terms', name: 'stored.pdf', uploadDate: '2026-12-23', verified: false, status: 'Pending Review' }],
+                },
+                {
+                  id: 'ev-row-0',
+                  overallScore: 11,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-22T10:00:00.000Z',
+                  questionBreakdown: [],
+                  documents: [],
+                },
+              ],
+            }),
+          } as unknown as Response;
+        }
+        if (target.includes('/api/evaluations/analyze-documents')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_row_1',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'MATCHED',
+                verified_overall_score: 50,
+                indicator_score_found_only: 50,
+                evidence_coverage_pct: 50,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 0,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: false,
+                criteria_results: [],
+                uploaded_documents: [
+                  { doc_id: 'doc_stored_1', filename: 'stored.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (target.includes('/documents/doc_stored_1')) {
+          return {
+            ok: true,
+            headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/pdf' : 'inline; filename="stored.pdf"') },
+            blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      await act(async () => {
+        renderWithProvider(<QualificationFormWithSession />);
+      });
+      await waitFor(() => {
+        expect(screen.getByText('stored.pdf')).toBeInTheDocument();
+      });
+
+      // Scan a separate file so analysisRun.uploaded_documents populates with stored.pdf
+      const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+      fireEvent.change(fileInput, { target: { files: [new File(['%PDF'], 'scan.pdf', { type: 'application/pdf' })] } });
+      fireEvent.click(screen.getByRole('button', { name: /Scan & Match Documents/i }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'View stored.pdf' })).toBeInTheDocument();
+      });
+
+      // Click View on per-row stored.pdf -> fetches blob & opens inline
+      fireEvent.click(screen.getByRole('button', { name: 'View stored.pdf' }));
+      await waitFor(() => {
+        expect(mockOpen).toHaveBeenCalledWith('blob:row-url', '_blank', 'noopener,noreferrer');
+      });
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectURL, configurable: true, writable: true });
+      Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectURL, configurable: true, writable: true });
+      window.open = origOpen;
+      global.fetch = origFetch;
     }
   });
 });

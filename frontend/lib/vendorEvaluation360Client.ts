@@ -130,6 +130,8 @@ export interface OverrideEvidenceResult {
   error?: string;
 }
 
+const ANALYZE_DOCUMENTS_TIMEOUT_MS = 90_000;
+
 export async function analyzeEvaluationDocuments(params: {
   files: File[];
   vendorId?: string;
@@ -137,7 +139,11 @@ export async function analyzeEvaluationDocuments(params: {
   targetBoqSummary?: string | null;
   selfScores?: Record<string, number>;
   rubricVersion?: string;
+  timeoutMs?: number;
 }): Promise<AnalyzeDocumentsResult> {
+  const controller = new AbortController();
+  const timeoutMs = params.timeoutMs ?? ANALYZE_DOCUMENTS_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const token = authClient.getToken();
     const formData = new FormData();
@@ -156,9 +162,17 @@ export async function analyzeEvaluationDocuments(params: {
       method: 'POST',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: formData,
+      signal: controller.signal,
     });
     const json = await res.json().catch((): { success?: boolean; data?: EvaluationAnalysisRun; error?: string } => ({}));
     if (!res.ok || !json.success || !json.data) {
+      if (res.status === 413) {
+        return {
+          success: false,
+          data: null,
+          error: json.error || 'Upload payload too large (HTTP 413). Please try scanning smaller batches of 3–5 PDFs at a time.',
+        };
+      }
       return {
         success: false,
         data: null,
@@ -167,11 +181,28 @@ export async function analyzeEvaluationDocuments(params: {
     }
     return { success: true, data: json.data };
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        success: false,
+        data: null,
+        error: 'Document scan timed out. Please try scanning smaller batches of 3–5 PDFs at a time.',
+      };
+    }
+    const rawMsg = err instanceof Error ? err.message : '';
+    if (!rawMsg || /failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+      return {
+        success: false,
+        data: null,
+        error: 'Unable to reach the document analysis service (network/CORS or server limit reached). If uploading many or large PDFs, please try scanning smaller batches of 3–5 PDFs at a time.',
+      };
+    }
     return {
       success: false,
       data: null,
-      error: err instanceof Error ? err.message : 'Network error analyzing evaluation documents.',
+      error: rawMsg,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

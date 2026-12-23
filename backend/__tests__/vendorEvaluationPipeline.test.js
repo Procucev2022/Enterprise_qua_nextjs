@@ -692,4 +692,60 @@ describe('Vendor Evaluation 3-Stage Pipeline — 12 Golden Fixture Scenarios', (
     expect(validateLlmOutput({}).valid).toBe(false);
     expect(validateLlmOutput({ criteria_results: [] }).valid).toBe(true);
   });
+
+  test('regression: blank / unrelated PDF chunk returns 0 verified pts and 0% evidence_coverage_pct without crashing', async () => {
+    const blankChunk = makeChunk({
+      document_id: 'doc_blank',
+      filename: 'unrelated_flyer.pdf',
+      text: 'Welcome to our summer event flyer with snacks and games.',
+      extraction_status: 'OK',
+    });
+
+    const res = await runEvaluationPipeline({
+      chunks: [blankChunk],
+      vendorProfile: BASE_VENDOR,
+      currentDate: '2026-12-23',
+      llmRunner: async () => ({
+        model: 'mock-gemini',
+        data: {
+          vendor_identity: { identity_status: 'NOT_FOUND_IN_DOC' },
+          extracted_facts: [],
+          criteria_results: [],
+          security_flags: [],
+        },
+      }),
+    });
+
+    expect(res.verified_overall_score).toBe(0);
+    expect(res.evidence_coverage_pct).toBe(0);
+    expect(res.indicator_score_found_only).toBeNull();
+    expect(res.identity_status).toBe('NOT_FOUND_IN_DOC');
+  });
+
+  test('regression: STUB_UNIMPLEMENTED and PARSE_ERROR chunks force manual_review_required = true', async () => {
+    for (const status of ['STUB_UNIMPLEMENTED', 'PARSE_ERROR']) {
+      const res = await runEvaluationPipeline({
+        chunks: [
+          makeChunk({
+            document_id: `doc_${status}`,
+            filename: status === 'STUB_UNIMPLEMENTED' ? 'policy.docx' : 'corrupt.pdf',
+            text: '',
+            extraction_status: status,
+          }),
+        ],
+        vendorProfile: BASE_VENDOR,
+        currentDate: '2026-12-23',
+        llmRunner: async () => ({
+          model: 'mock-gemini',
+          data: {
+            vendor_identity: { identity_status: 'NOT_FOUND_IN_DOC' },
+            extracted_facts: [],
+            criteria_results: [],
+            security_flags: [],
+          },
+        }),
+      });
+      expect(res.manual_review_required).toBe(true);
+    }
+  });
 });

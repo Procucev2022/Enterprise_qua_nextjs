@@ -613,4 +613,201 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockResolvedValueOnce({ linked: false, reason: 'RUN_NOT_FOUND' });
     expect((await request(vendorApp).post('/api/evaluations').send({ documents: [{ name: 'a.pdf' }], run_id: 'r_miss' })).status).toBe(201);
   });
+
+  test('regression: vendor submitting 11% -> 33% -> 46% always returns latest 46% on GET /api/evaluations and GET /api/evaluations/requests', async () => {
+    const domainQueries = require('../src/db/domainQueries');
+    const evaluation360Queries = require('../src/db/evaluation360Queries');
+    const accountDocumentQueries = require('../src/db/accountDocumentQueries');
+    const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
+
+    const eval11 = {
+      id: 'eval_11',
+      vendorId: 'vend_seq',
+      vendorName: 'Apex Seq',
+      email: 'seq@apex.in',
+      overallScore: 11,
+      submissionDate: '2026-12-23T08:00:00Z',
+    };
+    const eval33 = {
+      id: 'eval_33',
+      vendorId: 'vend_seq',
+      vendorName: 'Apex Seq',
+      email: 'seq@apex.in',
+      overallScore: 33,
+      submissionDate: '2026-12-23T09:00:00Z',
+    };
+    const eval46 = {
+      id: 'eval_46',
+      vendorId: 'vend_seq',
+      vendorName: 'Apex Seq',
+      email: 'seq@apex.in',
+      overallScore: 46,
+      moduleScores: {
+        commercial: { weightedScore: 25 },
+        technical: { weightedScore: 15 },
+        quality: { weightedScore: 2 },
+        delivery: { weightedScore: 3 },
+        financial: { weightedScore: 1 },
+        governance: { weightedScore: 0 },
+      },
+      submissionDate: '2026-12-23T10:00:00Z',
+    };
+
+    // Intentionally return rows oldest-first to verify server sorts newest-first & deduplicates
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([eval11, eval33, eval46]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValue(new Map());
+
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const listRes = await request(adminApp).get('/api/evaluations');
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data[0].id).toBe('eval_46');
+    expect(listRes.body.data[0].overallScore).toBe(46);
+
+    const fullApp = express();
+    fullApp.use(express.json());
+    fullApp.use((req, _res, next) => { req.user = { role: 'category_manager', email: 'cm@procucev.com' }; next(); });
+    fullApp.get('/api/evaluations/requests', evaluationController.getEvaluationRequests);
+
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
+      { id: 'vend_seq', name: 'Apex Seq', email: 'seq@apex.in', evaluationRequested: true },
+    ]);
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValue({ accounts: [] });
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValue([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValue([]);
+
+    const reqRes = await request(fullApp).get('/api/evaluations/requests');
+    expect(reqRes.status).toBe(200);
+    expect(reqRes.body.data).toHaveLength(1);
+    expect(reqRes.body.data[0].overallScore).toBe(46);
+    expect(reqRes.body.data[0].evaluation.id).toBe('eval_46');
+    expect(reqRes.body.data[0].evaluation.moduleScores.commercial.weightedScore).toBe(25);
+    expect(reqRes.body.data[0].evaluation.moduleScores.technical.weightedScore).toBe(15);
+    expect(reqRes.body.data[0].evaluation.moduleScores.quality.weightedScore).toBe(2);
+    expect(reqRes.body.data[0].evaluation.moduleScores.delivery.weightedScore).toBe(3);
+    expect(reqRes.body.data[0].evaluation.moduleScores.financial.weightedScore).toBe(1);
+    expect(reqRes.body.data[0].evaluation.moduleScores.governance.weightedScore).toBe(0);
+  });
+
+  it('attaches CORS headers on error responses and handles multi-file failures without dropping valid files', async () => {
+    const errorHandler = require('../src/middleware/errorHandler');
+    const errApp = express();
+    errApp.use(express.json());
+    errApp.use((req, _res, next) => { req.user = { role: 'admin', email: 'admin@procucev.com' }; next(); });
+    errApp.post('/api/evaluations/analyze-documents', evaluationController.analyzeDocuments);
+    errApp.use(errorHandler);
+
+    // 413 error via errorHandler gets CORS headers
+    const corsApp = express();
+    corsApp.use((_req, _res, next) => {
+      const e = new Error('Upload payload exceeds maximum allowed batch size.');
+      e.statusCode = 413;
+      next(e);
+    });
+    corsApp.use(errorHandler);
+    const corsRes = await request(corsApp)
+      .post('/api/evaluations/analyze-documents')
+      .set('Origin', 'https://qua.procucev.shop');
+    expect(corsRes.status).toBe(413);
+    expect(corsRes.headers['access-control-allow-origin']).toBe('https://qua.procucev.shop');
+    expect(corsRes.body.error).toContain('maximum allowed batch size');
+
+    // Batch count cap (> 10 files) returns clear 400 error
+    const tooMany = Array.from({ length: 11 }, (_, i) => ({
+      filename: `doc_${i + 1}.txt`,
+      mimeType: 'text/plain',
+      text: `Sample content ${i + 1}`,
+    }));
+    const capRes = await request(errApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({ files: tooMany });
+    expect(capRes.status).toBe(400);
+    expect(capRes.body.error).toContain('Too many files');
+
+    // Multi-file sequential resilience: 1 file fails R2 write, 2nd file still persists & parses cleanly
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    const saveSpy = jest.spyOn(rfqAttachmentService, 'saveAttachment')
+      .mockRejectedValueOnce(new Error('R2 temporary hiccup'))
+      .mockResolvedValueOnce({
+        status: rfqAttachmentService.ATTACHMENT_STATUS.SAVED,
+        attachment: { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' },
+      });
+
+    const multiRes = await request(errApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        files: [
+          { filename: 'bad_r2.pdf', mimeType: 'application/pdf', content: Buffer.from('%PDF-1.4 broken').toString('base64') },
+          { filename: 'good_iso.txt', mimeType: 'text/plain', content: Buffer.from('ISO 9001:2015 certified Net 60 days').toString('base64') },
+        ],
+      });
+    expect(multiRes.status).toBe(200);
+    expect(multiRes.body.data.uploaded_documents).toHaveLength(2);
+    expect(multiRes.body.data.uploaded_documents[0].storage_available).toBe(false);
+    expect(multiRes.body.data.uploaded_documents[1].storage_available).toBe(true);
+    saveSpy.mockRestore();
+  });
+
+  it('forces attachment disposition for SVG/HTML, exposes Content-Disposition, and blocks cross-vendor pending preview (403)', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+    // SVG forced to attachment + exposes Content-Disposition
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'doc_svg',
+      evaluation_id: 'eval_1',
+      vendor_id: 'vend_1',
+      filename: 'xss.svg',
+      mime_type: 'image/svg+xml',
+      storage_key: 'doc_svg',
+      storage_provider: 'r2',
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValueOnce({
+      content: Buffer.from('<svg onload=alert(1)/>'),
+      meta: { fileName: 'xss.svg', mimeType: 'image/svg+xml' },
+    });
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const svgRes = await request(adminApp).get('/api/evaluations/eval_1/documents/doc_svg');
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers['content-disposition']).toMatch(/^attachment;/);
+    expect(svgRes.headers['access-control-expose-headers']).toContain('Content-Disposition');
+
+    // Cross-vendor pending preview returns 403
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'doc_pend',
+      evaluation_id: null,
+      vendor_id: 'vend_owner',
+      filename: 'secret.pdf',
+      mime_type: 'application/pdf',
+      storage_key: 'doc_pend',
+      storage_provider: 'r2',
+    });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+      id: 'vend_other',
+      name: 'Other Vendor',
+      email: 'other@vendor.com',
+    });
+    const otherVendorApp = createTestApp({ role: 'vendor', email: 'other@vendor.com', name: 'Other' });
+    const pendRes = await request(otherVendorApp).get('/api/evaluations/pending/documents/doc_pend');
+    expect(pendRes.status).toBe(403);
+  });
+
+  it('returns PARSE_ERROR chunk when scan deadline budget is exceeded', async () => {
+    const origNow = Date.now;
+    let tick = 1000;
+    jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 60_000;
+      return tick;
+    });
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const res = await request(adminApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        files: [{ filename: 'late.txt', mimeType: 'text/plain', text: 'ISO 9001:2015' }],
+      });
+    Date.now = origNow;
+    expect(res.status).toBe(200);
+    expect(res.body.data.manual_review_required).toBe(true);
+  });
 });

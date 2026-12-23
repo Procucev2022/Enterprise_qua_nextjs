@@ -445,4 +445,36 @@ describe('evaluationEvidenceQueries — Dual-DB (.rows normalization) & SQLite M
     expect(linked.linked).toBe(true);
     expect(calls.length).toBeGreaterThan(5);
   });
+
+  test('atomic linkRunAndDocumentsToEvaluation rejects concurrent race when conditional UPDATE affects 0 rows', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('SELECT * FROM vendor_evaluation_runs WHERE run_id')) {
+        return {
+          rows: [{
+            run_id: 'run_race',
+            evaluation_id: null,
+            vendor_id: 'vend_1',
+            rubric_version: 'v1.0',
+            prompt_version: 'v2.0',
+            model_id: 'mock',
+            threshold_config_version: 'v1.0',
+            identity_status: 'MATCHED',
+          }],
+        };
+      }
+      if (sql.includes('UPDATE vendor_evaluation_runs') && sql.includes('evaluation_id IS NULL')) {
+        return { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+
+    const res = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'run_race',
+      evaluationId: 'eval_second',
+      vendorId: 'vend_1',
+    });
+    expect(res.linked).toBe(false);
+    expect(res.reason).toBe('ALREADY_LINKED');
+  });
 });

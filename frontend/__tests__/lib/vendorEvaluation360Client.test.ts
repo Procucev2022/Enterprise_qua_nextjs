@@ -245,7 +245,30 @@ describe('vendorEvaluation360Client', () => {
 
     (global.fetch as jest.Mock).mockRejectedValueOnce('raw-err');
     const netUnknown = await analyzeEvaluationDocuments({ files: [file] });
-    expect(netUnknown.error).toContain('Network error');
+    expect(netUnknown.error).toContain('smaller batches of 3–5 PDFs');
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 413,
+      json: async () => { throw new Error('non-json'); },
+    });
+    const tooLarge = await analyzeEvaluationDocuments({ files: [file] });
+    expect(tooLarge.success).toBe(false);
+    expect(tooLarge.error).toContain('HTTP 413');
+    expect(tooLarge.error).toContain('3–5 PDFs');
+
+    const abortErr = new Error('The operation was aborted.');
+    abortErr.name = 'AbortError';
+    (global.fetch as jest.Mock).mockRejectedValueOnce(abortErr);
+    const timedOut = await analyzeEvaluationDocuments({ files: [file] });
+    expect(timedOut.success).toBe(false);
+    expect(timedOut.error).toContain('timed out');
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const corsNet = await analyzeEvaluationDocuments({ files: [file] });
+    expect(corsNet.success).toBe(false);
+    expect(corsNet.error).toContain('network/CORS');
+    expect(corsNet.error).toContain('3–5 PDFs');
   });
 
   it('submits evidence overrides and handles HTTP/network errors', async () => {

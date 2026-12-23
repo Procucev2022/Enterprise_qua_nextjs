@@ -266,6 +266,39 @@ const EMAIL_GATEWAY_CRON = '* * * * *';
 const ZOHO_RECONCILIATION_CRON = '*/10 * * * *';
 const DAILY_RFQ_REPORT_CRON = '30 0 * * *';
 
+const WORKER_CORS_HEADERS = Object.freeze({
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Requested-With,Accept',
+  'Access-Control-Expose-Headers': 'Content-Disposition',
+});
+
+function withWorkerCorsHeaders(response, request) {
+  try {
+    const headers = new Headers(response.headers);
+    if (!headers.has('Access-Control-Allow-Origin')) {
+      const origin = request?.headers?.get?.('Origin');
+      headers.set('Access-Control-Allow-Origin', origin || '*');
+    }
+    if (!headers.has('Access-Control-Allow-Methods')) {
+      headers.set('Access-Control-Allow-Methods', WORKER_CORS_HEADERS['Access-Control-Allow-Methods']);
+    }
+    if (!headers.has('Access-Control-Allow-Headers')) {
+      headers.set('Access-Control-Allow-Headers', WORKER_CORS_HEADERS['Access-Control-Allow-Headers']);
+    }
+    if (!headers.has('Access-Control-Expose-Headers')) {
+      headers.set('Access-Control-Expose-Headers', WORKER_CORS_HEADERS['Access-Control-Expose-Headers']);
+    }
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  } catch {
+    return response;
+  }
+}
+
 const originalFetch = httpHandler.fetch;
 httpHandler.fetch = async function (request, workerEnv, ctx) {
   if (workerEnv && typeof workerEnv === 'object') {
@@ -280,7 +313,35 @@ httpHandler.fetch = async function (request, workerEnv, ctx) {
       await logWorkerEnvironmentSyncFailure(WORKER_ENV_OPERATIONS.FETCH, error);
     }
   }
-  return originalFetch.call(this, request, workerEnv, ctx);
+  try {
+    const response = await originalFetch.call(this, request, workerEnv, ctx);
+    return withWorkerCorsHeaders(response, request);
+  } catch (err) {
+    console.error(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'ERROR',
+      category: WORKER_ENV_LOG_CATEGORY,
+      message: 'Unhandled Worker fetch exception',
+      errorName: err instanceof Error ? err.name : typeof err,
+      errorMessage: err instanceof Error ? err.message : String(err),
+      url: request?.url || null,
+      method: request?.method || null,
+    }));
+    const origin = request?.headers?.get?.('Origin') || '*';
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'The server encountered an unexpected error while processing your request. Please retry or upload smaller batches of files.',
+    }), {
+      status: 500,
+      headers: {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Methods': WORKER_CORS_HEADERS['Access-Control-Allow-Methods'],
+        'Access-Control-Allow-Headers': WORKER_CORS_HEADERS['Access-Control-Allow-Headers'],
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
 };
 
 httpHandler.scheduled = scheduled;

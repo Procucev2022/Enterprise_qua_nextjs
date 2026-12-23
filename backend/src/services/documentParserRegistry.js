@@ -31,6 +31,26 @@ const EXTRACTION_STATUS = Object.freeze({
 });
 
 const MIN_READABLE_CHARS_PER_PAGE = 50;
+const MAX_OCR_PAGES_PER_DOC = 2;
+const PDF_PARSE_TIMEOUT_MS = 12000;
+const MAX_MULTIPART_TOTAL_BYTES = Math.min(ACCOUNT_DOCUMENT_MAX_BYTES * 2, 40 * 1024 * 1024);
+
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const safePromise = Promise.resolve(promise);
+  safePromise.catch(() => {});
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${ms}ms`);
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+  return Promise.race([safePromise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 const EXTENSION_TO_MIME = Object.freeze({
   '.pdf': 'application/pdf',
@@ -204,7 +224,26 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
         inferred_doc_authority: classifyDocumentAuthority(filename, '', authorityOverride),
         unit_type: 'page',
         unit_ref: '1',
-        section_heading: filename,
+        section_heading: `${filename} (Empty File)`,
+        text: '',
+        ocr_used: false,
+        extraction_status: EXTRACTION_STATUS.PARSE_ERROR,
+      }),
+    ];
+  }
+
+  // Reject fake/renamed non-PDF files cleanly when using the real extractor
+  if (typeof pdfExtractor !== 'function' && buffer.slice(0, 5).toString('latin1') !== '%PDF-') {
+    logger.warn('Uploaded .pdf file is missing %PDF- header; marking PARSE_ERROR', { filename }, 'DOC_PARSER');
+    return [
+      normalizeChunk({
+        document_id: documentId,
+        filename,
+        mime_type: mimeType,
+        inferred_doc_authority: classifyDocumentAuthority(filename, '', authorityOverride),
+        unit_type: 'page',
+        unit_ref: '1',
+        section_heading: `${filename} (Invalid PDF Header)`,
         text: '',
         ocr_used: false,
         extraction_status: EXTRACTION_STATUS.PARSE_ERROR,
@@ -215,13 +254,16 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
   let pages = null;
   try {
     if (typeof pdfExtractor === 'function') {
-      pages = await pdfExtractor(buffer);
+      pages = await withTimeout(Promise.resolve(pdfExtractor(buffer)), PDF_PARSE_TIMEOUT_MS, `PDF extraction for ${filename}`);
     } else {
-      const unpdf = await import('unpdf');
-      const uint8 = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-      const pdf = await unpdf.getDocumentProxy(uint8);
-      const extracted = await unpdf.extractText(pdf, { mergePages: false });
-      pages = Array.isArray(extracted?.text) ? extracted.text : [String(extracted?.text || '')];
+      const extractPromise = (async () => {
+        const unpdf = await import('unpdf');
+        const uint8 = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        const pdf = await unpdf.getDocumentProxy(uint8);
+        const extracted = await unpdf.extractText(pdf, { mergePages: false });
+        return Array.isArray(extracted?.text) ? extracted.text : [String(extracted?.text || '')];
+      })();
+      pages = await withTimeout(extractPromise, PDF_PARSE_TIMEOUT_MS, `PDF extraction for ${filename}`);
     }
   } catch (err) {
     logger.warn('PDF text extraction failed; attempting OCR fallback', { filename, error: err?.message }, 'DOC_PARSER');
@@ -264,6 +306,7 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
   const docAuthority = classifyDocumentAuthority(filename, combinedPreview, authorityOverride);
   const runner = ocrRunner === undefined ? defaultOcrRunner : ocrRunner;
   const chunks = [];
+  let ocrAttempts = 0;
 
   for (let i = 0; i < pageList.length; i += 1) {
     const pageNum = i + 1;
@@ -271,8 +314,13 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
     const readableCount = countReadableChars(rawText);
 
     if (readableCount < MIN_READABLE_CHARS_PER_PAGE) {
-      const ocrText = typeof runner === 'function'
-        ? await runner({ buffer, mimeType, pageNumber: pageNum, filename })
+      const canRunOcr = typeof runner === 'function' && ocrAttempts < MAX_OCR_PAGES_PER_DOC;
+      if (canRunOcr) ocrAttempts += 1;
+      const ocrText = canRunOcr
+        ? await withTimeout(Promise.resolve(runner({ buffer, mimeType, pageNumber: pageNum, filename })), PDF_PARSE_TIMEOUT_MS, `OCR for ${filename} page ${pageNum}`).catch((err) => {
+            logger.warn('OCR attempt failed or timed out for PDF page', { filename, pageNumber: pageNum, error: err?.message }, 'DOC_PARSER');
+            return null;
+          })
         : null;
       if (ocrText) {
         chunks.push(
@@ -290,6 +338,7 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
           })
         );
       } else {
+        const hitOcrCap = !canRunOcr && typeof runner === 'function' && ocrAttempts >= MAX_OCR_PAGES_PER_DOC;
         chunks.push(
           normalizeChunk({
             document_id: documentId,
@@ -298,7 +347,9 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
             inferred_doc_authority: docAuthority,
             unit_type: 'page',
             unit_ref: String(pageNum),
-            section_heading: `Page ${pageNum} (OCR Required)`,
+            section_heading: hitOcrCap
+              ? `Page ${pageNum} (OCR Page Limit Reached — Manual Review Required)`
+              : `Page ${pageNum} (OCR Required)`,
             text: rawText,
             ocr_used: false,
             extraction_status: EXTRACTION_STATUS.OCR_REQUIRED,
@@ -485,15 +536,37 @@ async function parseDocument(input, options = {}) {
     ];
   }
 
-  return parser({
-    documentId,
-    filename,
-    mimeType,
-    buffer,
-    authorityOverride: input?.authorityOverride || null,
-    ocrRunner: options.ocrRunner,
-    pdfExtractor: options.pdfExtractor,
-  });
+  try {
+    return await parser({
+      documentId,
+      filename,
+      mimeType,
+      buffer,
+      authorityOverride: input?.authorityOverride || null,
+      ocrRunner: options.ocrRunner,
+      pdfExtractor: options.pdfExtractor,
+    });
+  } catch (err) {
+    logger.warn('Document parser threw an unexpected error; isolating as PARSE_ERROR', {
+      filename,
+      mimeType,
+      error: err?.message,
+    }, 'DOC_PARSER');
+    return [
+      normalizeChunk({
+        document_id: documentId,
+        filename,
+        mime_type: mimeType,
+        inferred_doc_authority: classifyDocumentAuthority(filename, '', input?.authorityOverride),
+        unit_type: 'page',
+        unit_ref: '1',
+        section_heading: `${filename} (Parse Error)`,
+        text: '',
+        ocr_used: false,
+        extraction_status: EXTRACTION_STATUS.PARSE_ERROR,
+      }),
+    ];
+  }
 }
 
 /**
@@ -561,9 +634,15 @@ function parseMultipartBuffer(rawBuffer, contentTypeHeader) {
   return { fields, files };
 }
 
-async function readMultipartRequest(req, maxTotalBytes = ACCOUNT_DOCUMENT_MAX_BYTES * 5) {
+async function readMultipartRequest(req, maxTotalBytes = MAX_MULTIPART_TOTAL_BYTES) {
   const contentType = req.headers?.['content-type'] || '';
   if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > maxTotalBytes) {
+      const maxMb = Math.round(maxTotalBytes / (1024 * 1024));
+      const err = new Error(`Upload payload exceeds maximum allowed batch size of ${maxMb} MB. Please scan smaller batches of 3–5 PDFs.`);
+      err.statusCode = 413;
+      throw err;
+    }
     return parseMultipartBuffer(req.body, contentType);
   }
   const chunks = [];
@@ -572,7 +651,8 @@ async function readMultipartRequest(req, maxTotalBytes = ACCOUNT_DOCUMENT_MAX_BY
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
     if (totalBytes > maxTotalBytes) {
-      const err = new Error('Upload payload exceeds maximum allowed request size.');
+      const maxMb = Math.round(maxTotalBytes / (1024 * 1024));
+      const err = new Error(`Upload payload exceeds maximum allowed batch size of ${maxMb} MB. Please scan smaller batches of 3–5 PDFs.`);
       err.statusCode = 413;
       throw err;
     }
