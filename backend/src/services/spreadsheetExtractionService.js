@@ -110,7 +110,7 @@ function matchHeaderField(headerText) {
   }
 
   if (
-    /^(?:itemcode|materialcode|matcode|partno|partnumber|sku|catno|catalogno|catalogueno|modelno|modelnumber|model|drawingno|drgno|tagno|hsncode|hsn|hsnsac|saccode|sapcode|erpcode|code)$/.test(
+    /^(?:itemcode|materialcode|matcode|partno|partnumber|partid|mfgpartid|mfrpartid|manufacturerpartid|mfgpartno|mfrpartno|manufacturerpartno|manufacturerpartnumber|mpn|oempartno|oempartid|sku|catno|catalogno|catalogueno|modelno|modelnumber|model|drawingno|drgno|tagno|hsncode|hsn|hsnsac|saccode|sapcode|erpcode|code)$/.test(
       clean
     )
   ) {
@@ -580,6 +580,12 @@ function buildItemFromRow(cells, colMap, context) {
     const remVal = cells[remarksIdx].trim();
     if (remVal && !spec.includes(remVal)) {
       extraSpecs.push(remVal);
+    }
+  }
+  if (!spec && brandIdx !== undefined && cells[brandIdx]) {
+    const brandVal = cells[brandIdx].trim();
+    if (brandVal && !cleanItemName.includes(brandVal)) {
+      extraSpecs.push(`Brand: ${brandVal}`);
     }
   }
   if (extraSpecs.length > 0) {

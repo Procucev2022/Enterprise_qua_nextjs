@@ -216,6 +216,26 @@ describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapp
       expect(res.confidence).toBe(0);
       expect(res.sheets).toEqual([]);
     });
+
+    test('auto-fills technicalSpecs from Mfg Part ID and Manufacturer when no Specification column exists', () => {
+      const result = spreadsheetService.parseSpreadsheetDeterministically({
+        spreadsheetData: {
+          sheets: [
+            {
+              name: 'TE Parts',
+              rows: [
+                ['Mfg Part ID', 'Description', 'UOM', 'Manufacturer', 'Qty'],
+                ['1-206060-1', 'CONN HOUSING FEM 3 POS BLACK', 'EA', 'Tyco Electronics', '100'],
+                ['', 'GASKET SEAL RING', 'EA', '', '50'],
+              ],
+            },
+          ],
+        },
+      });
+      expect(result.items).toHaveLength(2);
+      expect(result.items[0].technicalSpecs).toBe('Code: 1-206060-1 | Brand: Tyco Electronics');
+      expect(result.items[1].technicalSpecs).toBe('');
+    });
   });
 
   describe('Hybrid Gemini fast path (metadata-only & 20-row AI Schema-Mapper)', () => {
