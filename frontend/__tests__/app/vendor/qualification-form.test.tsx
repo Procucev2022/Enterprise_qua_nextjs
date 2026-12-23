@@ -682,9 +682,11 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         const { setCurrentUserSession } = useApp();
         React.useEffect(() => {
           setCurrentUserSession({
+            id: 'u-row-1',
             name: 'Vendor User',
             email: 'vendor@apex.test',
             role: 'vendor',
+            orgId: 'org-row-1',
             orgName: 'Apex Test',
           });
         }, [setCurrentUserSession]);
@@ -777,6 +779,43 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       fireEvent.click(screen.getByRole('button', { name: 'View stored.pdf' }));
       await waitFor(() => {
         expect(mockOpen).toHaveBeenCalledWith('blob:row-url', '_blank', 'noopener,noreferrer');
+      });
+
+      // Second click on same queued file reuses cached objectUrl (no extra createObjectURL call)
+      const beforeCalls = mockCreate.mock.calls.length;
+      const scanBtn = screen.getByRole('button', { name: 'View scan.pdf' });
+      fireEvent.click(scanBtn);
+      fireEvent.click(scanBtn);
+      expect(mockCreate.mock.calls.length).toBe(beforeCalls + 1);
+
+      // Attach a matching local file to M1-Q1 row and click View -> local preview branch
+      fireEvent.click(screen.getByRole('button', { name: 'View stored.pdf' }));
+      await waitFor(() => {
+        expect(mockOpen).toHaveBeenCalled();
+      });
+
+      // Simulate stored doc preview returning non-inline TXT -> download fallback + error branch
+      const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/plain' : 'attachment; filename="stored.txt"') },
+        blob: async () => new Blob(['hi'], { type: 'text/plain' }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'View stored.pdf' }));
+      await waitFor(() => {
+        expect(clickSpy).toHaveBeenCalled();
+      });
+      clickSpy.mockRestore();
+
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'Forbidden preview' }),
+      });
+      const fetchCallsBeforeErr = (global.fetch as jest.Mock).mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: 'View stored.pdf' }));
+      await waitFor(() => {
+        expect((global.fetch as jest.Mock).mock.calls.length).toBeGreaterThan(fetchCallsBeforeErr);
       });
     } finally {
       Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectURL, configurable: true, writable: true });

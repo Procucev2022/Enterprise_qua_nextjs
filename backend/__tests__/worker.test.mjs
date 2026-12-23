@@ -377,4 +377,42 @@ describe('Worker cron jobs', () => {
       'WORKER_CRON'
     );
   });
+
+  test('attaches CORS and Expose-Headers on Response objects and returns JSON 500 with CORS on uncaught fetch errors', async () => {
+    const worker = await loadWorker();
+    originalFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const res = await worker.fetch(new Request('https://api.example.test/api/evaluations', {
+      headers: { Origin: 'https://qua.procucev.shop' },
+    }), {}, {});
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://qua.procucev.shop');
+    expect(res.headers.get('Access-Control-Expose-Headers')).toContain('Content-Disposition');
+
+    originalFetch.mockResolvedValueOnce(new Response('ok', {
+      status: 200,
+      headers: {
+        'Access-Control-Allow-Origin': 'https://custom.example',
+        'Access-Control-Allow-Methods': 'GET',
+        'Access-Control-Allow-Headers': 'Authorization',
+        'Access-Control-Expose-Headers': 'X-Custom',
+      },
+    }));
+    const existingRes = await worker.fetch(new Request('https://api.example.test/health'), {}, {});
+    expect(existingRes.headers.get('Access-Control-Allow-Origin')).toBe('https://custom.example');
+    expect(existingRes.headers.get('Access-Control-Expose-Headers')).toBe('X-Custom');
+
+    originalFetch.mockRejectedValueOnce(new Error('boom'));
+    const errRes = await worker.fetch(new Request('https://api.example.test/api/evaluations/analyze-documents', {
+      method: 'POST',
+      headers: { Origin: 'https://qua.procucev.shop' },
+    }), {}, {});
+    expect(errRes.status).toBe(500);
+    expect(errRes.headers.get('Access-Control-Allow-Origin')).toBe('https://qua.procucev.shop');
+    const errBody = await errRes.json();
+    expect(errBody.success).toBe(false);
+
+    originalFetch.mockRejectedValueOnce('raw-failure');
+    const rawErrRes = await worker.fetch({}, {}, {});
+    expect(rawErrRes.status).toBe(500);
+    expect(rawErrRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+  });
 });

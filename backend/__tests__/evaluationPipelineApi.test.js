@@ -810,4 +810,33 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.manual_review_required).toBe(true);
   });
+
+  it('isolates parseDocument throwing and compares evaluation tie-break timestamps cleanly', async () => {
+    const parserMod = require('../src/services/documentParserRegistry');
+    jest.spyOn(parserMod, 'parseDocument').mockRejectedValueOnce(new Error('unexpected parse crash'));
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const parseErrRes = await request(adminApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        files: [{ filename: 'crash.txt', mimeType: 'text/plain', text: 'ISO 9001' }],
+      });
+    expect(parseErrRes.status).toBe(200);
+    expect(parseErrRes.body.data.manual_review_required).toBe(true);
+
+    // Same timestamp tie-break by id DESC + null/empty timestamps
+    const domainQueries = require('../src/db/domainQueries');
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([
+      { id: 'ev_a', vendorId: 'v_tie', overallScore: 20, submissionDate: '2026-12-23T10:00:00Z' },
+      { id: 'ev_b', vendorId: 'v_tie', overallScore: 40, submissionDate: '2026-12-23T10:00:00Z' },
+      { id: 'ev_c', vendorId: 'v_none', overallScore: 10, submissionDate: 'not-a-date' },
+      null,
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(new Map());
+    const tieRes = await request(adminApp).get('/api/evaluations');
+    expect(tieRes.status).toBe(200);
+    expect(tieRes.body.data[0].id).toBe('ev_b');
+  });
 });

@@ -274,6 +274,7 @@ const WORKER_CORS_HEADERS = Object.freeze({
 });
 
 function withWorkerCorsHeaders(response, request) {
+  if (!(response instanceof Response)) return response;
   try {
     const headers = new Headers(response.headers);
     if (!headers.has('Access-Control-Allow-Origin')) {

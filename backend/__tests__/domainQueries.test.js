@@ -1314,7 +1314,7 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ raw: evaluation }] }) };
 
       await expect(domainQueries.getEvaluationsFromDB()).resolves.toEqual([evaluation]);
-      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY created_at DESC'), []);
+      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC, id DESC'), []);
     });
 
     test('upsertEvaluationInDB serializes the evaluation and returns the stored raw row', async () => {

@@ -1034,7 +1034,6 @@ async function analyzeDocuments(req, res, next) {
       } finally {
         // Release raw PDF buffer immediately after upload + extraction to keep Worker RAM bounded.
         f.buffer = null;
-        files[i] = null;
       }
     }
 

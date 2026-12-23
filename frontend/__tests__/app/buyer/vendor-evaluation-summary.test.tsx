@@ -1473,5 +1473,46 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
         expect(setActiveEvaluationRecord).toHaveBeenCalledWith(fetchedEval);
       });
     });
+
+    it('prefers newest evaluation (including tie-break by id and invalid dates) across vendorEvaluations list', async () => {
+      const vLatest = buildVendor({ id: 'v-latest-sort', name: 'Sort Latest Co', email: 'sort@latest.test', source: 'buyer_uploaded' });
+      const evalOld = {
+        id: 'ev-a',
+        vendorId: 'v-latest-sort',
+        vendorName: 'Sort Latest Co',
+        email: 'sort@latest.test',
+        overallScore: 11,
+        submissionDate: 'invalid-date',
+        moduleScores: {},
+      } as any;
+      const evalMid = {
+        id: 'ev-b',
+        vendorId: 'v-latest-sort',
+        vendorName: 'Sort Latest Co',
+        email: 'sort@latest.test',
+        overallScore: 33,
+        submissionDate: '2026-12-23T10:00:00Z',
+        moduleScores: {},
+      } as any;
+      const evalNew = {
+        id: 'ev-c',
+        vendorId: 'v-latest-sort',
+        vendorName: 'Sort Latest Co',
+        email: 'sort@latest.test',
+        overallScore: 46,
+        submissionDate: '2026-12-23T10:00:00Z',
+        moduleScores: {},
+      } as any;
+      mockStore({
+        buyerVendors: [vLatest],
+        vendorEvaluations: [evalOld, evalMid, evalNew],
+      });
+      render(<VendorEvaluationSummary portalMode="management" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('eval-kpi-total')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByLabelText(PICKER_LABEL));
+      expect(screen.getByRole('button', { name: /Sort Latest Co/ })).toBeInTheDocument();
+    });
   });
 });

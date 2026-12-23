@@ -2078,7 +2078,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }, 'EVALUATION');
         return false;
       }
-      const savedRecord: VendorEvaluationRecord = data.data || record;
+      const serverRecord =
+        data.data && typeof data.data === 'object' && 'id' in data.data && data.data.id
+          ? (data.data as VendorEvaluationRecord)
+          : null;
+      const savedRecord: VendorEvaluationRecord = serverRecord || record;
       setVendorEvaluations((prev) => {
         const next = [
           savedRecord,
