@@ -110,7 +110,7 @@ describe('Mode 2 (Hybrid Sourcing) buyer hiding, vendor provenance, and download
     jest.restoreAllMocks();
   });
 
-  test('buyer-facing Mode 2 RFQ omits procucev_network vendor details and keeps only buyer-owned vendors', async () => {
+  test('buyer-facing Mode 2 RFQ omits procucev_network vendor details from assignedVendors and masks them in followUpData.vendors', async () => {
     const res = await request(app)
       .get('/api/rfqs/rfq-mode2-hybrid-1')
       .set('Authorization', `Bearer ${buyerToken}`);
@@ -119,8 +119,21 @@ describe('Mode 2 (Hybrid Sourcing) buyer hiding, vendor provenance, and download
     const rfq = res.body.data;
     expect(rfq.assignedVendors).toHaveLength(1);
     expect(rfq.assignedVendors[0].id).toBe(OWN_VENDOR.id);
-    expect(rfq.followUpData.vendors).toHaveLength(1);
+    expect(rfq.followUpData.vendors).toHaveLength(2);
     expect(rfq.followUpData.vendors[0].id).toBe(OWN_VENDOR.id);
+    expect(rfq.followUpData.vendors[1]).toEqual(
+      expect.objectContaining({
+        id: NETWORK_VENDOR.id,
+        vendorName: 'Procucev Verified Vendor #1',
+        companyName: 'Procucev Verified Vendor #1',
+        vendorCategory: 'Procucev Network',
+        isProcucevNetwork: true,
+        email: null,
+        vendorEmail: null,
+        phone: null,
+        vendorPhone: null,
+      })
+    );
 
     const serialized = JSON.stringify(rfq);
     expect(serialized).not.toContain(NETWORK_VENDOR.email);

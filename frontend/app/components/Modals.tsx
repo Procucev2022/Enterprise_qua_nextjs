@@ -1234,14 +1234,6 @@ function classifyOutreachVendor(
     (vName !== '' && buyerOwnedKeys.has(vName)) ||
     (vEmail !== '' && buyerOwnedKeys.has(vEmail));
   if (addedByBuyer) return 'buyer';
-  const rawMode = String(rfq.sourcingMode || '').trim().toLowerCase();
-  if (
-    rawMode === 'mode_0' || rawMode === 'v0' || rawMode === 'version_0' ||
-    rawMode === 'mode_2' || rawMode === 'v2' || rawMode === 'version_2' ||
-    rawMode === 'mode_3' || rawMode === 'v3' || rawMode === 'version_3'
-  ) {
-    return 'procucev';
-  }
   const candidateName = String(
     v.vendorName ||
     (v as { companyName?: string; name?: string }).companyName ||
@@ -1249,6 +1241,13 @@ function classifyOutreachVendor(
     ''
   ).trim();
   if (candidateName.startsWith(MASKED_CONFIDENTIAL_VENDOR_PREFIX)) return 'procucev';
+  const rawMode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  if (
+    rawMode === 'mode_2' || rawMode === 'v2' || rawMode === 'version_2' ||
+    rawMode === 'mode_3' || rawMode === 'v3' || rawMode === 'version_3'
+  ) {
+    return 'procucev';
+  }
   return 'buyer';
 }
 
