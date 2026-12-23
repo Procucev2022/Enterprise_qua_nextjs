@@ -840,11 +840,12 @@ async function analyzeDocuments(req, res, next) {
     }
 
     // Resolve vendor identity: vendors may ONLY analyze against their own record;
-    // Admin / Category Manager may pass vendor_id to analyze for review.
+    // ONLY authorized Admin / Category Manager roles may pass vendor_id to analyze for review.
+    const callerRole = String(req.user?.role || '').toLowerCase();
     let vendorRecord = null;
-    if (req.user.role === 'vendor') {
+    if (callerRole === 'vendor') {
       vendorRecord = await resolveVendorRecordForUser(req.user);
-    } else {
+    } else if (callerRole === 'admin' || callerRole === 'category_manager') {
       const requestedVendorId = normalizeText(fields.vendor_id || fields.vendorId);
       if (requestedVendorId) {
         if (typeof storeService.getVendorByIdWithDBFallback === 'function') {
@@ -853,6 +854,11 @@ async function analyzeDocuments(req, res, next) {
           vendorRecord = storeService.getVendorById(requestedVendorId, 'all');
         }
       }
+    } else {
+      return res.status(403).json({
+        success: false,
+        error: 'Only vendor, admin, or category_manager roles may analyze evaluation documents.',
+      });
     }
 
     const vendorProfile = {

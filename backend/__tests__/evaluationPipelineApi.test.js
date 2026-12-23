@@ -320,4 +320,15 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(textRes.status).toBe(200);
     expect(textRes.headers['content-disposition']).toContain('attachment; filename="terms.txt"');
   });
+
+  test('POST /api/evaluations/analyze-documents rejects non-vendor/non-admin/non-CM roles with 403', async () => {
+    const buyerApp = createTestApp({ role: 'buyer', email: 'buyer@corp.com', name: 'Buyer' });
+    const res = await request(buyerApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        vendor_id: 'vend_other',
+        files: [{ filename: 'terms.txt', mimeType: 'text/plain', text: 'Net 60' }],
+      });
+    expect(res.status).toBe(403);
+  });
 });
