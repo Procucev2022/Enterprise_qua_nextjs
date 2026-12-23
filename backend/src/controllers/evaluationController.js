@@ -842,11 +842,25 @@ async function analyzeDocuments(req, res, next) {
     // Resolve vendor identity: vendors may ONLY analyze against their own record;
     // ONLY authorized Admin / Category Manager roles may pass vendor_id to analyze for review.
     const callerRole = String(req.user?.role || '').toLowerCase();
+    const requestedVendorId = normalizeText(fields.vendor_id || fields.vendorId || req.query?.vendor_id || req.query?.vendorId);
     let vendorRecord = null;
     if (callerRole === 'vendor') {
       vendorRecord = await resolveVendorRecordForUser(req.user);
+      const userEmailLower = normalizeLower(req.user?.email);
+      const recordEmailLower = normalizeLower(firstText(vendorRecord?.email, vendorRecord?.corporateEmail));
+      if (vendorRecord && recordEmailLower && userEmailLower && recordEmailLower !== userEmailLower) {
+        return res.status(403).json({
+          success: false,
+          error: 'Authenticated vendor session does not own the resolved vendor record.',
+        });
+      }
+      if (requestedVendorId && (!vendorRecord || requestedVendorId !== vendorRecord.id)) {
+        return res.status(403).json({
+          success: false,
+          error: 'Vendors may only analyze evaluation documents for their own vendor record.',
+        });
+      }
     } else if (callerRole === 'admin' || callerRole === 'category_manager') {
-      const requestedVendorId = normalizeText(fields.vendor_id || fields.vendorId);
       if (requestedVendorId) {
         if (typeof storeService.getVendorByIdWithDBFallback === 'function') {
           vendorRecord = await storeService.getVendorByIdWithDBFallback(requestedVendorId, 'all').catch(() => null);

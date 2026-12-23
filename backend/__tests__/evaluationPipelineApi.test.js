@@ -331,4 +331,20 @@ describe('evaluationController — Pipeline API Endpoints', () => {
       });
     expect(res.status).toBe(403);
   });
+
+  test('POST /api/evaluations/analyze-documents rejects vendor attempting to override vendor_id to another vendor', async () => {
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_own',
+      name: 'Own Vendor',
+      email: 'own@vendor.com',
+    });
+    const vendorApp = createTestApp({ role: 'vendor', email: 'own@vendor.com', name: 'Own' });
+    const res = await request(vendorApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        vendor_id: 'vend_other',
+        files: [{ filename: 'terms.txt', mimeType: 'text/plain', text: 'Net 60' }],
+      });
+    expect(res.status).toBe(403);
+  });
 });
