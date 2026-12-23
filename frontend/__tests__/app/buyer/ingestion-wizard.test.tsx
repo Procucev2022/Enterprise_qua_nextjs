@@ -4787,5 +4787,244 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         sessionSpy.mockRestore();
       }
     });
+
+    it('Task 1: toggles only visible Procucev Network vendors on Select all / Deselect all', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSession').mockResolvedValue({
+        success: true,
+        user: { id: 'buyer-1', email: 'buyer@test.com', role: 'buyer' },
+      } as any);
+
+      const pool50 = Array.from({ length: 50 }, (_, idx) => ({
+        id: `proc-vis-${idx + 1}`,
+        name: `Visible Network Vendor ${idx + 1}`,
+        source: 'procucev_network',
+        isProcucevNetwork: true,
+        majorCategory: 'Engineering Spares - Mechanical',
+        minorCategories: ['Pumps'],
+        status: 'ACTIVE',
+      }));
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('mode3=true')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true, data: pool50, pagination: { page: 1, pageSize: 50, total: 50, totalPages: 1 } }),
+          }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { vendors: [], evaluations: [], rfqs: [], buyerAccounts: [], auditLogs: [], categories: categoriesData },
+            }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+
+        await waitFor(() => expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(10));
+        const selectAllBtn = screen.getByTestId('procucev-v3-select-all');
+        expect(selectAllBtn).toHaveTextContent('Select all');
+
+        // Clicking Select all selects ONLY the 10 visible vendors (not all 50)
+        fireEvent.click(selectAllBtn);
+        expect(screen.getByText('10 of 50 selected')).toBeInTheDocument();
+        expect(selectAllBtn).toHaveTextContent('Deselect all');
+
+        // Load 10 more -> 20 visible, only 10 selected -> button reverts to Select all
+        fireEvent.click(screen.getByTestId('procucev-v3-load-more'));
+        expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(20);
+        expect(screen.getByText('10 of 50 selected')).toBeInTheDocument();
+        expect(selectAllBtn).toHaveTextContent('Select all');
+
+        // Clicking Select all now selects all 20 visible vendors
+        fireEvent.click(selectAllBtn);
+        expect(screen.getByText('20 of 50 selected')).toBeInTheDocument();
+        expect(selectAllBtn).toHaveTextContent('Deselect all');
+
+        // Clicking Deselect all clears only the 20 visible vendors
+        fireEvent.click(selectAllBtn);
+        expect(screen.getByText('0 of 50 selected')).toBeInTheDocument();
+        expect(selectAllBtn).toHaveTextContent('Select all');
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
+
+    it('Task 2: reuses Mode 1/2 private roster controls in Mode 3 without affecting Procucev Network selection', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSession').mockResolvedValue({
+        success: true,
+        user: { id: 'buyer-1', email: 'buyer@test.com', role: 'buyer' },
+      } as any);
+
+      const privateVendors = [
+        {
+          id: 'priv-match-1',
+          name: 'Own Matched Pumps Ltd',
+          email: 'matched@own.test',
+          contactPerson: 'Ravi',
+          source: 'buyer_uploaded',
+          isBuyerUploaded: true,
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps'],
+          status: 'ACTIVE',
+        },
+        {
+          id: 'priv-mismatch-1',
+          name: 'Own Mismatch Paints Co',
+          email: 'mismatch@own.test',
+          contactPerson: 'Meera',
+          source: 'buyer_uploaded',
+          isBuyerUploaded: true,
+          majorCategory: 'Paints & Coatings',
+          minorCategories: ['Industrial Paints'],
+          status: 'ACTIVE',
+        },
+      ];
+      const procucevPool = Array.from({ length: 12 }, (_, idx) => ({
+        id: `proc-sep-${idx + 1}`,
+        name: `Network Supplier ${idx + 1}`,
+        source: 'procucev_network',
+        isProcucevNetwork: true,
+        majorCategory: 'Engineering Spares - Mechanical',
+        minorCategories: ['Pumps'],
+        status: 'ACTIVE',
+      }));
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('mode3=true')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true, data: procucevPool, pagination: { page: 1, pageSize: 50, total: 12, totalPages: 1 } }),
+          }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: {
+                vendors: privateVendors,
+                evaluations: [{ vendorId: 'priv-match-1', overallScore: 88 }],
+                rfqs: [],
+                buyerAccounts: [],
+                auditLogs: [],
+                categories: categoriesData,
+              },
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/rfqs/vendor-category-update')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true, deliveryStatus: 'sent' }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), { target: { value: 'Pump Assembly' } });
+        fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '5' } });
+        fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Nos' } });
+        const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+        fireEvent.change(screen.getByPlaceholderText(MODAL.titlePlaceholder), { target: { value: 'Mode 3 Private Roster Test' } });
+        fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), { target: { value: 'Pune' } });
+        fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '411001' } });
+        fireEvent.change(screen.getByLabelText(/Target Delivery Date/i), { target: { value: '2027-02-01' } });
+
+        await waitFor(() => expect(screen.getByTestId('mode3-private-roster')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getAllByTestId('procucev-v3-vendor')).toHaveLength(10));
+
+        const privatePanel = screen.getByTestId('mode3-private-roster');
+        expect(within(privatePanel).getByRole('button', { name: 'All (2)' })).toBeInTheDocument();
+        expect(within(privatePanel).getByRole('button', { name: 'Matched (1)' })).toBeInTheDocument();
+        expect(within(privatePanel).getByRole('button', { name: /Category Mismatch \(1\)/i })).toBeInTheDocument();
+        expect(within(privatePanel).getByPlaceholderText('Search private suppliers by name, category, or contact info...')).toBeInTheDocument();
+        expect(within(privatePanel).getByRole('button', { name: /Select All Matched/i })).toBeInTheDocument();
+        expect(within(privatePanel).getByText('Score: 88%')).toBeInTheDocument();
+
+        // Select one Procucev Network vendor first
+        fireEvent.click(screen.getAllByTestId('procucev-v3-vendor')[0]);
+        expect(screen.getByText('1 of 12 selected')).toBeInTheDocument();
+
+        // Switch to Category Mismatch tab, verify Not Evaluated + Send Email button, and clear search
+        fireEvent.click(within(privatePanel).getByRole('button', { name: /Category Mismatch \(1\)/i }));
+        expect(within(privatePanel).getByText('Own Mismatch Paints Co')).toBeInTheDocument();
+        expect(within(privatePanel).getByText('Not Evaluated')).toBeInTheDocument();
+        expect(within(privatePanel).getByRole('button', { name: /Send Email to Update Category/i })).toBeInTheDocument();
+
+        const searchInput = within(privatePanel).getByPlaceholderText('Search private suppliers by name, category, or contact info...');
+        fireEvent.change(searchInput, { target: { value: 'Mismatch' } });
+        fireEvent.change(searchInput, { target: { value: '' } });
+
+        // Top Procucev Network Vendors stays completely untouched
+        expect(screen.getByTestId('procucev-v3-counter')).toHaveTextContent('Showing 10 of 12 vendors');
+        expect(screen.getByText('1 of 12 selected')).toBeInTheDocument();
+        expect(screen.getAllByTestId('procucev-v3-vendor')[0]).toHaveAttribute('aria-pressed', 'true');
+
+        // Switch back to Matched, select all matched, then Deselect All -> 0 private vendors selected
+        fireEvent.click(within(privatePanel).getByRole('button', { name: 'Matched (1)' }));
+        fireEvent.click(within(privatePanel).getByRole('button', { name: /Select All Matched/i }));
+        expect(within(privatePanel).getByRole('button', { name: /Deselect All/i })).toBeInTheDocument();
+        fireEvent.click(within(privatePanel).getByRole('button', { name: /Deselect All/i }));
+
+        // Procucev selection still intact when private vendors are all unchecked
+        expect(screen.getByText('1 of 12 selected')).toBeInTheDocument();
+
+        // Dispatch with 0 private vendors and 1 Procucev Network vendor
+        mockCreateRFQ.mockResolvedValueOnce({
+          success: true,
+          rfq: {
+            id: 'rfq-m3-sep',
+            rfqNumber: 'RFQ-M3-SEP',
+            title: 'Mode 3 Private Roster Test',
+            category: 'Engineering Spares - Mechanical',
+            sourcingMode: 'mode_3',
+            budget: 100000,
+            status: 'Quotes Pending',
+            assignedVendors: [{ id: 'proc-sep-1', name: 'Network Supplier 1', vendorCategory: 'Procucev Network' }],
+            extractedEntities: [],
+            createdAt: '2026-12-01T10:00:00Z',
+          },
+        });
+        completeRFQFields();
+        fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
+        await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalledTimes(1));
+        const sentAssigned = (mockCreateRFQ.mock.calls[0][0] as any).assignedVendors || [];
+        expect(sentAssigned.map((v: any) => v.id)).toEqual(['proc-sep-1']);
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
   });
 });

@@ -356,7 +356,7 @@ export function getRosterVendorCardClasses(params: {
   isSelected: boolean;
   isCategoryMismatch: boolean;
   isSelectable: boolean;
-  accent: 'blue' | 'emerald';
+  accent: 'blue' | 'emerald' | 'indigo';
 }): { cardClass: string; checkboxClass: string } {
   const { isSelected, isCategoryMismatch, isSelectable, accent } = params;
   const cursorClass = isSelectable ? 'cursor-pointer' : 'cursor-not-allowed';
@@ -374,10 +374,15 @@ export function getRosterVendorCardClasses(params: {
           card: 'border-blue-500 bg-blue-50/30 dark:bg-blue-950/20 dark:border-blue-600 shadow-xs',
           checkbox: 'bg-blue-600 border-blue-600 text-white',
         }
-      : {
-          card: 'border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/20 dark:border-emerald-600 shadow-xs',
-          checkbox: 'bg-emerald-600 border-emerald-600 text-white',
-        };
+      : accent === 'indigo'
+        ? {
+            card: 'border-indigo-500 bg-indigo-50/30 dark:bg-indigo-950/20 dark:border-indigo-600 shadow-xs',
+            checkbox: 'bg-indigo-600 border-indigo-600 text-white',
+          }
+        : {
+            card: 'border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/20 dark:border-emerald-600 shadow-xs',
+            checkbox: 'bg-emerald-600 border-emerald-600 text-white',
+          };
     return {
       cardClass: `${cursorClass} ${selectedStyles.card}`,
       checkboxClass: selectedStyles.checkbox,
@@ -584,6 +589,8 @@ export default function IngestionWizard({
   const [vendorCategoryFilterTab, setVendorCategoryFilterTab] = useState<'all' | 'matched' | 'mismatched'>('matched');
   const [mode2VendorSearch, setMode2VendorSearch] = useState('');
   const [mode2VendorCategoryFilterTab, setMode2VendorCategoryFilterTab] = useState<'all' | 'matched' | 'mismatched'>('matched');
+  const [mode3VendorSearch, setMode3VendorSearch] = useState('');
+  const [mode3VendorCategoryFilterTab, setMode3VendorCategoryFilterTab] = useState<'all' | 'matched' | 'mismatched'>('matched');
 
   const handleSendCategoryUpdateEmail = async (vendor: any, rfqCategorySignals: string[]) => {
     const vendorKey = vendor?.id || vendor?.email;
@@ -1029,14 +1036,371 @@ export default function IngestionWizard({
     return ordered.slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS);
   }, [shouldLoadProcucevRanked, procucevV3Candidates, vendorEvaluations, form]);
 
+  const visibleProcucevV3Candidates = procucevV3Ranked.slice(0, procucevV3VisibleCount);
+  const visibleProcucevV3Ids = visibleProcucevV3Candidates.map((r) => r.vendor.id);
+  const selectedProcucevV3IdSet = new Set(selectedProcucevV3Ids);
   const toggleProcucevV3 = (id: string) => {
     setSelectedProcucevV3Ids((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
   const procucevV3AllSelected =
-    procucevV3Ranked.length > 0 && procucevV3Ranked.every((r) => selectedProcucevV3Ids.includes(r.vendor.id));
+    visibleProcucevV3Candidates.length > 0 &&
+    visibleProcucevV3Candidates.every((r) => selectedProcucevV3IdSet.has(r.vendor.id));
   const toggleAllProcucevV3 = () => {
-    setSelectedProcucevV3Ids(procucevV3AllSelected ? [] : procucevV3Ranked.map((r) => r.vendor.id));
+    const visibleIdSet = new Set(visibleProcucevV3Ids);
+    setSelectedProcucevV3Ids((prev) =>
+      procucevV3AllSelected
+        ? prev.filter((id) => !visibleIdSet.has(id))
+        : Array.from(new Set([...prev, ...visibleProcucevV3Ids]))
+    );
   };
+
+  /**
+   * Shared private/approved vendor roster panel reused by Mode 2 and Mode 3.
+   * Provides All / Matched / Category Mismatch tabs, search, Select All Matched,
+   * individual checkboxes, and Send Email to Update Category actions.
+   */
+  function renderPrivateVendorRosterPanel(opts: {
+    allMyVendors: VendorEntry[];
+    matchingVendors: VendorEntry[];
+    mismatchedVendors: VendorEntry[];
+    rfqSignals: string[];
+    rfqRawSignals: string[];
+    rfqMinorOnly: boolean;
+    searchValue: string;
+    onSearchChange: (val: string) => void;
+    filterTab: 'all' | 'matched' | 'mismatched';
+    onFilterTabChange: (tab: 'all' | 'matched' | 'mismatched') => void;
+    accent: 'emerald' | 'indigo';
+    showEvaluationBadges?: boolean;
+    testIdPrefix?: string;
+  }) {
+    const {
+      allMyVendors,
+      matchingVendors,
+      mismatchedVendors,
+      rfqSignals,
+      rfqRawSignals,
+      rfqMinorOnly,
+      searchValue,
+      onSearchChange,
+      filterTab,
+      onFilterTabChange,
+      accent,
+      showEvaluationBadges = false,
+      testIdPrefix,
+    } = opts;
+
+    const isIndigo = accent === 'indigo';
+    const dividerBorder = isIndigo ? 'border-indigo-100 dark:border-indigo-900/40' : 'border-emerald-100 dark:border-emerald-900/40';
+    const activeTabText = isIndigo ? 'text-indigo-700 dark:text-indigo-300' : 'text-emerald-700 dark:text-emerald-300';
+    const accentText = isIndigo ? 'text-indigo-600 dark:text-indigo-400' : 'text-emerald-600 dark:text-emerald-400';
+
+    let pool = allMyVendors;
+    if (filterTab === 'matched') {
+      pool = matchingVendors;
+    } else if (filterTab === 'mismatched') {
+      pool = mismatchedVendors;
+    }
+
+    const normalizedSearch = searchValue.trim().toLowerCase();
+    const filteredVendors = normalizedSearch
+      ? pool.filter((v) =>
+        v.name.toLowerCase().includes(normalizedSearch) ||
+        v.email?.toLowerCase().includes(normalizedSearch) ||
+        v.majorCategory?.toLowerCase().includes(normalizedSearch) ||
+        (v.contactPerson || '').toLowerCase().includes(normalizedSearch)
+      )
+      : pool;
+
+    const allIds = filteredVendors.map((v) => v.id).filter(Boolean);
+    const allSelected = allIds.length > 0 && allIds.every((id) => selectedVendorIds.includes(id));
+    const defaultSelectedIds = matchingVendors.map((v) => v.id).filter(Boolean);
+
+    return (
+      <div className="space-y-2.5" data-testid={testIdPrefix}>
+        <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b ${dividerBorder} pb-2`}>
+          {rfqSignals.length > 0 && (
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-gray-800 p-0.5 rounded-lg text-[10px] font-semibold">
+              <button
+                type="button"
+                onClick={() => onFilterTabChange('all')}
+                className={`px-2.5 py-1 rounded-md transition-all ${filterTab === 'all'
+                  ? `bg-white dark:bg-gray-900 ${activeTabText} shadow-2xs font-bold`
+                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
+                  }`}
+              >
+                All ({allMyVendors.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => onFilterTabChange('matched')}
+                className={`px-2.5 py-1 rounded-md transition-all ${filterTab === 'matched'
+                  ? `bg-white dark:bg-gray-900 ${activeTabText} shadow-2xs font-bold`
+                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
+                  }`}
+              >
+                Matched ({matchingVendors.length})
+              </button>
+              {mismatchedVendors.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onFilterTabChange('mismatched')}
+                  className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${filterTab === 'mismatched'
+                    ? 'bg-white dark:bg-gray-900 text-amber-700 dark:text-amber-300 shadow-2xs font-bold'
+                    : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
+                    }`}
+                >
+                  <span>⚠️ Category Mismatch ({mismatchedVendors.length})</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between sm:justify-end gap-2 flex-1 text-[11px]">
+            <div className="text-slate-500 dark:text-gray-400">
+              {renderRosterSelectionSummary(allMyVendors, matchingVendors, accentText)}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const selectableIds = filteredVendors.filter((v) => {
+                  if (rfqSignals.length === 0 && rfqRawSignals.length === 0) return true;
+                  return checkVendorRfqCategoryMatch(v, {
+                    signals: rfqSignals,
+                    rawSignals: rfqRawSignals,
+                    minorOnly: rfqMinorOnly,
+                    majorCategory: form.majorCategory,
+                    minorCategory: form.minorCategory,
+                  }).isMatch;
+                }).map((v) => v.id).filter(Boolean);
+
+                setHasExplicitVendorSelection(true);
+                if (allSelected) {
+                  setSelectedVendorIds([]);
+                } else {
+                  setSelectedVendorIds(Array.from(new Set([...selectedVendorIds, ...selectableIds])));
+                }
+              }}
+              className={`text-[11px] font-bold ${accentText} hover:underline inline-flex items-center gap-1 cursor-pointer`}
+            >
+              {allSelected ? <CheckSquare size={13} /> : <Square size={13} />}
+              <span>{allSelected ? 'Deselect All' : 'Select All Matched'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Search Bar */}
+        <div className="relative">
+          <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+          <input
+            type="search"
+            value={searchValue}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search private suppliers by name, category, or contact info..."
+            className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
+          />
+        </div>
+
+        {filteredVendors.length === 0 ? (
+          <div className="p-4 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
+            No vendors match the search or filter criteria.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-72 overflow-y-auto pr-1">
+            {filteredVendors.map((vendor, idx) => {
+              const rawMinor = vendor.minorCategories as string | string[] | undefined;
+              const minorList: string[] = Array.isArray(rawMinor)
+                ? rawMinor
+                : typeof rawMinor === 'string'
+                  ? (rawMinor as string).split(',').map((s: string) => s.trim()).filter(Boolean)
+                  : Array.isArray(vendor.vendorSelectedCategories)
+                    ? vendor.vendorSelectedCategories
+                    : [];
+
+              const matchResult = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
+                ? checkVendorRfqCategoryMatch(vendor, {
+                  signals: rfqSignals,
+                  rawSignals: rfqRawSignals,
+                  minorOnly: rfqMinorOnly,
+                  majorCategory: form.majorCategory,
+                  minorCategory: form.minorCategory,
+                })
+                : { isMatch: true };
+              const isCategoryMismatch = (rfqSignals.length > 0 || rfqRawSignals.length > 0) && !matchResult.isMatch;
+
+              const isSelectable = isRosterVendorSelectable(vendor, isCategoryMismatch);
+              const isSelected = isRosterVendorSelected({
+                vendor,
+                isCategoryMismatch,
+                hasExplicitSelection: hasExplicitVendorSelection,
+                selectedVendorIds,
+                defaultSelectedIds,
+              });
+              const { cardClass, checkboxClass } = getRosterVendorCardClasses({
+                isSelected,
+                isCategoryMismatch,
+                isSelectable,
+                accent,
+              });
+              const evalScore = showEvaluationBadges ? getVendorEvaluationScore(vendor, vendorEvaluations) : null;
+
+              return (
+                <div
+                  key={vendor.id || idx}
+                  data-testid={testIdPrefix ? `${testIdPrefix}-card` : undefined}
+                  aria-pressed={isSelected}
+                  onClick={() => toggleRosterVendorSelection(vendor, isCategoryMismatch, defaultSelectedIds)}
+                  className={`rounded-xl border p-3.5 space-y-2 transition-all ${cardClass}`}
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <RosterVendorCheckbox
+                        isSelectable={isSelectable}
+                        isSelected={isSelected}
+                        checkboxClass={checkboxClass}
+                      />
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
+                        {vendor.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {showEvaluationBadges && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
+                            evalScore !== null
+                              ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
+                              : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
+                          }`}
+                        >
+                          {evalScore !== null ? `Score: ${evalScore}%` : 'Not Evaluated'}
+                        </span>
+                      )}
+                      {isBuyerUploaded(vendor) ? (
+                        showEvaluationBadges ? (
+                          <span className="badge badge-indigo text-[8px] font-bold">Private</span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-200 dark:border-gray-700">
+                            📁 Internal
+                          </span>
+                        )
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 border border-sky-300 dark:border-sky-700">
+                          ✨ Procucev Vetted
+                        </span>
+                      )}
+                      {isCategoryMismatch ? (
+                        <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
+                          ⚠️ Category Mismatch
+                        </span>
+                      ) : !showEvaluationBadges ? (
+                        <span className="badge badge-emerald text-[9px] font-bold shrink-0">
+                          Preferred
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 text-[11px] text-slate-600 dark:text-gray-300">
+                    {vendor.contactPerson && (
+                      <div className="flex items-center gap-1.5 text-slate-700 dark:text-gray-300">
+                        <Users size={11} className="text-slate-400 shrink-0" />
+                        <span className="truncate">{vendor.contactPerson}</span>
+                      </div>
+                    )}
+                    {vendor.email && (
+                      <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
+                        <Mail size={11} className="text-blue-500 shrink-0" />
+                        <span className="font-mono text-[10px] truncate">{vendor.email}</span>
+                      </div>
+                    )}
+                    {vendor.phone && (
+                      <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
+                        <Phone size={11} className="text-emerald-500 shrink-0" />
+                        <span className="font-mono text-[10px]">{vendor.phone}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Category Mismatch Warning & Update Button */}
+                  {isCategoryMismatch ? (
+                    <div className="pt-2 border-t border-amber-200/60 dark:border-amber-900/40 space-y-1.5">
+                      <div className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-950/40 p-2 rounded-lg border border-amber-200 dark:border-amber-900/50 space-y-0.5">
+                        <p className="font-bold flex items-center justify-between">
+                          <span>Registered Category:</span>
+                          <span className="text-amber-900 dark:text-amber-200">{vendor.majorCategory || 'None'}</span>
+                        </p>
+                        <p className="text-[9px] text-amber-700 dark:text-amber-400">
+                          Excluded from RFQ shortlist until details updated & verified.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSendCategoryUpdateEmail(vendor, rfqSignals);
+                        }}
+                        disabled={sendingCategoryEmailVendors.includes(vendor.id || vendor.email)}
+                        className="w-full py-1.5 px-2.5 rounded-lg text-[10px] font-bold bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
+                        title="Send email requesting vendor to update their category"
+                      >
+                        {sendingCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
+                          <>
+                            <Loader2 size={11} className="animate-spin" />
+                            <span>{UI_STRINGS.vendorCategoryUpdate.sendingButton}</span>
+                          </>
+                        ) : completedCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
+                          <>
+                            <CheckCircle2 size={11} />
+                            <span>{UI_STRINGS.vendorCategoryUpdate.completedButton}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mail size={11} />
+                            <span>Send Email to Update Category</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    /* Category & Rating */
+                    <div className="pt-2 border-t border-slate-100 dark:border-gray-800 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className={`font-semibold ${activeTabText} truncate max-w-[150px]`}>
+                          {vendor.majorCategory || 'General Industrial'}
+                        </span>
+                        <span className="text-amber-500 font-bold flex items-center gap-0.5 shrink-0">
+                          <Star size={10} className="fill-amber-400 text-amber-400" />
+                          <span>{vendor.rating || 4.5}</span>
+                        </span>
+                      </div>
+                      {minorList.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {minorList.slice(0, 2).map((cat: string, ci: number) => (
+                            <span
+                              key={ci}
+                              className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border border-slate-200/60 dark:border-gray-700/60 truncate max-w-[120px]"
+                              title={cat}
+                            >
+                              {cat}
+                            </span>
+                          ))}
+                          {minorList.length > 2 && (
+                            <span className="text-[8px] font-bold text-slate-400 dark:text-gray-500 self-center">
+                              +{minorList.length - 2}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   /**
    * The "All Categories" branch of the marketplace-suppliers panel: a real
@@ -3369,270 +3733,19 @@ export default function IngestionWizard({
                   )}
 
                   {/* Category Filter Tabs & Toolbar */}
-                  <div className="space-y-2.5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 dark:border-emerald-900/40 pb-2">
-                      {rfqSignals.length > 0 && (
-                        <div className="flex items-center gap-1 bg-slate-100 dark:bg-gray-800 p-0.5 rounded-lg text-[10px] font-semibold">
-                          <button
-                            type="button"
-                            onClick={() => setMode2VendorCategoryFilterTab('all')}
-                            className={`px-2.5 py-1 rounded-md transition-all ${mode2VendorCategoryFilterTab === 'all'
-                              ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
-                              : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
-                              }`}
-                          >
-                            All ({allMyVendors.length})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setMode2VendorCategoryFilterTab('matched')}
-                            className={`px-2.5 py-1 rounded-md transition-all ${mode2VendorCategoryFilterTab === 'matched'
-                              ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
-                              : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
-                              }`}
-                          >
-                            Matched ({matchingVendors.length})
-                          </button>
-                          {mismatchedVendors.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setMode2VendorCategoryFilterTab('mismatched')}
-                              className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${mode2VendorCategoryFilterTab === 'mismatched'
-                                ? 'bg-white dark:bg-gray-900 text-amber-700 dark:text-amber-300 shadow-2xs font-bold'
-                                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
-                                }`}
-                            >
-                              <span>⚠️ Category Mismatch ({mismatchedVendors.length})</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between sm:justify-end gap-2 flex-1 text-[11px]">
-                        <div className="text-slate-500 dark:text-gray-400">
-                          {renderRosterSelectionSummary(allMyVendors, matchingVendors, 'text-emerald-600 dark:text-emerald-400')}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const selectableIds = myVendors.filter((v) => {
-                              if (rfqSignals.length === 0 && rfqRawSignals.length === 0) return true;
-                              return checkVendorRfqCategoryMatch(v, {
-                                signals: rfqSignals,
-                                rawSignals: rfqRawSignals,
-                                minorOnly: rfqMinorOnly,
-                                majorCategory: form.majorCategory,
-                                minorCategory: form.minorCategory,
-                              }).isMatch;
-                            }).map((v) => v.id).filter(Boolean);
-
-                            setHasExplicitVendorSelection(true);
-                            if (allSelected) {
-                              setSelectedVendorIds([]);
-                            } else {
-                              setSelectedVendorIds(Array.from(new Set([...selectedVendorIds, ...selectableIds])));
-                            }
-                          }}
-                          className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          {allSelected ? <CheckSquare size={13} /> : <Square size={13} />}
-                          <span>{allSelected ? 'Deselect All' : 'Select All Matched'}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Search Bar */}
-                    <div className="relative">
-                      <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-                      <input
-                        type="search"
-                        value={mode2VendorSearch}
-                        onChange={(e) => setMode2VendorSearch(e.target.value)}
-                        placeholder="Search private suppliers by name, category, or contact info..."
-                        className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    {myVendors.length === 0 ? (
-                      <div className="p-4 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
-                        No vendors match the search or filter criteria.
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-72 overflow-y-auto pr-1">
-                        {myVendors.map((vendor, idx) => {
-                          const rawMinor = vendor.minorCategories as string | string[] | undefined;
-                          const minorList: string[] = Array.isArray(rawMinor)
-                            ? rawMinor
-                            : typeof rawMinor === 'string'
-                              ? (rawMinor as string).split(',').map((s: string) => s.trim()).filter(Boolean)
-                              : Array.isArray(vendor.vendorSelectedCategories)
-                                ? vendor.vendorSelectedCategories
-                                : [];
-
-                          const matchResult = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
-                            ? checkVendorRfqCategoryMatch(vendor, {
-                              signals: rfqSignals,
-                              rawSignals: rfqRawSignals,
-                              minorOnly: rfqMinorOnly,
-                              majorCategory: form.majorCategory,
-                              minorCategory: form.minorCategory,
-                            })
-                            : { isMatch: true };
-                          const isCategoryMismatch = (rfqSignals.length > 0 || rfqRawSignals.length > 0) && !matchResult.isMatch;
-
-                          const isSelectable = isRosterVendorSelectable(vendor, isCategoryMismatch);
-                          const isSelected = isRosterVendorSelected({
-                            vendor,
-                            isCategoryMismatch,
-                            hasExplicitSelection: hasExplicitVendorSelection,
-                            selectedVendorIds,
-                            defaultSelectedIds,
-                          });
-                          const { cardClass, checkboxClass } = getRosterVendorCardClasses({
-                            isSelected,
-                            isCategoryMismatch,
-                            isSelectable,
-                            accent: 'emerald',
-                          });
-
-                          return (
-                            <div
-                              key={vendor.id || idx}
-                              onClick={() => toggleRosterVendorSelection(vendor, isCategoryMismatch, defaultSelectedIds)}
-                              className={`rounded-xl border p-3.5 space-y-2 transition-all ${cardClass}`}
-                            >
-                              <div className="flex items-start justify-between gap-1.5">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <RosterVendorCheckbox
-                                    isSelectable={isSelectable}
-                                    isSelected={isSelected}
-                                    checkboxClass={checkboxClass}
-                                  />
-                                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
-                                    {vendor.name}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {isBuyerUploaded(vendor) ? (
-                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-200 dark:border-gray-700">
-                                      📁 Internal
-                                    </span>
-                                  ) : (
-                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 border border-sky-300 dark:border-sky-700">
-                                      ✨ Procucev Vetted
-                                    </span>
-                                  )}
-                                  {isCategoryMismatch ? (
-                                    <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
-                                      ⚠️ Category Mismatch
-                                    </span>
-                                  ) : (
-                                    <span className="badge badge-emerald text-[9px] font-bold shrink-0">
-                                      Preferred
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="space-y-1 text-[11px] text-slate-600 dark:text-gray-300">
-                                {vendor.contactPerson && (
-                                  <div className="flex items-center gap-1.5 text-slate-700 dark:text-gray-300">
-                                    <Users size={11} className="text-slate-400 shrink-0" />
-                                    <span className="truncate">{vendor.contactPerson}</span>
-                                  </div>
-                                )}
-                                {vendor.email && (
-                                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                    <Mail size={11} className="text-blue-500 shrink-0" />
-                                    <span className="font-mono text-[10px] truncate">{vendor.email}</span>
-                                  </div>
-                                )}
-                                {vendor.phone && (
-                                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                    <Phone size={11} className="text-emerald-500 shrink-0" />
-                                    <span className="font-mono text-[10px]">{vendor.phone}</span>
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Category Mismatch Warning & Update Button */}
-                              {isCategoryMismatch ? (
-                                <div className="pt-2 border-t border-amber-200/60 dark:border-amber-900/40 space-y-1.5">
-                                  <div className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-950/40 p-2 rounded-lg border border-amber-200 dark:border-amber-900/50 space-y-0.5">
-                                    <p className="font-bold flex items-center justify-between">
-                                      <span>Registered Category:</span>
-                                      <span className="text-amber-900 dark:text-amber-200">{vendor.majorCategory || 'None'}</span>
-                                    </p>
-                                    <p className="text-[9px] text-amber-700 dark:text-amber-400">
-                                      Excluded from RFQ shortlist until details updated & verified.
-                                    </p>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleSendCategoryUpdateEmail(vendor, rfqSignals);
-                                    }}
-                                    disabled={sendingCategoryEmailVendors.includes(vendor.id || vendor.email)}
-                                    className="w-full py-1.5 px-2.5 rounded-lg text-[10px] font-bold bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
-                                    title="Send email requesting vendor to update their category"
-                                  >
-                                    {sendingCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
-                                      <>
-                                        <Loader2 size={11} className="animate-spin" />
-                                        <span>{UI_STRINGS.vendorCategoryUpdate.sendingButton}</span>
-                                      </>
-                                    ) : completedCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
-                                      <>
-                                        <CheckCircle2 size={11} />
-                                        <span>{UI_STRINGS.vendorCategoryUpdate.completedButton}</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Mail size={11} />
-                                        <span>Send Email to Update Category</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
-                              ) : (
-                                /* Category & Rating */
-                                <div className="pt-2 border-t border-slate-100 dark:border-gray-800 space-y-1.5">
-                                  <div className="flex items-center justify-between text-[10px]">
-                                    <span className="font-semibold text-emerald-700 dark:text-emerald-300 truncate max-w-[150px]">
-                                      {vendor.majorCategory || 'General Industrial'}
-                                    </span>
-                                    <span className="text-amber-500 font-bold flex items-center gap-0.5 shrink-0">
-                                      <Star size={10} className="fill-amber-400 text-amber-400" />
-                                      <span>{vendor.rating || 4.5}</span>
-                                    </span>
-                                  </div>
-                                  {minorList.length > 0 && (
-                                    <div className="flex flex-wrap gap-1">
-                                      {minorList.slice(0, 2).map((cat: string, ci: number) => (
-                                        <span
-                                          key={ci}
-                                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border border-slate-200/60 dark:border-gray-700/60 truncate max-w-[120px]"
-                                          title={cat}
-                                        >
-                                          {cat}
-                                        </span>
-                                      ))}
-                                      {minorList.length > 2 && (
-                                        <span className="text-[8px] font-bold text-slate-400 dark:text-gray-500 self-center">
-                                          +{minorList.length - 2}
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                  {renderPrivateVendorRosterPanel({
+                    allMyVendors,
+                    matchingVendors,
+                    mismatchedVendors,
+                    rfqSignals,
+                    rfqRawSignals,
+                    rfqMinorOnly,
+                    searchValue: mode2VendorSearch,
+                    onSearchChange: setMode2VendorSearch,
+                    filterTab: mode2VendorCategoryFilterTab,
+                    onFilterTabChange: setMode2VendorCategoryFilterTab,
+                    accent: 'emerald',
+                  })}
                 </>
               );
             })()}
@@ -3681,34 +3794,8 @@ export default function IngestionWizard({
                 )
               );
 
-              let myVendors = allMyVendors;
-              if (lineItemMinors.length > 0) {
-                const minorMatched = allMyVendors.filter((v) =>
-                  lineItemMinors.some((m) =>
-                    checkVendorRfqCategoryMatch(v, {
-                      signals: [m],
-                      rawSignals: [m, form.majorCategory, form.minorCategory].filter(Boolean) as string[],
-                      minorOnly: true,
-                      majorCategory: form.majorCategory,
-                      minorCategory: m,
-                    }).isMatch
-                  )
-                );
-                if (minorMatched.length > 0) {
-                  myVendors = minorMatched;
-                } else if (rfqSignals.length > 0 || rfqRawSignals.length > 0) {
-                  myVendors = allMyVendors.filter((v) =>
-                    checkVendorRfqCategoryMatch(v, {
-                      signals: rfqSignals,
-                      rawSignals: rfqRawSignals,
-                      minorOnly: rfqMinorOnly,
-                      majorCategory: form.majorCategory,
-                      minorCategory: form.minorCategory,
-                    }).isMatch
-                  );
-                }
-              } else if (rfqSignals.length > 0 || rfqRawSignals.length > 0) {
-                myVendors = allMyVendors.filter((v) =>
+              const matchingVendors = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
+                ? allMyVendors.filter((v) =>
                   checkVendorRfqCategoryMatch(v, {
                     signals: rfqSignals,
                     rawSignals: rfqRawSignals,
@@ -3716,8 +3803,19 @@ export default function IngestionWizard({
                     majorCategory: form.majorCategory,
                     minorCategory: form.minorCategory,
                   }).isMatch
-                );
-              }
+                )
+                : allMyVendors;
+              const mismatchedVendors = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
+                ? allMyVendors.filter((v) =>
+                  !checkVendorRfqCategoryMatch(v, {
+                    signals: rfqSignals,
+                    rawSignals: rfqRawSignals,
+                    minorOnly: rfqMinorOnly,
+                    majorCategory: form.majorCategory,
+                    minorCategory: form.minorCategory,
+                  }).isMatch
+                )
+                : [];
 
               return (
                 <>
@@ -3730,7 +3828,7 @@ export default function IngestionWizard({
                         <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                           <span>Mode 3: Autonomous Sourcing & Double-Blind Verification Protocol</span>
                           <span className="badge badge-indigo text-[10px] font-bold">
-                            {myVendors.length} Private Suppliers
+                            {allMyVendors.length} Private Suppliers
                           </span>
                         </h3>
                         <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
@@ -3810,90 +3908,30 @@ export default function IngestionWizard({
                         <span>Buyer Approved Suppliers (Double-Blind Protocol)</span>
                       </h4>
                       <span className="text-[10px] text-indigo-700 dark:text-indigo-300 font-semibold">
-                        {myVendors.length} Suppliers
+                        {allMyVendors.length} Suppliers
                       </span>
                     </div>
 
-                    {myVendors.length === 0 ? (
+                    {allMyVendors.length === 0 ? (
                       <div className="p-3.5 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
                         No private vendors found — please add vendors in your directory.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto pr-1">
-                        {[...myVendors]
-                          .sort((a, b) => {
-                            const aScore = getVendorEvaluationScore(a, vendorEvaluations);
-                            const bScore = getVendorEvaluationScore(b, vendorEvaluations);
-                            const aHas = aScore !== null ? 1 : 0;
-                            const bHas = bScore !== null ? 1 : 0;
-                            if (bHas !== aHas) return bHas - aHas;
-                            if (aScore !== null && bScore !== null && bScore !== aScore) return bScore - aScore;
-                            return 0;
-                          })
-                          .slice(0, VENDOR_ASSIGNMENT_LIMITS.MODE3_TOP_VENDORS_LIMIT)
-                          .map((v, i) => {
-                            const evalScore = getVendorEvaluationScore(v, vendorEvaluations);
-                            return (
-                          <div key={v.id || i} className="p-3 rounded-xl bg-white dark:bg-gray-900 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1 shadow-2xs">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                <span className="text-indigo-600 dark:text-indigo-400 mr-1">#{i + 1}</span>
-                                {v.name}
-                              </span>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold border ${
-                                    evalScore !== null
-                                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
-                                      : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
-                                  }`}
-                                >
-                                  {evalScore !== null ? `Score: ${evalScore}%` : 'Not Evaluated'}
-                                </span>
-                                <span className="badge badge-indigo text-[8px] font-bold">Private</span>
-                              </div>
-                            </div>
-                            <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
-                              {v.contactPerson && (
-                                <div className="flex items-center gap-1.5 text-slate-700 dark:text-gray-300">
-                                  <Users size={10} className="text-slate-400 shrink-0" />
-                                  <span className="truncate">{v.contactPerson}</span>
-                                </div>
-                              )}
-                              {v.email && (
-                                <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                  <Mail size={10} className="text-blue-500 shrink-0" />
-                                  <span className="font-mono text-[9px] truncate">{v.email}</span>
-                                </div>
-                              )}
-                              {v.phone && (
-                                <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                  <Phone size={10} className="text-emerald-500 shrink-0" />
-                                  <span className="font-mono text-[9px]">{v.phone}</span>
-                                </div>
-                              )}
-                            </div>
-                            <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[10px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
-                              {(() => {
-                                const vendorMinors = Array.isArray(v.minorCategories) && v.minorCategories.length > 0
-                                  ? v.minorCategories.join(', ')
-                                  : null;
-                                const displayMinor = vendorMinors || lineItemMinors[0] || v.majorCategory || 'General Industrial';
-                                return (
-                                  <span
-                                    className="font-semibold text-indigo-700 dark:text-indigo-300 truncate"
-                                    title={`Category: ${displayMinor} | Division: ${v.majorCategory || 'General Industrial'}`}
-                                  >
-                                    {displayMinor}
-                                  </span>
-                                );
-                              })()}
-                              <span className="truncate">{v.city || v.state || v.location || 'India'}</span>
-                            </div>
-                          </div>
-                            );
-                          })}
-                      </div>
+                      renderPrivateVendorRosterPanel({
+                        allMyVendors,
+                        matchingVendors,
+                        mismatchedVendors,
+                        rfqSignals,
+                        rfqRawSignals,
+                        rfqMinorOnly,
+                        searchValue: mode3VendorSearch,
+                        onSearchChange: setMode3VendorSearch,
+                        filterTab: mode3VendorCategoryFilterTab,
+                        onFilterTabChange: setMode3VendorCategoryFilterTab,
+                        accent: 'indigo',
+                        showEvaluationBadges: true,
+                        testIdPrefix: 'mode3-private-roster',
+                      })
                     )}
                   </div>
 
@@ -3943,7 +3981,7 @@ export default function IngestionWizard({
                     ) : (
                       <>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                          {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
+                          {visibleProcucevV3Candidates.map((r, i) => {
                             const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
                             const vMeta = r.vendor as {
                               matchType?: string;
