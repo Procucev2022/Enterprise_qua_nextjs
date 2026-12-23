@@ -417,17 +417,15 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
 
         const out = rfqController.applyQuotesVisibility(rfq, 'buyer', externalBuyer);
         const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
-        if (mode === 'mode_2') {
-          expect(procFollowUp).toBeUndefined();
-        } else {
-          expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
-          expect(procFollowUp.companyName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
-          expect(procFollowUp.email).toBeNull();
-          expect(procFollowUp.vendorEmail).toBeNull();
-          expect(procFollowUp.phone).toBeNull();
-          expect(procFollowUp.vendorPhone).toBeNull();
-          expect(procFollowUp.email24h.address).toBeUndefined();
-        }
+        expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
+        expect(procFollowUp.companyName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
+        expect(procFollowUp.vendorCategory).toBe('Procucev Network');
+        expect(procFollowUp.isProcucevNetwork).toBe(true);
+        expect(procFollowUp.email).toBeNull();
+        expect(procFollowUp.vendorEmail).toBeNull();
+        expect(procFollowUp.phone).toBeNull();
+        expect(procFollowUp.vendorPhone).toBeNull();
+        expect(procFollowUp.email24h.address).toBeUndefined();
 
         const clientFollowUp = out.followUpData.vendors.find((v) => v.vendorId === clientVendor.id);
         expect(clientFollowUp.vendorName).toBe('My Preferred Pipe Co');
@@ -504,13 +502,11 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
           mode3Account
         );
         const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
-        if (nonMode3 === 'mode_2') {
-          expect(procFollowUp).toBeUndefined();
-        } else {
-          expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
-          expect(procFollowUp.vendorEmail).toBeNull();
-          expect(procFollowUp.vendorPhone).toBeNull();
-        }
+        expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
+        expect(procFollowUp.vendorCategory).toBe('Procucev Network');
+        expect(procFollowUp.isProcucevNetwork).toBe(true);
+        expect(procFollowUp.vendorEmail).toBeNull();
+        expect(procFollowUp.vendorPhone).toBeNull();
       }
 
       // Free trial, lower tiers, and expired Mode 3 remain masked in Mode 3
@@ -1602,13 +1598,11 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
             activeMode3Account
           );
           const procRow = out.followUpData.vendors.find((v) => v.vendorId === dbMasterVendor.id);
-          if (mode === 'mode_2') {
-            expect(procRow).toBeUndefined();
-          } else {
-            expect(procRow.vendorName).toMatch(/^Procucev Verified Vendor #/);
-            expect(procRow.email).toBeNull();
-            expect(procRow.phone).toBeNull();
-          }
+          expect(procRow.vendorName).toMatch(/^Procucev Verified Vendor #/);
+          expect(procRow.vendorCategory).toBe('Procucev Network');
+          expect(procRow.isProcucevNetwork).toBe(true);
+          expect(procRow.email).toBeNull();
+          expect(procRow.phone).toBeNull();
           const ownRow = out.followUpData.vendors.find((v) => v.vendorId === ownPrivateVendor.id);
           expect(ownRow.vendorName).toBe('Buyer Private Steel Co');
         }
