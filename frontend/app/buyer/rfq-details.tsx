@@ -2095,6 +2095,17 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${getStatusBadgeClass(activeRfq.status)}`}>
             {activeRfq.status}
           </span>
+          {!isVendor && !isV0 && (
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                activeRfq.notificationMode === 'fast'
+                  ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {activeRfq.notificationMode === 'fast' ? 'Express Mode' : 'Normal Mode'}
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-start justify-between gap-2.5">
           <div className="flex flex-wrap items-baseline gap-2 sm:gap-3 min-w-0">
