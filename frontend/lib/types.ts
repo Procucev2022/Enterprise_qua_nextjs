@@ -740,6 +740,7 @@ export interface RFQItem {
   title: string;
   category: string;
   sourcingMode: SourcingMode;
+  notificationMode?: 'normal' | 'fast';
   status: 'Parsing' | 'In Evaluation' | 'AI Recommended' | 'PO Generated' | 'Quotes Pending' | 'Quotes Received' | 'Closed' | 'Expired';
   quotesCount: number;
   targetDeliveryDate: string;
