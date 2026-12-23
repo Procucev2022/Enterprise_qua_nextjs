@@ -885,6 +885,7 @@ async function analyzeDocuments(req, res, next) {
       let docId = crypto.randomUUID();
       let storageKey = null;
       let storageProvider = 'unavailable';
+      let storageAvailable = false;
 
       if (f.buffer && f.buffer.length > 0) {
         const stored = await rfqAttachmentService.saveAttachment(
@@ -899,7 +900,18 @@ async function analyzeDocuments(req, res, next) {
           docId = stored.attachment.id;
           storageKey = stored.attachment.id;
           storageProvider = 'r2';
+          storageAvailable = true;
+        } else {
+          logger.warn('Evaluation document bytes were not persisted to object storage; marking unavailable', {
+            filename: f.filename,
+            status: stored?.status || 'UNKNOWN',
+            error: stored?.error || null,
+          }, 'EVALUATION_CONTROLLER');
         }
+      } else {
+        logger.warn('Evaluation document had no binary buffer; marking storage unavailable', {
+          filename: f.filename,
+        }, 'EVALUATION_CONTROLLER');
       }
 
       storedDocs.push({
@@ -909,6 +921,7 @@ async function analyzeDocuments(req, res, next) {
         size_bytes: f.sizeBytes ?? (f.buffer ? f.buffer.length : 0),
         storage_key: storageKey,
         storage_provider: storageProvider,
+        storage_available: storageAvailable,
         vendor_id: vendorRecord?.id || null,
         uploaded_by: firstText(req.user?.email, req.user?.name, req.user?.id),
       });
@@ -951,7 +964,7 @@ async function analyzeDocuments(req, res, next) {
     }
 
     const availByDocId = new Map(
-      storedDocs.map((d) => [d.doc_id, Boolean(d.storage_key) && d.storage_provider !== 'unavailable'])
+      storedDocs.map((d) => [d.doc_id, Boolean(d.storage_available && d.storage_key && d.storage_provider !== 'unavailable')])
     );
     const enrichedCriteria = (result.criteria_results || []).map((c) => ({
       ...c,
@@ -964,7 +977,7 @@ async function analyzeDocuments(req, res, next) {
         ...result,
         criteria_results: enrichedCriteria,
         uploaded_documents: storedDocs.map((d) => {
-          const storageAvailable = Boolean(d.storage_key) && d.storage_provider !== 'unavailable';
+          const storageAvailable = Boolean(d.storage_available && d.storage_key && d.storage_provider !== 'unavailable');
           return {
             doc_id: d.doc_id,
             document_id: d.doc_id,
