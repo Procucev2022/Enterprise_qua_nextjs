@@ -494,5 +494,62 @@ describe('Email Quote Rate-Only, Zero Vendor ACK, Company-Name-Only Quotes & CM 
       rfqLine
     );
     expect(attrByName.vendorRecord).toBe(regVendor);
+
+    // Additional branch coverage for recordRecentError, getOrCreateLabelId, escalateEmailFailureToCm, and Gmail dot-alias self-mail
+    emailGateway.recordRecentError(null, {});
+    const errState = {};
+    for (let i = 0; i < 22; i += 1) {
+      emailGateway.recordRecentError(errState, i === 0 ? {} : { status: `ERR_${i}` });
+    }
+    expect(errState.recentErrors).toHaveLength(20);
+    expect(await emailGateway.getOrCreateLabelId(null, 'Processed')).toBeNull();
+    expect(await emailGateway.getOrCreateLabelId({ users: { labels: {} } }, '')).toBeNull();
+
+    // Gmail dot-alias self-reply & malformed sender address (no @)
+    const dotResult = await emailGateway.processMessage(
+      Buffer.from([
+        'From: gmt.rfq@gmail.com',
+        'To: gmtrfq@gmail.com',
+        'Subject: Re: RFQ-DOT-1',
+        'Message-ID: <dot-alias@gmail.com>',
+        '',
+        'Price 100',
+      ].join('\r\n'), 'utf8'),
+      emailGateway.resolveVendorConfig({
+        VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+        VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'gmtrfq@gmail.com',
+      })
+    );
+    expect(dotResult.status).toBe(INGESTION_OUTCOME.SKIPPED_OUTBOUND);
+
+    // escalateEmailFailureToCm with empty args & non-RFQ target
+    expect(await emailGateway.escalateEmailFailureToCm()).toBe(false);
+    jest.spyOn(mailerService, 'deliver').mockResolvedValueOnce({ sent: true });
+    expect(await emailGateway.escalateEmailFailureToCm({
+      targetRfq: { categoryManagerEmail: CM_EMAIL },
+      message: {},
+      status: 'PROCESSING_ERROR',
+    })).toBe(true);
+
+    // processCompanyNameOnlyQuoteMessage with poFinalised: true and missing rfqItems
+    expect((await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'quote' },
+      { id: 'rfq-po', rfqNumber: 'RFQ-PO', status: 'In Evaluation', poFinalised: true, assignedCategoryManagerEmail: CM_EMAIL },
+      { explicitVendorCompanyName: 'PO Closed Co' }
+    )).status).toBe(INGESTION_OUTCOME.RFQ_CLOSED);
+
+    const noItemRfq = { id: 'rfq-no-item', rfqNumber: 'RFQ-NO-ITEM', status: 'Quotes Pending', quotes: [] };
+    jest.spyOn(storeService, 'updateRFQ').mockImplementation((_id, patch) => ({ ...noItemRfq, ...patch }));
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+      success: true,
+      unitPrice: 500,
+    });
+    const noItemRes = await emailGateway.processCompanyNameOnlyQuoteMessage(
+      { fromAddress: 'fwd@example.test', bodyText: 'Unit Price 500' },
+      noItemRfq,
+      { explicitVendorCompanyName: 'No Item Co' }
+    );
+    expect(noItemRes.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    expect(noItemRes.quote.totalPrice).toBeNull();
   });
 });
