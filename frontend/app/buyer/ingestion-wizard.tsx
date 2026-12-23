@@ -52,6 +52,8 @@ import {
   updateManualRFQLineItem,
   validateManualRFQForm,
   getAllowedUnitsForCategory,
+  resolveClientVendorLimitPerCategory,
+  resolveMode3AutoPoolLimit,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
@@ -1810,18 +1812,24 @@ export default function IngestionWizard({
             }
           }
 
+          const effectiveClientLimitPerCategory = resolveClientVendorLimitPerCategory(
+            form.sourcingMode,
+            form.notificationMode,
+            VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY
+          );
+
           finalMatching = dispatchSignals.length > 0
             ? selectVendorsForCategories(
               matchingVendors,
               dispatchSignals,
-              VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY,
+              effectiveClientLimitPerCategory,
               { location: updatedForm.deliveryLocation, pincode: updatedForm.deliveryPincode },
               dispatchMinorOnly
             ).map((r) => r.vendor)
-            : matchingVendors.slice(0, VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY);
+            : matchingVendors.slice(0, effectiveClientLimitPerCategory);
 
           if (finalMatching.length === 0 && matchingVendors.length > 0) {
-            finalMatching = matchingVendors.slice(0, VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY);
+            finalMatching = matchingVendors.slice(0, effectiveClientLimitPerCategory);
           }
         }
 
@@ -1835,9 +1843,10 @@ export default function IngestionWizard({
       // the private roster already assembled above.
       if (form.sourcingMode === 'mode_3') {
         const alreadyAssigned = new Set((mode1AssignedVendors || []).map((v) => v.id));
+        const autoPool = procucevV3Ranked.filter((r) => !alreadyAssigned.has(r.vendor.id));
         const poolToPick = selectedProcucevV3Ids.length > 0
           ? procucevV3Ranked.filter((r) => selectedProcucevV3Ids.includes(r.vendor.id) && !alreadyAssigned.has(r.vendor.id))
-          : procucevV3Ranked.filter((r) => !alreadyAssigned.has(r.vendor.id));
+          : autoPool.slice(0, resolveMode3AutoPoolLimit(form.notificationMode, updatedForm.lineItems.length, autoPool.length));
         const picked = poolToPick.map((r) => toProcucevAssignedEntry(r));
         if (picked.length > 0) {
           mode1AssignedVendors = [...(mode1AssignedVendors || []), ...picked];
@@ -3999,6 +4008,66 @@ export default function IngestionWizard({
           </div>
         )}
       </section>
+
+      {form.sourcingMode !== 'mode_0' && entitledModes.some((m) => m !== 'mode_0') && !(form.sourcingMode === 'mode_3' && !ENABLE_MODE_3) && (
+        <section
+          className="glass-panel p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs"
+          data-testid="notification-mode-section"
+        >
+          <div className="border-b border-slate-100 dark:border-gray-800 pb-2.5">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-indigo-600 dark:text-indigo-400" />
+              4. Vendor Notification Timing Mode
+            </h2>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Notification Timing Mode">
+            <label
+              data-testid="notification-mode-normal"
+              className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition-colors ${form.notificationMode !== 'fast'
+                ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40'
+                : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800'
+                }`}
+            >
+              <input
+                type="radio"
+                name="wizard-notification-mode"
+                value="normal"
+                checked={form.notificationMode !== 'fast'}
+                onChange={() => patchForm('notificationMode', 'normal')}
+                className="mt-0.5 h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span className="flex flex-col">
+                <span className="text-xs font-semibold text-slate-900 dark:text-white">Normal Mode</span>
+                <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                  Standard AI voice call (6 hrs) &amp; WhatsApp (12 hrs) schedule
+                </span>
+              </span>
+            </label>
+            <label
+              data-testid="notification-mode-fast"
+              className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition-colors ${form.notificationMode === 'fast'
+                ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40'
+                : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800'
+                }`}
+            >
+              <input
+                type="radio"
+                name="wizard-notification-mode"
+                value="fast"
+                checked={form.notificationMode === 'fast'}
+                onChange={() => patchForm('notificationMode', 'fast')}
+                className="mt-0.5 h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span className="flex flex-col">
+                <span className="text-xs font-semibold text-slate-900 dark:text-white">Express Mode</span>
+                <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                  AI Voice Call in 1 hr &amp; WhatsApp in 2 hrs after invitation
+                </span>
+              </span>
+            </label>
+          </div>
+        </section>
+      )}
 
       {submitError && (
         <p role="alert" className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300 text-xs">

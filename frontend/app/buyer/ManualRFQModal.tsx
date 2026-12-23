@@ -994,18 +994,23 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
             );
           }
 
+          const effectiveClientLimitPerCategory =
+            form.notificationMode === 'fast'
+              ? Math.min(VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY, 10)
+              : VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY;
+
           finalMatching = signals.length > 0
             ? selectVendorsForCategories(
                 matchingVendors,
                 signals,
-                VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY,
+                effectiveClientLimitPerCategory,
                 { location: form.deliveryLocation, pincode: form.deliveryPincode },
                 minorOnly
               ).map((r) => r.vendor)
-            : matchingVendors.slice(0, VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY);
+            : matchingVendors.slice(0, effectiveClientLimitPerCategory);
 
           if (finalMatching.length === 0 && matchingVendors.length > 0) {
-            finalMatching = matchingVendors.slice(0, VENDOR_ASSIGNMENT_LIMITS.MAX_CLIENT_PER_CATEGORY);
+            finalMatching = matchingVendors.slice(0, effectiveClientLimitPerCategory);
           }
         }
 
@@ -1031,9 +1036,12 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
           form.deliveryPincode,
           VENDOR_ASSIGNMENT_LIMITS.MODE3_MAX_VENDORS
         );
+        const fastModeCap = form.notificationMode === 'fast'
+          ? Math.max(form.lineItems.length, 1) * 10
+          : null;
         const chosen = selectedMode3VendorIds.length > 0
           ? rankedAll.filter((item) => selectedMode3VendorIds.includes(item.vendor.id))
-          : rankedAll;
+          : (fastModeCap ? rankedAll.slice(0, fastModeCap) : rankedAll);
         const procAdditions = chosen.map(({ vendor: v }) => ({
           id: v.id,
           name: v.name ?? '',
@@ -1971,6 +1979,65 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                 );
               })}
             </div>
+
+            {(form.sourcingMode === 'mode_1' || form.sourcingMode === 'mode_2' || form.sourcingMode === 'mode_3' || (form.sourcingMode === null && entitledModes.some((m) => m !== 'mode_0'))) && (
+              <div
+                className="mt-4 rounded-xl border border-slate-200 dark:border-gray-700 bg-slate-50/70 dark:bg-gray-800/50 p-3.5"
+                data-testid="manual-notification-mode-section"
+              >
+                <div className="mb-2.5">
+                  <span className="text-xs font-bold text-slate-800 dark:text-gray-200">
+                    Vendor Notification Timing Mode
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Notification Timing Mode">
+                  <label
+                    data-testid="manual-notification-mode-normal"
+                    className={`flex items-start gap-2.5 rounded-lg border p-2.5 cursor-pointer transition-colors ${form.notificationMode !== 'fast'
+                      ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40'
+                      : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="manual-notification-mode"
+                      value="normal"
+                      checked={form.notificationMode !== 'fast'}
+                      onChange={() => patchForm('notificationMode', 'normal')}
+                      className="mt-0.5 h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span className="flex flex-col">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">Normal Mode</span>
+                      <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                        Standard AI voice call (6 hrs) &amp; WhatsApp (12 hrs) schedule
+                      </span>
+                    </span>
+                  </label>
+                  <label
+                    data-testid="manual-notification-mode-fast"
+                    className={`flex items-start gap-2.5 rounded-lg border p-2.5 cursor-pointer transition-colors ${form.notificationMode === 'fast'
+                      ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40'
+                      : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="manual-notification-mode"
+                      value="fast"
+                      checked={form.notificationMode === 'fast'}
+                      onChange={() => patchForm('notificationMode', 'fast')}
+                      className="mt-0.5 h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span className="flex flex-col">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">Express Mode</span>
+                      <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                        AI Voice Call in 1 hr &amp; WhatsApp in 2 hrs after invitation
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
 
 
 

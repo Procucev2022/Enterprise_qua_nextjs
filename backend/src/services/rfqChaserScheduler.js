@@ -77,6 +77,14 @@ const pendingTimers = new Map();
 const pendingComparisonTimers = new Map();
 const completedMemoryComparisonJobs = new Set();
 
+const FAST_MODE_CALL_DELAY_MS = 60 * 60 * 1000;
+const FAST_MODE_WHATSAPP_DELAY_MS = 2 * 60 * 60 * 1000;
+
+// Maps `${dayKey}:${dailyVendorKey}` → { handle, fireAtMs, jobId, rfqNumber }
+const dailyVendorCallTimers = new Map();
+// Tracks `${dayKey}:${dailyVendorKey}` keys that already received today's automatic call.
+const dailyVendorCallsSent = new Set();
+
 // Maps `${rfqNumber}:${vendorKey}:${channel}` → NodeJS.Timeout handle.
 // Ensures identical chaser timers are never scheduled twice for the same vendor & channel.
 const activeScheduledTimers = new Map();
@@ -183,8 +191,8 @@ function scheduleBuyerComparison(rfq, delayMs = RFQ_COMPARISON_NOTIFICATION_DELA
   }
   const persistPromise = _persistBuyerComparisonJob(rfq, intent.fireAt);
 
-  if (getD1Binding()) {
-    const waitUntil = getWaitUntil();
+  if (d1Bridge.getD1Binding()) {
+    const waitUntil = d1Bridge.getWaitUntil();
     if (waitUntil) waitUntil(persistPromise);
     logger.info('Queued durable Worker RFQ comparison notification for Cron dispatch', {
       jobId: job.id,
@@ -207,7 +215,7 @@ function schedulePersistedBuyerComparison(rfq, intent) {
     rfq_number: intent.rfqNumber,
     fire_at: intent.fireAt,
   };
-  if (getD1Binding()) {
+  if (d1Bridge.getD1Binding()) {
     logger.info('Registered atomically persisted Worker RFQ comparison job for Cron dispatch', {
       jobId: job.id,
       rfqId: job.rfq_id,
@@ -339,6 +347,16 @@ function clearScheduledChasers(rfqNumber) {
       clearTimeout(handle);
       activeScheduledTimers.delete(key);
     }
+  }
+
+  for (const [dailyKey, entry] of dailyVendorCallTimers.entries()) {
+    if (!rfqNumber || entry.rfqNumber === rfqNumber) {
+      clearTimeout(entry.handle);
+      dailyVendorCallTimers.delete(dailyKey);
+    }
+  }
+  if (!rfqNumber) {
+    dailyVendorCallsSent.clear();
   }
 
   if (handles.length > 0) {
@@ -843,13 +861,66 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
     return skip(`${decision.reason}_not_rescheduled`);
   }
 
-  // One automatic call per vendor per day across all RFQs (one more only if it
-  // was not picked up). Any other call to that vendor waits for the next day.
+  // Daily aggregated automatic call: 1 call per vendor per IST day, selecting
+  // the exact voice file for the dynamic eligible RFQ count across all buyers.
+  const isDailyJob = _isDailyAggregatedJobId(jobId);
   const now = new Date();
-  const dayStart = obdCallRules.startOfCallDay(now).toISOString();
+  const dayStart = obdCallRules.startOfCallDay(now);
+  const dayStartIso = dayStart.toISOString();
+  const dayKey = obdCallRules.formatIstDayKey(now);
+  const dailyKey = `${dayKey}:${_dailyVendorKey(vendor)}`;
+
+  if (isDailyJob) {
+    if (dailyVendorCallsSent.has(dailyKey)) {
+      return skip('daily_limit', { dailyKey });
+    }
+    let callsToday = [];
+    try {
+      callsToday = await obdVoiceService.getCallsToPhoneSince(phone, dayStartIso);
+    } catch (err) {
+      logger.warn(`[CHASER] Could not read today's calls to ${vendor.name}; trying again later: ${err.message}`, {}, 'RFQ_CHASER');
+      const fireAt = obdCallRules.nextAllowedCallTime(new Date(now.getTime() + 30 * 60000), callWindow);
+      const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, fireAt.toISOString()).catch(() => false) : false;
+      if (moved) return { result: { channel: 'call', skipped: true, deferred: true, reason: 'daily_calls_unreadable' } };
+      return skip('daily_calls_unreadable_not_rescheduled');
+    }
+    if (callsToday.length >= 1) {
+      return skip('daily_limit', { dailyKey, callsToday: callsToday.length });
+    }
+    const dayEndIso = new Date(dayStart.getTime() + 86400000 - 1).toISOString();
+    const eligible = await _countEligibleDailyRfqsForVendor(vendor, dayStartIso, dayEndIso, rfq);
+    const voiceFile = obdCallRules.resolveAggregatedRfqVoiceFile(eligible.count);
+    if (!voiceFile) {
+      return skip('no_eligible_rfqs', { dailyKey });
+    }
+    const aggregatedRule = {
+      ...decision.rule,
+      promptId: voiceFile.fileId,
+      voiceFileName: voiceFile.fileName,
+      maxRetries: 0,
+    };
+    return {
+      prepared: {
+        rfq,
+        vendor,
+        callVendor,
+        jobId,
+        followUpOptions,
+        attempt,
+        rule: aggregatedRule,
+        vendorType,
+        retryNumber: 0,
+        callWindow,
+        dailyKey,
+        eligibleRfqCount: eligible.count,
+      },
+    };
+  }
+
+  // Legacy per-RFQ call path: one automatic call per vendor per day across all RFQs.
   let daily;
   try {
-    daily = obdCallRules.decideDailyVendorCall(await obdVoiceService.getCallsToPhoneSince(phone, dayStart), { now });
+    daily = obdCallRules.decideDailyVendorCall(await obdVoiceService.getCallsToPhoneSince(phone, dayStartIso), { now });
   } catch (err) {
     logger.warn(`[CHASER] Could not read today's calls to ${vendor.name}; trying again later: ${err.message}`, {}, 'RFQ_CHASER');
     daily = { action: 'defer', reason: 'daily_calls_unreadable', fireAt: new Date(now.getTime() + 30 * 60000) };
@@ -925,14 +996,20 @@ async function _placePreparedCalls(prepared) {
     for (const i of chunk) results[i] = await _holdForCampaignBudget(prepared[i], allowed.nextAt);
   }
   for (const { voice, chunk } of campaigns.slice(0, allowed.count)) {
+    const voiceFileName = prepared[chunk[0]]?.rule?.voiceFileName || undefined;
     let callResults;
     try {
       callResults = chunk.length === 1
-        ? [await obdVoiceService.dispatchVendorCall({ rfq: prepared[chunk[0]].rfq, vendor: prepared[chunk[0]].callVendor, source: 'scheduler', promptId: voice })]
+        ? [await obdVoiceService.dispatchVendorCall({ rfq: prepared[chunk[0]].rfq, vendor: prepared[chunk[0]].callVendor, source: 'scheduler', promptId: voice, voiceFileName })]
         : await obdVoiceService.dispatchVendorCalls(
           chunk.map((i) => ({ rfq: prepared[i].rfq, vendor: prepared[i].callVendor })),
-          { source: 'scheduler', promptId: voice }
+          { source: 'scheduler', promptId: voice, voiceFileName }
         );
+      chunk.forEach((i, k) => {
+        if (prepared[i].dailyKey && callResults[k]?.success) {
+          dailyVendorCallsSent.add(prepared[i].dailyKey);
+        }
+      });
     } catch (err) {
       callResults = chunk.map(() => ({ thrown: err }));
     }
@@ -1083,18 +1160,6 @@ function _callDelayMsFor(rfq, vendor, fallbackMs) {
   const { rules, error } = obdCallRules.getRules();
   if (error) return fallbackMs;
   const minutes = obdCallRules.firstCallDelayMinutes(rules, obdCallRules.classifyVendor(rfq, vendor));
-  return minutes === null ? null : Math.round(minutes * 60000);
-}
-
-/**
- * Milliseconds before the "RFQ raised" call to this vendor (rules with
- * when "rfq_raised"). null when no such rule calls this kind of vendor, or the
- * rules are broken (nothing new is queued from a broken setting).
- */
-function _raisedCallDelayMsFor(rfq, vendor) {
-  const { rules, error } = obdCallRules.getRules();
-  if (error) return null;
-  const minutes = obdCallRules.firstCallDelayMinutes(rules, obdCallRules.classifyVendor(rfq, vendor), obdCallRules.STAGE_RAISED);
   return minutes === null ? null : Math.round(minutes * 60000);
 }
 
@@ -1296,6 +1361,100 @@ function _isV0Rfq(rfq) {
   return rfq.sourcingMode === 'mode_0' || rfq.sourcingMode === 'v0' || rfq.sourcingMode === 'version_0';
 }
 
+/** True when a non-Mode-0 RFQ was created with Fast Mode timing (1h AI call, 2h WhatsApp). */
+function _isFastModeRfq(rfq) {
+  if (!rfq || _isV0Rfq(rfq)) return false;
+  return String(rfq.notificationMode || '').trim().toLowerCase() === 'fast';
+}
+
+function _waDelayMsFor(rfq, waDelay) {
+  return _isFastModeRfq(rfq) ? FAST_MODE_WHATSAPP_DELAY_MS : waDelay;
+}
+
+function _dailyCallDelayMsFor(rfq, vendor, callDelay) {
+  if (_isFastModeRfq(rfq)) return FAST_MODE_CALL_DELAY_MS;
+  return _callDelayMsFor(rfq, vendor, callDelay);
+}
+
+function _dailyVendorKey(vendor) {
+  const obdVoiceService = require('./obdVoiceService');
+  const phone = obdVoiceService.cleanPhoneNumber(vendor?.phone || vendor?.mobile || vendor?.mobileNumber);
+  return phone || _vendorKey(vendor);
+}
+
+function _dailyCallJobId(dayKey, vendorKey) {
+  const safeVendor = String(vendorKey || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  return `daily-call-${dayKey}-${safeVendor}`;
+}
+
+function _isDailyAggregatedJobId(jobId) {
+  return String(jobId || '').startsWith('daily-call-');
+}
+
+function _parseEventMs(rawValue) {
+  if (!rawValue) return null;
+  if (rawValue instanceof Date) return Number.isNaN(rawValue.getTime()) ? null : rawValue.getTime();
+  const str = String(rawValue).trim();
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(str) && !str.includes('T')
+    ? str.replace(' ', 'T').replace(/\s*UTC$/i, 'Z')
+    : str;
+  const ms = new Date(normalized).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function _findMatchingAssignedVendor(rfq, targetVendor) {
+  const list = Array.isArray(rfq?.assignedVendors) ? rfq.assignedVendors : [];
+  if (list.length === 0) return null;
+  const obdVoiceService = require('./obdVoiceService');
+  const targetId = targetVendor?.id ? String(targetVendor.id) : '';
+  const targetPhone = obdVoiceService.cleanPhoneNumber(targetVendor?.phone || targetVendor?.mobile || targetVendor?.mobileNumber);
+  const targetEmail = targetVendor?.email ? String(targetVendor.email).trim().toLowerCase() : '';
+  for (const v of list) {
+    if (!v || typeof v !== 'object') continue;
+    if (targetId && v.id && String(v.id) === targetId) return v;
+    const vPhone = obdVoiceService.cleanPhoneNumber(v.phone || v.mobile || v.mobileNumber);
+    if (targetPhone && vPhone && vPhone === targetPhone) return v;
+    const vEmail = v.email ? String(v.email).trim().toLowerCase() : '';
+    if (targetEmail && vEmail && vEmail === targetEmail) return v;
+  }
+  return null;
+}
+
+async function _countEligibleDailyRfqsForVendor(vendor, dayStartIso, dayEndIso, fallbackRfq = null) {
+  const dayStartMs = new Date(dayStartIso).getTime();
+  const dayEndMs = new Date(dayEndIso).getTime();
+  const pool = require('../db/pool');
+  const storeService = require('./storeService');
+
+  const candidates = new Map();
+  const addCandidate = (r) => {
+    if (!r || typeof r !== 'object') return;
+    const key = String(r.rfqNumber || r.id || '');
+    if (key && !candidates.has(key)) candidates.set(key, r);
+  };
+
+  if (pool.hasStorage()) {
+    const dbRfqs = await domainQueries.getRFQsFromDB(null, 1000).catch(() => []);
+    dbRfqs.forEach(addCandidate);
+  }
+  if (Array.isArray(storeService.rfqs)) {
+    storeService.rfqs.forEach(addCandidate);
+  }
+  if (fallbackRfq) addCandidate(fallbackRfq);
+
+  const eligible = [];
+  for (const r of candidates.values()) {
+    if (_isV0Rfq(r) || obdCallRules.isRfqStopped(r)) continue;
+    const matchedVendor = _findMatchingAssignedVendor(r, vendor);
+    if (!matchedVendor) continue;
+    if (obdCallRules.hasVendorQuoted(r, matchedVendor)) continue;
+    const tsMs = _parseEventMs(matchedVendor.invitedAt || matchedVendor.assignedAt || r.createdAt);
+    if (tsMs !== null && (tsMs < dayStartMs || tsMs > dayEndMs)) continue;
+    eligible.push(r);
+  }
+  return { count: eligible.length, rfqs: eligible };
+}
+
 /** Delay before each chaser channel fires, in milliseconds. Test runs use the shorter defaults. */
 function _chaserDelays() {
   return {
@@ -1314,24 +1473,24 @@ function _chaserDelays() {
   };
 }
 
-/** Chaser job rows for one vendor. V0 gets the SMS only. Other modes also get the call, WhatsApp and email steps. */
+/** Chaser job rows for one vendor. V0 gets the SMS only. Other modes get SMS, 1 daily aggregated call, WhatsApp and email steps. */
 function _buildVendorChaserRows(rfq, vendor, { isV0, smsDelay, callDelay, waDelay, emailDelay }) {
   const vendorKey = _vendorKey(vendor);
-  const vendorCallDelay = isV0 ? null : _callDelayMsFor(rfq, vendor, callDelay);
-  const raisedCallDelay = isV0 ? null : _raisedCallDelayMsFor(rfq, vendor);
-  // [job id suffix, channel, delay]. The "RFQ raised" call is a call job with its own ID.
-  const steps = isV0
-    ? [['sms', 'sms', smsDelay]]
-    : [
-        ['sms', 'sms', smsDelay],
-        ...(raisedCallDelay === null ? [] : [[obdCallRules.RAISED_JOB_CHANNEL, 'call', raisedCallDelay]]),
-        ...(vendorCallDelay === null ? [] : [['call', 'call', vendorCallDelay]]),
-        ['whatsapp', 'whatsapp', waDelay],
-        ['email', 'email', emailDelay],
-      ];
-  return steps.map(([suffix, channel, delay]) =>
-    _buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, suffix), rfq, vendor, channel, delay)
-  );
+  const dailyCallDelay = isV0 ? null : _dailyCallDelayMsFor(rfq, vendor, callDelay);
+  const effectiveWaDelay = _waDelayMsFor(rfq, waDelay);
+  const dayKey = obdCallRules.formatIstDayKey(new Date());
+  const dailyCallId = _dailyCallJobId(dayKey, _dailyVendorKey(vendor));
+  const rows = [
+    _buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, 'sms'), rfq, vendor, 'sms', smsDelay),
+  ];
+  if (!isV0) {
+    if (dailyCallDelay !== null) {
+      rows.push(_buildChaserJobRecord(dailyCallId, rfq, vendor, 'call', dailyCallDelay));
+    }
+    rows.push(_buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, 'whatsapp'), rfq, vendor, 'whatsapp', effectiveWaDelay));
+    rows.push(_buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, 'email'), rfq, vendor, 'email', emailDelay));
+  }
+  return rows;
 }
 
 /**
@@ -1339,7 +1498,7 @@ function _buildVendorChaserRows(rfq, vendor, { isV0, smsDelay, callDelay, waDela
  * and never blocks scheduling.
  */
 function _persistChaserRowsInBackground(rows, rfqNumber) {
-  const waitUntil = getWaitUntil();
+  const waitUntil = d1Bridge.getWaitUntil();
   const persistPromise = domainQueries.insertChaserJobsInDB(rows).catch((err) => {
     logger.warn(
       `[CHASER] Failed to persist ${rows.length} chaser job(s) for ${rfqNumber}: ${err.message}`,
@@ -1375,18 +1534,31 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
 
   const delays = _chaserDelays();
   const { smsDelay, callDelay, waDelay, emailDelay } = delays;
+  const effectiveWaDelay = _waDelayMsFor(rfq, waDelay);
+  const dailyCallDelay = isV0 ? null : _dailyCallDelayMsFor(rfq, vendor, callDelay);
+  const dayKey = obdCallRules.formatIstDayKey(new Date());
+  const dailyVendor = _dailyVendorKey(vendor);
+  const dailyKey = `${dayKey}:${dailyVendor}`;
+  const dailyCallJobId = _dailyCallJobId(dayKey, dailyVendor);
+  const waitUntil = d1Bridge.getWaitUntil();
 
-  if (getD1Binding()) {
-    _persistChaserRowsInBackground(_buildVendorChaserRows(rfq, vendor, { isV0, ...delays }), rfqNumber);
+  if (d1Bridge.getD1Binding()) {
+    const rows = _buildVendorChaserRows(rfq, vendor, { isV0, ...delays });
+    const persistPromise = _persistChaserRowsInBackground(rows, rfqNumber);
+    if (!isV0 && _isFastModeRfq(rfq) && dailyCallDelay !== null) {
+      const fastFireAtIso = new Date(Date.now() + Math.max(0, dailyCallDelay)).toISOString();
+      const pullPromise = persistPromise
+        .then(() => domainQueries.bringChaserJobFireAtForwardInDB(dailyCallJobId, fastFireAtIso))
+        .catch(_ignoreError);
+      if (waitUntil) waitUntil(pullPromise);
+    }
     logger.info(
-      `[CHASER] Persisted Worker schedule for ${vendor.name} on ${rfqNumber} (isV0=${isV0}); dispatch is handled by Cron Trigger`,
-      { rfqNumber, vendorId: vendor.id, isV0 },
+      `[CHASER] Persisted Worker schedule for ${vendor.name} on ${rfqNumber} (isV0=${isV0}, fast=${_isFastModeRfq(rfq)}); dispatch is handled by Cron Trigger`,
+      { rfqNumber, vendorId: vendor.id, isV0, fastMode: _isFastModeRfq(rfq) },
       'RFQ_CHASER'
     );
     return;
   }
-
-  const waitUntil = getWaitUntil();
 
   // 1. SMS reminder — within 5 minutes of RFQ (reusing approved RFQ chaser SMS template)
   const smsKey = `${rfqNumber}:${vendorKey}:sms`;
@@ -1421,41 +1593,57 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
     return;
   }
 
-  // 2. Calls — timing and rules come from OBD_CALL_RULES (obdCallRules.js):
-  //    the "RFQ raised" call (rfq_raised rules) and the reminder call.
-  const callSteps = [
-    [obdCallRules.RAISED_JOB_CHANNEL, _raisedCallDelayMsFor(rfq, vendor)],
-    ['call', _callDelayMsFor(rfq, vendor, callDelay)],
-  ];
-  for (const [suffix, stepDelay] of callSteps) {
-    const callKey = `${rfqNumber}:${vendorKey}:${suffix}`;
-    if (stepDelay === null || activeScheduledTimers.has(callKey)) continue;
-    const callJobId = _chaserJobId(rfqNumber, vendorKey, suffix);
-    const persistPromise = _persistChaserJob(callJobId, rfq, vendor, 'call', stepDelay);
-    const callScheduledAt = new Date().toISOString();
-    let callPromiseResolve;
-    const callPromise = new Promise((resolve) => { callPromiseResolve = resolve; });
-    const callHandle = setTimeout(async () => {
-      try {
-        await _dispatchPersistedChaserOrFallback(
-          persistPromise,
-          () => _dispatchCall(rfq, vendor, callJobId, {}, 1, { createdAt: callScheduledAt })
-        ).catch(_ignoreError);
-      } finally {
-        activeScheduledTimers.delete(callKey);
-        callPromiseResolve();
+  // 2. Daily aggregated AI voice call — 1 automatic call per vendor per IST day
+  //    across all eligible non-Mode-0 RFQs. Fast Mode pulls an earlier fireAt forward.
+  if (dailyCallDelay !== null && !dailyVendorCallsSent.has(dailyKey)) {
+    const newFireAtMs = Date.now() + Math.max(0, dailyCallDelay);
+    const existingDaily = dailyVendorCallTimers.get(dailyKey);
+    if (!existingDaily || newFireAtMs < existingDaily.fireAtMs) {
+      if (existingDaily) {
+        clearTimeout(existingDaily.handle);
+        dailyVendorCallTimers.delete(dailyKey);
+        if (existingDaily.timerKey) activeScheduledTimers.delete(existingDaily.timerKey);
       }
-    }, stepDelay);
-    activeScheduledTimers.set(callKey, callHandle);
-    _registerTimer(rfqNumber, callHandle);
-    if (waitUntil) waitUntil(callPromise);
+      const persistPromise = _persistChaserJob(dailyCallJobId, rfq, vendor, 'call', dailyCallDelay);
+      if (existingDaily) {
+        persistPromise
+          .then(() => domainQueries.bringChaserJobFireAtForwardInDB(dailyCallJobId, new Date(newFireAtMs).toISOString()))
+          .catch(_ignoreError);
+      }
+      const callScheduledAt = new Date().toISOString();
+      const dailyTimerKey = `${rfqNumber}:${vendorKey}:call`;
+      let callPromiseResolve;
+      const callPromise = new Promise((resolve) => { callPromiseResolve = resolve; });
+      const callHandle = setTimeout(async () => {
+        try {
+          await _dispatchPersistedChaserOrFallback(
+            persistPromise,
+            () => _dispatchCall(rfq, vendor, dailyCallJobId, {}, 1, { createdAt: callScheduledAt })
+          ).catch(_ignoreError);
+        } finally {
+          dailyVendorCallTimers.delete(dailyKey);
+          activeScheduledTimers.delete(dailyTimerKey);
+          callPromiseResolve();
+        }
+      }, dailyCallDelay);
+      activeScheduledTimers.set(dailyTimerKey, callHandle);
+      dailyVendorCallTimers.set(dailyKey, {
+        handle: callHandle,
+        fireAtMs: newFireAtMs,
+        jobId: dailyCallJobId,
+        rfqNumber,
+        timerKey: dailyTimerKey,
+      });
+      _registerTimer(rfqNumber, callHandle);
+      if (waitUntil) waitUntil(callPromise);
+    }
   }
 
-  // 3. WhatsApp reminder — after another 6 hours (12h total from RFQ)
+  // 3. WhatsApp reminder — 2h in Fast Mode, 12h in Normal Mode
   const waKey = `${rfqNumber}:${vendorKey}:whatsapp`;
   if (!activeScheduledTimers.has(waKey)) {
     const waJobId = _chaserJobId(rfqNumber, vendorKey, 'whatsapp');
-    const persistPromise = _persistChaserJob(waJobId, rfq, vendor, 'whatsapp', waDelay);
+    const persistPromise = _persistChaserJob(waJobId, rfq, vendor, 'whatsapp', effectiveWaDelay);
     let waPromiseResolve;
     const waPromise = new Promise((resolve) => { waPromiseResolve = resolve; });
     const waHandle = setTimeout(async () => {
@@ -1468,7 +1656,7 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
         activeScheduledTimers.delete(waKey);
         waPromiseResolve();
       }
-    }, waDelay);
+    }, effectiveWaDelay);
     activeScheduledTimers.set(waKey, waHandle);
     _registerTimer(rfqNumber, waHandle);
     if (waitUntil) waitUntil(waPromise);
@@ -1672,7 +1860,7 @@ function scheduleRFQChasers(rfq, vendors, getCreditInfo = () => ({})) {
     dedupedVendors.push(vendor);
   });
 
-  if (getD1Binding()) {
+  if (d1Bridge.getD1Binding()) {
     // One D1 batch for every vendor on this RFQ, instead of one write per vendor channel.
     const isV0 = _isV0Rfq(rfq);
     const delays = _chaserDelays();
@@ -1771,7 +1959,19 @@ module.exports = {
   pendingComparisonTimers,
   completedMemoryComparisonJobs,
   activeScheduledTimers,
+  dailyVendorCallTimers,
+  dailyVendorCallsSent,
+  FAST_MODE_CALL_DELAY_MS,
+  FAST_MODE_WHATSAPP_DELAY_MS,
   // Exported for unit tests only — not part of the public contract
+  _isFastModeRfq,
+  _waDelayMsFor,
+  _dailyCallDelayMsFor,
+  _dailyCallJobId,
+  _isDailyAggregatedJobId,
+  _countEligibleDailyRfqsForVendor,
+  _prepareCall,
+  _placePreparedCalls,
   _dispatchWhatsApp,
   _dispatchSms,
   _dispatchCall,

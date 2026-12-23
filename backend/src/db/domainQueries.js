@@ -5250,6 +5250,24 @@ async function rescheduleChaserJobInDB(id, fireAtIso) {
   return Boolean(result.rows?.[0]);
 }
 
+/**
+ * Pulls a queued chaser job's fire_at forward when an earlier trigger (such as
+ * a Fast Mode RFQ) arrives for the same daily aggregated vendor call.
+ * @returns {Promise<boolean>} true when an earlier fire_at was applied
+ */
+async function bringChaserJobFireAtForwardInDB(id, fireAtIso) {
+  if (!pool.hasStorage() || !id || !fireAtIso) return false;
+  const result = await pool.query(
+    `UPDATE chaser_queue
+        SET fire_at = $2, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND status IN ${CHASER_WAITING_STATUSES_SQL} AND fire_at > $2
+      RETURNING id`,
+    [id, fireAtIso],
+    { d1: true }
+  );
+  return Boolean(result.rows?.[0]);
+}
+
 /** True when the vendor has unlocked (downloaded) the RFQ, by RFQ id or number. */
 async function hasVendorUnlockedRfqInDB(vendorId, rfqIds) {
   const ids = (Array.isArray(rfqIds) ? rfqIds : [rfqIds]).filter(Boolean).map(String);
@@ -6059,6 +6077,7 @@ module.exports = {
   markChaserJobFailedInDB,
   cancelChaserJobsForRFQInDB,
   rescheduleChaserJobInDB,
+  bringChaserJobFireAtForwardInDB,
   hasVendorUnlockedRfqInDB,
   getPendingChaserJobsFromDB,
   claimDueChaserJobsFromDB,

@@ -462,15 +462,17 @@ async function sendRfqVoiceReminder(params = {}) {
     if (res.ok && data && data.campaignId) {
       const sentAt = Date.now();
       accepted.forEach((c) => _recentDispatches.set(c.phone, sentAt));
+      const voiceFileName = params.voiceFileName ? String(params.voiceFileName) : null;
       logger.info(
-        `[OBD_SERVICE] Voice call queued for ${cleanPhone} (RFQ: ${safeRfq}, Campaign: ${data.campaignId}, voice ${promptId})`,
-        { rfqNumber: safeRfq, campaignId: data.campaignId, phone: cleanPhone, contacts: accepted.length, promptId },
+        `[OBD_SERVICE] Voice call queued for ${cleanPhone} (RFQ: ${safeRfq}, Campaign: ${data.campaignId}, voice ${promptId}${voiceFileName ? ` / ${voiceFileName}` : ''})`,
+        { rfqNumber: safeRfq, campaignId: data.campaignId, phone: cleanPhone, contacts: accepted.length, promptId, ...(voiceFileName ? { voiceFileName } : {}) },
         'OBD_SERVICE'
       );
       return {
         success: true,
         status: 'sent',
         campaignId: String(data.campaignId),
+        ...(voiceFileName ? { voiceFileName } : {}),
         message: data.message || 'Campaign Created Successfully',
         contactResults,
       };
@@ -697,7 +699,7 @@ async function _storeCall(record) {
  * @param {string} [options.dtmf]
  * @returns {Promise<object[]>} one result per item, in order: sendRfqVoiceReminder's fields plus `tracked`
  */
-async function dispatchVendorCalls(items, { source, promptId, dtmf } = {}) {
+async function dispatchVendorCalls(items, { source, promptId, voiceFileName, dtmf } = {}) {
   const list = Array.isArray(items) ? items : [];
   const results = list.map(() => null);
   const contacts = [];
@@ -718,6 +720,7 @@ async function dispatchVendorCalls(items, { source, promptId, dtmf } = {}) {
     campaignLabel: rfqNumbers.length === 1 ? rfqNumbers[0] : 'RFQ-REMINDERS',
     dtmf,
     ...(promptId ? { promptId } : {}),
+    ...(voiceFileName ? { voiceFileName } : {}),
   });
 
   for (let i = 0; i < contacts.length; i += 1) {
@@ -819,14 +822,14 @@ function normalizeCallResults(raw, count, fallbackError = 'No result returned fo
  * vendor record, never from a caller. Without `promptId`, the voice file is the
  * one of the OBD_CALL_RULES rule that fits the vendor.
  */
-async function dispatchVendorCall({ rfq, vendor, source, dtmf, promptId } = {}) {
+async function dispatchVendorCall({ rfq, vendor, source, dtmf, promptId, voiceFileName } = {}) {
   const phone = cleanPhoneNumber(vendor?.phone || vendor?.mobile || vendor?.mobileNumber);
   if (!phone) {
     return { success: false, status: 'skipped', error: 'No phone number on record for this vendor', tracked: false };
   }
   // The scheduler always passes its rule's file (possibly ''); other callers pass none.
   const voice = promptId !== undefined ? promptId : await _voiceForVendor(rfq, vendor);
-  const [result] = await dispatchVendorCalls([{ rfq, vendor }], { source, dtmf, promptId: voice });
+  const [result] = await dispatchVendorCalls([{ rfq, vendor }], { source, dtmf, promptId: voice, voiceFileName });
   return result;
 }
 

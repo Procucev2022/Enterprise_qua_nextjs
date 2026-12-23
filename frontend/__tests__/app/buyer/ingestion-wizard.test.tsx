@@ -4089,7 +4089,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       expect(mockCreateRFQ).not.toHaveBeenCalled();
     });
 
-    it('ensures Mode 0, Mode 1, and Mode 2 continue working normally without regression', () => {
+    it('ensures Mode 0, Mode 1, and Mode 2 continue working normally without regression', async () => {
       renderWizard();
 
       // Mode 0
@@ -4109,6 +4109,17 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       expect(screen.getByTestId('sourcing-mode-btn-mode_2')).toHaveAttribute('aria-checked', 'true');
       expect(screen.queryByTestId('mode-3-coming-soon-panel')).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Create RFQ/i })).not.toBeDisabled();
+
+      // Normal Mode & Express Mode toggle for Mode 1/2/3, hidden for Mode 0
+      const fastRadio = screen.getByLabelText(/Express Mode/i) as HTMLInputElement;
+      const normalRadio = screen.getByLabelText(/Normal Mode/i) as HTMLInputElement;
+      expect(normalRadio.checked).toBe(true);
+      fireEvent.click(fastRadio);
+      expect(fastRadio.checked).toBe(true);
+      fireEvent.click(normalRadio);
+      expect(normalRadio.checked).toBe(true);
+      fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_0'));
+      expect(screen.queryByTestId('notification-mode-section')).not.toBeInTheDocument();
     });
   });
 
