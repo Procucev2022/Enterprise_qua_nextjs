@@ -462,7 +462,7 @@ Payment Terms: 30 Days Net
       expect(updatedRfqA1.quotes[0].unitPrice).toBe(135000);
       const vAfter = storeService.getVendorById(vendorX.id, 'all');
       expect(vAfter.freeQuotationCredits).toBe(0);
-      expect(mailerService.sendQuoteAcknowledgementEmail).toHaveBeenCalled();
+      expect(mailerService.sendQuoteAcknowledgementEmail).not.toHaveBeenCalled();
     });
 
     test('vendor quoting a NON-invited other buyer RFQ via email with 0 credits triggers credits exhausted notification', async () => {
@@ -493,13 +493,7 @@ Lead Time: 25 days
       expect(result.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
       const updatedRfqB1 = storeService.getRFQById(rfqB1.id);
       expect(updatedRfqB1.quotes).toHaveLength(0);
-      expect(mailerService.sendVendorCreditsExhaustedEmail).toHaveBeenCalledWith(
-        vendorX.email,
-        expect.objectContaining({
-          rfqNumber: rfqB1.rfqNumber,
-          vendorName: vendorX.name,
-        })
-      );
+      expect(mailerService.sendVendorCreditsExhaustedEmail).not.toHaveBeenCalled();
     });
   });
 

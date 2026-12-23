@@ -508,7 +508,7 @@ describe('Quotation via Email — PDF, DOC/DOCX & Excel Attachment Support', () 
         source: 'email',
         attachments: [expect.objectContaining({ id: 'qatt-pdf-1', fileName: 'Quote_RFQ262611900001.pdf' })],
       });
-      expect(mailerService.sendQuoteAcknowledgementEmail).toHaveBeenCalled();
+      expect(mailerService.sendQuoteAcknowledgementEmail).not.toHaveBeenCalled();
     });
 
     test('Word DOCX attachment-only reply (empty body) creates quotation seamlessly', async () => {

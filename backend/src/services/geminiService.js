@@ -2624,7 +2624,7 @@ function parseTableNumericCell(rawCell) {
 function isPlaceholderCell(rawCell) {
   const text = String(rawCell || '').trim();
   if (!text) return true;
-  return /^\[(?:e\.g\.|enter|amount).*\]$/i.test(text);
+  return /^\[(?:e\.g\.|enter|amount|optional).*\]$/i.test(text);
 }
 
 function extractHtmlTableRows(html) {
@@ -2687,7 +2687,8 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
       const hasRate = normalized.some((h) => h.includes('unit rate') || h.includes('unit price') || h === 'rate');
       const hasDiscountOrGst = normalized.some((h) => h.includes('discount') || h.includes('gst'));
       const hasAmount = normalized.some((h) => h.includes('amount'));
-      return hasRate && (hasDiscountOrGst || hasAmount);
+      const hasItemMeta = normalized.some((h) => h.includes('description') || h === 'item' || h === 'qty' || h.includes('quantity') || h.includes('s.no') || h === 'sno');
+      return hasRate && (hasDiscountOrGst || hasAmount || hasItemMeta);
     });
     if (headerIdx !== -1) {
       matchedHeader = rowSet[headerIdx].map(normalizeHeaderLabel);
@@ -2737,9 +2738,8 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
     const discountPercent = discountIdx !== -1 ? (parseTableNumericCell(cells[discountIdx]) ?? 0) : 0;
     const gstPercent = gstIdx !== -1 ? (parseTableNumericCell(cells[gstIdx]) ?? 0) : 0;
     const explicitAmount = amountIdx !== -1 ? parseTableNumericCell(cells[amountIdx]) : null;
-    const amount = explicitAmount !== null
-      ? explicitAmount
-      : computeLineItemAmount(quantity, unitRate, discountPercent, gstPercent);
+    const computedAmount = computeLineItemAmount(quantity, unitRate, discountPercent, gstPercent);
+    const amount = explicitAmount !== null ? explicitAmount : computedAmount;
 
     const itemName = (descIdx !== -1 && cells[descIdx]) || rfqItem?.itemName || rfqItem?.description || null;
     const specs = (specsIdx !== -1 && cells[specsIdx] && cells[specsIdx] !== '-')
@@ -2950,7 +2950,8 @@ Extract and return ONLY a JSON object with this EXACT structure:
   ]
 }
 
-If a value is not stated in the email or attachments, return null for it. Never estimate a value or substitute a default.
+If a value is not stated in the email or attachments, return null for it. Never estimate a value or substitute a default (do NOT fabricate 18% GST or default discount values).
+ONLY unitPrice / unit rate (> 0) is mandatory for a new quote. Missing Total Amount, GST (%), Discount (%), Warranty, Lead Time, Payment Terms, Remarks, Qty, UOM, or Specs must NEVER cause a quote to be discarded or flagged invalid — simply return null for omitted optional fields and keep every priced line item in lineItemQuotes.
 Do NOT include markdown fences, prose or explanation outside the JSON object.`;
 
   if (processedAttachments.length > 0) {

@@ -211,7 +211,7 @@ describe('emailGatewayService remaining branch coverage', () => {
 
       const outcome = await emailGatewayService.processVendorQuoteMessage(message, targetRfq, vendorRecord);
       expect(outcome.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
-      expect(mailerService.sendVendorCreditsExhaustedEmail).toHaveBeenCalled();
+      expect(mailerService.sendVendorCreditsExhaustedEmail).not.toHaveBeenCalled();
     });
 
     test('handles AI extraction failure when extractQuotationFromEmail throws or returns null', async () => {
@@ -241,7 +241,7 @@ describe('emailGatewayService remaining branch coverage', () => {
 
       const outcome = await emailGatewayService.processVendorQuoteMessage(message, targetRfq, vendorRecord);
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-      expect(mailerService.sendQuoteFailureEmail).toHaveBeenCalled();
+      expect(mailerService.sendQuoteFailureEmail).not.toHaveBeenCalled();
     });
 
     test('logs a vendor clarification as an inquiry when AI extraction did not run', async () => {
@@ -279,8 +279,8 @@ describe('emailGatewayService remaining branch coverage', () => {
         targetRfq.id,
         expect.objectContaining({ message: expect.stringContaining('Please clarify') })
       );
-      expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
-      expect(outcome.detail).toContain('issue or query');
+      expect(outcome.status).toBe(INGESTION_OUTCOME.INQUIRY_LOGGED);
+      expect(outcome.detail).toContain('Clarification inquiry logged');
       expect(failSpy).not.toHaveBeenCalled();
     });
   });

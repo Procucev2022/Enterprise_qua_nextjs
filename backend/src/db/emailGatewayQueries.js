@@ -23,6 +23,9 @@ const memoryPendingAcknowledgements = new Map();
 const INGESTION_OUTCOME = {
   INGESTED: 'INGESTED',
   QUOTE_INGESTED: 'QUOTE_INGESTED',
+  QUOTE_UPDATED: 'QUOTE_UPDATED',
+  INQUIRY_LOGGED: 'INQUIRY_LOGGED',
+  RFQ_CLOSED: 'RFQ_CLOSED',
   QUOTE_VALIDATION_FAILED: 'QUOTE_VALIDATION_FAILED',
   SENDER_NOT_ALLOWED: 'SENDER_NOT_ALLOWED',
   NO_LINE_ITEMS: 'NO_LINE_ITEMS',
@@ -31,6 +34,9 @@ const INGESTION_OUTCOME = {
   LINE_ITEMS_EXCEED_LIMIT: 'LINE_ITEMS_EXCEED_LIMIT',
   INVALID_RFQ: 'INVALID_RFQ',
   VENDOR_NOT_FOUND: 'VENDOR_NOT_FOUND',
+  VENDOR_ATTRIBUTION_CONFLICT: 'VENDOR_ATTRIBUTION_CONFLICT',
+  VENDOR_ATTRIBUTION_DENIED: 'VENDOR_ATTRIBUTION_DENIED',
+  VENDOR_DETAILS_INCOMPLETE: 'VENDOR_DETAILS_INCOMPLETE',
   SELF_MAIL_IGNORED: 'SELF_MAIL_IGNORED',
   SKIPPED_OUTBOUND: 'SKIPPED_OUTBOUND',
   SKIPPED_NON_BUYER_MAILBOX: 'skipped_non_buyer_mailbox',
@@ -478,6 +484,8 @@ async function recordProcessed({
   subject = null,
   rfqId = null,
   rfqNumber = null,
+  vendorId = null,
+  actualVendorEmail = null,
 }) {
   if (!messageId) return false;
   const key = String(messageId);
@@ -497,6 +505,8 @@ async function recordProcessed({
         message_id: key,
         rfq_id: rfqId || null,
         rfq_number: rfqNumber || null,
+        vendor_id: vendorId || null,
+        actual_vendor_email: actualVendorEmail ? String(actualVendorEmail).slice(0, 320).toLowerCase() : null,
         from_address: fromAddress ? String(fromAddress).slice(0, 320) : null,
         subject: subject ? String(subject).slice(0, 2000) : null,
         status: String(status),
@@ -521,8 +531,8 @@ async function recordProcessed({
     // understood by Postgres and SQLite/D1 alike — one query, either backend.
     await pool.query(
       `insert into email_ingestion_log
-         (message_id, rfq_id, rfq_number, from_address, subject, status, detail, processed_at)
-       values ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+         (message_id, rfq_id, rfq_number, from_address, subject, status, detail, vendor_id, actual_vendor_email, processed_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP)
        on conflict (message_id) do update set
          rfq_id = excluded.rfq_id,
          rfq_number = excluded.rfq_number,
@@ -530,6 +540,8 @@ async function recordProcessed({
          subject = excluded.subject,
          status = excluded.status,
          detail = excluded.detail,
+         vendor_id = excluded.vendor_id,
+         actual_vendor_email = excluded.actual_vendor_email,
          processed_at = CURRENT_TIMESTAMP`,
       [
         key,
@@ -539,6 +551,8 @@ async function recordProcessed({
         subject ? String(subject).slice(0, 2000) : null,
         status,
         detail ? String(detail).slice(0, 2000) : null,
+        vendorId ? String(vendorId).slice(0, 128) : null,
+        actualVendorEmail ? String(actualVendorEmail).slice(0, 320).toLowerCase() : null,
       ],
       { d1: true }
     );
@@ -564,7 +578,7 @@ async function listRecent(limit = 15) {
   const capped = Math.min(Math.max(Number(limit) || 15, 1), 100);
   try {
     const rows = await pool.rows(
-      `select message_id, rfq_id, rfq_number, from_address, subject, status, detail, processed_at
+      `select message_id, rfq_id, rfq_number, from_address, subject, status, detail, vendor_id, actual_vendor_email, processed_at
          from email_ingestion_log
         order by processed_at desc
         limit $1`,

@@ -141,7 +141,7 @@ describe('evaluationEvidenceQueries — Dual-DB (.rows normalization) & SQLite M
   test('0063 D1 migration applies cleanly on node:sqlite and serves indexed lookups', () => {
     const db = new DatabaseSync(':memory:');
     const migrationSql = fs.readFileSync(
-      path.resolve(__dirname, '../src/db/migrations/0063_vendor_evaluation_evidence_pipeline.d1.sql'),
+      path.resolve(__dirname, '../src/db/migrations/0064_vendor_evaluation_evidence_pipeline.d1.sql'),
       'utf8'
     );
     db.exec(migrationSql);
