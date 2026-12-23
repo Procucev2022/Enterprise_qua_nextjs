@@ -577,4 +577,13 @@ describe('gateway status', () => {
     const status = await emailGatewayService.getStatus();
     expect(status.mailDelivery).toEqual({ runtime: 'node', gmailIdentities: [] });
   });
+
+  test('detects Express Mode in email subject/body for Mode 1/2/3 and ignores Mode 0', () => {
+    expect(emailGatewayService.detectEmailNotificationMode({ subject: 'RFQ - Express Mode', bodyText: 'Need 5 pumps' }, 'mode_2')).toBe('fast');
+    expect(emailGatewayService.detectEmailNotificationMode({ subject: 'RFQ', bodyText: 'Please process in express mode.' }, 'mode_1')).toBe('fast');
+    expect(emailGatewayService.detectEmailNotificationMode({ subject: 'RFQ', html: '<p>Notification Mode: Express</p>' }, 'mode_3')).toBe('fast');
+    expect(emailGatewayService.detectEmailNotificationMode({ subject: 'RFQ - Fast Mode', bodyText: '' }, 'mode_2')).toBe('fast');
+    expect(emailGatewayService.detectEmailNotificationMode({ subject: 'RFQ - Express Mode', bodyText: 'Need 5 pumps' }, 'mode_0')).toBe('normal');
+    expect(emailGatewayService.detectEmailNotificationMode({ subject: 'RFQ for pumps', bodyText: 'Need express shipping' }, 'mode_2')).toBe('normal');
+  });
 });

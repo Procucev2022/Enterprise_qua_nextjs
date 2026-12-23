@@ -1838,4 +1838,59 @@ describe('isChaserDispatchEnabled (who may send reminders from the queue)', () =
     expect(t1030pm.call).toBe(ist('2026-12-10T15:00'));
     expect(t1030pm.whatsapp).toBe(ist('2026-12-10T21:00'));
   });
+
+  test('skips WhatsApp and SMS chasers when CHASER_WHATSAPP_ENABLED or CHASER_SMS_ENABLED is false', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevWa = process.env.CHASER_WHATSAPP_ENABLED;
+    const prevSms = process.env.CHASER_SMS_ENABLED;
+    const waSpy = jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp');
+    const smsSpy = jest.spyOn(smsService, 'sendRFQChaserSms');
+
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.CHASER_WHATSAPP_ENABLED = 'false';
+      process.env.CHASER_SMS_ENABLED = 'false';
+
+      const firedJobIds = [];
+      const waRes = await scheduler._dispatchWhatsApp(
+        { id: 'rfq-disabled', rfqNumber: 'RFQ-DISABLED', status: 'Quotes Pending' },
+        { id: 'v-1', name: 'Vendor 1', phone: '9876543210' },
+        'job-wa-disabled',
+        1,
+        { firedJobIds }
+      );
+      const smsRes = await scheduler._dispatchSms(
+        { id: 'rfq-disabled', rfqNumber: 'RFQ-DISABLED', status: 'Quotes Pending' },
+        { id: 'v-1', name: 'Vendor 1', phone: '9876543210' },
+        'job-sms-disabled',
+        1,
+        { firedJobIds }
+      );
+
+      expect(waRes).toEqual({ channel: 'whatsapp', skipped: true, reason: 'disabled' });
+      expect(smsRes).toEqual({ channel: 'sms', skipped: true, reason: 'disabled' });
+      expect(firedJobIds).toEqual(['job-wa-disabled', 'job-sms-disabled']);
+      expect(waSpy).not.toHaveBeenCalled();
+      expect(smsSpy).not.toHaveBeenCalled();
+
+      // Also verify __CF_ENV__ override branch
+      delete process.env.CHASER_WHATSAPP_ENABLED;
+      globalThis.__CF_ENV__ = { CHASER_WHATSAPP_ENABLED: 'false' };
+      const waCfRes = await scheduler._dispatchWhatsApp(
+        { id: 'rfq-disabled', rfqNumber: 'RFQ-DISABLED', status: 'Quotes Pending' },
+        { id: 'v-1', name: 'Vendor 1', phone: '9876543210' },
+        'job-wa-cf-disabled',
+        1,
+        { firedJobIds }
+      );
+      expect(waCfRes).toEqual({ channel: 'whatsapp', skipped: true, reason: 'disabled' });
+      delete globalThis.__CF_ENV__;
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevWa === undefined) delete process.env.CHASER_WHATSAPP_ENABLED;
+      else process.env.CHASER_WHATSAPP_ENABLED = prevWa;
+      if (prevSms === undefined) delete process.env.CHASER_SMS_ENABLED;
+      else process.env.CHASER_SMS_ENABLED = prevSms;
+    }
+  });
 });
