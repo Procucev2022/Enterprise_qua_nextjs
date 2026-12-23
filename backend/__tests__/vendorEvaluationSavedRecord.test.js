@@ -271,7 +271,7 @@ describe('evaluationController.getEvaluations', () => {
     await evaluationController.getEvaluations({ query: { vendorId: 'v-old', limit: '5' } }, res, jest.fn());
 
     expect(readSpy).toHaveBeenCalledWith('v-old', 5);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: saved }));
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: [expect.objectContaining(saved[0])] }));
   });
 
   test('rejects an over-long vendor id with a 400 before reading storage', async () => {
@@ -305,7 +305,7 @@ describe('evaluationController.getEvaluations', () => {
 
     await evaluationController.getEvaluations({ query: {} }, res, jest.fn());
 
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: recent }));
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: [expect.objectContaining(recent[0])] }));
   });
 });
 

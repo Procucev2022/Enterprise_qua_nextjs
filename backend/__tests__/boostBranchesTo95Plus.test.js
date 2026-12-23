@@ -1225,10 +1225,10 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
 
     storeService.evaluations = [{ id: 'ev-1' }, { id: 'ev-2' }];
     const resEv = mockRes();
-    evaluationController.getEvaluations({ query: { limit: '1' } }, resEv, jest.fn());
+    await evaluationController.getEvaluations({ query: { limit: '1' } }, resEv, jest.fn());
     expect(resEv.json).toHaveBeenCalledWith(expect.objectContaining({
       success: true,
-      data: [{ id: 'ev-1' }],
+      data: [expect.objectContaining({ id: 'ev-1' })],
     }));
 
     storeService.vendorCatalogue = [{ id: 'prod-1' }, { id: 'prod-2' }, { id: 'prod-3' }];

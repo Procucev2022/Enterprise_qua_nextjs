@@ -216,5 +216,43 @@ describe('documentParserRegistry', () => {
     expect(validateUploadFile({ filename: 'noext', mimeType: 'application/x-bad', sizeBytes: 10 }).valid).toBe(false);
     expect(parsePlainTextDocument({ documentId: 'e1', filename: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
     expect(parseCsvDocument({ documentId: 'e2', filename: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+
+    // Additional branch coverage: xlsx/docx/eml/msg stubs, readMultipartRequest, and fallback MIME resolution
+    for (const [fn, mime] of [
+      ['book.xls', 'application/vnd.ms-excel'],
+      ['policy.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      ['policy.doc', 'application/msword'],
+      ['mail.eml', 'message/rfc822'],
+      ['mail.msg', 'application/vnd.ms-outlook'],
+      ['photo.jpg', ''],
+      ['photo.webp', 'application/octet-stream'],
+    ]) {
+      const res = await parseDocument({ document_id: `s_${fn}`, filename: fn, mime_type: mime, buffer: Buffer.from('x') }, { ocrRunner: async () => null });
+      expect(res.length).toBeGreaterThan(0);
+    }
+
+    const { Readable } = require('stream');
+    const boundary = '----StreamB';
+    const streamPayload = Buffer.from(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="note"',
+        '',
+        'one',
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="note"',
+        '',
+        'two',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n')
+    );
+    const { readMultipartRequest } = require('../src/services/documentParserRegistry');
+    const bufReq = { headers: { 'content-type': `multipart/form-data; boundary="${boundary}"` }, body: streamPayload };
+    expect((await readMultipartRequest(bufReq)).fields.note).toEqual(['one', 'two']);
+
+    const streamReq = Readable.from([streamPayload]);
+    streamReq.headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+    expect((await readMultipartRequest(streamReq)).fields.note).toEqual(['one', 'two']);
   });
 });

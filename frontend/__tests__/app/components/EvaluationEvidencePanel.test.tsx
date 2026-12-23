@@ -187,6 +187,7 @@ describe('EvaluationEvidencePanel', () => {
         run={{
           ...BASE_RUN,
           has_ocr_required: false,
+          indicator_score_found_only: null,
           contradiction_count: 0,
           conflict_count: 0,
           security_flags: [],
@@ -197,5 +198,37 @@ describe('EvaluationEvidencePanel', () => {
       />
     );
     expect(screen.getByText('Clear')).toBeInTheDocument();
+    expect(screen.getByText('N/A')).toBeInTheDocument();
+  });
+
+  test('covers expanded criteria View/Download, Cancel override, and failed override response', async () => {
+    (evalClient.fetchEvaluationDocumentBlob as jest.Mock).mockResolvedValue({
+      blob: new Blob(['pdf']),
+      filename: 'iso_cert.pdf',
+      contentType: 'application/pdf',
+    });
+    (evalClient.submitEvidenceOverride as jest.Mock).mockResolvedValueOnce({
+      success: false,
+      error: 'Override rejected',
+    });
+
+    render(<EvaluationEvidencePanel evaluationId="eval_1" run={BASE_RUN} allowOverride={true} />);
+    fireEvent.click(screen.getByRole('button', { name: /View Evidence/i }));
+
+    // View & Download inside expanded criteria evidence row
+    const viewButtons = screen.getAllByText('View');
+    const dlButtons = screen.getAllByText('Download');
+    fireEvent.click(viewButtons[viewButtons.length - 1]);
+    fireEvent.click(dlButtons[dlButtons.length - 1]);
+    await waitFor(() => expect(evalClient.fetchEvaluationDocumentBlob).toHaveBeenCalledTimes(2));
+
+    // Open override, trigger API failure, then cancel
+    const overrideBtns = screen.getAllByRole('button', { name: /Override Score/i });
+    fireEvent.click(overrideBtns[0]);
+    fireEvent.change(screen.getByPlaceholderText(/Required reason/i), { target: { value: 'Valid reason here' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.getByText('Override rejected')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
   });
 });

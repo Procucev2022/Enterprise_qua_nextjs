@@ -1,7 +1,10 @@
 import {
+  analyzeEvaluationDocuments,
   exportBatchDocumentCsv,
   exportVendorEvaluation360Csv,
+  fetchEvaluationDocumentBlob,
   fetchVendorEvaluation360Requests,
+  submitEvidenceOverride,
 } from '@/lib/vendorEvaluation360Client';
 import { authClient } from '@/lib/authClient';
 import { exportReportToCsv } from '@/lib/reportsClient';
@@ -196,5 +199,132 @@ describe('vendorEvaluation360Client', () => {
     };
     exportBatchDocumentCsv(validBatch);
     expect(exportReportToCsv).toHaveBeenCalledWith(validBatch.records, 'q4_vendors');
+  });
+
+  it('analyzes evaluation documents with multipart FormData and handles errors', async () => {
+    const file = new File(['ISO 9001:2015'], 'iso.pdf', { type: 'application/pdf' });
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: { run_id: 'run_1', verified_overall_score: 50 } }),
+    });
+
+    const ok = await analyzeEvaluationDocuments({
+      files: [file],
+      vendorId: 'v1',
+      targetContractValueInr: 1000000,
+      targetBoqSummary: 'SS316 Valves',
+      selfScores: { 'M1-Q1': 5 },
+      rubricVersion: 'v1.0',
+    });
+    expect(ok.success).toBe(true);
+    expect(ok.data?.run_id).toBe('run_1');
+
+    (authClient.getToken as jest.Mock).mockReturnValueOnce(null);
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'Bad file' }),
+    });
+    const bad = await analyzeEvaluationDocuments({ files: [file] });
+    expect(bad.success).toBe(false);
+    expect(bad.error).toBe('Bad file');
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => { throw new Error('non-json'); },
+    });
+    const fallback = await analyzeEvaluationDocuments({ files: [file] });
+    expect(fallback.success).toBe(false);
+    expect(fallback.error).toContain('HTTP 500');
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Offline'));
+    const netErr = await analyzeEvaluationDocuments({ files: [file] });
+    expect(netErr.success).toBe(false);
+    expect(netErr.error).toBe('Offline');
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce('raw-err');
+    const netUnknown = await analyzeEvaluationDocuments({ files: [file] });
+    expect(netUnknown.error).toContain('Network error');
+  });
+
+  it('submits evidence overrides and handles HTTP/network errors', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: { run_id: 'run_1', verified_overall_score: 62.5 } }),
+    });
+    const ok = await submitEvidenceOverride({
+      evaluationId: 'eval_1',
+      refId: 'M1-Q1',
+      overriddenScore: 5,
+      overrideReason: 'Verified addendum',
+    });
+    expect(ok.success).toBe(true);
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'Forbidden' }),
+    });
+    expect((await submitEvidenceOverride({ evaluationId: 'e', refId: 'M1-Q1', overriddenScore: 5, overrideReason: 'reason' })).error).toBe('Forbidden');
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: async () => { throw new Error('bad'); },
+    });
+    expect((await submitEvidenceOverride({ evaluationId: 'e', refId: 'M1-Q1', overriddenScore: 5, overrideReason: 'reason' })).error).toContain('HTTP 502');
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Timeout'));
+    expect((await submitEvidenceOverride({ evaluationId: 'e', refId: 'M1-Q1', overriddenScore: 5, overrideReason: 'reason' })).error).toBe('Timeout');
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce('other');
+    expect((await submitEvidenceOverride({ evaluationId: 'e', refId: 'M1-Q1', overriddenScore: 5, overrideReason: 'reason' })).error).toContain('Network error');
+  });
+
+  it('fetches evaluation document blobs for inline view and download and handles errors', async () => {
+    const mockBlob = new Blob(['%PDF-1.4'], { type: 'application/pdf' });
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      headers: {
+        get: (name: string) => {
+          if (name.toLowerCase() === 'content-type') return 'application/pdf';
+          if (name.toLowerCase() === 'content-disposition') return 'attachment; filename="iso_cert.pdf"';
+          return null;
+        },
+      },
+      blob: async () => mockBlob,
+    });
+    const ok = await fetchEvaluationDocumentBlob('eval_1', 'doc_1', true);
+    expect('blob' in ok && ok.filename).toBe('iso_cert.pdf');
+
+    (authClient.getToken as jest.Mock).mockReturnValueOnce(null);
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      headers: { get: () => null },
+      blob: async () => mockBlob,
+    });
+    const noHeaders = await fetchEvaluationDocumentBlob('', 'doc_2', false);
+    expect('blob' in noHeaders && noHeaders.filename).toBe('doc_2');
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: 'Not found' }),
+    });
+    expect(await fetchEvaluationDocumentBlob('eval_1', 'missing', false)).toEqual({ error: 'Not found' });
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => { throw new Error('non-json'); },
+    });
+    expect(await fetchEvaluationDocumentBlob('eval_1', 'err', false)).toEqual({ error: 'Failed to load file (HTTP 500).' });
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Conn reset'));
+    expect(await fetchEvaluationDocumentBlob('eval_1', 'net', false)).toEqual({ error: 'Conn reset' });
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce('unknown');
+    expect(await fetchEvaluationDocumentBlob('eval_1', 'unk', false)).toEqual({ error: 'Network error loading evaluation file.' });
   });
 });
