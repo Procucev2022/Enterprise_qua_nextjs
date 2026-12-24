@@ -935,6 +935,7 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
         callWindow,
         dailyKey,
         eligibleRfqCount: eligible.count,
+        eligibleRfqs: eligible.rfqs,
       },
     };
   }
@@ -1104,6 +1105,21 @@ async function _holdForCampaignBudget(p, nextAt) {
   return { channel: 'call', skipped: true, deferred: true, reason };
 }
 
+async function _recordAttemptOnRfq(targetRfq, targetVendor, result, followUpOptions) {
+  const obdVoiceService = require('./obdVoiceService');
+  if (followUpOptions.updatedRfqNumbers instanceof Set) {
+    // Cron batch: the cached RFQ is saved once at the end of the batch, so the
+    // attempt is written onto it (a separate save would be overwritten).
+    obdVoiceService.recordCallAttempt(targetRfq, targetVendor, result);
+    followUpOptions.updatedRfqNumbers.add(targetRfq.rfqNumber);
+    return;
+  }
+  const storeService = require('./storeService');
+  await storeService.applyRfqCallUpdate(targetRfq.id || targetRfq.rfqNumber, (stored) => {
+    obdVoiceService.recordCallAttempt(stored, targetVendor, result);
+  }).catch((err) => logger.error(`[CHASER] Call result for ${targetRfq.rfqNumber} not recorded on the RFQ: ${err.message}`, err, 'RFQ_CHASER'));
+}
+
 /** Closes one call job after the gateway answered: marks it, queues the retry, records the attempt. */
 async function _finishCall(p, result) {
   const { rfq, vendor, jobId, followUpOptions, attempt, rule, vendorType, retryNumber, callWindow } = p;
@@ -1144,16 +1160,14 @@ async function _finishCall(p, result) {
         `[CHASER] Retry call for ${vendor.name} on ${rfq.rfqNumber} could not be queued: ${err.message}`, {}, 'RFQ_CHASER'
       ));
     }
-    if (result.status !== 'skipped' && followUpOptions.updatedRfqNumbers instanceof Set) {
-      // Cron batch: the cached RFQ is saved once at the end of the batch, so the
-      // attempt is written onto it (a separate save would be overwritten).
-      obdVoiceService.recordCallAttempt(rfq, vendor, result);
-      followUpOptions.updatedRfqNumbers.add(rfq.rfqNumber);
-    } else if (result.status !== 'skipped') {
-      const storeService = require('./storeService');
-      await storeService.applyRfqCallUpdate(rfq.id || rfq.rfqNumber, (stored) => {
-        obdVoiceService.recordCallAttempt(stored, vendor, result);
-      }).catch((err) => logger.error(`[CHASER] Call result for ${rfq.rfqNumber} not recorded on the RFQ: ${err.message}`, err, 'RFQ_CHASER'));
+    if (result.status !== 'skipped') {
+      await _recordAttemptOnRfq(rfq, vendor, result, followUpOptions);
+      if (Array.isArray(p.eligibleRfqs)) {
+        for (const otherRfq of p.eligibleRfqs) {
+          if (otherRfq.rfqNumber === rfq.rfqNumber) continue;
+          await _recordAttemptOnRfq(otherRfq, _findMatchingAssignedVendor(otherRfq, vendor) || vendor, result, followUpOptions);
+        }
+      }
     }
     return { channel: 'call', success: result.success, campaignId: result.campaignId, rule: rule.name, ...(result.success ? {} : { error: result.error }) };
   } catch (err) {

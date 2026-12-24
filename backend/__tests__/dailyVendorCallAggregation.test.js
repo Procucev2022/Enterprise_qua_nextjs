@@ -440,5 +440,46 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
       );
       expect(rfqChaserScheduler.dailyVendorCallTimers.size).toBe(2);
     });
+
+    test('daily aggregated call records call attempt on all eligible RFQs in cron batch mode', async () => {
+      process.env.OBD_TEST_LIVE = 'true';
+      const updatedRfqNumbers = new Set();
+      const rfq1 = { id: 'b-1', rfqNumber: 'RFQ-B-1', sourcingMode: 'mode_1', assignedVendors: [{ id: 'v-b', name: 'Batch V', phone: '9333344444', source: 'buyer_uploaded' }] };
+      const rfq2 = { id: 'b-2', rfqNumber: 'RFQ-B-2', sourcingMode: 'mode_2', assignedVendors: [] };
+      const vendor = { id: 'v-b', name: 'Batch V', phone: '9333344444', source: 'buyer_uploaded' };
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValueOnce({ success: true, status: 'sent', campaignId: 'C-BATCH' });
+      const res = await rfqChaserScheduler._placePreparedCalls([{
+        rfq: rfq1,
+        vendor,
+        callVendor: vendor,
+        jobId: 'daily-call-2026-12-24-9333344444',
+        followUpOptions: { updatedRfqNumbers },
+        attempt: 1,
+        rule: { name: 'agg', promptId: '326461', maxRetries: 0 },
+        vendorType: 'buyer_uploaded',
+        retryNumber: 0,
+        eligibleRfqs: [rfq1, rfq2],
+      }]);
+      expect(res[0].success).toBe(true);
+      expect(updatedRfqNumbers.has('RFQ-B-1')).toBe(true);
+      expect(updatedRfqNumbers.has('RFQ-B-2')).toBe(true);
+      expect(rfq2.followUpData.vendors[0].call.status).toBe('queued');
+
+      // Non-batch fallback logs and survives applyRfqCallUpdate failure
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValueOnce({ success: true, status: 'sent', campaignId: 'C-DIRECT' });
+      jest.spyOn(storeService, 'applyRfqCallUpdate').mockRejectedValueOnce(new Error('save failed'));
+      const directRes = await rfqChaserScheduler._placePreparedCalls([{
+        rfq: { rfqNumber: 'RFQ-D-1', sourcingMode: 'mode_1' },
+        vendor,
+        callVendor: vendor,
+        jobId: null,
+        followUpOptions: {},
+        attempt: 1,
+        rule: { name: 'agg', promptId: '326460', maxRetries: 0 },
+        vendorType: 'buyer_uploaded',
+        retryNumber: 0,
+      }]);
+      expect(directRes[0].success).toBe(true);
+    });
   });
 });
