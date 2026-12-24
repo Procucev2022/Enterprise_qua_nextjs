@@ -854,6 +854,8 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
   }
 
   const isDailyJob = _isDailyAggregatedJobId(jobId);
+  const isExpressJob = _isExpressCallJobId(jobId);
+  const isAggregatedCallJob = isDailyJob || isExpressJob;
   const createdAt = _parseQueueTimestamp(jobMeta && jobMeta.createdAt);
   const decision = obdCallRules.decideCall({
     rules,
@@ -863,12 +865,12 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
     downloaded,
     retryNumber,
     lastCallStatus,
-    scheduledFrom: isDailyJob ? null : createdAt,
+    scheduledFrom: isAggregatedCallJob ? null : createdAt,
     callWindow,
     stage,
   });
 
-  if (decision.action === 'skip' && !(isDailyJob && decision.reason === 'no_matching_rule')) {
+  if (decision.action === 'skip' && !(isAggregatedCallJob && decision.reason === 'no_matching_rule')) {
     return skip(decision.reason, { vendorType, stage, rule: decision.rule ? decision.rule.name : null, retryNumber });
   }
   if (decision.action === 'defer') {
@@ -884,36 +886,38 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
     return skip(`${decision.reason}_not_rescheduled`);
   }
 
-  // Daily aggregated automatic call: 1 call per vendor per IST day, selecting
-  // the exact voice file for the dynamic eligible RFQ count across all buyers.
+  // Daily aggregated automatic call (Normal Mode: 1 call/vendor/IST day) or
+  // Express Mode call (bypasses 1-call-per-day limit), both using the 11 scripts.
   const now = new Date();
   const dayStart = obdCallRules.startOfCallDay(now);
   const dayStartIso = dayStart.toISOString();
   const dayKey = obdCallRules.formatIstDayKey(now);
   const dailyKey = `${dayKey}:${_dailyVendorKey(vendor)}`;
 
-  if (isDailyJob) {
+  if (isAggregatedCallJob) {
     const allowed = obdCallRules.nextAllowedCallTime(now, callWindow);
     if (allowed.getTime() > now.getTime()) {
       const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, allowed.toISOString()).catch(() => false) : false;
       if (moved) return { result: { channel: 'call', skipped: true, deferred: true, reason: 'outside_call_hours' } };
       return skip('outside_call_hours_not_rescheduled');
     }
-    if (dailyVendorCallsSent.has(dailyKey)) {
-      return skip('daily_limit', { dailyKey });
-    }
-    let callsToday = [];
-    try {
-      callsToday = await obdVoiceService.getCallsToPhoneSince(phone, dayStartIso);
-    } catch (err) {
-      logger.warn(`[CHASER] Could not read today's calls to ${vendor.name}; trying again later: ${err.message}`, {}, 'RFQ_CHASER');
-      const fireAt = obdCallRules.nextAllowedCallTime(new Date(now.getTime() + 30 * 60000), callWindow);
-      const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, fireAt.toISOString()).catch(() => false) : false;
-      if (moved) return { result: { channel: 'call', skipped: true, deferred: true, reason: 'daily_calls_unreadable' } };
-      return skip('daily_calls_unreadable_not_rescheduled');
-    }
-    if (callsToday.length >= 1) {
-      return skip('daily_limit', { dailyKey, callsToday: callsToday.length });
+    if (isDailyJob) {
+      if (dailyVendorCallsSent.has(dailyKey)) {
+        return skip('daily_limit', { dailyKey });
+      }
+      let callsToday = [];
+      try {
+        callsToday = await obdVoiceService.getCallsToPhoneSince(phone, dayStartIso);
+      } catch (err) {
+        logger.warn(`[CHASER] Could not read today's calls to ${vendor.name}; trying again later: ${err.message}`, {}, 'RFQ_CHASER');
+        const fireAt = obdCallRules.nextAllowedCallTime(new Date(now.getTime() + 30 * 60000), callWindow);
+        const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, fireAt.toISOString()).catch(() => false) : false;
+        if (moved) return { result: { channel: 'call', skipped: true, deferred: true, reason: 'daily_calls_unreadable' } };
+        return skip('daily_calls_unreadable_not_rescheduled');
+      }
+      if (callsToday.length >= 1) {
+        return skip('daily_limit', { dailyKey, callsToday: callsToday.length });
+      }
     }
     const dayEndIso = new Date(dayStart.getTime() + 86400000 - 1).toISOString();
     const eligible = await _countEligibleDailyRfqsForVendor(vendor, dayStartIso, dayEndIso, rfq);
@@ -1433,6 +1437,16 @@ function _isDailyAggregatedJobId(jobId) {
   return String(jobId || '').startsWith('daily-call-');
 }
 
+function _expressCallJobId(rfqNumber, vendorKey) {
+  const safeRfq = String(rfqNumber).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+  const safeVendor = String(vendorKey).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+  return `express-call-${safeRfq}-${safeVendor}`;
+}
+
+function _isExpressCallJobId(jobId) {
+  return String(jobId || '').startsWith('express-call-');
+}
+
 function _parseEventMs(rawValue) {
   if (!rawValue) return null;
   if (rawValue instanceof Date) return Number.isNaN(rawValue.getTime()) ? null : rawValue.getTime();
@@ -1524,13 +1538,16 @@ function _buildVendorChaserRows(rfq, vendor, { isV0, smsDelay, callDelay, waDela
   const dailyCallDelay = isV0 ? null : _dailyCallDelayMsFor(rfq, vendor, callDelay);
   const effectiveWaDelay = _waDelayMsFor(rfq, waDelay);
   const dayKey = obdCallRules.formatIstDayKey(new Date());
-  const dailyCallId = _dailyCallJobId(dayKey, _dailyVendorKey(vendor));
+  const dailyVendor = _dailyVendorKey(vendor);
+  const callJobId = _isFastModeRfq(rfq)
+    ? _expressCallJobId(rfq.rfqNumber, dailyVendor)
+    : _dailyCallJobId(dayKey, dailyVendor);
   const rows = [
     _buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, 'sms'), rfq, vendor, 'sms', smsDelay),
   ];
   if (!isV0) {
     if (dailyCallDelay !== null) {
-      rows.push(_buildChaserJobRecord(dailyCallId, rfq, vendor, 'call', dailyCallDelay));
+      rows.push(_buildChaserJobRecord(callJobId, rfq, vendor, 'call', dailyCallDelay));
     }
     rows.push(_buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, 'whatsapp'), rfq, vendor, 'whatsapp', effectiveWaDelay));
     rows.push(_buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, 'email'), rfq, vendor, 'email', emailDelay));
@@ -1554,6 +1571,29 @@ function _persistChaserRowsInBackground(rows, rfqNumber) {
   });
   if (waitUntil) waitUntil(persistPromise);
   return persistPromise;
+}
+
+function _scheduleInMemoryCallTimer({ rfq, vendor, jobId, timerKey, delayMs, dailyKey, waitUntil }) {
+  const persistPromise = _persistChaserJob(jobId, rfq, vendor, 'call', delayMs);
+  const callScheduledAt = new Date().toISOString();
+  let callPromiseResolve;
+  const callPromise = new Promise((resolve) => { callPromiseResolve = resolve; });
+  const callHandle = setTimeout(async () => {
+    try {
+      await _dispatchPersistedChaserOrFallback(
+        persistPromise,
+        () => _dispatchCall(rfq, vendor, jobId, {}, 1, { createdAt: callScheduledAt })
+      ).catch(_ignoreError);
+    } finally {
+      if (dailyKey) dailyVendorCallTimers.delete(dailyKey);
+      activeScheduledTimers.delete(timerKey);
+      callPromiseResolve();
+    }
+  }, delayMs);
+  activeScheduledTimers.set(timerKey, callHandle);
+  _registerTimer(rfq.rfqNumber, callHandle);
+  if (waitUntil) waitUntil(callPromise);
+  return { callHandle, persistPromise };
 }
 
 /**
@@ -1589,14 +1629,7 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
 
   if (d1Bridge.getD1Binding()) {
     const rows = _buildVendorChaserRows(rfq, vendor, { isV0, ...delays });
-    const persistPromise = _persistChaserRowsInBackground(rows, rfqNumber);
-    if (!isV0 && _isFastModeRfq(rfq) && dailyCallDelay !== null) {
-      const fastFireAtIso = new Date(Date.now() + Math.max(0, dailyCallDelay)).toISOString();
-      const pullPromise = persistPromise
-        .then(() => domainQueries.bringChaserJobFireAtForwardInDB(dailyCallJobId, fastFireAtIso))
-        .catch(_ignoreError);
-      if (waitUntil) waitUntil(pullPromise);
-    }
+    _persistChaserRowsInBackground(rows, rfqNumber);
     logger.info(
       `[CHASER] Persisted Worker schedule for ${vendor.name} on ${rfqNumber} (isV0=${isV0}, fast=${_isFastModeRfq(rfq)}); dispatch is handled by Cron Trigger`,
       { rfqNumber, vendorId: vendor.id, isV0, fastMode: _isFastModeRfq(rfq) },
@@ -1638,40 +1671,22 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
     return;
   }
 
-  // 2. Daily aggregated AI voice call — 1 automatic call per vendor per IST day
-  //    across all eligible non-Mode-0 RFQs. Fast Mode pulls an earlier fireAt forward.
-  if (dailyCallDelay !== null && !dailyVendorCallsSent.has(dailyKey)) {
-    const newFireAtMs = Date.now() + Math.max(0, dailyCallDelay);
-    const existingDaily = dailyVendorCallTimers.get(dailyKey);
-    if (!existingDaily || newFireAtMs < existingDaily.fireAtMs) {
-      if (existingDaily) {
-        clearTimeout(existingDaily.handle);
-        dailyVendorCallTimers.delete(dailyKey);
-        if (existingDaily.timerKey) activeScheduledTimers.delete(existingDaily.timerKey);
+  // 2. AI voice call:
+  //    - Express Mode: per-RFQ call after 1h (bypasses 1-call-per-day limit).
+  //    - Normal Mode: 1 daily aggregated call per vendor per IST day after 6h.
+  if (dailyCallDelay !== null) {
+    if (_isFastModeRfq(rfq)) {
+      const expressJobId = _expressCallJobId(rfqNumber, dailyVendor);
+      const expressTimerKey = `${rfqNumber}:${vendorKey}:express-call`;
+      if (!activeScheduledTimers.has(expressTimerKey)) {
+        _scheduleInMemoryCallTimer({ rfq, vendor, jobId: expressJobId, timerKey: expressTimerKey, delayMs: dailyCallDelay, waitUntil });
       }
-      const persistPromise = _persistChaserJob(dailyCallJobId, rfq, vendor, 'call', dailyCallDelay);
-      if (existingDaily) {
-        persistPromise
-          .then(() => domainQueries.bringChaserJobFireAtForwardInDB(dailyCallJobId, new Date(newFireAtMs).toISOString()))
-          .catch(_ignoreError);
-      }
-      const callScheduledAt = new Date().toISOString();
+    } else if (!dailyVendorCallsSent.has(dailyKey) && !dailyVendorCallTimers.has(dailyKey)) {
+      const newFireAtMs = Date.now() + Math.max(0, dailyCallDelay);
       const dailyTimerKey = `${rfqNumber}:${vendorKey}:call`;
-      let callPromiseResolve;
-      const callPromise = new Promise((resolve) => { callPromiseResolve = resolve; });
-      const callHandle = setTimeout(async () => {
-        try {
-          await _dispatchPersistedChaserOrFallback(
-            persistPromise,
-            () => _dispatchCall(rfq, vendor, dailyCallJobId, {}, 1, { createdAt: callScheduledAt })
-          ).catch(_ignoreError);
-        } finally {
-          dailyVendorCallTimers.delete(dailyKey);
-          activeScheduledTimers.delete(dailyTimerKey);
-          callPromiseResolve();
-        }
-      }, dailyCallDelay);
-      activeScheduledTimers.set(dailyTimerKey, callHandle);
+      const { callHandle } = _scheduleInMemoryCallTimer({
+        rfq, vendor, jobId: dailyCallJobId, timerKey: dailyTimerKey, delayMs: dailyCallDelay, dailyKey, waitUntil,
+      });
       dailyVendorCallTimers.set(dailyKey, {
         handle: callHandle,
         fireAtMs: newFireAtMs,
@@ -1679,8 +1694,6 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
         rfqNumber,
         timerKey: dailyTimerKey,
       });
-      _registerTimer(rfqNumber, callHandle);
-      if (waitUntil) waitUntil(callPromise);
     }
   }
 

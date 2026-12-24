@@ -4381,16 +4381,20 @@ async function initiateVendorCall(req, res, next) {
     if (!targetVendor.phone) {
       return res.status(400).json({ success: false, error: 'No phone number on record for this vendor.' });
     }
-    let calledToday;
-    try {
-      calledToday = await vendorCalledToday(targetVendor);
-    } catch (readErr) {
-      logger.warn(`Vendor call for RFQ ${id} refused: today's calls could not be read: ${readErr.message}`, { id }, 'RFQ_CONTROLLER');
-      return res.status(503).json({ success: false, error: MANUAL_CALL_LIMIT_UNREADABLE });
-    }
-    if (calledToday) {
-      logger.info(`Vendor call for RFQ ${id} refused: vendor already called today`, { id, vendorId: targetVendor.id }, 'RFQ_CONTROLLER');
-      return res.status(409).json({ success: false, alreadyCalledToday: true, error: MANUAL_CALL_ALREADY_TODAY });
+    const isExpressMode = String(rfq.notificationMode || '').trim().toLowerCase() === 'fast'
+      && String(rfq.sourcingMode || '').trim().toLowerCase() !== 'mode_0';
+    if (!isExpressMode) {
+      let calledToday;
+      try {
+        calledToday = await vendorCalledToday(targetVendor);
+      } catch (readErr) {
+        logger.warn(`Vendor call for RFQ ${id} refused: today's calls could not be read: ${readErr.message}`, { id }, 'RFQ_CONTROLLER');
+        return res.status(503).json({ success: false, error: MANUAL_CALL_LIMIT_UNREADABLE });
+      }
+      if (calledToday) {
+        logger.info(`Vendor call for RFQ ${id} refused: vendor already called today`, { id, vendorId: targetVendor.id }, 'RFQ_CONTROLLER');
+        return res.status(409).json({ success: false, alreadyCalledToday: true, error: MANUAL_CALL_ALREADY_TODAY });
+      }
     }
 
     const obdCallRules = require('../services/obdCallRules');
