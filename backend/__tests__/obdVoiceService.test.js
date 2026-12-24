@@ -1230,6 +1230,96 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: 'Line busy', vendorName: 'Vendor One' }));
     });
 
+    test('resolves masked "Procucev Verified Vendor #<N>" label for Mode 2 and Mode 3 buyer calls', async () => {
+      const rfq3 = callRfq();
+      rfq3.sourcingMode = 'mode_3';
+      storeService.rfqs = [rfq3];
+      const dispatchSpy = jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({
+        success: true,
+        status: 'sent',
+        campaignId: 'camp-masked-1',
+      });
+      const res3 = mockRes();
+      await rfqController.initiateVendorCall(
+        { user: cm, params: { id: 'rfq-call-1' }, body: { vendorName: 'Procucev Verified Vendor #1' } },
+        res3,
+        jest.fn()
+      );
+      expect(res3.status).toHaveBeenCalledWith(200);
+      expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+        vendor: expect.objectContaining({ id: 'v-1', phone: '9876543210' }),
+      }));
+
+      // Mode 2 skips assignedVendors confidential entries and numbers from followUpData.vendors
+      const rfq2 = {
+        id: 'rfq-call-m2',
+        rfqNumber: 'RFQ-CALL-M2',
+        title: 'Mode 2 Call RFQ',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_2',
+        assignedVendors: [
+          { id: 'v-m2-assigned', name: 'Hidden Assigned Network', source: 'procucev_network', phone: '9876500001' },
+        ],
+        followUpData: {
+          vendors: [
+            { id: 'v-m2-roster', vendorName: 'Network Roster Vendor', source: 'procucev_network', phone: '9876500002' },
+          ],
+        },
+      };
+      storeService.rfqs = [rfq2];
+      dispatchSpy.mockClear();
+      const res2 = mockRes();
+      await rfqController.initiateVendorCall(
+        { user: cm, params: { id: 'rfq-call-m2' }, body: { vendorName: 'Procucev Verified Vendor #1' } },
+        res2,
+        jest.fn()
+      );
+      expect(res2.status).toHaveBeenCalledWith(200);
+      expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+        vendor: expect.objectContaining({ id: 'v-m2-roster', phone: '9876500002' }),
+      }));
+
+      // Skips buyer-owned vendor, falls back to DB for missing phone, and 404s when index is out of bounds
+      const rfqFallback = {
+        id: 'rfq-call-fb',
+        rfqNumber: 'RFQ-CALL-FB',
+        title: 'Fallback Call RFQ',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_3',
+        assignedVendors: [
+          { id: 'v-own', name: 'Buyer Own', source: 'buyer_uploaded', isOwnVendor: true, phone: '9876500003' },
+          { id: 'v-nophone', source: 'procucev_network' },
+        ],
+        followUpData: { vendors: [] },
+      };
+      storeService.rfqs = [rfqFallback];
+      const dbSpy = jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+        id: 'v-nophone',
+        name: 'DB Vendor Name',
+        mobile: '9876500004',
+      });
+      dispatchSpy.mockClear();
+      const resFb = mockRes();
+      await rfqController.initiateVendorCall(
+        { user: cm, params: { id: 'rfq-call-fb' }, body: { vendorName: 'Procucev Verified Vendor #1' } },
+        resFb,
+        jest.fn()
+      );
+      expect(dbSpy).toHaveBeenCalledWith('v-nophone', 'all');
+      expect(resFb.status).toHaveBeenCalledWith(200);
+      expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+        vendor: expect.objectContaining({ id: 'v-nophone', name: 'DB Vendor Name', phone: '9876500004' }),
+      }));
+
+      const res404 = mockRes();
+      await rfqController.initiateVendorCall(
+        { user: cm, params: { id: 'rfq-call-fb' }, body: { vendorName: 'Procucev Verified Vendor #99' } },
+        res404,
+        jest.fn()
+      );
+      expect(res404.status).toHaveBeenCalledWith(404);
+    });
+
     test('passes errors to next()', async () => {
       jest.spyOn(storeService, 'getRFQByIdAsync').mockRejectedValueOnce(new Error('Async error'));
       const next = jest.fn();
