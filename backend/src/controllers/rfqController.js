@@ -4286,7 +4286,35 @@ function findVendorOnRfq(rfq, { vendorId, vendorName }) {
   );
   const assigned = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
   const roster = Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : [];
-  const onRfq = assigned.find(matches) || roster.find(matches);
+  let onRfq = assigned.find(matches) || roster.find(matches);
+
+  // Buyers see confidential Procucev vendors as "Procucev Verified Vendor #<N>".
+  // Mirror redactRfqForBuyer's exact numbering (Mode 2 skips assignedVendors for
+  // confidential entries; Mode 3 numbers assignedVendors then followUpData.vendors).
+  if (!onRfq && !id && name) {
+    const maskedMatch = /^(?:procucev\s+)?verified\s+vendor\s*#\s*(\d+)$/i.exec(name);
+    if (maskedMatch) {
+      const targetIndex = Number(maskedMatch[1]);
+      const sourceEntries = isMode2Rfq(rfq) ? roster : [...assigned, ...roster];
+      let counter = 0;
+      const seenKeys = new Set();
+      for (const entry of sourceEntries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const entryId = entry.id || entry.vendorId;
+        const master = entryId ? storeService.getVendorById(entryId, 'all') : null;
+        if (isBuyerOwnedVendorEntry(entry, rfq, master)) continue;
+        const key = String(entryId || entry.vendorName || entry.name || '').trim().toLowerCase();
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        counter += 1;
+        if (counter === targetIndex) {
+          onRfq = entry;
+          break;
+        }
+      }
+    }
+  }
+
   if (!onRfq) return null;
 
   const resolvedId = onRfq.id || onRfq.vendorId;
@@ -4342,6 +4370,13 @@ async function initiateVendorCall(req, res, next) {
     const targetVendor = findVendorOnRfq(rfq, { vendorId, vendorName });
     if (!targetVendor) {
       return res.status(404).json({ success: false, error: 'That vendor is not on this RFQ.' });
+    }
+    if (!targetVendor.phone && targetVendor.id && typeof storeService.getVendorByIdWithDBFallback === 'function') {
+      const dbMaster = await storeService.getVendorByIdWithDBFallback(targetVendor.id, 'all').catch(() => null);
+      if (dbMaster) {
+        targetVendor.phone = dbMaster.phone || dbMaster.mobile || dbMaster.mobileNumber || null;
+        if (!targetVendor.name) targetVendor.name = dbMaster.name;
+      }
     }
     if (!targetVendor.phone) {
       return res.status(400).json({ success: false, error: 'No phone number on record for this vendor.' });
