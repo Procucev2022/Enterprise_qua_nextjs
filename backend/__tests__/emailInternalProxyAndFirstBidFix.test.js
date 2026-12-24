@@ -467,5 +467,128 @@ describe('Internal self-reply proxy quote update & Submission #1 Final===Initial
       expect(portalFirst.finalUnitPrice).toBeNull();
       expect(portalFirst.finalNegotiatedPrice).toBeNull();
     });
+
+    test('duplicate sourceMessageId preserves previousQuote immutably across fallback branches', () => {
+      const minimalPrev = {
+        vendorId: 'v-min',
+        sourceMessageId: '<dup-min@mail.test>',
+        unitPrice: 100,
+        totalPrice: 1000,
+        submittedAt: '2026-12-24T01:00:00.000Z',
+      };
+      const resultMinimal = storeService.applyQuoteBidPriceHistory({
+        id: 'q-fallback-id',
+        vendorId: 'v-min',
+        sourceMessageId: '<dup-min@mail.test>',
+        unitPrice: 999,
+        totalPrice: 9999,
+        submittedAt: '2026-12-24T02:00:00.000Z',
+      }, [minimalPrev], 'INR');
+
+      expect(resultMinimal.id).toBe('q-fallback-id');
+      expect(resultMinimal.unitPrice).toBe(100);
+      expect(resultMinimal.totalPrice).toBe(1000);
+      expect(resultMinimal.submittedAt).toBe('2026-12-24T01:00:00.000Z');
+      expect(resultMinimal.submissionCount).toBe(1);
+      expect(resultMinimal.revisionCount).toBe(0);
+      expect(resultMinimal.hasResubmitted).toBe(false);
+      expect(resultMinimal.finalUnitPrice).toBeNull();
+      expect(resultMinimal.finalNegotiatedPrice).toBeNull();
+
+      const richPrev = {
+        id: 'q-rich',
+        vendorId: 'v-rich',
+        sourceMessageId: '<dup-rich@mail.test>',
+        submissionCount: 2,
+        revisionCount: 1,
+        hasResubmitted: true,
+        finalUnitPrice: 250,
+        finalNegotiatedPrice: 2500,
+        lineItemQuotes: [{ sNo: 1, unitPrice: 250 }],
+        revisionHistory: [{ submissionNumber: 2, source: 'email' }],
+      };
+      const resultRich = storeService.applyQuoteBidPriceHistory({
+        id: 'q-ignore',
+        vendorId: 'v-rich',
+        sourceMessageId: '<dup-rich@mail.test>',
+        unitPrice: 777,
+      }, [richPrev], 'INR');
+
+      expect(resultRich.id).toBe('q-rich');
+      expect(resultRich.submissionCount).toBe(2);
+      expect(resultRich.revisionCount).toBe(1);
+      expect(resultRich.hasResubmitted).toBe(true);
+      expect(resultRich.finalUnitPrice).toBe(250);
+      expect(resultRich.finalNegotiatedPrice).toBe(2500);
+      expect(resultRich.lineItemQuotes[0]).not.toBe(richPrev.lineItemQuotes[0]);
+      expect(resultRich.revisionHistory[0]).not.toBe(richPrev.revisionHistory[0]);
+    });
+  });
+
+  describe('submitVendorQuoteDurably deep-clone and rollback branches', () => {
+    const pool = require('../src/db/pool');
+    const domainQueries = require('../src/db/domainQueries');
+
+    test('deep-clones quotes/lineItems/revisionHistory and restores cache cleanly when cached RFQ is mutated or removed', async () => {
+      const rfqId = 'rfq-clone-1';
+      const origLine = { sNo: 1, itemName: 'Bolts', unitPrice: 100 };
+      const origRev = { submissionNumber: 2, source: 'email' };
+      const rfq = {
+        id: rfqId,
+        rfqNumber: 'RFQ-CLONE-1',
+        status: 'Open',
+        sourcingMode: 'mode_1',
+        quotes: [
+          null,
+          {
+            id: 'q-existing',
+            vendorId: 'v-other',
+            lineItemQuotes: [null, origLine],
+            revisionHistory: [null, origRev],
+          },
+        ],
+        lineItems: [{ itemName: 'Bolts', quantity: 10, unit: 'Nos' }],
+        assignedVendors: [{ id: 'v-new', name: 'New Vendor', email: VENDOR_EMAIL_B }],
+      };
+      const vendor = {
+        id: 'v-new',
+        name: 'New Vendor',
+        email: VENDOR_EMAIL_B,
+        subscriptionPlan: 'unlimited',
+        isUnlimited: true,
+      };
+      const savedRfqs = [...storeService.rfqs];
+      try {
+        jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+        jest.spyOn(domainQueries, 'getRFQSnapshotByIdFromDB').mockResolvedValue({ rfq, raw: JSON.stringify(rfq) });
+        jest.spyOn(domainQueries, 'getVendorSnapshotByIdFromDB').mockResolvedValue({ vendor, raw: JSON.stringify(vendor) });
+        jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true, freeCreditsRemaining: 5 });
+
+        // Case 1: cachedIndex !== -1, and addQuoteToRFQ removes the RFQ from cache -> finally unshifts previousCached back
+        storeService.rfqs = [rfq];
+        const addSpy = jest.spyOn(storeService, 'addQuoteToRFQ').mockImplementationOnce(() => {
+          storeService.rfqs = [];
+          return null;
+        });
+        await storeService.submitVendorQuoteDurably(rfqId, { vendorId: 'v-new', unitPrice: 50, totalPrice: 500 });
+        expect(addSpy).toHaveBeenCalledTimes(1);
+        expect(storeService.rfqs).toHaveLength(1);
+        expect(storeService.rfqs[0]).toBe(rfq);
+
+        // Case 2: cachedIndex === -1 -> unshifted then filtered out in finally
+        storeService.rfqs = [];
+        addSpy.mockImplementationOnce(() => null);
+        await storeService.submitVendorQuoteDurably(rfqId, { vendorId: 'v-new', unitPrice: 50, totalPrice: 500 });
+        expect(storeService.rfqs).toHaveLength(0);
+
+        // Case 3: cachedIndex !== -1, stays in cache -> restored in place
+        storeService.rfqs = [rfq];
+        addSpy.mockImplementationOnce(() => null);
+        await storeService.submitVendorQuoteDurably(rfqId, { vendorId: 'v-new', unitPrice: 50, totalPrice: 500 });
+        expect(storeService.rfqs[0]).toBe(rfq);
+      } finally {
+        storeService.rfqs = savedRfqs;
+      }
+    });
   });
 });
