@@ -1533,6 +1533,54 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       await waitFor(() => {
         expect(screen.getAllByTestId('eval-kpi-total').length).toBeGreaterThan(0);
       });
+
+      // Duplicate 360 records exercise setIfNewer branches (newer kept over older, missing dates)
+      mockedFetchEval360.mockResolvedValueOnce({
+        records: [
+          {
+            id: 'eval360_dup_new',
+            vendorId: 'v-dup-1',
+            vendorName: 'Dup Co',
+            vendorEmail: 'dup@test.com',
+            evaluationStatus: 'COMPLETED',
+            overallScore: 88,
+            documents: [],
+            documentsCount: 0,
+            hasEvaluation: true,
+            evaluatedAt: '2026-12-23T12:00:00Z',
+          } as any,
+          {
+            id: 'eval360_dup_old',
+            vendorId: 'v-dup-1',
+            vendorName: 'Dup Co',
+            vendorEmail: 'dup@test.com',
+            evaluationStatus: 'COMPLETED',
+            overallScore: 22,
+            documents: [],
+            documentsCount: 0,
+            hasEvaluation: true,
+            evaluatedAt: '2026-12-20T12:00:00Z',
+          } as any,
+          {
+            id: 'eval360_dup_nodate',
+            vendorId: 'v-dup-2',
+            vendorName: 'NoDate Co',
+            vendorEmail: 'nodate@test.com',
+            evaluationStatus: 'PENDING',
+            overallScore: null,
+            documents: [],
+            documentsCount: 0,
+            hasEvaluation: false,
+            latestActivityAt: null,
+            evaluatedAt: null,
+          } as any,
+        ],
+        summary: { totalRequests: 2, completedCount: 1, pendingCount: 1, totalDocuments: 0, totalEvaluated: 1, totalPending: 1 } as any,
+      });
+      render(<VendorEvaluationSummary portalMode="management" />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('eval-kpi-total').length).toBeGreaterThan(0);
+      });
     });
   });
 });

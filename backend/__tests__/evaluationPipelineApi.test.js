@@ -865,5 +865,26 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     const dlRes = await request(adminApp).get('/api/evaluations/eval_dl/documents/doc_dl?download=true');
     expect(dlRes.status).toBe(200);
     expect(dlRes.headers['content-disposition']).toMatch(/^attachment;/);
+
+    // getEvaluationRequests deduplicates orphan evaluations (no requested vendor) by email/name
+    const reqApp = express();
+    reqApp.use(express.json());
+    reqApp.use((req, _res, next) => { req.user = { role: 'category_manager', email: 'cm@procucev.com' }; next(); });
+    reqApp.get('/api/evaluations/requests', evaluationController.getEvaluationRequests);
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce([]);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([
+      { id: 'ev_o1', email: 'orphan@test.com', overallScore: 15, createdAt: '2026-12-20T10:00:00Z' },
+      { id: 'ev_o2', email: 'orphan@test.com', overallScore: 55, updatedAt: '2026-12-22T10:00:00Z' },
+      { id: 'ev_o3', vendorName: 'Name Only Vendor', overallScore: 30 },
+      { id: 'ev_o4', vendorName: 'Name Only Vendor', overallScore: 40 },
+    ]);
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValueOnce({ accounts: [] });
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValueOnce([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValueOnce([]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(new Map());
+    const orphanRes = await request(reqApp).get('/api/evaluations/requests');
+    expect(orphanRes.status).toBe(200);
+    expect(orphanRes.body.data).toHaveLength(2);
+    expect(orphanRes.body.data.find((r) => r.vendorEmail === 'orphan@test.com').overallScore).toBe(55);
   });
 });

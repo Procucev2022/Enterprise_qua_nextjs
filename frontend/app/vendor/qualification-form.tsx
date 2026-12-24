@@ -126,10 +126,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       if (isCancelled() || list.length === 0) return;
 
       const sorted = [...list].sort((a, b) => {
-        const bMs = Date.parse(b.submissionDate || '') || 0;
-        const aMs = Date.parse(a.submissionDate || '') || 0;
+        const bMs = Date.parse(b.submissionDate) || 0;
+        const aMs = Date.parse(a.submissionDate) || 0;
         if (bMs !== aMs) return bMs - aMs;
-        return String(b.id || '').localeCompare(String(a.id || ''));
+        return String(b.id).localeCompare(String(a.id));
       });
       const latest = sorted[0];
 
@@ -206,11 +206,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const revokeFilePreviewUrl = (fileKey: string) => {
     const existing = localPreviewUrlsRef.current.get(fileKey);
     if (existing) {
-      try {
-        URL.revokeObjectURL(existing);
-      } catch {
-        // Ignore
-      }
+      URL.revokeObjectURL(existing);
       localPreviewUrlsRef.current.delete(fileKey);
     }
   };
@@ -223,9 +219,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       objectUrl = URL.createObjectURL(file);
       localPreviewUrlsRef.current.set(key, objectUrl);
     }
-    const mime = (file.type || '').split(';')[0].trim().toLowerCase();
-    const isPdfByExt = /\.pdf$/i.test(file.name);
-    if (INLINE_PREVIEW_MIMES.has(mime) || isPdfByExt) {
+    const mime = file.type.split(';')[0].trim().toLowerCase();
+    if (INLINE_PREVIEW_MIMES.has(mime) || /\.pdf$/i.test(file.name)) {
       window.open(objectUrl, '_blank', 'noopener,noreferrer');
     } else {
       const a = document.createElement('a');
@@ -245,23 +240,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       (d) => d.filename === filename && d.storage_available
     );
     const storedDocId = storedDoc?.doc_id || storedDoc?.document_id;
-    if (!storedDoc || !storedDocId) return;
+    if (!storedDocId) return;
     const res = await fetchEvaluationDocumentBlob(existingEvalId || 'pending', storedDocId, false);
     if ('error' in res) {
       showToast('Preview Failed', res.error, 'warning');
       return;
     }
     const objectUrl = URL.createObjectURL(res.blob);
-    const mime = (res.contentType || '').split(';')[0].trim().toLowerCase();
+    const mime = res.contentType.split(';')[0].trim().toLowerCase();
     if (INLINE_PREVIEW_MIMES.has(mime)) {
       window.open(objectUrl, '_blank', 'noopener,noreferrer');
-      setTimeout(() => {
-        try {
-          URL.revokeObjectURL(objectUrl);
-        } catch {
-          // Ignore
-        }
-      }, 60_000);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
     } else {
       const a = document.createElement('a');
       a.href = objectUrl;
