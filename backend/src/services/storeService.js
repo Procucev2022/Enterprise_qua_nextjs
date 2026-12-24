@@ -7140,16 +7140,31 @@ class StoreService {
       const isolatedRfq = {
         ...rfq,
         quotes: Array.isArray(rfq.quotes)
-          ? rfq.quotes.map((q) => (q && typeof q === 'object' ? { ...q, ...(Array.isArray(q.lineItemQuotes) ? { lineItemQuotes: q.lineItemQuotes.map((li) => ({ ...li })) } : {}), ...(Array.isArray(q.revisionHistory) ? { revisionHistory: [...q.revisionHistory] } : {}) } : q))
+          ? rfq.quotes.map((q) => (q && typeof q === 'object'
+            ? {
+              ...q,
+              ...(Array.isArray(q.lineItemQuotes) ? { lineItemQuotes: q.lineItemQuotes.map((li) => (li && typeof li === 'object' ? { ...li } : li)) } : {}),
+              ...(Array.isArray(q.revisionHistory) ? { revisionHistory: q.revisionHistory.map((entry) => (entry && typeof entry === 'object' ? { ...entry } : entry)) } : {}),
+            }
+            : q))
           : [],
       };
       const cachedIndex = this.rfqs.findIndex((item) => item.id === rfq.id);
       const previousCached = cachedIndex === -1 ? null : this.rfqs[cachedIndex];
       if (cachedIndex === -1) this.rfqs.unshift(isolatedRfq);
       else this.rfqs[cachedIndex] = isolatedRfq;
-      const updatedRFQ = this.addQuoteToRFQ(isolatedRfq.id, durableQuote, { persist: false, notify: false });
-      if (cachedIndex === -1) this.rfqs = this.rfqs.filter((item) => item.id !== rfq.id);
-      else this.rfqs[cachedIndex] = previousCached;
+      let updatedRFQ;
+      try {
+        updatedRFQ = this.addQuoteToRFQ(isolatedRfq.id, durableQuote, { persist: false, notify: false });
+      } finally {
+        if (cachedIndex === -1) {
+          this.rfqs = this.rfqs.filter((item) => item.id !== rfq.id);
+        } else {
+          const restoreIndex = this.rfqs.findIndex((item) => item.id === rfq.id);
+          if (restoreIndex !== -1) this.rfqs[restoreIndex] = previousCached;
+          else this.rfqs.unshift(previousCached);
+        }
+      }
       if (!updatedRFQ) return null;
 
       const isV0Durable = this.isV0SourcingMode(rfq.sourcingMode);
