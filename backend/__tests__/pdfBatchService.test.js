@@ -519,4 +519,41 @@ describe('Gemini Service PDF fast-track & multi-page batching integration', () =
     expect(chunks[1].split('\n')).toHaveLength(50);
     expect(chunks[2].split('\n')).toHaveLength(20);
   });
+
+  test('ragged wrapped digital PDF bypasses ai_schema_mapped_pdf and uses multimodal PDF extraction', async () => {
+    const pdfBuf = await createColumnarPdf(4, { unfamiliarHeaders: true });
+    jest.spyOn(pdfBatchService, 'extractPdfStructuredContent').mockResolvedValueOnce({
+      isDigitalText: true,
+      pageCount: 1,
+      text: 'CISCO UC PHONE 6901 | 20 | Units | IT | Hardware',
+      rows: [
+        ['#', 'Item Description', 'Specification', 'Qty', 'UOM', 'Division', 'Category'],
+        ['1', 'CISCO UC PHONE 6901', 'Enterprise IP desk phone', '20', 'Units', 'IT', 'Hardware'],
+        ['handset (IT Hardware)'],
+        ['2', 'LENOVO THINKPAD', 'Intel Core i5', '15', 'Units', 'IT', 'Laptop'],
+        ['12 G', '14-inch FHD laptop'],
+        ['3', 'PANEL FC TAKE UP', 'Electrical control', '4', 'Units', 'Engineering Spares', 'Panels'],
+        ['Page 1'],
+      ],
+    });
+    global.fetch = jest.fn(async () =>
+      geminiReply({
+        documentTitle: 'RFQ-TEST-04',
+        lineItems: [
+          { itemName: 'CISCO UC PHONE 6901', technicalSpecs: 'Enterprise IP desk phone, handset (IT Hardware)', quantity: 20, unit: 'Units', majorCategory: 'IT', minorCategory: 'Hardware' },
+          { itemName: 'LENOVO THINKPAD 12 G', technicalSpecs: 'Intel Core i5, 14-inch FHD laptop', quantity: 15, unit: 'Units', majorCategory: 'IT', minorCategory: 'Laptop' },
+        ],
+      })
+    );
+    const res = await gemini.extractLineItems({
+      inlineData: pdfBuf.toString('base64'),
+      mimeType: 'application/pdf',
+      fileName: 'RFQ-TEST-04.pdf',
+    });
+    expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+    expect(res.extractionMethod).not.toBe('ai_schema_mapped_pdf');
+    expect(res.extractionMethod).not.toBe('deterministic_pdf_table');
+    expect(res.lineItems).toHaveLength(2);
+    expect(res.lineItems[0].unit).toBe('Units');
+  });
 });

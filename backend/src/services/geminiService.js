@@ -1990,10 +1990,15 @@ async function extractLineItems(input = {}) {
       const det = spreadsheetExtractionService.parseSpreadsheetDeterministically({
         spreadsheetData: pdfSheetPayload,
       });
-      const multiColRowCount = pdfContent.rows.filter((r) => Array.isArray(r) && r.length >= 3).length;
-      const looksTabular = det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0;
+      const multiColRows = pdfContent.rows.filter((r) => Array.isArray(r) && r.length >= 3);
+      const colCounts = multiColRows.map((r) => r.length);
+      const maxCols = colCounts.length > 0 ? Math.max(...colCounts) : 0;
+      const consistentColRows = colCounts.filter((len) => len >= maxCols - 1).length;
+      const isConsistentTable = multiColRows.length >= 5 && consistentColRows / multiColRows.length >= 0.8;
+      const looksTabular =
+        isConsistentTable && det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0;
       const looksAmbiguousTable =
-        !looksTabular && pdfContent.rows.length >= 5 && multiColRowCount / pdfContent.rows.length >= 0.45;
+        !looksTabular && isConsistentTable && pdfContent.rows.length >= 5 && multiColRows.length / pdfContent.rows.length >= 0.45;
 
       if (looksTabular || looksAmbiguousTable) {
         const hybridPdfResult = await tryHybridSpreadsheetExtraction({

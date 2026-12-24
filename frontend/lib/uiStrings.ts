@@ -1204,7 +1204,7 @@ export const UI_STRINGS = {
     colMajor: 'Division',
     colMinor: 'Category',
     colQty: 'Quantity',
-    colUnit: 'Unit',
+    colUnit: 'UOM',
     colTargetDate: 'Target Date',
     itemPlaceholder: 'e.g. Centrifugal water pump',
     specsPlaceholder: 'e.g. SS316 impeller',
