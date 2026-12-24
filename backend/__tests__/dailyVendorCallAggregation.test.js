@@ -455,7 +455,9 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
     test('daily aggregated call records call attempt on all eligible RFQs in cron batch mode', async () => {
       process.env.OBD_TEST_LIVE = 'true';
       const updatedRfqNumbers = new Set();
+      const rfqCache = new Map();
       const rfq1 = { id: 'b-1', rfqNumber: 'RFQ-B-1', sourcingMode: 'mode_1', assignedVendors: [{ id: 'v-b', name: 'Batch V', phone: '9333344444', source: 'buyer_uploaded' }] };
+      rfqCache.set('RFQ-B-1', rfq1);
       const rfq2 = { id: 'b-2', rfqNumber: 'RFQ-B-2', sourcingMode: 'mode_2', assignedVendors: [] };
       const vendor = { id: 'v-b', name: 'Batch V', phone: '9333344444', source: 'buyer_uploaded' };
       jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValueOnce({ success: true, status: 'sent', campaignId: 'C-BATCH' });
@@ -464,7 +466,7 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
         vendor,
         callVendor: vendor,
         jobId: 'daily-call-2026-12-24-9333344444',
-        followUpOptions: { updatedRfqNumbers },
+        followUpOptions: { updatedRfqNumbers, rfqCache },
         attempt: 1,
         rule: { name: 'agg', promptId: '326461', maxRetries: 0 },
         vendorType: 'buyer_uploaded',
@@ -474,6 +476,7 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
       expect(res[0].success).toBe(true);
       expect(updatedRfqNumbers.has('RFQ-B-1')).toBe(true);
       expect(updatedRfqNumbers.has('RFQ-B-2')).toBe(true);
+      expect(rfqCache.get('RFQ-B-2')).toBe(rfq2);
       expect(rfq2.followUpData.vendors[0].call.status).toBe('queued');
 
       // Daily job still fires with 11-script mapping when OBD_CALL_RULES has no matching rule
