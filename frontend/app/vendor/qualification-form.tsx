@@ -6,7 +6,7 @@ import { authClient } from '@/lib/authClient';
 import { createBackdropClickHandler } from '@/lib/constants';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import { ALLOWED_EVALUATION_EXTENSIONS, type EvaluationAnalysisRun } from '@/lib/evaluationRubric';
-import { analyzeEvaluationDocuments } from '@/lib/vendorEvaluation360Client';
+import { analyzeEvaluationDocuments, fetchEvaluationDocumentBlob } from '@/lib/vendorEvaluation360Client';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 import type { QuestionEvaluationItem, VendorEntry, VendorEvaluationRecord } from '@/lib/types';
 import {
@@ -110,61 +110,69 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     };
   }, [currentUserSession?.email]);
 
-  // Load previously submitted evaluation so the vendor can view and update it.
+  // Load previously submitted evaluation so the vendor can view and update it (always newest, no stale cache).
+  const fetchLatestEvaluation = React.useCallback(async (isCancelled: () => boolean = () => false) => {
+    const email = currentUserSession?.email;
+    if (!email) return;
+    try {
+      const token = authClient.getToken();
+      const res = await fetch('/api/evaluations?limit=20', {
+        cache: 'no-store',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      const list: VendorEvaluationRecord[] = Array.isArray(json?.data) ? json.data : [];
+      if (isCancelled() || list.length === 0) return;
+
+      const sorted = [...list].sort((a, b) => {
+        const bMs = Date.parse(b.submissionDate) || 0;
+        const aMs = Date.parse(a.submissionDate) || 0;
+        if (bMs !== aMs) return bMs - aMs;
+        return String(b.id).localeCompare(String(a.id));
+      });
+      const latest = sorted[0];
+
+      setExistingEvalId(latest.id);
+      setPreviousSubmission({
+        submissionDate: latest.submissionDate,
+        overallScore: Number(latest.overallScore) || 0,
+        status: latest.status,
+      });
+
+      if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
+        const byRef = new Map(latest.questionBreakdown.map((item) => [item.refId, item]));
+        const docsByCriteria = new Map(
+          latest.documents.map((doc) => [doc.type, doc.name === 'Not Provided (Optional)' ? '' : doc.name])
+        );
+        setQState((prev) => {
+          const next = { ...prev };
+          for (const [refId, current] of Object.entries(prev)) {
+            const saved = byRef.get(refId);
+            if (!saved) continue;
+            next[refId] = {
+              ...current,
+              score: typeof saved.score === 'number' ? saved.score : current.score,
+              weightedScore: typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
+              attachmentName: saved.attachmentName || docsByCriteria.get(current.criteria) || '',
+              remarks: saved.remarks || '',
+            };
+          }
+          return next;
+        });
+      }
+    } catch {
+      // Leave default form state if no previous evaluation can be fetched.
+    }
+  }, [currentUserSession?.email]);
+
   useEffect(() => {
     let cancelled = false;
-    async function loadExistingEvaluation() {
-      const email = currentUserSession?.email;
-      if (!email) return;
-      try {
-        const token = authClient.getToken();
-        const res = await fetch('/api/evaluations?limit=10', {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (!res.ok) return;
-        const json = await res.json();
-        const list: VendorEvaluationRecord[] = Array.isArray(json?.data) ? json.data : [];
-        const latest = list[0];
-        if (cancelled || !latest) return;
-
-        setExistingEvalId(latest.id || null);
-        setPreviousSubmission({
-          submissionDate: latest.submissionDate || '',
-          overallScore: Number(latest.overallScore) || 0,
-          status: latest.status || '',
-        });
-
-        if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
-          const byRef = new Map(latest.questionBreakdown.map((item) => [item.refId, item]));
-          const docsByCriteria = new Map(
-            (latest.documents || []).map((doc) => [doc.type, doc.name === 'Not Provided (Optional)' ? '' : doc.name])
-          );
-          setQState((prev) => {
-            const next = { ...prev };
-            for (const [refId, current] of Object.entries(prev)) {
-              const saved = byRef.get(refId);
-              if (!saved) continue;
-              const restoredAttachment = saved.attachmentName || docsByCriteria.get(current.criteria) || '';
-              next[refId] = {
-                ...current,
-                score: typeof saved.score === 'number' ? saved.score : current.score,
-                weightedScore: typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
-                attachmentName: restoredAttachment,
-                remarks: saved.remarks || '',
-              };
-            }
-            return next;
-          });
-        }
-      } catch {
-        // Leave default form state if no previous evaluation can be fetched.
-      }
-    }
-    loadExistingEvaluation();
+    void fetchLatestEvaluation(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [currentUserSession?.email]);
+  }, [fetchLatestEvaluation]);
 
   const [activeTab, setActiveTab] = useState<'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M6'>('M1');
   const [viewAllModules, setViewAllModules] = useState(false);
@@ -177,6 +185,79 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const [analyzingDocs, setAnalyzingDocs] = useState(false);
   const [analysisRun, setAnalysisRun] = useState<EvaluationAnalysisRun | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+
+  const localPreviewUrlsRef = React.useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    const urls = localPreviewUrlsRef.current;
+    return () => {
+      urls.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke failures on unmounted environment mocks
+        }
+      });
+      urls.clear();
+    };
+  }, []);
+
+  const INLINE_PREVIEW_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']);
+  const revokeFilePreviewUrl = (fileKey: string) => {
+    const existing = localPreviewUrlsRef.current.get(fileKey);
+    if (existing) {
+      URL.revokeObjectURL(existing);
+      localPreviewUrlsRef.current.delete(fileKey);
+    }
+  };
+
+  const handlePreviewLocalFile = (file: File) => {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    const key = `${file.name}::${file.size}`;
+    let objectUrl = localPreviewUrlsRef.current.get(key);
+    if (!objectUrl) {
+      objectUrl = URL.createObjectURL(file);
+      localPreviewUrlsRef.current.set(key, objectUrl);
+    }
+    const mime = file.type.split(';')[0].trim().toLowerCase();
+    if (INLINE_PREVIEW_MIMES.has(mime) || /\.pdf$/i.test(file.name)) {
+      window.open(objectUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = file.name;
+      a.click();
+    }
+  };
+
+  const handlePreviewRowAttachment = async (filename: string) => {
+    const localFile = uploadedFiles.find((f) => f.name === filename);
+    if (localFile) {
+      handlePreviewLocalFile(localFile);
+      return;
+    }
+    const storedDoc = (analysisRun?.uploaded_documents || []).find(
+      (d) => d.filename === filename && d.storage_available
+    );
+    const storedDocId = storedDoc?.doc_id;
+    if (!storedDocId) return;
+    const res = await fetchEvaluationDocumentBlob(existingEvalId || 'pending', storedDocId, false);
+    if ('error' in res) {
+      showToast('Preview Failed', res.error, 'warning');
+      return;
+    }
+    const objectUrl = URL.createObjectURL(res.blob);
+    const mime = res.contentType.split(';')[0].trim().toLowerCase();
+    if (INLINE_PREVIEW_MIMES.has(mime)) {
+      window.open(objectUrl, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } else {
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = res.filename || filename;
+      a.click();
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
 
   // 24 Detailed Question States with their specific descriptive options
   const [qState, setQState] = useState<Record<string, QuestionFormState>>({
@@ -581,6 +662,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       status: currentStatus,
     });
     setEvaluationResult(record);
+    void fetchLatestEvaluation();
     onSuccess(record);
 
     showToast(
@@ -720,7 +802,19 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                 {file.name}
                 <button
                   type="button"
-                  onClick={() => setUploadedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                  onClick={() => handlePreviewLocalFile(file)}
+                  className="inline-flex items-center gap-0.5 text-blue-600 dark:text-blue-400 hover:underline font-sans font-semibold cursor-pointer"
+                  aria-label={`View ${file.name}`}
+                >
+                  <Eye size={11} />
+                  <span>View</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    revokeFilePreviewUrl(`${file.name}::${file.size}`);
+                    setUploadedFiles((prev) => prev.filter((_, i) => i !== idx));
+                  }}
                   className="text-slate-400 hover:text-rose-600 cursor-pointer"
                   aria-label={`Remove ${file.name}`}
                 >
@@ -874,6 +968,23 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                   <span className="text-[9px] font-bold text-amber-700 dark:text-amber-300 block">
                                     📎 File Attached (Not OCR-Verified)
                                   </span>
+                                  <span className="text-[9px] text-slate-400 block">
+                                    Queued in Scan &amp; Match Documents above.
+                                  </span>
+                                  {(uploadedFiles.some((f) => f.name === q.attachmentName) ||
+                                    (analysisRun?.uploaded_documents || []).some(
+                                      (d) => d.filename === q.attachmentName && d.storage_available
+                                    )) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handlePreviewRowAttachment(q.attachmentName)}
+                                      className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                      aria-label={`View ${q.attachmentName}`}
+                                    >
+                                      <Eye size={10} />
+                                      <span>View</span>
+                                    </button>
+                                  )}
                                 </div>
                               ) : (
                                 <span className="text-[10px] text-slate-400 italic">No File Attached</span>

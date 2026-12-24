@@ -2078,7 +2078,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }, 'EVALUATION');
         return false;
       }
-      setVendorEvaluations((prev) => [record, ...prev.filter((r) => r.id !== record.id)]);
+      const serverRecord =
+        data.data && typeof data.data === 'object' && 'id' in data.data && data.data.id
+          ? (data.data as VendorEvaluationRecord)
+          : null;
+      const savedRecord: VendorEvaluationRecord = serverRecord || record;
+      setVendorEvaluations((prev) => {
+        const next = [
+          savedRecord,
+          ...prev.filter(
+            (r) =>
+              r.id !== savedRecord.id &&
+              r.id !== record.id &&
+              !(savedRecord.vendorId && r.vendorId === savedRecord.vendorId)
+          ),
+        ];
+        setSessionCache('evaluations', next);
+        return next;
+      });
+      setSelectedVendorEvaluation(savedRecord);
       return true;
     } catch (e) {
       logger.log('ERROR', 'Failed to save evaluation to backend', { error: e }, 'EVALUATION');

@@ -431,4 +431,84 @@ describe('documentParserRegistry', () => {
     expect(Object.keys(noNameMp.fields)).toEqual(['files']);
     expect(await readMultipartRequest({ body: Buffer.from('x') })).toEqual({ fields: {}, files: [] });
   });
+
+  test('rejects fake PDF missing %PDF- header and marks page 3+ of scanned PDF when OCR cap is reached', async () => {
+    const fakePdf = await parsePdfDocument({
+      documentId: 'fake_1',
+      filename: 'renamed.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('<html><body>not a pdf</body></html>'),
+    });
+    expect(fakePdf[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(fakePdf[0].section_heading).toContain('Invalid PDF Header');
+
+    const threePageScanned = await parsePdfDocument({
+      documentId: 'scan3',
+      filename: 'scanned3.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 stub'),
+      pdfExtractor: async () => ['p1', 'p2', 'p3'],
+      ocrRunner: async () => null,
+    });
+    expect(threePageScanned).toHaveLength(3);
+    expect(threePageScanned[2].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    expect(threePageScanned[2].section_heading).toContain('OCR Page Limit Reached');
+  });
+
+  test('handles readMultipartRequest 413 on Buffer body and isolates throwing custom parser as PARSE_ERROR', async () => {
+    const { readMultipartRequest } = require('../src/services/documentParserRegistry');
+    await expect(
+      readMultipartRequest({ headers: { 'content-type': 'multipart/form-data; boundary=x' }, body: Buffer.alloc(100) }, 50)
+    ).rejects.toMatchObject({ statusCode: 413 });
+
+    registerDocumentParser('application/x-boom-test', async () => {
+      throw new Error('custom parser exploded');
+    });
+    const isolated = await parseDocument({
+      document_id: 'boom_1',
+      filename: 'boom.xboom',
+      mime_type: 'application/x-boom-test',
+      buffer: Buffer.from('abc'),
+    });
+    expect(isolated[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(isolated[0].section_heading).toContain('Parse Error');
+
+    // OCR runner throwing on low-text page logs warning & marks OCR_REQUIRED
+    const ocrThrowRes = await parsePdfDocument({
+      documentId: 'ocr_throw_1',
+      filename: 'scan_throw.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 stub'),
+      pdfExtractor: async () => ['tiny'],
+      ocrRunner: async () => {
+        throw new Error('OCR boom');
+      },
+    });
+    expect(ocrThrowRes[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // Real unpdf path with corrupt %PDF- header falls back to OCR_REQUIRED
+    const realFail = await parsePdfDocument({
+      documentId: 'real_corrupt_1',
+      filename: 'real_corrupt.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 not-valid-xref'),
+      ocrRunner: async () => null,
+    });
+    expect(realFail[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // withTimeout timer firing cleanly falls back to OCR_REQUIRED without unhandled rejection
+    jest.useFakeTimers();
+    const timeoutPromise = parsePdfDocument({
+      documentId: 'timeout_1',
+      filename: 'slow.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 slow'),
+      pdfExtractor: () => new Promise(() => {}),
+      ocrRunner: async () => null,
+    });
+    await jest.advanceTimersByTimeAsync(13000);
+    const timeoutRes = await timeoutPromise;
+    jest.useRealTimers();
+    expect(timeoutRes[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+  });
 });
