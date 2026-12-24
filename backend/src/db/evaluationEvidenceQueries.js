@@ -467,16 +467,18 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
     for (const ev of evidenceRows) {
       const rawSelf = submittedSelfScores[ev.ref_id];
       const selfNum = rawSelf !== undefined && rawSelf !== null && rawSelf !== '' ? Number(rawSelf) : null;
+      const rawAi = ev.raw_score !== undefined && ev.raw_score !== null && ev.raw_score !== '' ? Number(ev.raw_score) : null;
+      const hasValidSelf = selfNum !== null && Number.isFinite(selfNum);
+      const hasValidAi = rawAi !== null && Number.isFinite(rawAi);
       const isContra =
-        selfNum !== null &&
-        Number.isFinite(selfNum) &&
-        ((typeof ev.raw_score === 'number' && selfNum !== ev.raw_score) ||
-          (selfNum > 0 && ev.raw_score === null && ZERO_SCORE_STATUSES_DB.has(ev.match_status)));
+        hasValidSelf &&
+        ((hasValidAi && selfNum !== rawAi) ||
+          (!hasValidAi && selfNum > 0 && ZERO_SCORE_STATUSES_DB.has(ev.match_status)));
       if (isContra) contradictionCount += 1;
       const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2 WHERE run_id = $3 AND ref_id = $4`;
       await pool.query(
         updateEvSql,
-        [Number.isFinite(selfNum) ? selfNum : null, isContra ? 1 : 0, runId, ev.ref_id],
+        [hasValidSelf ? selfNum : null, isContra ? 1 : 0, runId, ev.ref_id],
         { d1: true, d1Text: updateEvSql }
       );
     }

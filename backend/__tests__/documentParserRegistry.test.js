@@ -605,5 +605,145 @@ describe('documentParserRegistry', () => {
     });
     expect(hugeDirect[0].text.length).toBeLessThanOrEqual(MAX_TEXT_DOC_CHARS);
     expect(hugeDirect[0].truncated).toBe(true);
+
+    // 7. Route CSV through parseDocument registry wrapper (covers PARSER_REGISTRY text/csv arrow)
+    const csvViaRegistry = await parseDocument({
+      document_id: 'csv_reg',
+      filename: 'metrics.csv',
+      mime_type: 'text/csv',
+      buffer: Buffer.from('metric,value\nOTIF,98%'),
+    });
+    expect(csvViaRegistry[0].unit_type).toBe('sheet');
+    expect(csvViaRegistry[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+
+    // 8. Real valid PDF parsed through unpdf getPage() loop + pdf-lib multi-page & truncation coverage
+    const { PDFDocument } = require('pdf-lib');
+    const smallPdfDoc = await PDFDocument.create();
+    const p1 = smallPdfDoc.addPage([400, 200]);
+    p1.drawText('Veera Solutions Pvt LTD extends Net 60 days payment terms with full DDP freight inclusivity and ISO 9001:2015 certification.', { x: 10, y: 100, size: 10 });
+    const smallPdfBytes = Buffer.from(await smallPdfDoc.save());
+    const realSmall = await parsePdfDocument({
+      documentId: 'real_small_pdf',
+      filename: 'real_small.pdf',
+      mimeType: 'application/pdf',
+      buffer: smallPdfBytes,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(realSmall).toHaveLength(1);
+    expect(realSmall[0].pages_scanned).toBe(1);
+    expect(realSmall[0].total_pages).toBe(1);
+    expect(realSmall[0].truncated).toBeUndefined();
+
+    const longPdfDoc = await PDFDocument.create();
+    for (let i = 0; i < 16; i += 1) {
+      const pg = longPdfDoc.addPage([400, 200]);
+      pg.drawText(`Page ${i + 1}: Veera Solutions Pvt LTD certified enterprise supplier policy document text content for testing.`, { x: 10, y: 100, size: 10 });
+    }
+    const longPdfBytes = Buffer.from(await longPdfDoc.save());
+    const realLong = await parsePdfDocument({
+      documentId: 'real_long_pdf',
+      filename: 'real_long.pdf',
+      mimeType: 'application/pdf',
+      buffer: longPdfBytes,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(realLong).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
+    expect(realLong[0].truncated).toBe(true);
+    expect(realLong[0].total_pages).toBe(16);
+    expect(realLong[0].truncation_reason).toContain(`Scanned first ${MAX_TEXT_PAGES_PER_DOC} of 16 pages within the 60s limit`);
+
+    // 9 & 10. Mocked unpdf via isolateModulesAsync: covers extractText fallback (lines 372-376) and mid-loop deadline break (line 354)
+    await jest.isolateModulesAsync(async () => {
+      let mode = 'fallback';
+      const baseNow = 10000;
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(baseNow);
+      let pageCalls = 0;
+
+      jest.unstable_mockModule('unpdf', () => ({
+        getDocumentProxy: async () => {
+          if (mode === 'fallback') return { numPages: 0 };
+          return {
+            numPages: 3,
+            getPage: async (p) => {
+              pageCalls += 1;
+              if (p === 1) nowSpy.mockReturnValue(baseNow + 60000);
+              return {
+                getTextContent: async () => ({
+                  items: [{ str: 'Veera Solutions Pvt LTD Net 60 payment terms policy text line item.' }, { bad: true }],
+                }),
+              };
+            },
+          };
+        },
+        extractText: async () => ({
+          text: Array.from({ length: 17 }, (_, i) => `Fallback page ${i + 1} with sufficient readable text content for parser verification.`),
+        }),
+      }));
+
+      const isolatedRegistry = require('../src/services/documentParserRegistry');
+      const fallbackSliced = await isolatedRegistry.parsePdfDocument({
+        documentId: 'mock_unpdf_fallback',
+        filename: 'fallback.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 mock'),
+        ocrRunner: async () => null,
+        deadlineAt: baseNow + 50000,
+      });
+      expect(fallbackSliced).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
+      expect(fallbackSliced[0].truncated).toBe(true);
+
+      mode = 'break';
+      const breakChunks = await isolatedRegistry.parsePdfDocument({
+        documentId: 'mock_unpdf_break',
+        filename: 'break.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 mock'),
+        ocrRunner: async () => null,
+        deadlineAt: baseNow + 50000,
+      });
+      nowSpy.mockRestore();
+      expect(pageCalls).toBe(1);
+      expect(breakChunks).toHaveLength(1);
+      expect(breakChunks[0].truncated).toBe(true);
+      expect(breakChunks[0].pages_scanned).toBe(1);
+      expect(breakChunks[0].total_pages).toBe(3);
+    });
+
+    // 11. OCR runner rejection inside PDF extraction error catch path (line 420)
+    const ocrThrowInCatch = await parsePdfDocument({
+      documentId: 'ocr_throw_catch',
+      filename: 'ocr_throw.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      pdfExtractor: async () => {
+        throw new Error('corrupt stream');
+      },
+      ocrRunner: async () => {
+        throw new Error('ocr failed');
+      },
+      deadlineAt: Date.now() + 5000,
+    });
+    expect(ocrThrowInCatch[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // 12. OCR budget exhausted during PDF extraction error path (covers ocrBudgetMs <= 0 branch deterministically)
+    const nowSpy2 = jest.spyOn(Date, 'now').mockReturnValue(50000);
+    const ocrExhausted = await parsePdfDocument({
+      documentId: 'ocr_budget_zero',
+      filename: 'ocr_zero.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      pdfExtractor: async () => {
+        nowSpy2.mockReturnValue(60000);
+        throw new Error('corrupt stream');
+      },
+      ocrRunner: async () => 'should not run',
+      deadlineAt: 55000,
+    });
+    nowSpy2.mockRestore();
+    expect(ocrExhausted[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    expect(ocrExhausted[0].truncated).toBe(true);
+    expect(ocrExhausted[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
   });
 });
