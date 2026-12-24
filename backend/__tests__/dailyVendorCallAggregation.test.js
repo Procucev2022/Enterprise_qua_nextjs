@@ -119,7 +119,7 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
   });
 
   describe('Daily Call Aggregation & Deduplication', () => {
-    test('multiple RFQs for same vendor reuse one daily call timer and Fast Mode pulls it forward', () => {
+    test('multiple RFQs for same vendor reuse one daily call timer and Fast Mode pulls it forward', async () => {
       const vendor = { id: 'v-100', name: 'ToolCo', phone: '+91 9876543210', source: 'buyer_uploaded' };
       const normalRfq = { id: 'r1', rfqNumber: 'RFQ-N1', title: 'Normal RFQ', sourcingMode: 'mode_1', notificationMode: 'normal' };
       const secondNormalRfq = { id: 'r2', rfqNumber: 'RFQ-N2', title: 'Normal RFQ 2', sourcingMode: 'mode_2', notificationMode: 'normal' };
@@ -136,12 +136,25 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
 
       rfqChaserScheduler.scheduleVendorChaser(fastRfq, vendor);
       expect(rfqChaserScheduler.dailyVendorCallTimers.size).toBe(1);
-      const afterFast = Array.from(rfqChaserScheduler.dailyVendorCallTimers.values())[0];
-      expect(afterFast.rfqNumber).toBe('RFQ-F1');
-      expect(afterFast.fireAtMs).toBeLessThan(firstEntry.fireAtMs);
+      // Express Mode schedules its own timer without overwriting the Normal daily timer
+      expect(rfqChaserScheduler.activeScheduledTimers.has('RFQ-F1:v-100:express-call')).toBe(true);
+      // Re-scheduling the same Express RFQ does not create a duplicate timer
+      rfqChaserScheduler.scheduleVendorChaser(fastRfq, vendor);
+      expect(rfqChaserScheduler.activeScheduledTimers.has('RFQ-F1:v-100:express-call')).toBe(true);
+
+      // Fire the Express Mode timer callback
+      jest.useFakeTimers();
+      try {
+        const fastRfq2 = { id: 'r4', rfqNumber: 'RFQ-F2', title: 'Fast RFQ 2', sourcingMode: 'mode_3', notificationMode: 'fast' };
+        rfqChaserScheduler.scheduleVendorChaser(fastRfq2, vendor);
+        jest.advanceTimersByTime(60 * 60 * 1000);
+        await Promise.resolve();
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
-    test('D1 scheduling persists daily call and pulls fire_at forward on Fast Mode RFQ', async () => {
+    test('D1 scheduling persists express-call job on Fast Mode RFQ', async () => {
       const fixedNowMs = new Date('2026-12-22T05:00:00.000Z').getTime(); // 10:30 AM IST (business hours)
       jest.spyOn(Date, 'now').mockReturnValue(fixedNowMs);
       const persistedBatches = [];
@@ -152,7 +165,6 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
         persistedBatches.push(rows);
         return rows;
       });
-      const pullSpy = jest.spyOn(domainQueries, 'bringChaserJobFireAtForwardInDB').mockResolvedValue(true);
 
       const vendor = { id: 'v-d1', name: 'D1 Vendor', phone: '9123456789', source: 'buyer_uploaded' };
       const fastRfq = { id: 'r-fast', rfqNumber: 'RFQ-D1-FAST', title: 'Fast D1', sourcingMode: 'mode_1', notificationMode: 'fast' };
@@ -163,9 +175,8 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
       expect(persistedBatches.length).toBe(1);
       const callRow = persistedBatches[0].find((row) => row.channel === 'call');
       const waRow = persistedBatches[0].find((row) => row.channel === 'whatsapp');
-      expect(callRow.id).toMatch(/^daily-call-\d{4}-\d{2}-\d{2}-9123456789$/);
+      expect(callRow.id).toBe('express-call-RFQ-D1-FAST-9123456789');
       expect(new Date(waRow.fireAt).getTime() - fixedNowMs).toBeLessThanOrEqual(2 * 3600000 + 5000);
-      expect(pullSpy).toHaveBeenCalledWith(callRow.id, expect.any(String));
     });
 
     test('counts eligible non-Mode-0 RFQs across buyers and excludes Mode 0 and quoted/stopped RFQs', async () => {
@@ -484,10 +495,16 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
 
       // Outside calling hours with no_matching_rule still defers cleanly
       jest.spyOn(obdCallRules, 'getCallHours').mockReturnValue({ window: { start: 0, end: 1 }, error: null });
-      jest.spyOn(obdCallRules, 'nextAllowedCallTime').mockReturnValueOnce(new Date(Date.now() + 3600000));
       jest.spyOn(domainQueries, 'rescheduleChaserJobInDB').mockResolvedValueOnce(true);
       const deferPrep = await rfqChaserScheduler._prepareCall(cmRfq, cmVendor, 'daily-call-2026-12-24-9444455555', { firedJobIds: [] }, 1, { createdAt: yesterday });
       expect(deferPrep.result).toEqual({ channel: 'call', skipped: true, deferred: true, reason: 'outside_call_hours' });
+
+      // Express Mode bypasses the 1-call-per-day limit even when vendor already received a call today
+      jest.spyOn(obdCallRules, 'getCallHours').mockReturnValue({ window: { start: 0, end: 24 * 60 }, error: null });
+      jest.spyOn(obdVoiceService, 'getCallsToPhoneSince').mockResolvedValue([{ campaign_id: 'c-prev', created_at: new Date().toISOString() }]);
+      const expressRfq = { id: 'ex-1', rfqNumber: 'RFQ-EX-1', sourcingMode: 'mode_1', notificationMode: 'fast', assignedVendors: [{ id: 'v-cm', name: 'CM V', phone: '9444455555', source: 'category_manager_upload' }] };
+      const expressPrep = await rfqChaserScheduler._prepareCall(expressRfq, cmVendor, 'express-call-RFQ-EX-1-9444455555', { firedJobIds: [] }, 1, { createdAt: new Date().toISOString() });
+      expect(expressPrep).toMatchObject({ prepared: { rule: { promptId: '326460', voiceFileName: '1_One_RFQ_raised.wav' } } });
 
       // Non-batch fallback logs and survives applyRfqCallUpdate failure
       jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValueOnce({ success: true, status: 'sent', campaignId: 'C-DIRECT' });

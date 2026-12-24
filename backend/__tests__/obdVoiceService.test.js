@@ -1318,6 +1318,17 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
         jest.fn()
       );
       expect(res404.status).toHaveBeenCalledWith(404);
+
+      // Express Mode bypasses the 1-call-per-day limit on manual calls
+      jest.spyOn(obdVoiceService, 'getCallsToPhoneSince').mockResolvedValue([{ campaign_id: 'c-prev', created_at: new Date().toISOString() }]);
+      storeService.rfqs = [{ ...rfqFallback, id: 'rfq-call-express', rfqNumber: 'RFQ-CALL-EXPRESS', notificationMode: 'fast', assignedVendors: [{ id: 'v-1', name: 'Express V', phone: '9876543210' }] }];
+      const resExpress = mockRes();
+      await rfqController.initiateVendorCall(
+        { user: cm, params: { id: 'rfq-call-express' }, body: { vendorId: 'v-1' } },
+        resExpress,
+        jest.fn()
+      );
+      expect(resExpress.status).toHaveBeenCalledWith(200);
     });
 
     test('passes errors to next()', async () => {
