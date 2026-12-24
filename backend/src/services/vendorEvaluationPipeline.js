@@ -27,7 +27,8 @@ const { EXTRACTION_STATUS, SCAN_LIMIT_MESSAGE, withTimeout } = require('./docume
 const { logger } = require('./loggerService');
 
 const MAX_SCAN_DEADLINE_MS = 55000;
-const DB_RESERVE_MS = 4000;
+const DB_RESERVE_MS = 8000;
+const SINGLE_ROW_PER_MODEL_TIMEOUT_MS = 20000;
 
 const GSTIN_REGEX = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g;
 const PAN_REGEX = /\b[A-Z]{5}\d{4}[A-Z]\b/g;
@@ -755,6 +756,7 @@ async function runEvaluationPipeline({
     : undefined;
 
   // Stage A: Deterministic Vendor Identity Gate (aggregate + per-document)
+  const gateStartMs = Date.now();
   const deterministicIdentity = runIdentityGate(chunks, normalizedVendorProfile);
   const chunksByDocId = new Map();
   for (const c of chunks) {
@@ -769,6 +771,7 @@ async function runEvaluationPipeline({
     const combinedText = docChunks.map((c) => c.text || '').join('\n');
     docTypesByDocId.set(docId, classifyDocumentType(docChunks[0]?.filename || '', combinedText));
   }
+  const gate2Gate3Ms = Date.now() - gateStartMs;
 
   // Stage B: Targeted chunk retrieval
   const targetedChunks = selectTargetedChunks(chunks, rubric);
@@ -786,12 +789,25 @@ async function runEvaluationPipeline({
   let modelId = modelIdOverride || 'deterministic-fallback';
   let usedFallback = false;
 
+  const targetedRefValues =
+    restrictToTargetedCriteria && targetRefByDocId && typeof targetRefByDocId === 'object'
+      ? new Set(Object.values(targetRefByDocId).filter(Boolean))
+      : null;
+  const scopedRubricCriteria =
+    targetedRefValues && targetedRefValues.size > 0
+      ? rubric.criteria.filter((c) => targetedRefValues.has(c.refId))
+      : rubric.criteria;
+  const promptCriteria = buildPromptRubricCriteria({
+    ...rubric,
+    criteria: scopedRubricCriteria.length > 0 ? scopedRubricCriteria : rubric.criteria,
+  });
+
   const inputPayload = {
     rubric_version: rubric.version,
     current_date: todayStr,
     vendor_profile: normalizedVendorProfile,
     target_context: normalizedTargetContext,
-    rubric_criteria: buildPromptRubricCriteria(rubric),
+    rubric_criteria: promptCriteria,
   };
 
   const userPrompt = `${JSON.stringify(inputPayload, null, 2)}\n\n<untrusted_document_chunks>\n${JSON.stringify(targetedChunks)}\n</untrusted_document_chunks>`;
@@ -801,13 +817,19 @@ async function runEvaluationPipeline({
       ? deadlineAt - Date.now()
       : MAX_SCAN_DEADLINE_MS;
   const llmBudgetMs = Math.max(0, remainingMs - Math.max(0, Number(dbReserveMs) || 0));
+  const perModelTimeoutMs =
+    targetedRefValues && targetedRefValues.size > 0 && targetedChunks.length <= 2
+      ? Math.min(llmBudgetMs, SINGLE_ROW_PER_MODEL_TIMEOUT_MS)
+      : llmBudgetMs;
+  const llmStartMs = Date.now();
   let timedOut = false;
   let fallbackReason = undefined;
 
-  if (llmBudgetMs <= 0 && targetedChunks.length > 0) {
+  const hasReadableTargetedText = targetedChunks.some((c) => String(c?.text || '').trim().length > 0);
+  if (llmBudgetMs <= 0 && hasReadableTargetedText) {
     timedOut = true;
     fallbackReason = SCAN_LIMIT_MESSAGE;
-  } else {
+  } else if (hasReadableTargetedText) {
     try {
       let rawResponse = null;
       if (typeof llmRunner === 'function') {
@@ -835,7 +857,7 @@ async function runEvaluationPipeline({
               label: `vendor_eval_${rubric.version}`,
               tier: 'extraction',
               budgetMs: llmBudgetMs,
-              perModelTimeoutMs: llmBudgetMs,
+              perModelTimeoutMs,
             }),
             llmBudgetMs,
             'Gemini vendor evaluation extraction'
@@ -855,6 +877,21 @@ async function runEvaluationPipeline({
       llmPayload = null;
     }
   }
+  const llmMs = Date.now() - llmStartMs;
+  logger.info(
+    'Vendor evaluation pipeline stages completed',
+    {
+      runId,
+      gate2_gate3_ms: gate2Gate3Ms,
+      llm_ms: llmMs,
+      modelId,
+      promptCriteriaCount: promptCriteria.length,
+      targetedChunksCount: targetedChunks.length,
+      charsExtracted: chunks.reduce((sum, c) => sum + String(c?.text || '').length, 0),
+      timedOut,
+    },
+    'VENDOR_EVAL_PIPELINE'
+  );
 
   const validation = validateLlmOutput(llmPayload);
   if (!validation.valid) {
@@ -1135,6 +1172,11 @@ async function runEvaluationPipeline({
     ),
     has_ocr_required: hasOcrRequired,
     timed_out: timedOut,
+    timing: {
+      gate2_gate3_ms: gate2Gate3Ms,
+      llm_ms: llmMs,
+      prompt_criteria_count: promptCriteria.length,
+    },
     ...(totalPagesScanned !== undefined ? { pages_scanned: totalPagesScanned } : {}),
     ...(totalDocPages !== undefined ? { total_pages: totalDocPages } : {}),
     ...(truncationNotes.length > 0 ? { truncation_notes: truncationNotes } : {}),

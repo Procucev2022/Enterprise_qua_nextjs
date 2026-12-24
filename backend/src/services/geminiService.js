@@ -1411,14 +1411,14 @@ async function callModel(
         if (operationBudgetExpired) {
           logger.warn(
             `[GEMINI_API] Request to ${model} exceeded shared extraction time budget (${durationMs}ms)`,
-            { model, durationMs, budgetMs: GEMINI_CONFIG.TOTAL_BUDGET_MS },
+            { model, durationMs, abortFired: true, budgetMs: effectiveDeadline ? Math.max(0, requestTimeout || 0) : GEMINI_CONFIG.TOTAL_BUDGET_MS },
             'GEMINI'
           );
           throw new Error(`Gemini ${model} request exceeded the shared extraction time budget`);
         }
         logger.warn(
           `[GEMINI_API] Request to ${model} timed out or aborted (${durationMs}ms)`,
-          { model, durationMs, timeoutMs: requestTimeout },
+          { model, durationMs, abortFired: true, timeoutMs: requestTimeout },
           'GEMINI'
         );
         throw err;

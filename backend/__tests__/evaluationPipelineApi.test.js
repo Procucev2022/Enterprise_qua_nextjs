@@ -155,8 +155,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
       },
       error: null,
     });
-    const saveRunSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRun').mockResolvedValue('run_1');
-    const saveDocSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationDocumentRecord').mockResolvedValue({});
+    const saveRunAndDocsSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValue('run_1');
 
     const app = createTestApp({ role: 'vendor', email: 'sales@apexprecision.in', name: 'Apex' });
     const res = await request(app)
@@ -173,14 +172,18 @@ describe('evaluationController — Pipeline API Endpoints', () => {
 
     expect(res.status).toBe(200);
     expect(saveAttachmentSpy).toHaveBeenCalledTimes(1);
-    expect(saveRunSpy).toHaveBeenCalledTimes(1);
-    expect(saveDocSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        doc_id: '11111111-1111-4111-8111-111111111111',
-        storage_key: '11111111-1111-4111-8111-111111111111',
-        storage_provider: 'r2',
-        vendor_id: 'vend_1',
-      })
+    expect(saveRunAndDocsSpy).toHaveBeenCalledTimes(1);
+    expect(saveRunAndDocsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ run_id: expect.any(String) }),
+      [
+        expect.objectContaining({
+          doc_id: '11111111-1111-4111-8111-111111111111',
+          storage_key: '11111111-1111-4111-8111-111111111111',
+          storage_provider: 'r2',
+          vendor_id: 'vend_1',
+        }),
+      ],
+      { vendorId: 'vend_1' }
     );
     expect(res.body.data.uploaded_documents[0].storage_available).toBe(true);
   });
@@ -1035,5 +1038,117 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(res.body.data.overallScore).toBe(11.25);
     expect(res.body.data.self_declared_score).toBe(80);
     expect(linkMultiSpy).toHaveBeenCalled();
+  });
+
+  test('analyzeDocuments hard 55s server deadline responds cleanly with timed_out=true and 0 pts', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_t',
+      name: 'Timeout Vendor',
+      email: 't@vendor.test',
+    });
+    let resolveParse;
+    const documentParserRegistry = require('../src/services/documentParserRegistry');
+    jest.spyOn(documentParserRegistry, 'parseDocument').mockImplementation(
+      () => new Promise((resolve) => { resolveParse = resolve; })
+    );
+
+    const req = {
+      headers: { 'content-type': 'application/json' },
+      user: { role: 'vendor', email: 't@vendor.test', name: 'Timeout Vendor' },
+      query: {},
+      body: {
+        files: [
+          {
+            filename: 'slow.txt',
+            mimeType: 'text/plain',
+            text: 'Slow content',
+          },
+        ],
+      },
+    };
+    const res = {
+      headersSent: false,
+      statusCode: 200,
+      jsonBody: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.jsonBody = body; this.headersSent = true; return this; },
+    };
+    const next = jest.fn();
+
+    const p = evaluationController.analyzeDocuments(req, res, next);
+    await jest.advanceTimersByTimeAsync(56000);
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody.success).toBe(true);
+    expect(res.jsonBody.data.timed_out).toBe(true);
+    expect(res.jsonBody.data.verified_overall_score).toBe(0);
+    expect(res.jsonBody.data.manual_review_required).toBe(true);
+    expect(res.jsonBody.data.truncation_notes[0]).toContain('60s time limit');
+
+    if (resolveParse) resolveParse([]);
+    await p;
+    jest.useRealTimers();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  test('analyzeDocuments covers already-sent hardTimer guard and catch after timeout', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_t2',
+      name: 'Timeout Vendor 2',
+      email: 't2@vendor.test',
+    });
+    const documentParserRegistry = require('../src/services/documentParserRegistry');
+    jest.spyOn(documentParserRegistry, 'parseDocument').mockImplementation(
+      () => new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('late parse boom')), 57000);
+      })
+    );
+    const req = {
+      headers: { 'content-type': 'application/json' },
+      user: { role: 'vendor', email: 't2@vendor.test', name: 'Timeout Vendor 2' },
+      query: {},
+      body: { files: [{ filename: 'slow2.txt', mimeType: 'text/plain', text: 'Slow' }] },
+    };
+    const res = {
+      headersSent: false,
+      statusCode: 200,
+      jsonBody: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.jsonBody = body; this.headersSent = true; return this; },
+    };
+    const next = jest.fn();
+    const p = evaluationController.analyzeDocuments(req, res, next);
+    await jest.advanceTimersByTimeAsync(58000);
+    await p;
+
+    // Also cover hardTimer returning early when headers were already sent
+    let rejectVendor;
+    const parseSpy = jest.spyOn(documentParserRegistry, 'parseDocument');
+    parseSpy.mockResolvedValue([]);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectVendor = reject; })
+    );
+    const res2 = {
+      headersSent: true,
+      statusCode: 200,
+      status() { return this; },
+      json() { return this; },
+    };
+    const p2 = evaluationController.analyzeDocuments(
+      { headers: { 'content-type': 'application/json' }, user: { role: 'vendor', email: 't2@vendor.test' }, query: {}, body: { files: [{ filename: 's.txt', mimeType: 'text/plain', text: 'x' }] } },
+      res2,
+      next
+    );
+    await jest.advanceTimersByTimeAsync(56000);
+    rejectVendor(new Error('late vendor boom'));
+    await p2;
+
+    parseSpy.mockRestore();
+    jest.useRealTimers();
+    expect(res.jsonBody.data.timed_out).toBe(true);
+    expect(next).not.toHaveBeenCalled();
   });
 });

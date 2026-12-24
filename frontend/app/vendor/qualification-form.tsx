@@ -1450,16 +1450,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 Scanning...
                               </span>
                             ) : isRowError ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (rowScan?.file) runRowAutoScan(q.refId, rowScan.file, qState);
-                                }}
-                                className="font-bold text-rose-600 dark:text-rose-400 font-mono text-[10px] hover:underline cursor-pointer"
+                              <span
+                                className="font-medium text-slate-500 dark:text-gray-400 font-mono text-[11px]"
                                 title={rowScan?.error || 'Scan error'}
                               >
-                                Error · Retry
-                              </button>
+                                0 / {maxWeightLabel}
+                              </span>
                             ) : verified && ev ? (
                               <span
                                 className="font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px]"

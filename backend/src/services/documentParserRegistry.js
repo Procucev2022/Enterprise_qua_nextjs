@@ -717,7 +717,8 @@ async function parseDocument(input, options = {}) {
   }
 
   try {
-    return await parser({
+    const parseStartMs = Date.now();
+    const chunks = await parser({
       documentId,
       filename,
       mimeType,
@@ -727,6 +728,26 @@ async function parseDocument(input, options = {}) {
       pdfExtractor: options.pdfExtractor,
       deadlineAt: options.deadlineAt,
     });
+    const ocrUsed = chunks.some((c) => Boolean(c?.ocr_used));
+    const charsExtracted = chunks.reduce((sum, c) => sum + String(c?.text || '').length, 0);
+    const extractionMethod = ocrUsed
+      ? 'ocr'
+      : mimeType === 'application/pdf'
+      ? (typeof options.pdfExtractor === 'function' ? 'custom_pdf_extractor' : 'unpdf')
+      : chunks[0]?.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED
+      ? 'stub'
+      : 'text';
+    logger.info('Document parse completed', {
+      filename,
+      mimeType,
+      parse_ms: Date.now() - parseStartMs,
+      extraction_method: extractionMethod,
+      pages_scanned: chunks[0]?.pages_scanned ?? chunks.length,
+      chars_extracted: charsExtracted,
+      ocr_used: ocrUsed,
+      extraction_status: chunks[0]?.extraction_status || EXTRACTION_STATUS.OK,
+    }, 'DOC_PARSER');
+    return chunks;
   } catch (err) {
     logger.warn('Document parser threw an unexpected error; isolating as PARSE_ERROR', {
       filename,

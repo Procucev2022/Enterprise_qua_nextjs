@@ -1357,13 +1357,13 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         expect(screen.getByText('No Readable Text')).toBeInTheDocument();
       });
 
-      // Also exercise second Error · Retry button in Score cell by attaching a failing file on M1-Q2
+      // Trigger Error · Retry on M1-Q2 as well (Evidence cell ONLY; Score cell stays clean 0 / 6.25)
       attempt = 0;
       fireEvent.change(fileInputs[2], { target: { files: [new File(['%PDF'], 'scan2.pdf', { type: 'application/pdf' })] } });
       await waitFor(() => {
-        expect(screen.getAllByRole('button', { name: /Error · Retry/i }).length).toBe(2);
+        expect(screen.getAllByRole('button', { name: /Error · Retry/i }).length).toBe(1);
       });
-      fireEvent.click(screen.getAllByRole('button', { name: /Error · Retry/i })[1]);
+      fireEvent.click(screen.getAllByRole('button', { name: /Error · Retry/i })[0]);
       await waitFor(() => {
         expect(screen.queryByRole('button', { name: /Error · Retry/i })).not.toBeInTheDocument();
       });
