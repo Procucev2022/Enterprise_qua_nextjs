@@ -5,7 +5,14 @@ import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { createBackdropClickHandler } from '@/lib/constants';
 import { UI_STRINGS } from '@/lib/uiStrings';
-import { ALLOWED_EVALUATION_EXTENSIONS, type CriterionEvidenceResult, type EvaluationAnalysisRun } from '@/lib/evaluationRubric';
+import {
+  ALLOWED_EVALUATION_EXTENSIONS,
+  EVALUATION_UI_LABELS,
+  formatVerifiedMatchBadge,
+  getEvidenceStatusLabel,
+  type CriterionEvidenceResult,
+  type EvaluationAnalysisRun,
+} from '@/lib/evaluationRubric';
 import { analyzeEvaluationDocuments, fetchEvaluationDocumentBlob } from '@/lib/vendorEvaluation360Client';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 import ExpandableCellInput from '@/app/components/ExpandableCellInput';
@@ -16,6 +23,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   UploadCloud,
+  Download,
   FileText,
   Building2,
   ShieldCheck,
@@ -68,6 +76,9 @@ const SELF_ASSESSMENT_SYSTEM_ACTION = 'Self-assessment recorded. No RFQ dispatch
 const ZERO_SCORE_STATUSES = [
   'NOT_FOUND',
   'IRRELEVANT_DOCUMENT',
+  'WRONG_DOCUMENT_TYPE',
+  'IDENTITY_MISMATCH',
+  'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
   'OCR_REQUIRED',
@@ -79,6 +90,9 @@ const ZERO_SCORE_STATUSES = [
 ];
 const REJECTED_MATCH_STATUSES = [
   'IRRELEVANT_DOCUMENT',
+  'WRONG_DOCUMENT_TYPE',
+  'IDENTITY_MISMATCH',
+  'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
   'OCR_REQUIRED',
@@ -89,26 +103,19 @@ const REJECTED_MATCH_STATUSES = [
   'NEEDS_MANUAL_REVIEW',
 ];
 
-const SHORT_REJECT_LABELS: Record<string, string> = {
-  EMPTY_FILE: 'Rejected: Empty',
-  INVALID_PDF: 'Rejected: Invalid PDF',
-  OCR_REQUIRED: 'OCR Req',
-  PARSE_ERROR: 'Rejected: Parse Err',
-  EXPIRED_CERT: 'Rejected: Expired',
-  UNVERIFIED_QUOTE: 'Rejected: Unverified',
-  NEEDS_MANUAL_REVIEW: 'Manual Review',
-};
-
-function getShortRejectLabel(matchStatus?: string): string {
-  return (matchStatus && SHORT_REJECT_LABELS[matchStatus]) || 'Rejected: No match';
-}
-
 interface RowScanEntry {
   status: 'scanning' | 'verified' | 'rejected' | 'error';
   filename?: string;
   file?: File;
   error?: string;
 }
+
+const IDENTITY_AGGREGATE_PRIORITY: Record<string, number> = {
+  MISMATCH: 4,
+  MATCHED: 3,
+  PARTIAL_MATCH: 2,
+  NOT_FOUND_IN_DOC: 1,
+};
 
 function isCriterionResultVerified(c: CriterionEvidenceResult | undefined): boolean {
   return Boolean(c && (c.override || (typeof c.raw_score === 'number' && !ZERO_SCORE_STATUSES.includes(c.match_status))));
@@ -141,6 +148,31 @@ function mergeAnalysisRuns(
     ? Math.round((verifiedItems.length / mergedCriteria.length) * 10000) / 100
     : incoming.evidence_coverage_pct;
 
+  const verifiedMaxWeight = verifiedItems.reduce((acc, c) => acc + (typeof c.max_weight === 'number' ? c.max_weight : 0), 0);
+  const indicatorFoundOnly =
+    verifiedItems.length > 0 && verifiedMaxWeight > 0
+      ? Math.round((totalWeighted / verifiedMaxWeight) * 1000) / 10
+      : null;
+
+  const mergedDocTypes = {
+    ...(prev.doc_types || {}),
+    ...(incoming.doc_types || {}),
+  };
+  const mergedIdentityByDocId = {
+    ...(prev.identity_by_doc_id || {}),
+    ...(incoming.identity_by_doc_id || {}),
+  };
+  const identityCandidates = [
+    prev.identity_status,
+    incoming.identity_status,
+    ...Object.values(mergedIdentityByDocId),
+  ].filter(Boolean);
+  const mergedIdentityStatus =
+    identityCandidates.reduce(
+      (best, cur) => ((IDENTITY_AGGREGATE_PRIORITY[cur] || 0) > (IDENTITY_AGGREGATE_PRIORITY[best] || 0) ? cur : best),
+      'NOT_FOUND_IN_DOC'
+    ) as EvaluationAnalysisRun['identity_status'];
+
   const docsMap = new Map<string, NonNullable<EvaluationAnalysisRun['uploaded_documents']>[number]>();
   for (const d of [...(prev.uploaded_documents || []), ...(incoming.uploaded_documents || [])]) {
     docsMap.set(d.doc_id || d.document_id || d.filename, d);
@@ -148,9 +180,18 @@ function mergeAnalysisRuns(
 
   return {
     ...incoming,
+    identity_status: mergedIdentityStatus,
+    doc_types: mergedDocTypes,
+    identity_by_doc_id: mergedIdentityByDocId,
+    has_ocr_required: Boolean(
+      prev.has_ocr_required ||
+        incoming.has_ocr_required ||
+        mergedCriteria.some((c) => c.match_status === 'OCR_REQUIRED')
+    ),
     criteria_results: mergedCriteria,
     uploaded_documents: Array.from(docsMap.values()),
     verified_overall_score: totalWeighted,
+    indicator_score_found_only: indicatorFoundOnly,
     evidence_coverage_pct: coveragePct,
     manual_review_required: Boolean(prev.manual_review_required || incoming.manual_review_required),
     contradiction_count: mergedCriteria.filter((c) => c.is_contradiction).length,
@@ -248,9 +289,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         overallScore: Number(latest.overallScore) || 0,
         status: latest.status,
       });
+      if (latest.evidenceRun) {
+        setAnalysisRun((prev) => prev || latest.evidenceRun || null);
+      }
 
       if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
         const byRef = new Map(latest.questionBreakdown.map((item) => [item.refId, item]));
+        const activeRunFilenames = new Set(
+          (latest.evidenceRun?.uploaded_documents || [])
+            .map((d) => d.filename)
+            .filter(Boolean)
+        );
         const docsByCriteria = new Map(
           latest.documents.map((doc) => [doc.type, doc.name === 'Not Provided (Optional)' ? '' : doc.name])
         );
@@ -259,11 +308,14 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           for (const [refId, current] of Object.entries(prev)) {
             const saved = byRef.get(refId);
             if (!saved) continue;
+            const candidateName = saved.attachmentName || docsByCriteria.get(current.criteria) || '';
+            const activeAttachmentName =
+              candidateName && activeRunFilenames.has(candidateName) ? candidateName : '';
             next[refId] = {
               ...current,
               score: typeof saved.score === 'number' ? saved.score : current.score,
               weightedScore: typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
-              attachmentName: saved.attachmentName || docsByCriteria.get(current.criteria) || '',
+              attachmentName: activeAttachmentName,
               remarks: saved.remarks || '',
             };
           }
@@ -346,25 +398,27 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     }
   };
 
-  const handlePreviewRowAttachment = async (filename: string) => {
-    const localFile = uploadedFiles.find((f) => f.name === filename);
-    if (localFile) {
-      handlePreviewLocalFile(localFile);
-      return;
+  const handlePreviewRowAttachment = async (filename: string, download = false) => {
+    if (!download) {
+      const localFile = uploadedFiles.find((f) => f.name === filename);
+      if (localFile) {
+        handlePreviewLocalFile(localFile);
+        return;
+      }
     }
     const storedDoc = (analysisRun?.uploaded_documents || []).find(
       (d) => d.filename === filename && d.storage_available
     );
-    const storedDocId = storedDoc?.doc_id;
+    const storedDocId = storedDoc?.doc_id || storedDoc?.document_id;
     if (!storedDocId) return;
-    const res = await fetchEvaluationDocumentBlob(existingEvalId || 'pending', storedDocId, false);
+    const res = await fetchEvaluationDocumentBlob(existingEvalId || 'pending', storedDocId, download);
     if ('error' in res) {
-      showToast('Preview Failed', res.error, 'warning');
+      showToast(download ? 'Download Failed' : 'Preview Failed', res.error, 'warning');
       return;
     }
     const objectUrl = URL.createObjectURL(res.blob);
     const mime = res.contentType.split(';')[0].trim().toLowerCase();
-    if (INLINE_PREVIEW_MIMES.has(mime)) {
+    if (!download && INLINE_PREVIEW_MIMES.has(mime)) {
       window.open(objectUrl, '_blank', 'noopener,noreferrer');
       setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
     } else {
@@ -944,14 +998,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             {vendorInitials}
           </div>
           <div className="min-w-0">
-            <div className="text-[11px] font-bold text-slate-100 uppercase tracking-wider flex items-center gap-1.5 flex-wrap">
-              <Sparkles size={13} className="text-emerald-400 shrink-0" />
-              <span>{vendorName} — Live AI Capability Rating</span>
-              <span className="text-slate-400 font-normal">•</span>
-              <span className="text-blue-400">LEVEL 4 (COMPREHENSIVE RATING)</span>
-            </div>
-            <div className="text-[10px] text-slate-400">
-              Current Module: <strong className="text-slate-200">{activeModuleMeta.name}</strong> ({activeModuleMeta.weight}% weighting)
+            <div className="text-xs font-extrabold text-slate-100 uppercase tracking-wider truncate" title={vendorName}>
+              {vendorName}
             </div>
           </div>
         </div>
@@ -977,7 +1025,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               data-testid="banner-self-claim-score"
               className="text-[11px] text-slate-400 font-medium whitespace-nowrap"
             >
-              Self-claim: {totalScorePercent}% (unverified)
+              {EVALUATION_UI_LABELS.yourSelection(totalScorePercent)}
             </span>
           </div>
 
@@ -1017,9 +1065,15 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                   const picked = e.target.files ? Array.from(e.target.files) : [];
                   e.target.value = '';
                   if (picked.length > 0) {
-                    const newlyAdded = picked.filter(
-                      (p) => !uploadedFiles.some((x) => x.name === p.name && x.size === p.size)
-                    );
+                    const seenKeys = new Set(uploadedFiles.map((x) => `${x.name}::${x.size}`));
+                    const newlyAdded: File[] = [];
+                    for (const p of picked) {
+                      const k = `${p.name}::${p.size}`;
+                      if (!seenKeys.has(k)) {
+                        seenKeys.add(k);
+                        newlyAdded.push(p);
+                      }
+                    }
                     if (newlyAdded.length > 0) {
                       setUploadedFiles((prev) => [...prev, ...newlyAdded]);
                       void handleScanAndMatchDocuments(newlyAdded);
@@ -1032,6 +1086,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               type="button"
               disabled={analyzingDocs || uploadedFiles.length === 0}
               onClick={() => void handleScanAndMatchDocuments()}
+              title={analyzingDocs ? 'Text scan completes in under 1 min' : 'Scan uploaded documents against rubric'}
               className="btn btn-primary btn-sm inline-flex items-center gap-1.5 font-bold py-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <Sparkles size={13} />
@@ -1041,35 +1096,58 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         </div>
         {uploadedFiles.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {uploadedFiles.map((file, idx) => (
-              <span
-                key={`${file.name}-${idx}`}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-gray-800 text-[11px] font-mono text-slate-700 dark:text-gray-300"
-              >
-                <FileText size={11} />
-                {file.name}
-                <button
-                  type="button"
-                  onClick={() => handlePreviewLocalFile(file)}
-                  className="inline-flex items-center gap-0.5 text-blue-600 dark:text-blue-400 hover:underline font-sans font-semibold cursor-pointer"
-                  aria-label={`View ${file.name}`}
+            {uploadedFiles.map((file, idx) => {
+              const rowRef =
+                Object.values(qState).find((q) => q.attachmentName === file.name)?.refId ||
+                (analysisRun?.criteria_results || []).find((c) => c.filename === file.name)?.ref_id ||
+                null;
+              const chipLabel = rowRef ? `📄 ${rowRef}` : `📄 File ${idx + 1}`;
+              const storedDoc = (analysisRun?.uploaded_documents || []).find(
+                (d) => d.filename === file.name && d.storage_available === true && d.storage_provider !== 'unavailable'
+              );
+              const storedDocId = storedDoc?.doc_id || storedDoc?.document_id || '';
+              return (
+                <span
+                  key={`${file.name}-${idx}`}
+                  title={file.name}
+                  aria-label={file.name}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-gray-800 text-[11px] font-mono text-slate-700 dark:text-gray-300"
                 >
-                  <Eye size={11} />
-                  <span>View</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    revokeFilePreviewUrl(`${file.name}::${file.size}`);
-                    setUploadedFiles((prev) => prev.filter((_, i) => i !== idx));
-                  }}
-                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                  aria-label={`Remove ${file.name}`}
-                >
-                  <X size={11} />
-                </button>
-              </span>
-            ))}
+                  <span className="font-semibold">{chipLabel}</span>
+                  <button
+                    type="button"
+                    onClick={() => handlePreviewLocalFile(file)}
+                    className="inline-flex items-center text-blue-600 dark:text-blue-400 hover:opacity-80 cursor-pointer"
+                    aria-label={`View ${file.name}`}
+                    title={`View ${file.name}`}
+                  >
+                    <span aria-hidden="true">👁</span>
+                  </button>
+                  {storedDocId && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePreviewRowAttachment(file.name, true)}
+                      className="inline-flex items-center text-emerald-700 dark:text-emerald-400 hover:opacity-80 cursor-pointer"
+                      aria-label={`Download ${file.name}`}
+                      title={`Download ${file.name}`}
+                    >
+                      <Download size={11} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revokeFilePreviewUrl(`${file.name}::${file.size}`);
+                      setUploadedFiles((prev) => prev.filter((_, i) => i !== idx));
+                    }}
+                    className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                    aria-label={`Remove ${file.name}`}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         )}
         {analysisError && (
@@ -1078,10 +1156,16 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             <span>{analysisError}</span>
           </div>
         )}
-        {analysisRun && (
-          <EvaluationEvidencePanel run={analysisRun} allowOverride={false} />
-        )}
       </div>
+      {analysisRun && (
+        <EvaluationEvidencePanel
+          evaluationId={existingEvalId}
+          run={analysisRun}
+          allowOverride={false}
+          showUploadedFilesList={false}
+          compactSummaryRow={true}
+        />
+      )}
 
       {/* ── MODULE TABS BAR — all 6 tabs on ONE horizontal row at 1280px–1920px ── */}
       <div className="flex items-center gap-1 overflow-x-auto lg:overflow-x-visible p-1 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-xs">
@@ -1161,31 +1245,31 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                 </div>
 
                 <span className="text-[11px] font-mono font-bold text-slate-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 whitespace-nowrap self-start sm:self-auto">
-                  Verified: {verifiedWeighted} / {tabMeta.weight} pts • Self-claim: {pTotal.weighted} / {tabMeta.weight}
+                  Verified: {verifiedWeighted} / {tabMeta.weight} pts • Your Selection: {pTotal.weighted} / {tabMeta.weight}
                 </span>
               </div>
 
-              {/* Full-width Excel-style single-line table (no clipping at 1280px–1920px) */}
-              <div className="overflow-x-auto lg:overflow-x-visible rounded-lg border border-slate-200 dark:border-gray-800">
+              {/* Full-width Excel-style single-line table (strictly bounded inside card/cell borders) */}
+              <div className="w-full overflow-hidden rounded-lg border border-slate-200 dark:border-gray-800">
                 <table className="w-full table-fixed text-left text-xs border-collapse">
                   <colgroup>
                     <col className="w-[4%]" />
-                    <col className="w-[6.5%]" />
-                    <col className="w-[18.5%]" />
-                    <col className="w-[19%]" />
-                    <col className="w-[25%]" />
-                    <col className="w-[15%]" />
-                    <col className="w-[12%]" />
+                    <col className="w-[7%]" />
+                    <col className="w-[22%]" />
+                    <col className="w-[18%]" />
+                    <col className="w-[26%]" />
+                    <col className="w-[13%]" />
+                    <col className="w-[10%]" />
                   </colgroup>
                   <thead>
                     <tr className="bg-slate-100/80 dark:bg-gray-950 text-[11px] font-bold text-slate-700 dark:text-gray-300">
-                      <th className="px-1.5 py-2 text-center whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800">S.No</th>
-                      <th className="px-1.5 py-2 text-center whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800">ID</th>
-                      <th className="px-2 py-2 whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800">Parameter</th>
-                      <th className="px-2 py-2 whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800">Compliance Option</th>
-                      <th className="px-2 py-2 whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800">Evidence</th>
-                      <th className="px-2 py-2 whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800">Remarks</th>
-                      <th className="px-2 py-2 text-center whitespace-nowrap border-b border-slate-200 dark:border-gray-800">Score</th>
+                      <th className="px-1.5 py-2 text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="S.No">S.No</th>
+                      <th className="px-1.5 py-2 text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="ID">ID</th>
+                      <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Parameter">Parameter</th>
+                      <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Compliance Option">Compliance Option</th>
+                      <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Evidence">Evidence</th>
+                      <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Remarks">Remarks</th>
+                      <th className="px-2 py-2 text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-slate-200 dark:border-gray-800" title="Score">Score</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1195,10 +1279,29 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       const isRowScanning = rowScan?.status === 'scanning';
                       const isRowError = rowScan?.status === 'error';
                       const verified = isCriterionVerified(ev);
-                      const rejected = Boolean(ev && REJECTED_MATCH_STATUSES.includes(ev.match_status));
+                      const isDocInCurrentRun = Boolean(
+                        rowScan ||
+                          (ev?.filename && ev.filename === q.attachmentName) ||
+                          (analysisRun?.uploaded_documents || []).some((d) => d.filename === q.attachmentName)
+                      );
+                      const rejected = Boolean(
+                        ev &&
+                          REJECTED_MATCH_STATUSES.includes(ev.match_status) &&
+                          (ev.match_status !== 'NOT_FOUND' || isDocInCurrentRun)
+                      );
                       const isClaimMismatch = Boolean(
                         verified && ev && typeof ev.raw_score === 'number' && ev.raw_score !== q.score
                       );
+                      const verifiedBadge =
+                        verified && ev
+                          ? formatVerifiedMatchBadge({
+                              weightedScore: ev.weighted_score,
+                              maxWeight: q.maxWeight,
+                              rawScore: ev.raw_score,
+                              selfClaimedScore: q.score,
+                              isContradiction: isClaimMismatch,
+                            })
+                          : null;
                       const canPreview =
                         Boolean(q.attachmentName) &&
                         (uploadedFiles.some((f) => f.name === q.attachmentName) ||
@@ -1211,22 +1314,22 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           key={q.refId}
                           className="h-11 bg-white dark:bg-gray-900 even:bg-slate-50/50 dark:even:bg-gray-850/20 hover:bg-blue-50/30 dark:hover:bg-gray-800/40 transition-colors"
                         >
-                          <td className="px-1.5 py-1.5 font-semibold text-slate-600 dark:text-gray-300 text-center align-middle whitespace-nowrap border-b border-r border-slate-200/80 dark:border-gray-800">
+                          <td className="px-1.5 py-1.5 font-semibold text-slate-600 dark:text-gray-300 text-center align-middle whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             {idx + 1}
                           </td>
-                          <td className="px-1.5 py-1.5 align-middle text-center whitespace-nowrap border-b border-r border-slate-200/80 dark:border-gray-800">
+                          <td className="px-1.5 py-1.5 align-middle text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-bold font-mono text-[10px] border border-blue-200 dark:border-blue-800/60 whitespace-nowrap">
                               {q.refId}
                             </span>
                           </td>
                           <td
-                            className="px-2 py-1.5 align-middle whitespace-nowrap truncate border-b border-r border-slate-200/80 dark:border-gray-800"
+                            className="px-2 py-1.5 align-middle whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800"
                             title={`${q.criteria} (Max ${q.maxWeight} pts)`}
                           >
                             <span className="font-bold text-slate-900 dark:text-white text-[11px]">{q.criteria}</span>
                             <span className="text-[10px] text-slate-400 font-mono font-normal ml-1">· {q.maxWeight}p</span>
                           </td>
-                          <td className="px-1.5 py-1.5 align-middle border-b border-r border-slate-200/80 dark:border-gray-800">
+                          <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             <select
                               value={q.score}
                               onChange={(e) => updateQuestionScore(q.refId, Number(e.target.value))}
@@ -1240,8 +1343,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               ))}
                             </select>
                           </td>
-                          <td className="px-1.5 py-1.5 align-middle border-b border-r border-slate-200/80 dark:border-gray-800">
-                            <div className="flex items-center gap-1.5 flex-nowrap min-w-0">
+                          <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
+                            <div className="flex items-center gap-1.5 flex-nowrap overflow-hidden min-w-0 w-full">
                               <label className="h-7 px-2 inline-flex items-center gap-1 text-[11px] font-bold rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 cursor-pointer whitespace-nowrap shrink-0">
                                 <UploadCloud size={11} className="shrink-0" />
                                 <span>{q.attachmentName ? 'Change' : 'Attach'}</span>
@@ -1260,8 +1363,9 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               {q.attachmentName ? (
                                 <>
                                   <span
-                                    className="text-[11px] font-mono text-slate-700 dark:text-gray-200 truncate min-w-0 flex-1"
+                                    className="text-[11px] font-mono text-slate-700 dark:text-gray-200 min-w-0 flex-1 truncate"
                                     title={q.attachmentName}
+                                    aria-label={q.attachmentName}
                                   >
                                     {q.attachmentName}
                                   </span>
@@ -1269,17 +1373,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                     <button
                                       type="button"
                                       onClick={() => void handlePreviewRowAttachment(q.attachmentName)}
-                                      className="inline-flex items-center gap-0.5 text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                                      className="inline-flex items-center text-[11px] text-blue-600 dark:text-blue-400 hover:opacity-80 cursor-pointer shrink-0 whitespace-nowrap"
                                       aria-label={`View ${q.attachmentName}`}
                                       title={`View ${q.attachmentName}`}
                                     >
-                                      <Eye size={11} />
+                                      <span aria-hidden="true">👁</span>
                                     </button>
                                   )}
                                   {isRowScanning ? (
                                     <span
                                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 shrink-0 whitespace-nowrap"
-                                      title={`Scanning ${q.attachmentName}...`}
+                                      title="Text scan completes in under 1 min"
                                     >
                                       <Loader2 size={9} className="animate-spin" />
                                       Scanning...
@@ -1295,30 +1399,30 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                     >
                                       Error · Retry
                                     </button>
-                                  ) : verified && ev ? (
+                                  ) : verifiedBadge ? (
                                     <span
                                       className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 whitespace-nowrap ${
-                                        isClaimMismatch
-                                          ? 'bg-emerald-100 text-emerald-800 border border-amber-400 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        verifiedBadge.isAmber
+                                          ? 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
                                           : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                                       }`}
-                                      title={`${ev.evidence_quote || 'Verified against uploaded document'}${isClaimMismatch ? ` • Mismatch vs claim (${q.score}/5)` : ''}`}
+                                      title={verifiedBadge.tooltip}
                                     >
-                                      {isClaimMismatch ? 'Verified · Mismatch' : 'Verified'}
+                                      {verifiedBadge.label}
                                     </span>
                                   ) : rejected && ev ? (
                                     <span
                                       className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 shrink-0 whitespace-nowrap"
                                       title={ev.reasoning || ev.match_status}
                                     >
-                                      {getShortRejectLabel(ev.match_status)}
+                                      {getEvidenceStatusLabel(ev.match_status)}
                                     </span>
                                   ) : (
                                     <span
                                       className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0 whitespace-nowrap"
                                       title="Not OCR-Verified — queued in Scan & Match Documents above"
                                     >
-                                      Pending
+                                      {EVALUATION_UI_LABELS.waitingToCheck}
                                     </span>
                                   )}
                                 </>
@@ -1327,7 +1431,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               )}
                             </div>
                           </td>
-                          <td className="px-1.5 py-1.5 align-middle border-b border-r border-slate-200/80 dark:border-gray-800">
+                          <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             <ExpandableCellInput
                               label="JUSTIFICATION REMARKS"
                               value={q.remarks}
@@ -1336,9 +1440,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               className="h-8 w-full min-w-0 truncate px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                             />
                           </td>
-                          <td className="px-1.5 py-1.5 text-center align-middle whitespace-nowrap border-b border-slate-200/80 dark:border-gray-800">
+                          <td className="px-1.5 py-1.5 text-center align-middle whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-slate-200/80 dark:border-gray-800">
                             {isRowScanning ? (
-                              <span className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 text-[10px]">
+                              <span
+                                className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 font-mono text-[10px]"
+                                title="Text scan completes in under 1 min"
+                              >
                                 <Loader2 size={10} className="animate-spin" />
                                 Scanning...
                               </span>
@@ -1356,7 +1463,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                             ) : verified && ev ? (
                               <span
                                 className="font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px]"
-                                title={`Verified · Raw: ${ev.raw_score}/5 • ${ev.filename || q.attachmentName}${ev.evidence_quote ? ` • "${ev.evidence_quote}"` : ''}${isClaimMismatch ? ` • Mismatch vs claim (${q.score}/5)` : ''}`}
+                                title={verifiedBadge ? verifiedBadge.tooltip : `Verified · Raw: ${ev.raw_score}/5`}
                               >
                                 +{Number(ev.weighted_score).toFixed(2)} / {maxWeightLabel}
                               </span>
@@ -1365,21 +1472,21 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 className="font-bold text-rose-600 dark:text-rose-400 font-mono text-[11px]"
                                 title={`${ev.match_status}: ${ev.reasoning} · Self-claim: ${q.score}/5`}
                               >
-                                0 / {maxWeightLabel} · <span className="font-sans text-[10px]">Rejected</span>
+                                0 / {maxWeightLabel}
                               </span>
                             ) : q.attachmentName ? (
                               <span
                                 className="font-bold text-amber-700 dark:text-amber-300 font-mono text-[11px]"
-                                title={`Pending Scan · Self-claim: ${q.score}/5 (unverified)`}
+                                title={`${EVALUATION_UI_LABELS.waitingToCheck} · Your Selection: ${q.score}/5 (not checked)`}
                               >
-                                0 / {maxWeightLabel} · <span className="font-sans text-[10px]">Pending</span>
+                                0 / {maxWeightLabel}
                               </span>
                             ) : (
                               <span
                                 className="font-medium text-slate-500 dark:text-gray-400 font-mono text-[11px]"
                                 title={`0 / ${maxWeightLabel} verified · Self-claim: ${q.score}/5 (unverified)`}
                               >
-                                0 / {maxWeightLabel} <span className="font-sans text-[9px] text-slate-400 ml-0.5">Claim {q.score}/5</span>
+                                0 / {maxWeightLabel}
                               </span>
                             )}
                           </td>
@@ -1470,7 +1577,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <div className="text-right">
                 <span className="text-[10px] text-slate-400 uppercase font-bold block">Verified Score</span>
                 <span className="text-3xl font-black text-emerald-400 mono">{verifiedScorePercent}%</span>
-                <span className="block text-[10px] text-slate-400 mt-0.5">Self-claim: {totalScorePercent}% (unverified)</span>
+                <span className="block text-[10px] text-slate-400 mt-0.5">{EVALUATION_UI_LABELS.yourSelection(totalScorePercent)}</span>
               </div>
             </div>
 
@@ -1488,7 +1595,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           {idx + 1}. {tab.name}
                         </span>
                         <span className="text-[10px] text-slate-500 dark:text-gray-400">
-                          Verified: {verifiedW}/{tab.weight} pts • Self-claim: {pTotal.weighted}/{tab.weight}
+                          Verified: {verifiedW}/{tab.weight} pts • Your Selection: {pTotal.weighted}/{tab.weight}
                         </span>
                       </div>
                       <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">

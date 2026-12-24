@@ -34,8 +34,39 @@ const EXTRACTION_STATUS = Object.freeze({
 
 const MIN_READABLE_CHARS_PER_PAGE = 50;
 const MAX_OCR_PAGES_PER_DOC = 2;
+const MAX_TEXT_PAGES_PER_DOC = 15;
+const SMALL_PDF_PAGE_THRESHOLD = 5;
+const SMALL_PDF_PARSE_TIMEOUT_MS = 5000;
 const PDF_PARSE_TIMEOUT_MS = 12000;
+const MAX_TEXT_DOC_CHARS = 30000;
 const MAX_MULTIPART_TOTAL_BYTES = Math.min(ACCOUNT_DOCUMENT_MAX_BYTES * 2, 40 * 1024 * 1024);
+const SCAN_LIMIT_MESSAGE = 'Scan stopped at the 60s time limit — try fewer pages or a smaller batch.';
+
+function getRemainingBudgetMs(deadlineAt, fallbackMs = PDF_PARSE_TIMEOUT_MS) {
+  if (typeof deadlineAt !== 'number' || !Number.isFinite(deadlineAt)) return fallbackMs;
+  return Math.max(0, deadlineAt - Date.now());
+}
+
+function buildTruncationReason(pagesScanned, totalPages) {
+  return `Scanned first ${pagesScanned} of ${totalPages} pages within the 60s limit — manual review recommended`;
+}
+
+function capTextChars(text, filename) {
+  const raw = String(text || '');
+  if (raw.length <= MAX_TEXT_DOC_CHARS) {
+    return { text: raw, truncated: false, truncationReason: null };
+  }
+  logger.warn('Text document exceeded character cap; truncating for <60s scan budget', {
+    filename,
+    originalChars: raw.length,
+    cappedChars: MAX_TEXT_DOC_CHARS,
+  }, 'DOC_PARSER');
+  return {
+    text: raw.slice(0, MAX_TEXT_DOC_CHARS),
+    truncated: true,
+    truncationReason: `Scanned first ${MAX_TEXT_DOC_CHARS} characters within the 60s limit — manual review recommended`,
+  };
+}
 
 function withTimeout(promise, ms, label) {
   let timer = null;
@@ -118,9 +149,13 @@ function normalizeChunk({
   text = '',
   ocr_used = false,
   extraction_status = EXTRACTION_STATUS.OK,
+  truncated = false,
+  pages_scanned = null,
+  total_pages = null,
+  truncation_reason = null,
 }) {
   const cleanText = sanitizeTextForModel(text).text;
-  return {
+  const chunk = {
     document_id: String(document_id || ''),
     filename: String(filename || 'document'),
     mime_type: String(mime_type || 'application/octet-stream'),
@@ -132,6 +167,11 @@ function normalizeChunk({
     ocr_used: Boolean(ocr_used),
     extraction_status,
   };
+  if (truncated) chunk.truncated = true;
+  if (typeof pages_scanned === 'number') chunk.pages_scanned = pages_scanned;
+  if (typeof total_pages === 'number') chunk.total_pages = total_pages;
+  if (truncation_reason) chunk.truncation_reason = truncation_reason;
+  return chunk;
 }
 
 function resolveMimeType(mimeType, filename) {
@@ -216,7 +256,7 @@ async function defaultOcrRunner({ buffer, mimeType, pageNumber, filename }) {
   }
 }
 
-async function parsePdfDocument({ documentId, filename, mimeType, buffer, authorityOverride, ocrRunner, pdfExtractor }) {
+async function parsePdfDocument({ documentId, filename, mimeType, buffer, authorityOverride, ocrRunner, pdfExtractor, deadlineAt }) {
   if (!buffer || buffer.length === 0) {
     return [
       normalizeChunk({
@@ -253,24 +293,132 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
     ];
   }
 
+  const initialRemainingMs = getRemainingBudgetMs(deadlineAt, PDF_PARSE_TIMEOUT_MS);
+  if (initialRemainingMs <= 0) {
+    return [
+      normalizeChunk({
+        document_id: documentId,
+        filename,
+        mime_type: mimeType,
+        inferred_doc_authority: classifyDocumentAuthority(filename, '', authorityOverride),
+        unit_type: 'page',
+        unit_ref: '1',
+        section_heading: `${filename} (${SCAN_LIMIT_MESSAGE})`,
+        text: '',
+        ocr_used: false,
+        extraction_status: EXTRACTION_STATUS.PARSE_ERROR,
+        truncated: true,
+        pages_scanned: 0,
+        truncation_reason: SCAN_LIMIT_MESSAGE,
+      }),
+    ];
+  }
+
   let pages = null;
+  let totalPages = null;
+  let truncated = false;
+  let truncationReason = null;
+
   try {
     if (typeof pdfExtractor === 'function') {
-      pages = await withTimeout(Promise.resolve(pdfExtractor(buffer)), PDF_PARSE_TIMEOUT_MS, `PDF extraction for ${filename}`);
+      const extractTimeoutMs = Math.min(PDF_PARSE_TIMEOUT_MS, initialRemainingMs);
+      const rawPages = await withTimeout(Promise.resolve(pdfExtractor(buffer)), extractTimeoutMs, `PDF extraction for ${filename}`);
+      const arr = Array.isArray(rawPages) && rawPages.length > 0 ? rawPages : [''];
+      totalPages = arr.length;
+      if (totalPages > MAX_TEXT_PAGES_PER_DOC) {
+        pages = arr.slice(0, MAX_TEXT_PAGES_PER_DOC);
+        truncated = true;
+        truncationReason = buildTruncationReason(pages.length, totalPages);
+      } else {
+        pages = arr;
+      }
     } else {
-      const extractPromise = (async () => {
-        const unpdf = await import('unpdf');
-        const uint8 = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-        const pdf = await unpdf.getDocumentProxy(uint8);
-        const extracted = await unpdf.extractText(pdf, { mergePages: false });
-        return Array.isArray(extracted?.text) ? extracted.text : [String(extracted?.text || '')];
-      })();
-      pages = await withTimeout(extractPromise, PDF_PARSE_TIMEOUT_MS, `PDF extraction for ${filename}`);
+      const extractTimeoutMs = Math.min(PDF_PARSE_TIMEOUT_MS, initialRemainingMs);
+      const extractResult = await withTimeout(
+        (async () => {
+          const unpdf = await import('unpdf');
+          const uint8 = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+          const pdf = await unpdf.getDocumentProxy(uint8);
+          const docTotalPages = typeof pdf?.numPages === 'number' && pdf.numPages > 0 ? pdf.numPages : 1;
+          const docCap = Math.min(docTotalPages, MAX_TEXT_PAGES_PER_DOC);
+          const perDocTimeoutMs =
+            docTotalPages <= SMALL_PDF_PAGE_THRESHOLD
+              ? Math.min(SMALL_PDF_PARSE_TIMEOUT_MS, getRemainingBudgetMs(deadlineAt, SMALL_PDF_PARSE_TIMEOUT_MS))
+              : Math.min(PDF_PARSE_TIMEOUT_MS, getRemainingBudgetMs(deadlineAt, PDF_PARSE_TIMEOUT_MS));
+          const docDeadlineAt = Date.now() + Math.max(0, perDocTimeoutMs);
+
+          if (typeof pdf?.getPage === 'function') {
+            const collected = [];
+            for (let p = 1; p <= docCap; p += 1) {
+              if (p > 1 && Date.now() >= docDeadlineAt) {
+                break;
+              }
+              const page = await pdf.getPage(p);
+              const content = await page.getTextContent();
+              const pageText = Array.isArray(content?.items)
+                ? content.items.map((item) => (typeof item?.str === 'string' ? item.str : '')).join(' ')
+                : '';
+              collected.push(pageText);
+            }
+            const wasTruncated = collected.length < docTotalPages;
+            return {
+              pages: collected.length > 0 ? collected : [''],
+              totalPages: docTotalPages,
+              truncated: wasTruncated,
+              truncationReason: wasTruncated ? buildTruncationReason(collected.length, docTotalPages) : null,
+            };
+          }
+
+          const extracted = await unpdf.extractText(pdf, { mergePages: false });
+          const fullList = Array.isArray(extracted?.text) ? extracted.text : [String(extracted?.text || '')];
+          const sliced = fullList.slice(0, MAX_TEXT_PAGES_PER_DOC);
+          const wasTruncated = fullList.length > MAX_TEXT_PAGES_PER_DOC;
+          return {
+            pages: sliced.length > 0 ? sliced : [''],
+            totalPages: fullList.length,
+            truncated: wasTruncated,
+            truncationReason: wasTruncated ? buildTruncationReason(sliced.length, fullList.length) : null,
+          };
+        })(),
+        extractTimeoutMs,
+        `PDF extraction for ${filename}`
+      );
+      pages = extractResult.pages;
+      totalPages = extractResult.totalPages;
+      truncated = extractResult.truncated;
+      truncationReason = extractResult.truncationReason;
     }
   } catch (err) {
+    if (err?.code === 'ETIMEDOUT' && getRemainingBudgetMs(deadlineAt, PDF_PARSE_TIMEOUT_MS) <= 0) {
+      return [
+        normalizeChunk({
+          document_id: documentId,
+          filename,
+          mime_type: mimeType,
+          inferred_doc_authority: classifyDocumentAuthority(filename, '', authorityOverride),
+          unit_type: 'page',
+          unit_ref: '1',
+          section_heading: `${filename} (${SCAN_LIMIT_MESSAGE})`,
+          text: '',
+          ocr_used: false,
+          extraction_status: EXTRACTION_STATUS.PARSE_ERROR,
+          truncated: true,
+          pages_scanned: 0,
+          truncation_reason: SCAN_LIMIT_MESSAGE,
+        }),
+      ];
+    }
     logger.warn('PDF text extraction failed; attempting OCR fallback', { filename, error: err?.message }, 'DOC_PARSER');
     const runner = ocrRunner === undefined ? defaultOcrRunner : ocrRunner;
-    const ocrText = typeof runner === 'function' ? await runner({ buffer, mimeType, pageNumber: null, filename }) : null;
+    const ocrBudgetMs = Math.min(PDF_PARSE_TIMEOUT_MS, getRemainingBudgetMs(deadlineAt, PDF_PARSE_TIMEOUT_MS));
+    const ocrText =
+      typeof runner === 'function' && ocrBudgetMs > 0
+        ? await withTimeout(
+            Promise.resolve(runner({ buffer, mimeType, pageNumber: null, filename })),
+            ocrBudgetMs,
+            `OCR for ${filename}`
+          ).catch(() => null)
+        : null;
     if (ocrText) {
       return [
         normalizeChunk({
@@ -284,6 +432,8 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
           text: ocrText,
           ocr_used: true,
           extraction_status: EXTRACTION_STATUS.OCR_USED,
+          pages_scanned: 1,
+          total_pages: 1,
         }),
       ];
     }
@@ -299,11 +449,14 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
         text: '',
         ocr_used: false,
         extraction_status: EXTRACTION_STATUS.OCR_REQUIRED,
+        truncated: ocrBudgetMs <= 0,
+        truncation_reason: ocrBudgetMs <= 0 ? SCAN_LIMIT_MESSAGE : null,
       }),
     ];
   }
 
   const pageList = Array.isArray(pages) && pages.length > 0 ? pages : [''];
+  const effectiveTotalPages = typeof totalPages === 'number' && totalPages >= pageList.length ? totalPages : pageList.length;
   const combinedPreview = pageList.slice(0, 2).join('\n');
   const docAuthority = classifyDocumentAuthority(filename, combinedPreview, authorityOverride);
   const runner = ocrRunner === undefined ? defaultOcrRunner : ocrRunner;
@@ -316,10 +469,11 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
     const readableCount = countReadableChars(rawText);
 
     if (readableCount < MIN_READABLE_CHARS_PER_PAGE) {
-      const canRunOcr = typeof runner === 'function' && ocrAttempts < MAX_OCR_PAGES_PER_DOC;
+      const ocrBudgetMs = Math.min(PDF_PARSE_TIMEOUT_MS, getRemainingBudgetMs(deadlineAt, PDF_PARSE_TIMEOUT_MS));
+      const canRunOcr = typeof runner === 'function' && ocrAttempts < MAX_OCR_PAGES_PER_DOC && ocrBudgetMs > 0;
       if (canRunOcr) ocrAttempts += 1;
       const ocrText = canRunOcr
-        ? await withTimeout(Promise.resolve(runner({ buffer, mimeType, pageNumber: pageNum, filename })), PDF_PARSE_TIMEOUT_MS, `OCR for ${filename} page ${pageNum}`).catch((err) => {
+        ? await withTimeout(Promise.resolve(runner({ buffer, mimeType, pageNumber: pageNum, filename })), ocrBudgetMs, `OCR for ${filename} page ${pageNum}`).catch((err) => {
             logger.warn('OCR attempt failed or timed out for PDF page', { filename, pageNumber: pageNum, error: err?.message }, 'DOC_PARSER');
             return null;
           })
@@ -337,10 +491,15 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
             text: ocrText,
             ocr_used: true,
             extraction_status: EXTRACTION_STATUS.OCR_USED,
+            truncated,
+            pages_scanned: pageList.length,
+            total_pages: effectiveTotalPages,
+            truncation_reason: truncationReason,
           })
         );
       } else {
         const hitOcrCap = !canRunOcr && typeof runner === 'function' && ocrAttempts >= MAX_OCR_PAGES_PER_DOC;
+        const hitBudget = !canRunOcr && ocrBudgetMs <= 0;
         chunks.push(
           normalizeChunk({
             document_id: documentId,
@@ -349,12 +508,18 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
             inferred_doc_authority: docAuthority,
             unit_type: 'page',
             unit_ref: String(pageNum),
-            section_heading: hitOcrCap
+            section_heading: hitBudget
+              ? `Page ${pageNum} (${SCAN_LIMIT_MESSAGE})`
+              : hitOcrCap
               ? `Page ${pageNum} (OCR Page Limit Reached — Manual Review Required)`
               : `Page ${pageNum} (OCR Required)`,
             text: rawText,
             ocr_used: false,
             extraction_status: EXTRACTION_STATUS.OCR_REQUIRED,
+            truncated: truncated || hitBudget,
+            pages_scanned: pageList.length,
+            total_pages: effectiveTotalPages,
+            truncation_reason: hitBudget ? SCAN_LIMIT_MESSAGE : truncationReason,
           })
         );
       }
@@ -373,6 +538,10 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
         text: rawText,
         ocr_used: false,
         extraction_status: EXTRACTION_STATUS.OK,
+        truncated,
+        pages_scanned: pageList.length,
+        total_pages: effectiveTotalPages,
+        truncation_reason: truncationReason,
       })
     );
   }
@@ -381,7 +550,8 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
 }
 
 function parsePlainTextDocument({ documentId, filename, mimeType, buffer, authorityOverride }) {
-  const text = buffer ? buffer.toString('utf8') : '';
+  const rawText = buffer ? buffer.toString('utf8') : '';
+  const { text, truncated, truncationReason } = capTextChars(rawText, filename);
   const authority = classifyDocumentAuthority(filename, text, authorityOverride);
   return [
     normalizeChunk({
@@ -394,13 +564,16 @@ function parsePlainTextDocument({ documentId, filename, mimeType, buffer, author
       section_heading: extractHeading(text, filename),
       text,
       ocr_used: false,
-      extraction_status: text.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.EMPTY_FILE,
+      extraction_status: rawText.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.EMPTY_FILE,
+      truncated,
+      truncation_reason: truncationReason,
     }),
   ];
 }
 
 function parseCsvDocument({ documentId, filename, mimeType, buffer, authorityOverride }) {
-  const text = buffer ? buffer.toString('utf8') : '';
+  const rawText = buffer ? buffer.toString('utf8') : '';
+  const { text, truncated, truncationReason } = capTextChars(rawText, filename);
   const authority = classifyDocumentAuthority(filename, text, authorityOverride);
   return [
     normalizeChunk({
@@ -413,7 +586,9 @@ function parseCsvDocument({ documentId, filename, mimeType, buffer, authorityOve
       section_heading: extractHeading(text, filename),
       text,
       ocr_used: false,
-      extraction_status: text.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.EMPTY_FILE,
+      extraction_status: rawText.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.EMPTY_FILE,
+      truncated,
+      truncation_reason: truncationReason,
     }),
   ];
 }
@@ -502,7 +677,8 @@ async function parseDocument(input, options = {}) {
 
   // Allow tests/callers to pass pre-parsed text directly
   if (typeof input?.text === 'string' && !input?.buffer && !input?.content) {
-    const authority = classifyDocumentAuthority(filename, input.text, input?.authorityOverride);
+    const capped = capTextChars(input.text, filename);
+    const authority = classifyDocumentAuthority(filename, capped.text, input?.authorityOverride);
     return [
       normalizeChunk({
         document_id: documentId,
@@ -511,10 +687,12 @@ async function parseDocument(input, options = {}) {
         inferred_doc_authority: authority,
         unit_type: input?.unit_type || 'page',
         unit_ref: input?.unit_ref || '1',
-        section_heading: input?.section_heading || extractHeading(input.text, filename),
-        text: input.text,
+        section_heading: input?.section_heading || extractHeading(capped.text, filename),
+        text: capped.text,
         ocr_used: Boolean(input?.ocr_used),
         extraction_status: input?.extraction_status || EXTRACTION_STATUS.OK,
+        truncated: capped.truncated,
+        truncation_reason: capped.truncationReason,
       }),
     ];
   }
@@ -547,6 +725,7 @@ async function parseDocument(input, options = {}) {
       authorityOverride: input?.authorityOverride || null,
       ocrRunner: options.ocrRunner,
       pdfExtractor: options.pdfExtractor,
+      deadlineAt: options.deadlineAt,
     });
   } catch (err) {
     logger.warn('Document parser threw an unexpected error; isolating as PARSE_ERROR', {
@@ -670,6 +849,15 @@ module.exports = {
   DOC_AUTHORITY,
   EXTRACTION_STATUS,
   MIN_READABLE_CHARS_PER_PAGE,
+  MAX_OCR_PAGES_PER_DOC,
+  MAX_TEXT_PAGES_PER_DOC,
+  SMALL_PDF_PAGE_THRESHOLD,
+  SMALL_PDF_PARSE_TIMEOUT_MS,
+  PDF_PARSE_TIMEOUT_MS,
+  MAX_TEXT_DOC_CHARS,
+  SCAN_LIMIT_MESSAGE,
+  withTimeout,
+  getRemainingBudgetMs,
   classifyDocumentAuthority,
   normalizeChunk,
   resolveMimeType,

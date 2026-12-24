@@ -511,4 +511,99 @@ describe('documentParserRegistry', () => {
     jest.useRealTimers();
     expect(timeoutRes[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
   });
+
+  test('enforces MAX_TEXT_PAGES_PER_DOC (15), MAX_TEXT_DOC_CHARS, and deadlineAt budget for <60s scan', async () => {
+    const { MAX_TEXT_PAGES_PER_DOC, MAX_TEXT_DOC_CHARS, SCAN_LIMIT_MESSAGE } = require('../src/services/documentParserRegistry');
+
+    // 1. >15-page text PDF stops at 15 pages and emits truncation note
+    const twentyPages = Array.from({ length: 20 }, (_, i) => `Page ${i + 1}: Veera Solutions Pvt LTD offers comprehensive warranty and Net 60 payment terms across enterprise orders.`);
+    const cappedChunks = await parsePdfDocument({
+      documentId: 'pdf_20p',
+      filename: 'long_dossier.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 20pages'),
+      pdfExtractor: async () => twentyPages,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(cappedChunks).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
+    expect(cappedChunks[0].truncated).toBe(true);
+    expect(cappedChunks[0].pages_scanned).toBe(MAX_TEXT_PAGES_PER_DOC);
+    expect(cappedChunks[0].total_pages).toBe(20);
+    expect(cappedChunks[0].truncation_reason).toContain(`Scanned first ${MAX_TEXT_PAGES_PER_DOC} of 20 pages within the 60s limit`);
+
+    // 2. Small 1–5 page text PDF finishes cleanly with no truncation
+    const smallPages = Array.from({ length: 3 }, (_, i) => `Page ${i + 1}: Veera Solutions Pvt LTD ISO 9001:2015 certified supplier with Net 60 payment terms.`);
+    const smallChunks = await parsePdfDocument({
+      documentId: 'pdf_3p',
+      filename: 'small_dossier.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 3pages'),
+      pdfExtractor: async () => smallPages,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(smallChunks).toHaveLength(3);
+    expect(smallChunks[0].truncated).toBeUndefined();
+    expect(smallChunks[0].pages_scanned).toBe(3);
+    expect(smallChunks[0].total_pages).toBe(3);
+
+    // 3. Expired deadlineAt immediately returns PARSE_ERROR with 60s limit message
+    const expiredChunks = await parsePdfDocument({
+      documentId: 'pdf_expired',
+      filename: 'late.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 late'),
+      pdfExtractor: async () => smallPages,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() - 10,
+    });
+    expect(expiredChunks[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(expiredChunks[0].truncated).toBe(true);
+    expect(expiredChunks[0].pages_scanned).toBe(0);
+    expect(expiredChunks[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
+
+    // 4. Slow extractor hitting a short deadlineAt stops cleanly without OCR retry
+    const hitBudgetChunks = await parsePdfDocument({
+      documentId: 'pdf_budget_timeout',
+      filename: 'slow_budget.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 slow'),
+      pdfExtractor: () => new Promise(() => {}),
+      ocrRunner: async () => 'should not run',
+      deadlineAt: Date.now() + 20,
+    });
+    expect(hitBudgetChunks[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(hitBudgetChunks[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
+
+    // 5. Large TXT and CSV documents are capped to MAX_TEXT_DOC_CHARS
+    const hugeTxt = parsePlainTextDocument({
+      documentId: 'huge_txt',
+      filename: 'huge.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('X'.repeat(MAX_TEXT_DOC_CHARS + 500)),
+    });
+    expect(hugeTxt[0].text.length).toBeLessThanOrEqual(MAX_TEXT_DOC_CHARS);
+    expect(hugeTxt[0].truncated).toBe(true);
+    expect(hugeTxt[0].truncation_reason).toContain('within the 60s limit');
+
+    const hugeCsv = parseCsvDocument({
+      documentId: 'huge_csv',
+      filename: 'huge.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('a,b\n' + '1,2\n'.repeat(Math.ceil(MAX_TEXT_DOC_CHARS / 3))),
+    });
+    expect(hugeCsv[0].text.length).toBeLessThanOrEqual(MAX_TEXT_DOC_CHARS);
+    expect(hugeCsv[0].truncated).toBe(true);
+
+    // 6. Pre-parsed text exceeding cap also truncates cleanly
+    const hugeDirect = await parseDocument({
+      document_id: 'huge_direct',
+      filename: 'huge.eml',
+      mime_type: 'message/rfc822',
+      text: 'Y'.repeat(MAX_TEXT_DOC_CHARS + 200),
+    });
+    expect(hugeDirect[0].text.length).toBeLessThanOrEqual(MAX_TEXT_DOC_CHARS);
+    expect(hugeDirect[0].truncated).toBe(true);
+  });
 });

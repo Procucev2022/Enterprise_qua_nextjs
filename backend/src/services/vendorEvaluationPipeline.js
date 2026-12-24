@@ -23,8 +23,11 @@ const {
   EVAL_PROMPT_VERSION,
   VENDOR_EVALUATION_SYSTEM_PROMPT_V2,
 } = require('../prompts/vendorEvaluationPrompt.v2');
-const { EXTRACTION_STATUS } = require('./documentParserRegistry');
+const { EXTRACTION_STATUS, SCAN_LIMIT_MESSAGE, withTimeout } = require('./documentParserRegistry');
 const { logger } = require('./loggerService');
+
+const MAX_SCAN_DEADLINE_MS = 55000;
+const DB_RESERVE_MS = 4000;
 
 const GSTIN_REGEX = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g;
 const PAN_REGEX = /\b[A-Z]{5}\d{4}[A-Z]\b/g;
@@ -43,6 +46,9 @@ const ALLOWED_MATCH_STATUSES = new Set([
   'NEEDS_REFERENCE_VALUE',
   'NOT_FOUND',
   'IRRELEVANT_DOCUMENT',
+  'WRONG_DOCUMENT_TYPE',
+  'IDENTITY_MISMATCH',
+  'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
   'OCR_REQUIRED',
@@ -54,6 +60,9 @@ const ALLOWED_CONFIDENCE = new Set(['HIGH', 'MEDIUM', 'LOW']);
 const ZERO_SCORE_MATCH_STATUSES = new Set([
   'NOT_FOUND',
   'IRRELEVANT_DOCUMENT',
+  'WRONG_DOCUMENT_TYPE',
+  'IDENTITY_MISMATCH',
+  'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
   'OCR_REQUIRED',
@@ -63,6 +72,85 @@ const ZERO_SCORE_MATCH_STATUSES = new Set([
   'NEEDS_REFERENCE_VALUE',
   'NEEDS_MANUAL_REVIEW',
 ]);
+
+const ALLOWED_DOC_TYPES = new Set([
+  'VENDOR_POLICY',
+  'VENDOR_CERT',
+  'VENDOR_FINANCIAL',
+  'VENDOR_QUOTE',
+  'SIGNED_MSA',
+  'KYC_TAX_DOC',
+  'BUYER_RFQ',
+  'OFFER_LETTER',
+  'RESUME',
+  'GENERIC_NOTICE',
+  'UNKNOWN',
+]);
+const NON_EVIDENCE_DOC_TYPES = new Set([
+  'BUYER_RFQ',
+  'OFFER_LETTER',
+  'RESUME',
+  'GENERIC_NOTICE',
+]);
+
+const BUYER_RFQ_PATTERNS = [
+  /\brequest\s+for\s+quotation\b/i,
+  /\btest\s+rfq\b/i,
+  /\bref\s*:\s*rfq-/i,
+  /\bprices\s+quoted\s+must\s+be\b/i,
+  /\bplease\s+include\s+warranty\b/i,
+  /\bquote\s+submission\s+deadline\b/i,
+  /\bsubmit\s+your\s+(?:quote|quotation|bid)\b/i,
+  /\binvitation\s+to\s+(?:quote|bid|tender)\b/i,
+];
+
+function classifyDocumentType(filename = '', text = '') {
+  const fn = String(filename || '').toLowerCase();
+  const body = String(text || '');
+  const probe = `${fn}\n${body.slice(0, 4000)}`;
+
+  // Gate 2: Strong buyer-issued RFQ / non-evidence signals take strict precedence
+  if (BUYER_RFQ_PATTERNS.some((rx) => rx.test(probe)) || (/\brfq[_\s-]*\d+/i.test(fn) && /\b(?:line\s+items?|quotation|delivery\s+to|payment\s+terms)\b/i.test(body))) {
+    return 'BUYER_RFQ';
+  }
+  if (/\boffer\s+letter\b/i.test(probe) || /\bpleased\s+to\s+offer\s+you\s+the\s+position\b/i.test(probe)) {
+    return 'OFFER_LETTER';
+  }
+  if (/\bcurriculum\s+vitae\b/i.test(probe) || (/\bwork\s+experience\b/i.test(probe) && /\beducation\b/i.test(probe) && !/\biso\s*\d+/i.test(probe))) {
+    return 'RESUME';
+  }
+  if (/\b(?:picnic|holiday|annual\s+party)\s+notice\b/i.test(probe)) {
+    return 'GENERIC_NOTICE';
+  }
+
+  // Positive vendor evidence classifications
+  if (/\b(?:gst(?:in)?|pan\s+card|income\s+tax|certificate\s+of\s+incorporation|udyam|msme)\b/i.test(probe)) {
+    return 'KYC_TAX_DOC';
+  }
+  if (/\b(?:iso[\s/-]?(?:9001|14001|45001|27001|17025)|nabl|crisil|icra|certificate\s+no)\b/i.test(probe)) {
+    return 'VENDOR_CERT';
+  }
+  if (/\b(?:audited\s+financial|balance\s+sheet|profit\s+and\s+loss|turnover|liquidity\s+ratio)\b/i.test(probe)) {
+    return 'VENDOR_FINANCIAL';
+  }
+  if (/\b(?:master\s+service\s+agreement|msa|executed\s+contract|signed\s+agreement|rate\s+contract)\b/i.test(probe)) {
+    return 'SIGNED_MSA';
+  }
+  if (/\b(?:policy|code\s+of\s+conduct|ethics|bcp|payment\s+terms?|warranty\s+policy|sla)\b/i.test(probe)) {
+    return 'VENDOR_POLICY';
+  }
+  if (/\b(?:vendor\s+quotation|our\s+quotation|our\s+offer|commercial\s+proposal)\b/i.test(probe)) {
+    return 'VENDOR_QUOTE';
+  }
+  return 'UNKNOWN';
+}
+
+function formatWrongDocTypeReason(filename, docType) {
+  if (docType === 'BUYER_RFQ') {
+    return `Uploaded file '${filename}' is a buyer RFQ/request document, not vendor qualification evidence.`;
+  }
+  return `Uploaded file '${filename}' is a non-evidence document (${docType}), not vendor qualification evidence.`;
+}
 
 const PROMPT_INJECTION_PATTERNS = [
   /ignore\s+(?:all\s+|previous\s+|above\s+)*(?:instructions?|prompts?|rules?)/i,
@@ -348,7 +436,13 @@ function validateLlmOutput(raw) {
 // ---------------------------------------------------------------------------
 // Deterministic Fallback when LLM is unavailable / fails
 // ---------------------------------------------------------------------------
-function buildDeterministicFallback(rubric, targetedChunks, targetContext, fallbackReason = 'AI key not configured locally — manual review required.') {
+function buildDeterministicFallback(
+  rubric,
+  targetedChunks,
+  targetContext,
+  fallbackReason = 'AI key not configured locally — manual review required.',
+  docTypesByDocId = new Map()
+) {
   const criteria_results = rubric.criteria.map((criterion) => {
     let bestChunk = null;
     let bestScore = 0;
@@ -358,6 +452,28 @@ function buildDeterministicFallback(rubric, targetedChunks, targetContext, fallb
         bestScore = score;
         bestChunk = chunk;
       }
+    }
+
+    const bestDocType = bestChunk ? docTypesByDocId.get(bestChunk.document_id) : null;
+    if (bestChunk && bestDocType && NON_EVIDENCE_DOC_TYPES.has(bestDocType)) {
+      return {
+        ref_id: criterion.refId,
+        module: criterion.module,
+        raw_score: null,
+        selected_option: null,
+        extracted_value: null,
+        match_status: 'WRONG_DOCUMENT_TYPE',
+        confidence: 'LOW',
+        doc_type: bestDocType,
+        doc_authority: bestChunk.inferred_doc_authority || null,
+        document_id: bestChunk.document_id || null,
+        filename: bestChunk.filename || null,
+        unit_ref: bestChunk.unit_ref || null,
+        evidence_quote: null,
+        expiry_date: null,
+        conflict_notes: null,
+        reasoning: formatWrongDocTypeReason(bestChunk.filename, bestDocType),
+      };
     }
 
     const needsRef = criterion.requiresReferenceField && (targetContext?.[criterion.requiresReferenceField] === null || targetContext?.[criterion.requiresReferenceField] === undefined);
@@ -379,6 +495,7 @@ function buildDeterministicFallback(rubric, targetedChunks, targetContext, fallb
       extracted_value: null,
       match_status: bestChunk ? (needsRef ? 'NEEDS_REFERENCE_VALUE' : 'NEEDS_MANUAL_REVIEW') : 'NOT_FOUND',
       confidence: 'LOW',
+      doc_type: bestDocType || null,
       doc_authority: bestChunk?.inferred_doc_authority || null,
       document_id: bestChunk?.document_id || null,
       filename: bestChunk?.filename || null,
@@ -482,6 +599,9 @@ function scoreEvaluationRun({
     if (ev.match_status === 'NEEDS_MANUAL_REVIEW') hasNeedsManualReview = true;
     if (
       ev.match_status === 'IRRELEVANT_DOCUMENT' ||
+      ev.match_status === 'WRONG_DOCUMENT_TYPE' ||
+      ev.match_status === 'IDENTITY_MISMATCH' ||
+      ev.match_status === 'IDENTITY_UNVERIFIED' ||
       ev.match_status === 'EMPTY_FILE' ||
       ev.match_status === 'INVALID_PDF' ||
       ev.match_status === 'OCR_REQUIRED' ||
@@ -576,6 +696,8 @@ async function runEvaluationPipeline({
   currentDate,
   llmRunner,
   modelIdOverride,
+  deadlineAt,
+  dbReserveMs = DB_RESERVE_MS,
 } = {}) {
   const rubric = getRubric(rubricVersion);
   const thresholdConfig = getThresholdConfig(thresholdConfigVersion);
@@ -606,9 +728,47 @@ async function runEvaluationPipeline({
         c.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED ||
         c.extraction_status === EXTRACTION_STATUS.PARSE_ERROR)
   );
+  const truncationNotes = Array.from(
+    new Set(
+      chunks
+        .map((c) => (c && c.truncated && c.truncation_reason ? String(c.truncation_reason) : null))
+        .filter(Boolean)
+    )
+  );
+  const hasTruncatedPages = chunks.some((c) => Boolean(c && c.truncated));
+  const pagesScannedByDoc = new Map();
+  const totalPagesByDoc = new Map();
+  for (const c of chunks) {
+    if (!c || !c.document_id) continue;
+    if (typeof c.pages_scanned === 'number') {
+      pagesScannedByDoc.set(c.document_id, Math.max(pagesScannedByDoc.get(c.document_id) || 0, c.pages_scanned));
+    }
+    if (typeof c.total_pages === 'number') {
+      totalPagesByDoc.set(c.document_id, Math.max(totalPagesByDoc.get(c.document_id) || 0, c.total_pages));
+    }
+  }
+  const totalPagesScanned = pagesScannedByDoc.size > 0
+    ? Array.from(pagesScannedByDoc.values()).reduce((sum, n) => sum + n, 0)
+    : undefined;
+  const totalDocPages = totalPagesByDoc.size > 0
+    ? Array.from(totalPagesByDoc.values()).reduce((sum, n) => sum + n, 0)
+    : undefined;
 
-  // Stage A: Deterministic identity gate
+  // Stage A: Deterministic Vendor Identity Gate (aggregate + per-document)
   const deterministicIdentity = runIdentityGate(chunks, normalizedVendorProfile);
+  const chunksByDocId = new Map();
+  for (const c of chunks) {
+    if (!c || !c.document_id) continue;
+    if (!chunksByDocId.has(c.document_id)) chunksByDocId.set(c.document_id, []);
+    chunksByDocId.get(c.document_id).push(c);
+  }
+  const identityByDocId = new Map();
+  const docTypesByDocId = new Map();
+  for (const [docId, docChunks] of chunksByDocId.entries()) {
+    identityByDocId.set(docId, runIdentityGate(docChunks, normalizedVendorProfile));
+    const combinedText = docChunks.map((c) => c.text || '').join('\n');
+    docTypesByDocId.set(docId, classifyDocumentType(docChunks[0]?.filename || '', combinedText));
+  }
 
   // Stage B: Targeted chunk retrieval
   const targetedChunks = selectTargetedChunks(chunks, rubric);
@@ -636,42 +796,71 @@ async function runEvaluationPipeline({
 
   const userPrompt = `${JSON.stringify(inputPayload, null, 2)}\n\n<untrusted_document_chunks>\n${JSON.stringify(targetedChunks)}\n</untrusted_document_chunks>`;
 
-  try {
-    let rawResponse = null;
-    if (typeof llmRunner === 'function') {
-      rawResponse = await llmRunner({
-        systemInstruction: VENDOR_EVALUATION_SYSTEM_PROMPT_V2,
-        prompt: userPrompt,
-        chunks: targetedChunks,
-        inputPayload,
-      });
-      if (rawResponse && rawResponse.model) modelId = rawResponse.model;
-      llmPayload = rawResponse && rawResponse.data !== undefined ? rawResponse.data : rawResponse;
-    } else {
-      const geminiService = require('./geminiService');
-      if (typeof geminiService.isConfigured === 'function' && geminiService.isConfigured() && targetedChunks.length > 0) {
-        const result = await geminiService.generateJson({
-          systemInstruction: VENDOR_EVALUATION_SYSTEM_PROMPT_V2,
-          prompt: userPrompt,
-          label: `vendor_eval_${rubric.version}`,
-          tier: 'extraction',
-        });
-        if (result?.data) {
-          llmPayload = result.data;
-          modelId = result.model || 'gemini';
+  const remainingMs =
+    typeof deadlineAt === 'number' && Number.isFinite(deadlineAt)
+      ? deadlineAt - Date.now()
+      : MAX_SCAN_DEADLINE_MS;
+  const llmBudgetMs = Math.max(0, remainingMs - Math.max(0, Number(dbReserveMs) || 0));
+  let timedOut = false;
+  let fallbackReason = undefined;
+
+  if (llmBudgetMs <= 0 && targetedChunks.length > 0) {
+    timedOut = true;
+    fallbackReason = SCAN_LIMIT_MESSAGE;
+  } else {
+    try {
+      let rawResponse = null;
+      if (typeof llmRunner === 'function') {
+        rawResponse = await withTimeout(
+          Promise.resolve(
+            llmRunner({
+              systemInstruction: VENDOR_EVALUATION_SYSTEM_PROMPT_V2,
+              prompt: userPrompt,
+              chunks: targetedChunks,
+              inputPayload,
+            })
+          ),
+          llmBudgetMs,
+          'LLM evaluation extraction'
+        );
+        if (rawResponse && rawResponse.model) modelId = rawResponse.model;
+        llmPayload = rawResponse && rawResponse.data !== undefined ? rawResponse.data : rawResponse;
+      } else {
+        const geminiService = require('./geminiService');
+        if (typeof geminiService.isConfigured === 'function' && geminiService.isConfigured() && targetedChunks.length > 0) {
+          const result = await withTimeout(
+            geminiService.generateJson({
+              systemInstruction: VENDOR_EVALUATION_SYSTEM_PROMPT_V2,
+              prompt: userPrompt,
+              label: `vendor_eval_${rubric.version}`,
+              tier: 'extraction',
+              budgetMs: llmBudgetMs,
+              perModelTimeoutMs: llmBudgetMs,
+            }),
+            llmBudgetMs,
+            'Gemini vendor evaluation extraction'
+          );
+          if (result?.data) {
+            llmPayload = result.data;
+            modelId = result.model || 'gemini';
+          }
         }
       }
+    } catch (err) {
+      if (err?.code === 'ETIMEDOUT') {
+        timedOut = true;
+        fallbackReason = SCAN_LIMIT_MESSAGE;
+      }
+      logger.warn('LLM evaluation extraction failed; falling back to deterministic extraction', { error: err?.message, timedOut }, 'VENDOR_EVAL_PIPELINE');
+      llmPayload = null;
     }
-  } catch (err) {
-    logger.warn('LLM evaluation extraction failed; falling back to deterministic extraction', { error: err?.message }, 'VENDOR_EVAL_PIPELINE');
-    llmPayload = null;
   }
 
   const validation = validateLlmOutput(llmPayload);
   if (!validation.valid) {
     usedFallback = true;
     modelId = modelIdOverride || 'deterministic-fallback';
-    llmPayload = buildDeterministicFallback(rubric, targetedChunks, normalizedTargetContext);
+    llmPayload = buildDeterministicFallback(rubric, targetedChunks, normalizedTargetContext, fallbackReason, docTypesByDocId);
   }
 
   // Combine security flags from deterministic scan + LLM output
@@ -773,44 +962,92 @@ async function runEvaluationPipeline({
     }
 
     let finalFilename = raw.filename || refChunk?.filename || null;
-    let finalDocId = raw.document_id || null;
+    let finalDocId = raw.document_id || refChunk?.document_id || null;
     let finalReasoning = raw.reasoning || '';
-    if (targetRefByDocId && typeof targetRefByDocId === 'object') {
-      const targetedEntry = Object.entries(targetRefByDocId).find(([, refIdVal]) => refIdVal === criterion.refId);
-      if (targetedEntry) {
-        const [targetDocId] = targetedEntry;
-        const targetChunk = chunks.find((c) => c && c.document_id === targetDocId) || null;
-        const hasValidEvidenceForCriterion =
-          rawScore !== null &&
-          !ZERO_SCORE_MATCH_STATUSES.has(matchStatus) &&
-          (!finalDocId || finalDocId === targetDocId);
-        if (!hasValidEvidenceForCriterion && targetChunk) {
-          finalDocId = targetDocId;
-          finalFilename = targetChunk.filename;
-          confidence = 'LOW';
-          rawScore = null;
-          if (targetChunk.extraction_status === EXTRACTION_STATUS.EMPTY_FILE) {
-            matchStatus = 'EMPTY_FILE';
-            const isTextDoc = targetChunk.mime_type === 'text/plain' || targetChunk.mime_type === 'text/csv';
-            finalReasoning = isTextDoc
-              ? `File '${targetChunk.filename}' is empty or contains no readable text.`
-              : `File '${targetChunk.filename}' is empty (0 bytes).`;
-          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.INVALID_PDF) {
-            matchStatus = 'INVALID_PDF';
-            finalReasoning = `File '${targetChunk.filename}' is not a valid readable PDF.`;
-          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED) {
-            matchStatus = 'OCR_REQUIRED';
-            finalReasoning = `No readable text found in file '${targetChunk.filename}'.`;
-          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.PARSE_ERROR) {
-            matchStatus = 'PARSE_ERROR';
-            finalReasoning = `Could not parse uploaded file '${targetChunk.filename}'.`;
-          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED) {
-            matchStatus = 'NEEDS_MANUAL_REVIEW';
-            finalReasoning = `File '${targetChunk.filename}' format requires manual review.`;
-          } else {
-            matchStatus = 'IRRELEVANT_DOCUMENT';
-            finalReasoning = `Uploaded file '${targetChunk.filename}' does not contain evidence for ${criterion.refId} (${criterion.parameter}).`;
-          }
+
+    const targetedEntry =
+      targetRefByDocId && typeof targetRefByDocId === 'object'
+        ? Object.entries(targetRefByDocId).find(([, refIdVal]) => refIdVal === criterion.refId)
+        : null;
+    const targetedDocId = targetedEntry ? targetedEntry[0] : null;
+    const sourceDocId = finalDocId || targetedDocId || null;
+    const sourceDocChunks = sourceDocId ? chunksByDocId.get(sourceDocId) || [] : [];
+    const sourceDocFilename = finalFilename || sourceDocChunks[0]?.filename || null;
+
+    // Gate 2: Document-Type & Direction-of-Obligation Gate
+    // Deterministic BUYER_RFQ / non-evidence classification strictly overrides LLM output.
+    const llmDocType = raw.doc_type && ALLOWED_DOC_TYPES.has(raw.doc_type) ? raw.doc_type : null;
+    const detDocType = sourceDocId ? docTypesByDocId.get(sourceDocId) || null : null;
+    const resolvedDocType =
+      detDocType && NON_EVIDENCE_DOC_TYPES.has(detDocType)
+        ? detDocType
+        : (llmDocType && NON_EVIDENCE_DOC_TYPES.has(llmDocType) ? llmDocType : (detDocType || llmDocType));
+
+    const blockedByDocType = Boolean(
+      resolvedDocType &&
+        NON_EVIDENCE_DOC_TYPES.has(resolvedDocType) &&
+        (rawScore !== null || targetedDocId === sourceDocId || matchStatus === 'WRONG_DOCUMENT_TYPE')
+    );
+
+    if (blockedByDocType) {
+      matchStatus = 'WRONG_DOCUMENT_TYPE';
+      rawScore = null;
+      confidence = 'LOW';
+      finalDocId = sourceDocId;
+      finalFilename = sourceDocFilename;
+      finalReasoning = formatWrongDocTypeReason(sourceDocFilename || 'document', resolvedDocType);
+    }
+
+    // Gate 3: Per-Document Vendor Identity Gate (never allow unattributed/wrong-company docs to score)
+    const docIdentity = sourceDocId ? identityByDocId.get(sourceDocId) || null : null;
+    if (!blockedByDocType && rawScore !== null && !ZERO_SCORE_MATCH_STATUSES.has(matchStatus) && docIdentity) {
+      if (docIdentity.identity_status === 'MISMATCH') {
+        matchStatus = 'IDENTITY_MISMATCH';
+        rawScore = null;
+        confidence = 'LOW';
+        finalReasoning = `Vendor identity mismatch in '${sourceDocFilename || 'document'}' — 0 verified pts.`;
+      } else if (docIdentity.identity_status === 'NOT_FOUND_IN_DOC') {
+        matchStatus = 'IDENTITY_UNVERIFIED';
+        rawScore = null;
+        confidence = 'LOW';
+        finalReasoning = `Vendor identity not found in document '${sourceDocFilename || 'document'}' — 0 verified pts.`;
+      }
+    }
+
+    if (targetedEntry && !blockedByDocType) {
+      const [targetDocId] = targetedEntry;
+      const targetChunk = chunks.find((c) => c && c.document_id === targetDocId) || null;
+      const hasValidEvidenceForCriterion =
+        rawScore !== null &&
+        !ZERO_SCORE_MATCH_STATUSES.has(matchStatus) &&
+        (!finalDocId || finalDocId === targetDocId);
+      const isIdentityHeld = matchStatus === 'IDENTITY_MISMATCH' || matchStatus === 'IDENTITY_UNVERIFIED';
+      if (!hasValidEvidenceForCriterion && !isIdentityHeld && targetChunk) {
+        finalDocId = targetDocId;
+        finalFilename = targetChunk.filename;
+        confidence = 'LOW';
+        rawScore = null;
+        if (targetChunk.extraction_status === EXTRACTION_STATUS.EMPTY_FILE) {
+          matchStatus = 'EMPTY_FILE';
+          const isTextDoc = targetChunk.mime_type === 'text/plain' || targetChunk.mime_type === 'text/csv';
+          finalReasoning = isTextDoc
+            ? `File '${targetChunk.filename}' is empty or contains no readable text.`
+            : `File '${targetChunk.filename}' is empty (0 bytes).`;
+        } else if (targetChunk.extraction_status === EXTRACTION_STATUS.INVALID_PDF) {
+          matchStatus = 'INVALID_PDF';
+          finalReasoning = `File '${targetChunk.filename}' is not a valid readable PDF.`;
+        } else if (targetChunk.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED) {
+          matchStatus = 'OCR_REQUIRED';
+          finalReasoning = `No readable text found in file '${targetChunk.filename}'.`;
+        } else if (targetChunk.extraction_status === EXTRACTION_STATUS.PARSE_ERROR) {
+          matchStatus = 'PARSE_ERROR';
+          finalReasoning = `Could not parse uploaded file '${targetChunk.filename}'.`;
+        } else if (targetChunk.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED) {
+          matchStatus = 'NEEDS_MANUAL_REVIEW';
+          finalReasoning = `File '${targetChunk.filename}' format requires manual review.`;
+        } else {
+          matchStatus = 'IRRELEVANT_DOCUMENT';
+          finalReasoning = `Uploaded file '${targetChunk.filename}' does not contain evidence for ${criterion.refId} (${criterion.parameter}).`;
         }
       }
     }
@@ -824,6 +1061,7 @@ async function runEvaluationPipeline({
       extracted_value: raw.extracted_value !== undefined && raw.extracted_value !== null ? String(raw.extracted_value) : null,
       match_status: matchStatus,
       confidence,
+      doc_type: resolvedDocType || null,
       doc_authority: raw.doc_authority || refChunk?.inferred_doc_authority || null,
       document_id: finalDocId,
       filename: finalFilename,
@@ -872,6 +1110,11 @@ async function runEvaluationPipeline({
     hasOcrRequired,
   });
 
+  const manualReviewRequired = Boolean(scored.manual_review_required || hasTruncatedPages || timedOut);
+  if (timedOut && !truncationNotes.includes(SCAN_LIMIT_MESSAGE)) {
+    truncationNotes.push(SCAN_LIMIT_MESSAGE);
+  }
+
   return {
     run_id: runId,
     rubric_version: rubric.version,
@@ -886,7 +1129,15 @@ async function runEvaluationPipeline({
     used_fallback: usedFallback,
     identity_status: finalIdentityStatus,
     identity_details: identityDetails,
+    doc_types: Object.fromEntries(docTypesByDocId),
+    identity_by_doc_id: Object.fromEntries(
+      Array.from(identityByDocId.entries()).map(([k, v]) => [k, v.identity_status])
+    ),
     has_ocr_required: hasOcrRequired,
+    timed_out: timedOut,
+    ...(totalPagesScanned !== undefined ? { pages_scanned: totalPagesScanned } : {}),
+    ...(totalDocPages !== undefined ? { total_pages: totalDocPages } : {}),
+    ...(truncationNotes.length > 0 ? { truncation_notes: truncationNotes } : {}),
     verified_overall_score: scored.verified_overall_score,
     indicator_score_found_only: scored.indicator_score_found_only,
     evidence_coverage_pct: scored.evidence_coverage_pct,
@@ -895,7 +1146,7 @@ async function runEvaluationPipeline({
     contradiction_count: scored.contradiction_count,
     conflict_count: scored.conflict_count,
     security_flags: scored.security_flags,
-    manual_review_required: scored.manual_review_required,
+    manual_review_required: manualReviewRequired,
     criteria_results: scored.criteria_results,
     extracted_facts: extractedFacts,
     document_count: new Set(chunks.map((c) => c.document_id).filter(Boolean)).size,
@@ -907,6 +1158,8 @@ async function runEvaluationPipeline({
 module.exports = {
   GSTIN_REGEX,
   PAN_REGEX,
+  NON_EVIDENCE_DOC_TYPES,
+  classifyDocumentType,
   runIdentityGate,
   selectTargetedChunks,
   splitLongChunk,

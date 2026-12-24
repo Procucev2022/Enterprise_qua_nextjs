@@ -952,7 +952,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
       });
     expect(validRes.status).toBe(200);
     const m3q1 = validRes.body.data.criteria_results.find((c) => c.ref_id === 'M3-Q1');
-    expect(m3q1.match_status).toBe('IRRELEVANT_DOCUMENT');
+    expect(m3q1.match_status).toBe('WRONG_DOCUMENT_TYPE');
     expect(validRes.body.data.target_ref_id).toBe('M3-Q1');
   });
 

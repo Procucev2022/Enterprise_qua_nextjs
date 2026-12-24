@@ -32,6 +32,9 @@ export type EvidenceMatchStatus =
   | 'NEEDS_REFERENCE_VALUE'
   | 'NOT_FOUND'
   | 'IRRELEVANT_DOCUMENT'
+  | 'WRONG_DOCUMENT_TYPE'
+  | 'IDENTITY_MISMATCH'
+  | 'IDENTITY_UNVERIFIED'
   | 'EMPTY_FILE'
   | 'INVALID_PDF'
   | 'OCR_REQUIRED'
@@ -96,6 +99,8 @@ export interface EvaluationAnalysisRun {
     notes?: string;
   } | null;
   has_ocr_required?: boolean;
+  doc_types?: Record<string, string>;
+  identity_by_doc_id?: Record<string, 'MATCHED' | 'PARTIAL_MATCH' | 'MISMATCH' | 'NOT_FOUND_IN_DOC'>;
   verified_overall_score: number;
   indicator_score_found_only: number | null;
   evidence_coverage_pct: number;
@@ -113,6 +118,87 @@ export interface EvaluationAnalysisRun {
     override_reason: string;
     overridden_at: string;
   }>;
+}
+
+export const EVALUATION_UI_LABELS = {
+  summaryTitle: 'Document Check Summary',
+  verifiedScore: 'Verified Score',
+  indicatorFoundOnly: 'Avg. on Matched Files',
+  evidenceCoverage: 'Proof Added',
+  issuesFound: 'Issues Found',
+  uploadedFiles: 'Uploaded Files',
+  viewAllChecks: (count: number) => `View All Checks (${count})`,
+  hideAllChecks: 'Hide All Checks',
+  yourSelection: (pct: number) => `Your Selection: ${pct}% (not checked)`,
+  waitingToCheck: 'Waiting to Check',
+} as const;
+
+export const EVALUATION_IDENTITY_LABELS: Record<string, string> = {
+  MATCHED: 'Company Matched',
+  PARTIAL_MATCH: 'Name Matched',
+  MISMATCH: 'Wrong Company',
+  NOT_FOUND_IN_DOC: 'Company Not Found in Files',
+};
+
+export const EVALUATION_STATUS_LABELS: Record<string, string> = {
+  VERIFIED_MATCH: 'Verified',
+  NOT_FOUND: 'No Proof Found',
+  IRRELEVANT_DOCUMENT: 'Unrelated File',
+  WRONG_DOCUMENT_TYPE: 'Wrong File Type',
+  IDENTITY_MISMATCH: 'Wrong Company',
+  IDENTITY_UNVERIFIED: 'Company Not Found',
+  EMPTY_FILE: 'Empty File',
+  INVALID_PDF: 'Broken PDF',
+  OCR_REQUIRED: 'No Readable Text',
+  PARSE_ERROR: 'Could Not Read File',
+  EXPIRED_CERT: 'Expired',
+  NEGATION_OR_LOW_TIER: 'In Progress',
+  UNVERIFIED_QUOTE: 'Proof Text Unclear',
+  NEEDS_REFERENCE_VALUE: 'Needs Target Value',
+  NEEDS_MANUAL_REVIEW: 'Needs Review',
+  CONFLICTING_DOCS: 'Conflicting Files',
+  PENDING: EVALUATION_UI_LABELS.waitingToCheck,
+};
+
+export function getIdentityDisplayLabel(status?: string | null): string {
+  return (status && EVALUATION_IDENTITY_LABELS[status]) || EVALUATION_IDENTITY_LABELS.NOT_FOUND_IN_DOC;
+}
+
+export interface VerifiedMatchBadge {
+  label: string;
+  pct: number;
+  isAmber: boolean;
+  tooltip: string;
+}
+
+export function formatVerifiedMatchBadge(params: {
+  weightedScore?: number | null;
+  maxWeight?: number | null;
+  rawScore?: number | null;
+  selfClaimedScore?: number | null;
+  isContradiction?: boolean;
+}): VerifiedMatchBadge {
+  const weighted = Number(params.weightedScore ?? 0);
+  const max = Number(params.maxWeight ?? 0);
+  const pct = max > 0 && weighted > 0 ? Math.max(0, Math.min(100, Math.round((weighted / max) * 100))) : 0;
+  const isAmber = Boolean(weighted > 0 && params.isContradiction && pct < 100);
+  const rawStr = params.rawScore !== null && params.rawScore !== undefined ? `${params.rawScore}/5` : 'N/A';
+  const earnedStr = weighted.toFixed(2);
+  const maxStr = max > 0 ? max.toFixed(2) : '0.00';
+  const hasClaim = params.selfClaimedScore !== null && params.selfClaimedScore !== undefined;
+  const tooltip = !params.isContradiction
+    ? `Verified: ${rawStr} (${earnedStr} / ${maxStr} pts) · Matches your selection`
+    : `Verified: ${rawStr} (${earnedStr} / ${maxStr} pts) · Your Selection: ${hasClaim ? `${params.selfClaimedScore}/5` : 'N/A'}`;
+  return {
+    label: max > 0 && weighted > 0 ? `Verified · ${pct}% Match` : EVALUATION_STATUS_LABELS.VERIFIED_MATCH,
+    pct,
+    isAmber,
+    tooltip,
+  };
+}
+
+export function getEvidenceStatusLabel(matchStatus?: string | null): string {
+  return (matchStatus && EVALUATION_STATUS_LABELS[matchStatus]) || EVALUATION_STATUS_LABELS.NOT_FOUND;
 }
 
 export function resolveFrontendQualificationStatus(score: number): string {

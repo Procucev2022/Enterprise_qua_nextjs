@@ -420,6 +420,9 @@ async function getEvaluationDocumentsForEvaluation(evaluationId) {
 const ZERO_SCORE_STATUSES_DB = new Set([
   'NOT_FOUND',
   'IRRELEVANT_DOCUMENT',
+  'WRONG_DOCUMENT_TYPE',
+  'IDENTITY_MISMATCH',
+  'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
   'OCR_REQUIRED',

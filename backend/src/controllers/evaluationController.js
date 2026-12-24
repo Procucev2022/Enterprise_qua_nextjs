@@ -911,7 +911,12 @@ function parseJsonFieldSafe(value, fallback) {
 
 const MAX_EVALUATION_ANALYSIS_FILES = Number(process.env.EVALUATION_MAX_ANALYSIS_FILES || 10);
 const MAX_EVALUATION_REQUEST_BYTES = Number(process.env.EVALUATION_MAX_REQUEST_BYTES || 40 * 1024 * 1024);
-const EVALUATION_SCAN_DEADLINE_MS = Number(process.env.EVALUATION_SCAN_DEADLINE_MS || 55_000);
+const MAX_SCAN_DEADLINE_MS = 55_000;
+const DB_RESERVE_MS = 4_000;
+const EVALUATION_SCAN_DEADLINE_MS = Math.min(
+  MAX_SCAN_DEADLINE_MS,
+  Number(process.env.EVALUATION_SCAN_DEADLINE_MS || MAX_SCAN_DEADLINE_MS)
+);
 
 async function analyzeDocuments(req, res, next) {
   try {
@@ -1018,6 +1023,7 @@ async function analyzeDocuments(req, res, next) {
     // Persist uploaded bytes through existing R2/S3 storage (rfqAttachmentService)
     // and assign durable UUID doc_ids so every evidence citation resolves to a stored file.
     const scanStartMs = Date.now();
+    const deadlineAt = scanStartMs + EVALUATION_SCAN_DEADLINE_MS;
     const allChunks = [];
     const storedDocs = [];
     const targetRefByDocId = {};
@@ -1081,7 +1087,7 @@ async function analyzeDocuments(req, res, next) {
       });
 
       try {
-        if (Date.now() - scanStartMs >= EVALUATION_SCAN_DEADLINE_MS) {
+        if (Date.now() >= deadlineAt) {
           allChunks.push({
             document_id: docId,
             filename: f.filename,
@@ -1089,20 +1095,26 @@ async function analyzeDocuments(req, res, next) {
             inferred_doc_authority: 'SELF_DECLARED_PROFILE',
             unit_type: 'page',
             unit_ref: '1',
-            section_heading: `${f.filename} (Scan Time Budget Reached — Manual Review Required)`,
+            section_heading: `${f.filename} (${documentParserRegistry.SCAN_LIMIT_MESSAGE})`,
             text: '',
             ocr_used: false,
             extraction_status: 'PARSE_ERROR',
+            truncated: true,
+            pages_scanned: 0,
+            truncation_reason: documentParserRegistry.SCAN_LIMIT_MESSAGE,
           });
         } else {
-          const docChunks = await documentParserRegistry.parseDocument({
-            document_id: docId,
-            filename: f.filename,
-            mime_type: f.mimeType,
-            buffer: f.buffer,
-            text: f.text,
-            authorityOverride: f.authorityOverride || null,
-          });
+          const docChunks = await documentParserRegistry.parseDocument(
+            {
+              document_id: docId,
+              filename: f.filename,
+              mime_type: f.mimeType,
+              buffer: f.buffer,
+              text: f.text,
+              authorityOverride: f.authorityOverride || null,
+            },
+            { deadlineAt }
+          );
           allChunks.push(...docChunks);
         }
       } catch (parseErr) {
@@ -1136,6 +1148,8 @@ async function analyzeDocuments(req, res, next) {
       targetRefByDocId: Object.keys(targetRefByDocId).length > 0 ? targetRefByDocId : null,
       restrictToTargetedCriteria: Boolean(files.length === 1 && targetRefIdSingle),
       rubricVersion,
+      deadlineAt,
+      dbReserveMs: DB_RESERVE_MS,
     });
 
     // Persist the server-computed run & document metadata immediately so
@@ -1168,6 +1182,7 @@ async function analyzeDocuments(req, res, next) {
       success: true,
       data: {
         ...result,
+        scan_duration_ms: Date.now() - scanStartMs,
         ...(files.length === 1 && targetRefIdSingle ? { target_ref_id: targetRefIdSingle } : {}),
         criteria_results: enrichedCriteria,
         uploaded_documents: storedDocs.map((d) => {

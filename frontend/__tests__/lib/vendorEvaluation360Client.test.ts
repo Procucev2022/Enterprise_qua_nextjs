@@ -262,7 +262,31 @@ describe('vendorEvaluation360Client', () => {
     (global.fetch as jest.Mock).mockRejectedValueOnce(abortErr);
     const timedOut = await analyzeEvaluationDocuments({ files: [file] });
     expect(timedOut.success).toBe(false);
-    expect(timedOut.error).toContain('timed out');
+    expect(timedOut.error).toContain('timed out after 1 minute');
+    expect(timedOut.error).toContain('fewer pages');
+
+    // Default AbortController timeout is 60s (1 minute)
+    jest.useFakeTimers();
+    let receivedSignal: AbortSignal | undefined;
+    (global.fetch as jest.Mock).mockImplementationOnce((_url, init: { signal?: AbortSignal }) => {
+      receivedSignal = init?.signal;
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted.');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+    const pending60s = analyzeEvaluationDocuments({ files: [file] });
+    await jest.advanceTimersByTimeAsync(59_999);
+    expect(receivedSignal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(receivedSignal?.aborted).toBe(true);
+    const res60s = await pending60s;
+    jest.useRealTimers();
+    expect(res60s.success).toBe(false);
+    expect(res60s.error).toContain('1 minute');
 
     (global.fetch as jest.Mock).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const corsNet = await analyzeEvaluationDocuments({ files: [file] });

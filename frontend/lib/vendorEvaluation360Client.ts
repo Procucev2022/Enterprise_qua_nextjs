@@ -130,7 +130,7 @@ export interface OverrideEvidenceResult {
   error?: string;
 }
 
-const ANALYZE_DOCUMENTS_TIMEOUT_MS = 90_000;
+const ANALYZE_DOCUMENTS_TIMEOUT_MS = 60_000;
 
 export async function analyzeEvaluationDocuments(params: {
   files: File[];
@@ -188,7 +188,7 @@ export async function analyzeEvaluationDocuments(params: {
       return {
         success: false,
         data: null,
-        error: 'Document scan timed out. Please try scanning smaller batches of 3–5 PDFs at a time.',
+        error: 'Document scan timed out after 1 minute. Please try fewer pages or a smaller batch of 3–5 PDFs.',
       };
     }
     const rawMsg = err instanceof Error ? err.message : '';
