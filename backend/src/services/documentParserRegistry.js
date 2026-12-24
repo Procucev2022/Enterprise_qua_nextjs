@@ -635,7 +635,10 @@ function parseMultipartBuffer(rawBuffer, contentTypeHeader) {
 }
 
 async function readMultipartRequest(req, maxTotalBytes = MAX_MULTIPART_TOTAL_BYTES) {
-  const contentType = req.headers?.['content-type'] || '';
+  const contentType = String(req.headers?.['content-type'] || '');
+  if (!/boundary=(?:"[^"]+"|[^;\s]+)/i.test(contentType)) {
+    return { fields: {}, files: [] };
+  }
   if (Buffer.isBuffer(req.body)) {
     if (req.body.length > maxTotalBytes) {
       const maxMb = Math.round(maxTotalBytes / (1024 * 1024));
