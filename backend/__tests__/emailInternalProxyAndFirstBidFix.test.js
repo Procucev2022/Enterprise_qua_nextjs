@@ -114,6 +114,40 @@ describe('Internal self-reply proxy quote update & Submission #1 Final===Initial
       }, directConfig);
       expect(candidate).toBe(true);
     });
+
+    test('blocks self-sent message with rate line but no RFQ reference, or RFQ ref but no rate line', () => {
+      expect(emailGatewayService.isManualInternalProxyCandidate({
+        fromAddress: DIRECT_MAILBOX,
+        subject: 'Update',
+        bodyText: '1 | TMT Bars | 25 | Nos | 1200',
+      }, directConfig)).toBe(false);
+
+      expect(emailGatewayService.isManualInternalProxyCandidate({
+        fromAddress: DIRECT_MAILBOX,
+        subject: 'Re: RFQ262312498690',
+        bodyText: 'Please confirm delivery date.',
+      }, directConfig)).toBe(false);
+    });
+
+    test('blocks when direct mailbox sender is missing or does not match env var', () => {
+      expect(emailGatewayService.isManualInternalProxyCandidate({
+        subject: 'Re: RFQ262312498690',
+        bodyText: '1 | TMT Bars | 25 | Nos | 1200',
+      }, directConfig)).toBe(false);
+
+      expect(emailGatewayService.isManualInternalProxyCandidate({
+        fromAddress: 'other@example.test',
+        subject: 'Re: RFQ262312498690',
+        bodyText: '1 | TMT Bars | 25 | Nos | 1200',
+      }, directConfig)).toBe(false);
+
+      delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      expect(emailGatewayService.isManualInternalProxyCandidate({
+        fromAddress: DIRECT_MAILBOX,
+        subject: 'Re: RFQ262312498690',
+        bodyText: '1 | TMT Bars | 25 | Nos | 1200',
+      }, { isVendorMailbox: true, isInviteOnlyMailbox: false })).toBe(false);
+    });
   });
 
   describe('resolveProxyTargetVendorFromRemarks', () => {
@@ -157,6 +191,14 @@ describe('Internal self-reply proxy quote update & Submission #1 Final===Initial
       expect(res.vendorEmail).toBe(VENDOR_EMAIL_A);
     });
 
+    test('returns ambiguous when multiple vendors match emails in Remarks', () => {
+      const res = emailGatewayService.resolveProxyTargetVendorFromRemarks({
+        bodyText: `1 | TMT Bars | 25 | Nos | 1200\nRemarks: ${VENDOR_EMAIL_A} and ${VENDOR_EMAIL_B}`,
+      }, sampleRfq);
+      expect(res.status).toBe('ambiguous');
+      expect(res.matches).toBe(2);
+    });
+
     test('matches unique vendor by normalized company name in Remarks', () => {
       const res = emailGatewayService.resolveProxyTargetVendorFromRemarks({
         bodyText: '1 | TMT Bars | 25 | Nos | 1200\nRemarks: Veera Solutions Pvt LTD',
@@ -174,6 +216,16 @@ describe('Internal self-reply proxy quote update & Submission #1 Final===Initial
       expect(res.vendor).toBeNull();
     });
 
+    test('handles Remarks with punctuation only or empty candidate lists', () => {
+      expect(emailGatewayService.resolveProxyTargetVendorFromRemarks({
+        bodyText: '1 | TMT Bars | 25 | Nos | 1200\nRemarks: ---',
+      }, sampleRfq).status).toBe('not_found');
+
+      expect(emailGatewayService.resolveProxyTargetVendorFromRemarks({
+        bodyText: `1 | TMT Bars | 25 | Nos | 1200\nRemarks: ${VENDOR_EMAIL_A}`,
+      }, { id: 'rfq-empty', assignedVendors: [null, { name: 'No Id' }] }).status).toBe('not_found');
+    });
+
     test('returns not_found when Remarks is missing or matches 0 vendors', () => {
       expect(emailGatewayService.resolveProxyTargetVendorFromRemarks({
         bodyText: '1 | TMT Bars | 25 | Nos | 1200',
@@ -188,6 +240,143 @@ describe('Internal self-reply proxy quote update & Submission #1 Final===Initial
       }, sampleRfq).status).toBe('not_found');
 
       expect(emailGatewayService.resolveProxyTargetVendorFromRemarks({}, null).status).toBe('not_found');
+    });
+  });
+
+  describe('processMessage internal proxy integration paths', () => {
+    const buildRawEmail = ({ from, to, subject, body, extraHeaders = [] }) => Buffer.from([
+      `From: ${from}`,
+      `To: ${to}`,
+      `Subject: ${subject}`,
+      `Message-ID: <proxy-${Date.now()}-${Math.random().toString(36).slice(2)}@mail.test>`,
+      'Content-Type: text/plain; charset=UTF-8',
+      ...extraHeaders,
+      '',
+      body,
+    ].join('\r\n'));
+
+    test('returns SKIPPED_OUTBOUND when X-Procucev-System: 1 header is present', async () => {
+      const raw = buildRawEmail({
+        from: DIRECT_MAILBOX,
+        to: DIRECT_MAILBOX,
+        subject: 'Re: RFQ262312498690',
+        body: `1 | TMT Bars | 25 | Nos | 1200\nRemarks: ${VENDOR_EMAIL_A}`,
+        extraHeaders: ['X-Procucev-System: 1'],
+      });
+      const res = await emailGatewayService.processMessage(raw, {
+        isVendorMailbox: true,
+        isInviteOnlyMailbox: false,
+        address: DIRECT_MAILBOX,
+      });
+      expect(res.status).toBe('SKIPPED_OUTBOUND');
+      expect(res.detail).toBe('Skipped self-sent or outbound system message');
+    });
+
+    test('returns SKIPPED_AMBIGUOUS_PROXY_VENDOR when no target RFQ resolves', async () => {
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getRFQById').mockReturnValue(null);
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([]);
+      const raw = buildRawEmail({
+        from: DIRECT_MAILBOX,
+        to: DIRECT_MAILBOX,
+        subject: 'Re: RFQ999999999999',
+        body: `1 | TMT Bars | 25 | Nos | 1200\nRemarks: ${VENDOR_EMAIL_A}`,
+      });
+      const res = await emailGatewayService.processMessage(raw, {
+        isVendorMailbox: true,
+        isInviteOnlyMailbox: false,
+        address: DIRECT_MAILBOX,
+      });
+      expect(res.status).toBe('SKIPPED_OUTBOUND');
+      expect(res.detail).toMatch(/SKIPPED_AMBIGUOUS_PROXY_VENDOR/);
+    });
+
+    test('returns SKIPPED_AMBIGUOUS_PROXY_VENDOR when vendor reference in Remarks is missing/ambiguous', async () => {
+      const rfq = {
+        id: 'rfq-int-1',
+        rfqNumber: 'RFQ262312498690',
+        status: 'In Evaluation',
+        assignedVendors: [{ id: 'v-a', name: 'Alpha', email: VENDOR_EMAIL_A }],
+        quotes: [],
+        lineItems: [{ itemName: 'TMT Bars', quantity: 25, unit: 'Nos' }],
+      };
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getRFQById').mockReturnValue(rfq);
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([rfq]);
+      const raw = buildRawEmail({
+        from: DIRECT_MAILBOX,
+        to: DIRECT_MAILBOX,
+        subject: 'Re: RFQ262312498690',
+        body: '1 | TMT Bars | 25 | Nos | 1200\nRemarks: unknown@example.test',
+      });
+      const res = await emailGatewayService.processMessage(raw, {
+        isVendorMailbox: true,
+        isInviteOnlyMailbox: false,
+        address: DIRECT_MAILBOX,
+      });
+      expect(res.status).toBe('SKIPPED_OUTBOUND');
+      expect(res.detail).toMatch(/SKIPPED_AMBIGUOUS_PROXY_VENDOR/);
+    });
+
+    test('routes unique Remarks vendor match through processVendorQuoteMessage as email_internal_proxy', async () => {
+      const geminiService = require('../src/services/geminiService');
+      const rfq = {
+        id: 'rfq-int-2',
+        rfqNumber: 'RFQ262312498690',
+        status: 'In Evaluation',
+        currency: 'INR',
+        assignedVendors: [{ id: 'v-alpha', name: 'Veera Solutions Pvt LTD', email: VENDOR_EMAIL_A }],
+        quotes: [{
+          id: 'q-orig',
+          vendorId: 'v-alpha',
+          vendorName: 'Veera Solutions Pvt LTD',
+          vendorEmail: VENDOR_EMAIL_A,
+          unitPrice: 200,
+          totalPrice: 5000,
+          initialUnitPrice: 200,
+          initialTotalAmount: 5000,
+          submissionCount: 1,
+          revisionCount: 0,
+          hasResubmitted: false,
+          source: 'email',
+          sourceMessageId: '<orig-msg@mail.test>',
+          lineItemQuotes: [{ sNo: 1, itemName: 'TMT Bars', quantity: 25, unitPrice: 200, totalPrice: 5000 }],
+        }],
+        lineItems: [{ itemName: 'TMT Bars', quantity: 25, unit: 'Nos' }],
+      };
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getRFQById').mockReturnValue(rfq);
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([rfq]);
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        status: geminiService.EXTRACTION_STATUS.OK,
+        unitPrice: 1200,
+        totalPrice: 30000,
+        lineItemQuotes: [{ sNo: 1, itemName: 'TMT Bars', quantity: 25, unitPrice: 1200, totalPrice: 30000 }],
+        remarks: `Updated on behalf of ${VENDOR_EMAIL_A}`,
+      });
+      const submitSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({ rfq });
+      jest.spyOn(storeService, 'addAuditLog').mockReturnValue(null);
+      const raw = buildRawEmail({
+        from: DIRECT_MAILBOX,
+        to: DIRECT_MAILBOX,
+        subject: 'Re: RFQ262312498690',
+        body: `1 | TMT Bars | 25 | Nos | 1200\nRemarks: ${VENDOR_EMAIL_A}`,
+      });
+      const res = await emailGatewayService.processMessage(raw, {
+        isVendorMailbox: true,
+        isInviteOnlyMailbox: false,
+        address: DIRECT_MAILBOX,
+      });
+      expect(res.status).toBe('QUOTE_UPDATED');
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      const submittedQuote = submitSpy.mock.calls[0][1];
+      expect(submittedQuote.source).toBe('email_internal_proxy');
+      expect(submittedQuote.submissionMethod).toBe('Email Internal Proxy');
+      expect(submittedQuote.submittedByEmail).toBe(DIRECT_MAILBOX);
+      expect(submittedQuote.onBehalfOfVendorEmail).toBe(VENDOR_EMAIL_A);
     });
   });
 

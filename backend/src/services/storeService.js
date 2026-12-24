@@ -6711,19 +6711,17 @@ class StoreService {
     ) {
       return {
         ...previousQuote,
-        ...incomingQuote,
         id: previousQuote.id || incomingQuote.id,
         submissionCount: previousQuote.submissionCount ?? 1,
         revisionCount: previousQuote.revisionCount ?? 0,
         hasResubmitted: Boolean(previousQuote.hasResubmitted),
-        ...(previousQuote.initialUnitPrice !== undefined ? { initialUnitPrice: previousQuote.initialUnitPrice } : {}),
-        ...(previousQuote.initialQuotedPrice !== undefined ? { initialQuotedPrice: previousQuote.initialQuotedPrice } : {}),
-        ...(previousQuote.initialTotalAmount !== undefined ? { initialTotalAmount: previousQuote.initialTotalAmount } : {}),
-        ...(previousQuote.initialLineItems !== undefined ? { initialLineItems: previousQuote.initialLineItems } : {}),
         finalUnitPrice: previousQuote.finalUnitPrice ?? null,
         finalNegotiatedPrice: previousQuote.finalNegotiatedPrice ?? null,
+        ...(Array.isArray(previousQuote.lineItemQuotes)
+          ? { lineItemQuotes: previousQuote.lineItemQuotes.map((li) => ({ ...li })) }
+          : {}),
         ...(Array.isArray(previousQuote.revisionHistory) && previousQuote.revisionHistory.length > 0
-          ? { revisionHistory: previousQuote.revisionHistory }
+          ? { revisionHistory: previousQuote.revisionHistory.map((r) => ({ ...r })) }
           : {}),
       };
     }
