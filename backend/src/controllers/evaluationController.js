@@ -132,7 +132,6 @@ function resolveBuyerDetails(vendor, evaluation, lookups) {
 }
 
 function evaluationTimestampMs(ev) {
-  if (!ev) return 0;
   return Math.max(
     toTimestampMs(ev.submissionDate),
     toTimestampMs(ev.updatedAt),
@@ -143,7 +142,7 @@ function evaluationTimestampMs(ev) {
 function compareEvaluationsNewestFirst(a, b) {
   const diff = evaluationTimestampMs(b) - evaluationTimestampMs(a);
   if (diff !== 0) return diff;
-  return String(b?.id || '').localeCompare(String(a?.id || ''));
+  return String(b.id || '').localeCompare(String(a.id || ''));
 }
 
 function findMatchingEvaluationForVendor(vendor, evaluations) {
@@ -516,15 +515,15 @@ async function getEvaluationRequests(req, res, next) {
     const sortedEvaluations = [...evaluations].filter(Boolean).sort(compareEvaluationsNewestFirst);
     const seenVendorKeys = new Set();
     const vendorKeyForEval = (ev) =>
-      normalizeLower(ev?.vendorId) || normalizeLower(ev?.email) || normalizeLower(ev?.vendorName) || '';
+      normalizeLower(ev.vendorId) || normalizeLower(ev.email) || normalizeLower(ev.vendorName);
 
     for (const vendor of requestedVendors.filter(isRequestedVendor)) {
       const matchedEval = findMatchingEvaluationForVendor(vendor, sortedEvaluations);
       if (matchedEval?.id) matchedEvalIds.add(matchedEval.id);
       const vKey =
-        normalizeLower(vendor?.id) ||
-        normalizeLower(firstText(vendor?.email, vendor?.corporateEmail)) ||
-        normalizeLower(firstText(vendor?.name, vendor?.companyName));
+        normalizeLower(vendor.id) ||
+        normalizeLower(firstText(vendor.email, vendor.corporateEmail)) ||
+        normalizeLower(firstText(vendor.name, vendor.companyName));
       if (vKey) seenVendorKeys.add(vKey);
       records.push(
         buildRequestRecord({
