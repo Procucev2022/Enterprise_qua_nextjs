@@ -9,11 +9,11 @@ const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
 const pool = require('../db/pool');
 const { logger } = require('../services/loggerService');
 const { VALIDATION_SCHEMAS, validatePayload } = require('../config/validationSchemas');
+const documentParserRegistry = require('../services/documentParserRegistry');
 const {
   validateUploadFile,
-  parseDocument,
   readMultipartRequest,
-} = require('../services/documentParserRegistry');
+} = documentParserRegistry;
 const {
   runEvaluationPipeline,
   scoreEvaluationRun,
@@ -968,7 +968,7 @@ async function analyzeDocuments(req, res, next) {
         } catch (storageErr) {
           logger.warn('Evaluation document R2 upload threw; marking unavailable and continuing', {
             filename: f.filename,
-            error: storageErr?.message || String(storageErr),
+            error: storageErr?.message,
           }, 'EVALUATION_CONTROLLER');
         }
       } else {
@@ -1004,7 +1004,7 @@ async function analyzeDocuments(req, res, next) {
             extraction_status: 'PARSE_ERROR',
           });
         } else {
-          const docChunks = await parseDocument({
+          const docChunks = await documentParserRegistry.parseDocument({
             document_id: docId,
             filename: f.filename,
             mime_type: f.mimeType,
@@ -1017,7 +1017,7 @@ async function analyzeDocuments(req, res, next) {
       } catch (parseErr) {
         logger.warn('Evaluation document parse failed; recording PARSE_ERROR chunk and continuing', {
           filename: f.filename,
-          error: parseErr?.message || String(parseErr),
+          error: parseErr?.message,
         }, 'EVALUATION_CONTROLLER');
         allChunks.push({
           document_id: docId,
