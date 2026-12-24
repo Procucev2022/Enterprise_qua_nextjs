@@ -742,24 +742,6 @@ async function createEvaluation(req, res, next) {
       category: vendorRecord ? vendorRecord.majorCategory : (body.category || 'Uncategorized'),
     };
 
-    // Pre-validate run_id ownership & prevent re-linking a run already attached to a different evaluation (409)
-    const incomingRunId = firstText(body.run_id, body.analysisRunId);
-    if (incomingRunId && pool.hasStorage()) {
-      const existingRun = await evaluationEvidenceQueries.getRunById(incomingRunId).catch(() => null);
-      if (existingRun) {
-        if (existingRun.vendor_id && identity.vendorId && existingRun.vendor_id !== identity.vendorId) {
-          return res.status(403).json({ success: false, error: 'You cannot link an analysis run owned by another vendor.' });
-        }
-        const intendedEvalId = firstText(body.id);
-        if (existingRun.evaluation_id && (!intendedEvalId || existingRun.evaluation_id !== intendedEvalId)) {
-          return res.status(409).json({
-            success: false,
-            error: `Analysis run "${incomingRunId}" is already linked to another evaluation.`,
-          });
-        }
-      }
-    }
-
     // Collect submitted self-scores from self_scores / responses / questionBreakdown
     const submittedSelfScores = {};
     if (body.self_scores && typeof body.self_scores === 'object') {
@@ -773,8 +755,57 @@ async function createEvaluation(req, res, next) {
       }
     }
 
-    logger.info(`Creating vendor evaluation for: ${identity.vendorName}`, { vendorName: identity.vendorName }, 'EVALUATION_CONTROLLER');
-    const created = await storeService.createEvaluationDurably({ ...body, ...identity });
+    // Evidence-first hard gate: store self-declared score separately and NEVER let
+    // unverified dropdown values award official verified points or qualify a vendor.
+    const selfDeclaredScore = Number.isFinite(Number(body.overallScore)) ? Number(body.overallScore) : 0;
+    const thresholdConfig = getThresholdConfig();
+    const incomingRunId = firstText(body.run_id, body.analysisRunId);
+
+    // Link-check run_id BEFORE persisting so official score is derived from server evidence.
+    let preCheckedRun = null;
+    if (incomingRunId && pool.hasStorage()) {
+      const existingRun = await evaluationEvidenceQueries.getRunById(incomingRunId).catch(() => null);
+      if (existingRun) {
+        if (existingRun.vendor_id && identity.vendorId && existingRun.vendor_id !== identity.vendorId) {
+          return res.status(403).json({ success: false, error: 'You cannot link an analysis run owned by another vendor.' });
+        }
+        const intendedEvalId = firstText(body.id);
+        if (existingRun.evaluation_id && (!intendedEvalId || existingRun.evaluation_id !== intendedEvalId)) {
+          return res.status(409).json({
+            success: false,
+            error: `Analysis run "${incomingRunId}" is already linked to another evaluation.`,
+          });
+        }
+        preCheckedRun = existingRun;
+      }
+    }
+
+    const unverifiedContradictionCount = Object.values(submittedSelfScores).filter(
+      (v) => Number.isFinite(Number(v)) && Number(v) > 0
+    ).length;
+
+    const hardGatedPayload = {
+      ...body,
+      ...identity,
+      self_declared_score: selfDeclaredScore,
+      overallScore: preCheckedRun ? Number(preCheckedRun.verified_overall_score || 0) : 0,
+      status: preCheckedRun
+        ? (preCheckedRun.status || thresholdConfig.labels.DISQUALIFIED)
+        : thresholdConfig.labels.DISQUALIFIED,
+      evidence_verified: Boolean(preCheckedRun),
+      manual_review_required: preCheckedRun ? Boolean(preCheckedRun.manual_review_required) : true,
+      contradiction_count: preCheckedRun
+        ? Number(preCheckedRun.contradiction_count || 0)
+        : unverifiedContradictionCount,
+    };
+
+    logger.info(`Creating vendor evaluation for: ${identity.vendorName}`, {
+      vendorName: identity.vendorName,
+      verifiedScore: hardGatedPayload.overallScore,
+      selfDeclaredScore,
+      hasLinkedRun: Boolean(preCheckedRun),
+    }, 'EVALUATION_CONTROLLER');
+    const created = await storeService.createEvaluationDurably(hardGatedPayload);
 
     // Link ONLY a server-persisted run_id belonging to the authenticated vendor.
     // Never blindly trust client-supplied analysisRun/evidenceRun JSON or scores from the browser.
@@ -928,6 +959,7 @@ async function analyzeDocuments(req, res, next) {
     };
 
     const selfScores = parseJsonFieldSafe(fields.self_scores || fields.selfScores, {});
+    const targetRefIdSingle = normalizeText(fields.target_ref_id || fields.targetRefId);
     const rubricVersion = normalizeText(fields.rubric_version || fields.rubricVersion) || undefined;
 
     // Persist uploaded bytes through existing R2/S3 storage (rfqAttachmentService)
@@ -935,6 +967,7 @@ async function analyzeDocuments(req, res, next) {
     const scanStartMs = Date.now();
     const allChunks = [];
     const storedDocs = [];
+    const targetRefByDocId = {};
     for (let i = 0; i < files.length; i += 1) {
       const f = files[i];
       let docId = crypto.randomUUID();
@@ -974,6 +1007,11 @@ async function analyzeDocuments(req, res, next) {
         logger.warn('Evaluation document had no binary buffer; marking storage unavailable', {
           filename: f.filename,
         }, 'EVALUATION_CONTROLLER');
+      }
+
+      const docTargetRef = normalizeText(f.target_ref_id || f.targetRefId) || (files.length === 1 ? targetRefIdSingle : null);
+      if (docTargetRef) {
+        targetRefByDocId[docId] = docTargetRef;
       }
 
       storedDocs.push({
@@ -1041,6 +1079,7 @@ async function analyzeDocuments(req, res, next) {
       vendorProfile,
       targetContext,
       selfScores,
+      targetRefByDocId: Object.keys(targetRefByDocId).length > 0 ? targetRefByDocId : null,
       rubricVersion,
     });
 

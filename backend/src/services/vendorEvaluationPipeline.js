@@ -42,12 +42,14 @@ const ALLOWED_MATCH_STATUSES = new Set([
   'CONFLICTING_DOCS',
   'NEEDS_REFERENCE_VALUE',
   'NOT_FOUND',
+  'IRRELEVANT_DOCUMENT',
   'UNVERIFIED_QUOTE',
   'NEEDS_MANUAL_REVIEW',
 ]);
 const ALLOWED_CONFIDENCE = new Set(['HIGH', 'MEDIUM', 'LOW']);
 const ZERO_SCORE_MATCH_STATUSES = new Set([
   'NOT_FOUND',
+  'IRRELEVANT_DOCUMENT',
   'EXPIRED_CERT',
   'UNVERIFIED_QUOTE',
   'NEEDS_REFERENCE_VALUE',
@@ -427,6 +429,7 @@ function scoreEvaluationRun({
   let hasExpiredCert = false;
   let hasUnverifiedQuote = false;
   let hasNeedsManualReview = false;
+  let hasIrrelevantDoc = false;
 
   const scoredCriteria = rubric.criteria.map((criterion) => {
     const ev = evidenceByRef.get(criterion.refId) || {
@@ -469,6 +472,7 @@ function scoreEvaluationRun({
     if (ev.match_status === 'EXPIRED_CERT') hasExpiredCert = true;
     if (ev.match_status === 'UNVERIFIED_QUOTE') hasUnverifiedQuote = true;
     if (ev.match_status === 'NEEDS_MANUAL_REVIEW') hasNeedsManualReview = true;
+    if (ev.match_status === 'IRRELEVANT_DOCUMENT') hasIrrelevantDoc = true;
 
     const selfClaimed =
       selfScores && selfScores[criterion.refId] !== undefined && selfScores[criterion.refId] !== null && selfScores[criterion.refId] !== ''
@@ -479,8 +483,8 @@ function scoreEvaluationRun({
     const isContradiction =
       selfClaimed !== null &&
       Number.isFinite(selfClaimed) &&
-      aiComparableScore !== null &&
-      selfClaimed !== aiComparableScore;
+      ((aiComparableScore !== null && selfClaimed !== aiComparableScore) ||
+        (selfClaimed > 0 && aiComparableScore === null && ZERO_SCORE_MATCH_STATUSES.has(ev.match_status)));
 
     if (isContradiction) contradictionCount += 1;
 
@@ -522,6 +526,7 @@ function scoreEvaluationRun({
     conflictCount > 0 ||
     hasUnverifiedQuote ||
     hasNeedsManualReview ||
+    hasIrrelevantDoc ||
     (Array.isArray(securityFlags) && securityFlags.length > 0) ||
     contradictionCount > 0
   );
@@ -548,6 +553,7 @@ async function runEvaluationPipeline({
   vendorProfile = {},
   targetContext = {},
   selfScores = {},
+  targetRefByDocId = null,
   rubricVersion = DEFAULT_RUBRIC_VERSION,
   thresholdConfigVersion = DEFAULT_THRESHOLD_CONFIG_VERSION,
   currentDate,
@@ -733,6 +739,30 @@ async function runEvaluationPipeline({
     // Normalize unit_type from referenced chunk
     const unitType = refChunk?.unit_type || null;
 
+    // Targeted-upload irrelevant-document rejection:
+    // If a file was explicitly attached to this question row (target_ref_id) and yields
+    // no verified/valid evidence for it, emit IRRELEVANT_DOCUMENT with 0 pts and a clear message.
+    let finalFilename = raw.filename || refChunk?.filename || null;
+    let finalDocId = raw.document_id || null;
+    let finalReasoning = raw.reasoning || '';
+    if (targetRefByDocId && typeof targetRefByDocId === 'object') {
+      const targetedEntry = Object.entries(targetRefByDocId).find(([, refIdVal]) => refIdVal === criterion.refId);
+      if (targetedEntry) {
+        const [targetDocId] = targetedEntry;
+        const targetChunk = chunks.find((c) => c && c.document_id === targetDocId) || null;
+        const hasValidEvidenceForCriterion =
+          rawScore !== null && !ZERO_SCORE_MATCH_STATUSES.has(matchStatus);
+        if (!hasValidEvidenceForCriterion && targetChunk && targetChunk.extraction_status === EXTRACTION_STATUS.OK) {
+          matchStatus = 'IRRELEVANT_DOCUMENT';
+          rawScore = null;
+          confidence = 'LOW';
+          finalDocId = targetDocId;
+          finalFilename = targetChunk.filename;
+          finalReasoning = `Uploaded file '${targetChunk.filename}' does not contain evidence for ${criterion.refId} (${criterion.parameter}).`;
+        }
+      }
+    }
+
     return {
       run_id: runId,
       ref_id: criterion.refId,
@@ -743,15 +773,15 @@ async function runEvaluationPipeline({
       match_status: matchStatus,
       confidence,
       doc_authority: raw.doc_authority || refChunk?.inferred_doc_authority || null,
-      document_id: raw.document_id || null,
-      filename: raw.filename || refChunk?.filename || null,
+      document_id: finalDocId,
+      filename: finalFilename,
       unit_type: unitType,
       unit_ref: raw.unit_ref || null,
       evidence_quote: raw.evidence_quote || null,
       quote_verified: quoteVerified,
       expiry_date: expiryDate,
       conflict_notes: raw.conflict_notes || null,
-      reasoning: raw.reasoning || '',
+      reasoning: finalReasoning,
       self_claimed_score:
         selfScores && selfScores[criterion.refId] !== undefined && selfScores[criterion.refId] !== null && selfScores[criterion.refId] !== ''
           ? Number(selfScores[criterion.refId])

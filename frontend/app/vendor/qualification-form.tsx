@@ -111,9 +111,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   }, [currentUserSession?.email]);
 
   // Load previously submitted evaluation so the vendor can view and update it (always newest, no stale cache).
+  const hasLoadedEvalRef = React.useRef(false);
+  const [isLoadingEvaluation, setIsLoadingEvaluation] = useState<boolean>(Boolean(currentUserSession?.email));
   const fetchLatestEvaluation = React.useCallback(async (isCancelled: () => boolean = () => false) => {
     const email = currentUserSession?.email;
-    if (!email) return;
+    if (!email) {
+      setIsLoadingEvaluation(false);
+      return;
+    }
+    if (!hasLoadedEvalRef.current) {
+      setIsLoadingEvaluation(true);
+    }
     try {
       const token = authClient.getToken();
       const res = await fetch('/api/evaluations?limit=20', {
@@ -163,6 +171,9 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       }
     } catch {
       // Leave default form state if no previous evaluation can be fetched.
+    } finally {
+      hasLoadedEvalRef.current = true;
+      if (!isCancelled()) setIsLoadingEvaluation(false);
     }
   }, [currentUserSession?.email]);
 
@@ -676,6 +687,29 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const vendorName = myVendorRecord?.name || currentUserSession?.orgName || currentUserSession?.name || 'Vendor';
   const vendorInitials = vendorName.split(' ').map((n) => n[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'VE';
 
+  if (isLoadingEvaluation) {
+    return (
+      <div className="max-w-6xl mx-auto space-y-6 animate-fade-in pb-12" data-testid="evaluation-loading-skeleton">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+          <div className="space-y-2">
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+              Premium Vendor: 360-Degree AI Self-Evaluation
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-gray-400">
+              Loading your latest saved evaluation...
+            </p>
+          </div>
+          <button onClick={onBack} className="btn btn-secondary btn-sm self-start sm:self-auto cursor-pointer">
+            ← Back to Workspace
+          </button>
+        </div>
+        <div className="h-20 rounded-2xl bg-slate-200 dark:bg-gray-800 animate-pulse" />
+        <div className="h-12 rounded-2xl bg-slate-200 dark:bg-gray-800 animate-pulse" />
+        <div className="h-64 rounded-2xl bg-slate-200 dark:bg-gray-800 animate-pulse" />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 animate-fade-in pb-12">
       {/* Header */}
@@ -836,7 +870,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       </div>
 
       {/* ── MODULE TABS BAR ── */}
-      <div className="flex items-center gap-2 overflow-x-auto p-1.5 rounded-2xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-xs">
+      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-xs">
         <button
           type="button"
           onClick={() => setViewAllModules(!viewAllModules)}
@@ -1018,9 +1052,56 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           </div>
                         </td>
                         <td className="px-3.5 py-3.5 text-center align-middle whitespace-nowrap">
-                          <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono text-xs">
-                            +{q.weightedScore} pts ({q.score}/5.0)
-                          </span>
+                          {(() => {
+                            const ev = (analysisRun?.criteria_results || []).find((c) => c.ref_id === q.refId);
+                            const isVerifiedMatch = Boolean(
+                              ev &&
+                                (ev.override ||
+                                  (typeof ev.raw_score === 'number' &&
+                                    !['NOT_FOUND', 'IRRELEVANT_DOCUMENT', 'EXPIRED_CERT', 'UNVERIFIED_QUOTE', 'NEEDS_REFERENCE_VALUE', 'NEEDS_MANUAL_REVIEW'].includes(
+                                      ev.match_status
+                                    )))
+                            );
+                            if (isVerifiedMatch && ev) {
+                              return (
+                                <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono text-xs block">
+                                  +{ev.weighted_score} pts verified
+                                </span>
+                              );
+                            }
+                            if (ev && ['IRRELEVANT_DOCUMENT', 'NOT_FOUND', 'EXPIRED_CERT', 'UNVERIFIED_QUOTE', 'NEEDS_MANUAL_REVIEW'].includes(ev.match_status)) {
+                              return (
+                                <div className="space-y-0.5 text-center">
+                                  <span className="font-bold text-rose-600 dark:text-rose-400 font-mono text-[11px] block">
+                                    0 / 5.0 — Rejected
+                                  </span>
+                                  <span className="text-[9px] text-rose-500 block">{ev.match_status}</span>
+                                </div>
+                              );
+                            }
+                            if (q.attachmentName) {
+                              return (
+                                <div className="space-y-0.5 text-center">
+                                  <span className="font-bold text-amber-700 dark:text-amber-300 font-mono text-[11px] block">
+                                    Pending Scan · 0 / 5.0
+                                  </span>
+                                  <span className="text-[9px] text-slate-400 block">
+                                    Self-claim: {q.score}/5 (unverified)
+                                  </span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div className="space-y-0.5 text-center">
+                                <span className="font-bold text-slate-500 dark:text-gray-400 font-mono text-[11px] block">
+                                  0 / 5.0 verified
+                                </span>
+                                <span className="text-[9px] text-slate-400 block">
+                                  Self-claim: {q.score}/5 (unverified)
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     ))}

@@ -24,6 +24,18 @@ function renderWithProvider(ui: React.ReactElement) {
   return render(<AppProvider>{ui}</AppProvider>);
 }
 
+async function waitForFormLoaded() {
+  await waitFor(() => {
+    expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
+  });
+}
+
+async function flushFakeFormLoad() {
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(50);
+  });
+}
+
 function QualificationFormCustomWrapper({
   onBack = jest.fn(),
   onSuccess = jest.fn(),
@@ -76,11 +88,12 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     ) as any;
   });
 
-  test('Module Tab Navigation, Stepper Prev/Next, and Back action', () => {
+  test('Module Tab Navigation, Stepper Prev/Next, and Back action', async () => {
     const onBack = jest.fn();
     const onSuccess = jest.fn();
 
     renderWithProvider(<VendorQualificationForm onBack={onBack} onSuccess={onSuccess} />);
+    await waitForFormLoaded();
 
     // Click Top Back Button
     const backBtn = screen.getByRole('button', { name: /← Back to Workspace/i });
@@ -115,6 +128,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     const onSuccess = jest.fn();
 
     renderWithProvider(<VendorQualificationForm onBack={onBack} onSuccess={onSuccess} />);
+    await flushFakeFormLoad();
 
     // In Module 1: Change all question options to 0 to drop score below 65
     const q1Selects = screen.getAllByRole('combobox');
@@ -186,6 +200,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     renderWithProvider(
       <QualificationFormCustomWrapper onBack={onBack} onSuccess={onSuccess} customSubscription="connect" />
     );
+    await flushFakeFormLoad();
 
     // Every question now defaults to its own lowest option (BUGS.md #50), so
     // to land in the Conditional band (65-79%) deliberately: max out every
@@ -226,6 +241,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     renderWithProvider(
       <QualificationFormCustomWrapper onBack={onBack} onSuccess={onSuccess} customSubscription="select" />
     );
+    await flushFakeFormLoad();
 
     // Max out every question across every tab (defaults are now the lowest
     // option per question, not the highest — see BUGS.md #50) to reach a
@@ -265,6 +281,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     renderWithProvider(
       <QualificationFormCustomWrapper onBack={onBack} onSuccess={onSuccess} customSubscription="standard" />
     );
+    await flushFakeFormLoad();
 
     // Max out every question across every tab — see previous test's comment.
     MODULE_TAB_NAMES.forEach((tabName) => {
@@ -301,6 +318,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     const onSuccess = jest.fn();
 
     renderWithProvider(<QualificationFormCustomWrapper onBack={onBack} onSuccess={onSuccess} customSubscription="standard" />);
+    await flushFakeFormLoad();
 
     MODULE_TAB_NAMES.forEach((tabName) => {
       const tabBtn = screen.getAllByRole('button', { name: new RegExp(tabName, 'i') })[0];
@@ -333,6 +351,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     const onSuccess = jest.fn();
 
     renderWithProvider(<QualificationFormCustomWrapper onBack={onBack} onSuccess={onSuccess} />);
+    await flushFakeFormLoad();
 
     // Deliberately skip attachEvidenceToAllTabs() — evidence attachments are 100% optional (Issue 3)
     const tab6 = screen.getAllByRole('button', { name: /Governance & ESG/i })[0];
@@ -349,8 +368,9 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     jest.useRealTimers();
   });
 
-  test('Issue 3: toggles All 6 Modules Single Window view and displays structured tables', () => {
+  test('Issue 3: toggles All 6 Modules Single Window view and displays structured tables', async () => {
     renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+    await waitForFormLoaded();
 
     const singleWindowBtn = screen.getByRole('button', { name: /All 6 Modules/i });
     expect(singleWindowBtn).toBeInTheDocument();
@@ -397,6 +417,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
 
     // myVendorRecord stays null, so the header and the submitted record both
     // fall back to currentUserSession's orgName/name instead.
+    await waitForFormLoaded();
     expect(screen.getByText(/Test Vendor Co — Live AI Capability Rating/i)).toBeInTheDocument();
 
     attachEvidenceToAllTabs();
@@ -431,8 +452,9 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     jest.useRealTimers();
   });
 
-  test('an attached evidence file is shown as attached but not verified', () => {
+  test('an attached evidence file is shown as attached but not verified', async () => {
     renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+    await waitForFormLoaded();
 
     expect(screen.getAllByText('No File Attached').length).toBeGreaterThan(0);
 
@@ -447,8 +469,9 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     expect(screen.getByText('Change File')).toBeInTheDocument();
   });
 
-  test('opens and closes the detailed report modal', () => {
+  test('opens and closes the detailed report modal', async () => {
     renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+    await waitForFormLoaded();
     const viewReportBtn = screen.getByRole('button', { name: /View Detailed Report/i });
     fireEvent.click(viewReportBtn);
     expect(screen.getByText('Module Breakdown')).toBeInTheDocument();
@@ -836,6 +859,53 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectURL, configurable: true, writable: true });
       Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectURL, configurable: true, writable: true });
       window.open = origOpen;
+      global.fetch = origFetch;
+    }
+  });
+
+  it('shows loading skeleton (never flashes 11%) while GET /api/evaluations is pending, then shows 0 / 5.0 verified for unverified rows', async () => {
+    const origFetch = global.fetch;
+    let resolveEvals!: (val: Response) => void;
+    const pendingEvals = new Promise<Response>((resolve) => {
+      resolveEvals = resolve;
+    });
+
+    global.fetch = jest.fn((url: RequestInfo | URL) => {
+      if (String(url).includes('/api/evaluations?limit=')) return pendingEvals;
+      return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response);
+    }) as jest.Mock;
+
+    try {
+      renderWithProvider(<QualificationFormWithSession />);
+      // Must show loading skeleton and NEVER flash default 11%
+      expect(screen.getByTestId('evaluation-loading-skeleton')).toBeInTheDocument();
+      expect(screen.queryByText(/LATEST COMPLETION SCORE/i)).not.toBeInTheDocument();
+
+      await act(async () => {
+        resolveEvals({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'ev-46',
+                overallScore: 46,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '2026-12-23T13:01:53.000Z',
+                questionBreakdown: [{ refId: 'M1-Q1', score: 5, weightedScore: 6.25, attachmentName: '', remarks: '' }],
+                documents: [],
+              },
+            ],
+          }),
+        } as unknown as Response);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
+        expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
+      });
+      expect(screen.getAllByText(/0 \/ 5\.0 verified/i).length).toBeGreaterThan(0);
+    } finally {
       global.fetch = origFetch;
     }
   });

@@ -2106,21 +2106,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const fetchVendorEvaluation = async (vendorIdOrName: string): Promise<VendorEvaluationRecord | null> => {
     if (!vendorIdOrName) return null;
-    const norm = String(vendorIdOrName).trim().toLowerCase();
-    const existing = vendorEvaluations.find(
-      (e) => (e.vendorId && e.vendorId.toLowerCase() === norm) || (e.vendorName && e.vendorName.toLowerCase() === norm)
-    );
-    if (existing && typeof existing.overallScore === 'number') {
-      return existing;
-    }
     try {
       const res = await fetch(`/api/evaluations?vendorId=${encodeURIComponent(vendorIdOrName)}`, {
+        cache: 'no-store',
         headers: authFetchHeaders(),
       });
       if (res.ok) {
         const body = await res.json();
         if (body.success && Array.isArray(body.data) && body.data.length > 0) {
-          const rec = body.data[0];
+          const sorted = [...body.data].sort((a: VendorEvaluationRecord, b: VendorEvaluationRecord) => {
+            const diff = (Date.parse(b.submissionDate || '') || 0) - (Date.parse(a.submissionDate || '') || 0);
+            return diff !== 0 ? diff : String(b.id || '').localeCompare(String(a.id || ''));
+          });
+          const rec = sorted[0];
           if (rec && typeof rec.overallScore === 'number') {
             setVendorEvaluations((prev) => {
               const filtered = prev.filter((e) => e.id !== rec.id && e.vendorId !== rec.vendorId);
@@ -2133,7 +2131,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       logger.log('WARN', 'Failed to fetch vendor evaluation from database', { error: err, vendorIdOrName }, 'EVALUATION');
     }
-    return null;
+    const norm = String(vendorIdOrName).trim().toLowerCase();
+    return (
+      vendorEvaluations.find(
+        (e) => (e.vendorId && e.vendorId.toLowerCase() === norm) || (e.vendorName && e.vendorName.toLowerCase() === norm)
+      ) || null
+    );
   };
 
   // Helper to check if vendor exists in platform central database

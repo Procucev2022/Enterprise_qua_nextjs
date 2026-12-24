@@ -748,4 +748,40 @@ describe('Vendor Evaluation 3-Stage Pipeline — 12 Golden Fixture Scenarios', (
       expect(res.manual_review_required).toBe(true);
     }
   });
+
+  test('regression: irrelevant PDF targeted at M3-Q1 emits IRRELEVANT_DOCUMENT, 0 pts, contradiction, and manual review', async () => {
+    const offerLetterChunk = makeChunk({
+      document_id: 'doc_offer',
+      filename: 'offer_letter.pdf',
+      text: 'Dear Candidate, we are pleased to offer you the position of Senior Engineer.',
+      extraction_status: 'OK',
+    });
+
+    const res = await runEvaluationPipeline({
+      chunks: [offerLetterChunk],
+      vendorProfile: BASE_VENDOR,
+      selfScores: { 'M3-Q1': 5 },
+      targetRefByDocId: { doc_offer: 'M3-Q1' },
+      currentDate: '2026-12-24',
+      llmRunner: async () => ({
+        model: 'mock-gemini',
+        data: {
+          vendor_identity: { identity_status: 'NOT_FOUND_IN_DOC' },
+          extracted_facts: [],
+          criteria_results: [],
+          security_flags: [],
+        },
+      }),
+    });
+
+    const m3q1 = res.criteria_results.find((c) => c.ref_id === 'M3-Q1');
+    expect(m3q1.match_status).toBe('IRRELEVANT_DOCUMENT');
+    expect(m3q1.raw_score).toBeNull();
+    expect(m3q1.weighted_score).toBe(0);
+    expect(m3q1.is_contradiction).toBe(true);
+    expect(m3q1.reasoning).toContain("Uploaded file 'offer_letter.pdf' does not contain evidence for M3-Q1");
+    expect(res.verified_overall_score).toBe(0);
+    expect(res.contradiction_count).toBeGreaterThanOrEqual(1);
+    expect(res.manual_review_required).toBe(true);
+  });
 });

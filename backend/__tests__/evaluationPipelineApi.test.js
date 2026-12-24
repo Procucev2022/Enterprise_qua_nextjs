@@ -890,4 +890,31 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(orphanRes.body.data).toHaveLength(2);
     expect(orphanRes.body.data.find((r) => r.vendorEmail === 'orphan@test.com').overallScore).toBe(55);
   });
+
+  it('hard-gates POST /api/evaluations: no run_id forces verified overallScore=0 while preserving self_declared_score', async () => {
+    const vendorApp = createTestApp({ role: 'vendor', email: 'bypass@apex.in', name: 'Bypass Vendor' });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({ id: 'vend_bp', name: 'Bypass Vendor', email: 'bypass@apex.in' });
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    const createSpy = jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (payload) => ({
+      id: 'eval_bp_1',
+      ...payload,
+    }));
+
+    const res = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        overallScore: 100,
+        status: 'PREFERRED ENTERPRISE SUPPLIER',
+        documents: [{ name: 'offer_letter.pdf', type: 'ISO 9001:2015 Certification' }],
+        questionBreakdown: [{ refId: 'M3-Q1', score: 5, weightedScore: 5 }],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.overallScore).toBe(0);
+    expect(res.body.data.self_declared_score).toBe(100);
+    expect(res.body.data.status).toBe('DISQUALIFIED SUPPLIER');
+    expect(res.body.data.evidence_verified).toBe(false);
+    expect(res.body.data.manual_review_required).toBe(true);
+    expect(createSpy).toHaveBeenCalled();
+  });
 });

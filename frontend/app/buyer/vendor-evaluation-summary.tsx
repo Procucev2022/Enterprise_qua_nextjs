@@ -342,16 +342,20 @@ export default function VendorEvaluationSummary({
   const effectiveEvaluations = useMemo<VendorEvaluationRecord[]>(() => {
     const base = vendorEvaluations || [];
     if (!isManagementMode) return base;
-    const byId = new Map<string, VendorEvaluationRecord>();
-    base.forEach((ev) => {
-      if (ev?.vendorId) byId.set(ev.vendorId, ev);
-    });
-    [...eval360Records, ...kpiPopupRecords].forEach((rec) => {
-      if (rec.evaluation?.vendorId && !byId.has(rec.evaluation.vendorId)) {
-        byId.set(rec.evaluation.vendorId, rec.evaluation);
+    const byVendor = new Map<string, VendorEvaluationRecord>();
+    const setIfNewer = (ev: VendorEvaluationRecord | null | undefined) => {
+      if (!ev?.vendorId) return;
+      const key = ev.vendorId.toLowerCase();
+      const existing = byVendor.get(key);
+      if (!existing || compareNewestEvaluation(ev, existing) < 0) {
+        byVendor.set(key, ev);
       }
+    };
+    base.forEach(setIfNewer);
+    [...eval360Records, ...kpiPopupRecords].forEach((rec) => {
+      if (rec.evaluation) setIfNewer(rec.evaluation);
     });
-    return Array.from(byId.values());
+    return Array.from(byVendor.values());
   }, [isManagementMode, vendorEvaluations, eval360Records, kpiPopupRecords]);
 
   // The reference load that carries the suppliers and their evaluations has finished and failed. An empty list then
