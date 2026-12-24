@@ -574,7 +574,13 @@ async function runEvaluationPipeline({
     target_boq_summary: targetContext.target_boq_summary ? String(targetContext.target_boq_summary).trim() : null,
   };
 
-  const hasOcrRequired = chunks.some((c) => c && c.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED);
+  const hasOcrRequired = chunks.some(
+    (c) =>
+      c &&
+      (c.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED ||
+        c.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED ||
+        c.extraction_status === EXTRACTION_STATUS.PARSE_ERROR)
+  );
 
   // Stage A: Deterministic identity gate
   const deterministicIdentity = runIdentityGate(chunks, normalizedVendorProfile);

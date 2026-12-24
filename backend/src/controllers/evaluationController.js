@@ -9,11 +9,11 @@ const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
 const pool = require('../db/pool');
 const { logger } = require('../services/loggerService');
 const { VALIDATION_SCHEMAS, validatePayload } = require('../config/validationSchemas');
+const documentParserRegistry = require('../services/documentParserRegistry');
 const {
   validateUploadFile,
-  parseDocument,
   readMultipartRequest,
-} = require('../services/documentParserRegistry');
+} = documentParserRegistry;
 const {
   runEvaluationPipeline,
   scoreEvaluationRun,
@@ -131,21 +131,36 @@ function resolveBuyerDetails(vendor, evaluation, lookups) {
   };
 }
 
+function evaluationTimestampMs(ev) {
+  return Math.max(
+    toTimestampMs(ev.submissionDate),
+    toTimestampMs(ev.updatedAt),
+    toTimestampMs(ev.createdAt)
+  );
+}
+
+function compareEvaluationsNewestFirst(a, b) {
+  const diff = evaluationTimestampMs(b) - evaluationTimestampMs(a);
+  if (diff !== 0) return diff;
+  return String(b.id || '').localeCompare(String(a.id || ''));
+}
+
 function findMatchingEvaluationForVendor(vendor, evaluations) {
   if (!vendor || !Array.isArray(evaluations)) return null;
   const vId = normalizeLower(vendor.id);
   const vEmail = normalizeLower(firstText(vendor.email, vendor.corporateEmail));
   const vName = normalizeLower(firstText(vendor.name, vendor.companyName));
 
-  return (
-    evaluations.find(
-      (ev) =>
-        ev &&
-        ((vId && normalizeLower(ev.vendorId) === vId) ||
-          (vEmail && normalizeLower(ev.email) === vEmail) ||
-          (vName && normalizeLower(ev.vendorName) === vName))
-    ) || null
+  const matches = evaluations.filter(
+    (ev) =>
+      ev &&
+      ((vId && normalizeLower(ev.vendorId) === vId) ||
+        (vEmail && normalizeLower(ev.email) === vEmail) ||
+        (vName && normalizeLower(ev.vendorName) === vName))
   );
+  if (matches.length === 0) return null;
+  matches.sort(compareEvaluationsNewestFirst);
+  return matches[0];
 }
 
 function findMatchingVendorForEvaluation(evaluation, vendors) {
@@ -497,9 +512,19 @@ async function getEvaluationRequests(req, res, next) {
     const records = [];
     const matchedEvalIds = new Set();
 
+    const sortedEvaluations = [...evaluations].filter(Boolean).sort(compareEvaluationsNewestFirst);
+    const seenVendorKeys = new Set();
+    const vendorKeyForEval = (ev) =>
+      normalizeLower(ev.vendorId) || normalizeLower(ev.email) || normalizeLower(ev.vendorName);
+
     for (const vendor of requestedVendors.filter(isRequestedVendor)) {
-      const matchedEval = findMatchingEvaluationForVendor(vendor, evaluations);
+      const matchedEval = findMatchingEvaluationForVendor(vendor, sortedEvaluations);
       if (matchedEval?.id) matchedEvalIds.add(matchedEval.id);
+      const vKey =
+        normalizeLower(vendor.id) ||
+        normalizeLower(firstText(vendor.email, vendor.corporateEmail)) ||
+        normalizeLower(firstText(vendor.name, vendor.companyName));
+      if (vKey) seenVendorKeys.add(vKey);
       records.push(
         buildRequestRecord({
           vendor,
@@ -511,8 +536,11 @@ async function getEvaluationRequests(req, res, next) {
       );
     }
 
-    for (const evaluation of evaluations) {
+    for (const evaluation of sortedEvaluations) {
       if (!evaluation || (evaluation.id && matchedEvalIds.has(evaluation.id))) continue;
+      const eKey = vendorKeyForEval(evaluation);
+      if (eKey && seenVendorKeys.has(eKey)) continue;
+      if (eKey) seenVendorKeys.add(eKey);
       const matchedVendor = findMatchingVendorForEvaluation(evaluation, allKnownVendors);
       records.push(
         buildRequestRecord({
@@ -637,8 +665,10 @@ async function getEvaluations(req, res, next) {
     } else {
       evals = storeService.getEvaluations(limit);
     }
+    const sortedEvals = [...(evals || [])].filter(Boolean).sort(compareEvaluationsNewestFirst);
+
     // Attach latest immutable evidence run metadata safely (null for legacy rows)
-    const evalIds = (evals || []).map((ev) => ev?.id).filter(Boolean);
+    const evalIds = sortedEvals.map((ev) => ev?.id).filter(Boolean);
     let runsByEvalId = new Map();
     if (pool.hasStorage() && evalIds.length > 0) {
       try {
@@ -647,7 +677,7 @@ async function getEvaluations(req, res, next) {
         logger.warn('Could not load evaluation evidence runs for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
       }
     }
-    const enrichedEvals = (evals || []).map((ev) => {
+    const enrichedEvals = sortedEvals.map((ev) => {
       const run = ev?.id ? runsByEvalId.get(ev.id) || null : null;
       return {
         ...ev,
@@ -797,6 +827,10 @@ function parseJsonFieldSafe(value, fallback) {
   }
 }
 
+const MAX_EVALUATION_ANALYSIS_FILES = Number(process.env.EVALUATION_MAX_ANALYSIS_FILES || 10);
+const MAX_EVALUATION_REQUEST_BYTES = Number(process.env.EVALUATION_MAX_REQUEST_BYTES || 40 * 1024 * 1024);
+const EVALUATION_SCAN_DEADLINE_MS = Number(process.env.EVALUATION_SCAN_DEADLINE_MS || 55_000);
+
 async function analyzeDocuments(req, res, next) {
   try {
     const contentType = String(req.headers?.['content-type'] || '').toLowerCase();
@@ -804,7 +838,7 @@ async function analyzeDocuments(req, res, next) {
     let fields = {};
 
     if (contentType.includes('multipart/form-data')) {
-      const parsed = await readMultipartRequest(req);
+      const parsed = await readMultipartRequest(req, MAX_EVALUATION_REQUEST_BYTES);
       files = parsed.files || [];
       fields = parsed.fields || {};
     } else {
@@ -824,6 +858,12 @@ async function analyzeDocuments(req, res, next) {
 
     if (files.length === 0) {
       return res.status(400).json({ success: false, error: 'At least one document file is required for analysis.' });
+    }
+    if (files.length > MAX_EVALUATION_ANALYSIS_FILES) {
+      return res.status(400).json({
+        success: false,
+        error: `Too many files (${files.length}). Please scan up to ${MAX_EVALUATION_ANALYSIS_FILES} files per batch (recommended: 3–5 PDFs per batch).`,
+      });
     }
 
     // Validate all uploaded files against repo constants
@@ -892,6 +932,7 @@ async function analyzeDocuments(req, res, next) {
 
     // Persist uploaded bytes through existing R2/S3 storage (rfqAttachmentService)
     // and assign durable UUID doc_ids so every evidence citation resolves to a stored file.
+    const scanStartMs = Date.now();
     const allChunks = [];
     const storedDocs = [];
     for (let i = 0; i < files.length; i += 1) {
@@ -902,24 +943,31 @@ async function analyzeDocuments(req, res, next) {
       let storageAvailable = false;
 
       if (f.buffer && f.buffer.length > 0) {
-        const stored = await rfqAttachmentService.saveAttachment(
-          {
-            fileName: f.filename,
-            mimeType: f.mimeType,
-            content: f.buffer.toString('base64'),
-          },
-          evaluationEvidenceQueries.EVALUATION_DOCUMENT_STORAGE_CONFIG
-        );
-        if (stored?.status === rfqAttachmentService.ATTACHMENT_STATUS.SAVED && stored.attachment?.id) {
-          docId = stored.attachment.id;
-          storageKey = stored.attachment.id;
-          storageProvider = 'r2';
-          storageAvailable = true;
-        } else {
-          logger.warn('Evaluation document bytes were not persisted to object storage; marking unavailable', {
+        try {
+          const stored = await rfqAttachmentService.saveAttachment(
+            {
+              fileName: f.filename,
+              mimeType: f.mimeType,
+              content: f.buffer.toString('base64'),
+            },
+            evaluationEvidenceQueries.EVALUATION_DOCUMENT_STORAGE_CONFIG
+          );
+          if (stored?.status === rfqAttachmentService.ATTACHMENT_STATUS.SAVED && stored.attachment?.id) {
+            docId = stored.attachment.id;
+            storageKey = stored.attachment.id;
+            storageProvider = 'r2';
+            storageAvailable = true;
+          } else {
+            logger.warn('Evaluation document bytes were not persisted to object storage; marking unavailable', {
+              filename: f.filename,
+              status: stored?.status || 'UNKNOWN',
+              error: stored?.error || null,
+            }, 'EVALUATION_CONTROLLER');
+          }
+        } catch (storageErr) {
+          logger.warn('Evaluation document R2 upload threw; marking unavailable and continuing', {
             filename: f.filename,
-            status: stored?.status || 'UNKNOWN',
-            error: stored?.error || null,
+            error: storageErr?.message,
           }, 'EVALUATION_CONTROLLER');
         }
       } else {
@@ -940,15 +988,52 @@ async function analyzeDocuments(req, res, next) {
         uploaded_by: firstText(req.user?.email, req.user?.name, req.user?.id),
       });
 
-      const docChunks = await parseDocument({
-        document_id: docId,
-        filename: f.filename,
-        mime_type: f.mimeType,
-        buffer: f.buffer,
-        text: f.text,
-        authorityOverride: f.authorityOverride || null,
-      });
-      allChunks.push(...docChunks);
+      try {
+        if (Date.now() - scanStartMs >= EVALUATION_SCAN_DEADLINE_MS) {
+          allChunks.push({
+            document_id: docId,
+            filename: f.filename,
+            mime_type: f.mimeType,
+            inferred_doc_authority: 'SELF_DECLARED_PROFILE',
+            unit_type: 'page',
+            unit_ref: '1',
+            section_heading: `${f.filename} (Scan Time Budget Reached — Manual Review Required)`,
+            text: '',
+            ocr_used: false,
+            extraction_status: 'PARSE_ERROR',
+          });
+        } else {
+          const docChunks = await documentParserRegistry.parseDocument({
+            document_id: docId,
+            filename: f.filename,
+            mime_type: f.mimeType,
+            buffer: f.buffer,
+            text: f.text,
+            authorityOverride: f.authorityOverride || null,
+          });
+          allChunks.push(...docChunks);
+        }
+      } catch (parseErr) {
+        logger.warn('Evaluation document parse failed; recording PARSE_ERROR chunk and continuing', {
+          filename: f.filename,
+          error: parseErr?.message,
+        }, 'EVALUATION_CONTROLLER');
+        allChunks.push({
+          document_id: docId,
+          filename: f.filename,
+          mime_type: f.mimeType,
+          inferred_doc_authority: 'SELF_DECLARED_PROFILE',
+          unit_type: 'page',
+          unit_ref: '1',
+          section_heading: `${f.filename} (Parse Error)`,
+          text: '',
+          ocr_used: false,
+          extraction_status: 'PARSE_ERROR',
+        });
+      } finally {
+        // Release raw PDF buffer immediately after upload + extraction to keep Worker RAM bounded.
+        f.buffer = null;
+      }
     }
 
     const result = await runEvaluationPipeline({
@@ -1164,6 +1249,7 @@ async function downloadEvaluationDocument(req, res, next) {
     res.setHeader('Content-Type', mimeType);
     res.setHeader('Content-Length', String(loaded.content.length));
     res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     return res.status(200).send(loaded.content);

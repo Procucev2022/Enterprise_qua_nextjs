@@ -422,10 +422,18 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
     return { linked: false, run: null, reason: 'ALREADY_LINKED' };
   }
 
-  const updateRunSql = `UPDATE vendor_evaluation_runs SET evaluation_id = $1 WHERE run_id = $2`;
-  await pool.query(updateRunSql, [evaluationId, runId], { d1: true, d1Text: updateRunSql });
+  // Atomic conditional UPDATE so concurrent submits with the same run_id cannot both succeed
+  const updateRunSql = `UPDATE vendor_evaluation_runs
+    SET evaluation_id = $1
+    WHERE run_id = $2 AND (evaluation_id IS NULL OR evaluation_id = $1)`;
+  const updateRes = await pool.query(updateRunSql, [evaluationId, runId], { d1: true, d1Text: updateRunSql });
+  if (typeof updateRes?.rowCount === 'number' && updateRes.rowCount === 0) {
+    return { linked: false, run: null, reason: 'ALREADY_LINKED' };
+  }
 
-  const updateDocsSql = `UPDATE vendor_evaluation_documents SET evaluation_id = $1 WHERE run_id = $2`;
+  const updateDocsSql = `UPDATE vendor_evaluation_documents
+    SET evaluation_id = $1
+    WHERE run_id = $2 AND (evaluation_id IS NULL OR evaluation_id = $1)`;
   await pool.query(updateDocsSql, [evaluationId, runId], { d1: true, d1Text: updateDocsSql });
 
   // Recompute contradiction flags deterministically from submitted self-scores vs server-stored AI raw_scores

@@ -79,6 +79,18 @@ function toText(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 }
 
+function evaluationTimeMs(record: Partial<VendorEvaluationRecord> | null | undefined): number {
+  if (!record?.submissionDate) return 0;
+  const parsed = Date.parse(record.submissionDate);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function compareNewestEvaluation(a: VendorEvaluationRecord, b: VendorEvaluationRecord): number {
+  const diff = evaluationTimeMs(b) - evaluationTimeMs(a);
+  if (diff !== 0) return diff;
+  return String(b.id || '').localeCompare(String(a.id || ''));
+}
+
 function findEvaluation(
   records: VendorEvaluationRecord[] | undefined,
   vendorId: string,
@@ -89,15 +101,19 @@ function findEvaluation(
   const lowerId = vendorId.toLowerCase();
   const lowerName = (vendorName || '').trim().toLowerCase();
   const lowerEmail = (vendorEmail || '').trim().toLowerCase();
-  return (
-    list.find((e) => e.vendorId === vendorId || (e.vendorName || '').toLowerCase() === lowerId) ??
-    list.find(
-      (e) =>
-        (lowerEmail !== '' && (e.email || '').trim().toLowerCase() === lowerEmail) ||
-        (lowerName !== '' && (e.vendorName || '').trim().toLowerCase() === lowerName)
-    ) ??
-    null
+  const idMatches = list.filter((e) => e.vendorId === vendorId || (e.vendorName || '').toLowerCase() === lowerId);
+  if (idMatches.length > 0) {
+    return [...idMatches].sort(compareNewestEvaluation)[0];
+  }
+  const fallbackMatches = list.filter(
+    (e) =>
+      (lowerEmail !== '' && (e.email || '').trim().toLowerCase() === lowerEmail) ||
+      (lowerName !== '' && (e.vendorName || '').trim().toLowerCase() === lowerName)
   );
+  if (fallbackMatches.length > 0) {
+    return [...fallbackMatches].sort(compareNewestEvaluation)[0];
+  }
+  return null;
 }
 
 function resolveBuyerAttribution(
@@ -363,10 +379,18 @@ export default function VendorEvaluationSummary({
 
     const eval360ByVendor = new Map<string, VendorEvaluation360Record>();
     if (isManagementMode) {
+      const setIfNewer = (key: string, rec: VendorEvaluation360Record) => {
+        const existing = eval360ByVendor.get(key);
+        const recMs = Date.parse(rec.evaluatedAt || rec.latestActivityAt || '') || 0;
+        const extMs = existing ? Date.parse(existing.evaluatedAt || existing.latestActivityAt || '') || 0 : -1;
+        if (!existing || recMs >= extMs) {
+          eval360ByVendor.set(key, rec);
+        }
+      };
       eval360Records.forEach((rec) => {
-        if (rec.vendorId) eval360ByVendor.set(rec.vendorId.toLowerCase(), rec);
-        if (rec.vendorEmail) eval360ByVendor.set(rec.vendorEmail.toLowerCase(), rec);
-        if (rec.vendorName) eval360ByVendor.set(rec.vendorName.toLowerCase(), rec);
+        if (rec.vendorId) setIfNewer(rec.vendorId.toLowerCase(), rec);
+        if (rec.vendorEmail) setIfNewer(rec.vendorEmail.toLowerCase(), rec);
+        if (rec.vendorName) setIfNewer(rec.vendorName.toLowerCase(), rec);
       });
     }
 

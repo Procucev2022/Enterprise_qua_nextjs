@@ -17,7 +17,7 @@ function setupStoreDb() {
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL, raw TEXT NOT NULL);
     CREATE TABLE rfqs (id TEXT PRIMARY KEY, rfq_number TEXT, status TEXT, sourcing_mode TEXT,
       created_at TEXT NOT NULL, raw TEXT NOT NULL);
-    CREATE TABLE evaluations (id TEXT PRIMARY KEY, vendor_id TEXT, status TEXT, created_at TEXT NOT NULL, raw TEXT NOT NULL);
+    CREATE TABLE evaluations (id TEXT PRIMARY KEY, vendor_id TEXT, status TEXT, created_at TEXT NOT NULL, updated_at TEXT, raw TEXT NOT NULL);
     CREATE TABLE vendor_catalogue (id TEXT PRIMARY KEY, vendor_id TEXT, created_at TEXT NOT NULL, raw TEXT NOT NULL);
     CREATE TABLE buyer_accounts (id TEXT PRIMARY KEY, corporate_email TEXT, is_active INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL, raw TEXT NOT NULL);
@@ -33,7 +33,7 @@ function setupStoreDb() {
   vendor.run('v-inactive', 'off@example.com', 'Cables', 'INACTIVE', 'self', at(2), at(2), JSON.stringify({ id: 'v-inactive', status: 'INACTIVE' }));
   vendor.run('v-owned', 'owned@example.com', 'Cables', 'verified', 'buyer_uploaded', at(3), at(3), JSON.stringify({ id: 'v-owned', buyerId: 'b-1' }));
   db.prepare('INSERT INTO rfqs VALUES (?, ?, ?, ?, ?, ?)').run('rfq-1', 'RFQ-1', 'Open', 'mode_1', at(4), JSON.stringify({ id: 'rfq-1' }));
-  db.prepare('INSERT INTO evaluations VALUES (?, ?, ?, ?, ?)').run('ev-1', 'v-public', 'done', at(5), JSON.stringify({ id: 'ev-1' }));
+  db.prepare('INSERT INTO evaluations VALUES (?, ?, ?, ?, ?, ?)').run('ev-1', 'v-public', 'done', at(5), at(5), JSON.stringify({ id: 'ev-1' }));
   db.prepare('INSERT INTO vendor_catalogue VALUES (?, ?, ?, ?)').run('cat-1', 'v-public', at(6), JSON.stringify({ id: 'cat-1' }));
   const account = db.prepare('INSERT INTO buyer_accounts VALUES (?, ?, ?, ?, ?)');
   account.run('b-1', 'one@example.com', 0, at(7), JSON.stringify({ id: 'b-1' }));

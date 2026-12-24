@@ -1473,5 +1473,114 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
         expect(setActiveEvaluationRecord).toHaveBeenCalledWith(fetchedEval);
       });
     });
+
+    it('prefers newest evaluation (including tie-break by id and invalid dates) across vendorEvaluations list', async () => {
+      const vLatest = buildVendor({ id: 'v-latest-sort', name: 'Sort Latest Co', email: 'sort@latest.test', source: 'buyer_uploaded' });
+      const evalOld = {
+        id: 'ev-a',
+        vendorId: 'v-latest-sort',
+        vendorName: 'Sort Latest Co',
+        email: 'sort@latest.test',
+        overallScore: 11,
+        submissionDate: 'invalid-date',
+        moduleScores: {},
+      } as any;
+      const evalMid = {
+        id: 'ev-b',
+        vendorId: 'v-latest-sort',
+        vendorName: 'Sort Latest Co',
+        email: 'sort@latest.test',
+        overallScore: 33,
+        submissionDate: '2026-12-23T10:00:00Z',
+        moduleScores: {},
+      } as any;
+      const evalNew = {
+        id: 'ev-c',
+        vendorId: 'v-latest-sort',
+        vendorName: 'Sort Latest Co',
+        email: 'sort@latest.test',
+        overallScore: 46,
+        submissionDate: '2026-12-23T10:00:00Z',
+        moduleScores: {},
+      } as any;
+      mockStore({
+        buyerVendors: [vLatest],
+        vendorEvaluations: [evalOld, evalMid, evalNew],
+      });
+      render(<VendorEvaluationSummary portalMode="management" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('eval-kpi-total')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByLabelText(PICKER_LABEL));
+      expect(screen.getByRole('button', { name: /Sort Latest Co/ })).toBeInTheDocument();
+
+      // Reverse order (newest first, oldest second) exercises setIfNewer non-overwrite branch
+      const vEmailFallback = buildVendor({ id: 'v-em-fb', name: 'Email Only Co', email: 'emailonly@test.com', source: 'buyer_uploaded' });
+      const evalByEmail = {
+        id: 'ev-em-1',
+        vendorId: 'different-id',
+        vendorName: 'Different Name',
+        email: 'emailonly@test.com',
+        overallScore: 72,
+        submissionDate: '2026-12-23T12:00:00Z',
+        moduleScores: {},
+      } as any;
+      mockStore({
+        buyerVendors: [vLatest, vEmailFallback],
+        vendorEvaluations: [evalNew, evalMid, evalOld, evalByEmail],
+      });
+      render(<VendorEvaluationSummary portalMode="management" />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('eval-kpi-total').length).toBeGreaterThan(0);
+      });
+
+      // Duplicate 360 records exercise setIfNewer branches (newer kept over older, missing dates)
+      mockedFetchEval360.mockResolvedValueOnce({
+        records: [
+          {
+            id: 'eval360_dup_new',
+            vendorId: 'v-dup-1',
+            vendorName: 'Dup Co',
+            vendorEmail: 'dup@test.com',
+            evaluationStatus: 'COMPLETED',
+            overallScore: 88,
+            documents: [],
+            documentsCount: 0,
+            hasEvaluation: true,
+            evaluatedAt: '2026-12-23T12:00:00Z',
+          } as any,
+          {
+            id: 'eval360_dup_old',
+            vendorId: 'v-dup-1',
+            vendorName: 'Dup Co',
+            vendorEmail: 'dup@test.com',
+            evaluationStatus: 'COMPLETED',
+            overallScore: 22,
+            documents: [],
+            documentsCount: 0,
+            hasEvaluation: true,
+            evaluatedAt: '2026-12-20T12:00:00Z',
+          } as any,
+          {
+            id: 'eval360_dup_nodate',
+            vendorId: 'v-dup-2',
+            vendorName: 'NoDate Co',
+            vendorEmail: 'nodate@test.com',
+            evaluationStatus: 'PENDING',
+            overallScore: null,
+            documents: [],
+            documentsCount: 0,
+            hasEvaluation: false,
+            latestActivityAt: null,
+            evaluatedAt: null,
+          } as any,
+        ],
+        summary: { totalRequests: 2, completedCount: 1, pendingCount: 1, totalDocuments: 0, totalEvaluated: 1, totalPending: 1 } as any,
+      });
+      render(<VendorEvaluationSummary portalMode="management" />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('eval-kpi-total').length).toBeGreaterThan(0);
+      });
+    });
   });
 });

@@ -3817,7 +3817,7 @@ async function getEvaluationsForVendorFromDB(vendorId, limit = 1) {
   if (!normalizedVendorId) return [];
   const requestedRows = Number.parseInt(limit, 10);
   const rowLimit = Math.min(Math.max(Number.isInteger(requestedRows) ? requestedRows : 1, 1), VENDOR_EVALUATION_LOOKUP_MAX_ROWS);
-  const sql = 'SELECT raw FROM evaluations WHERE vendor_id = $1 ORDER BY created_at DESC LIMIT $2';
+  const sql = 'SELECT raw FROM evaluations WHERE vendor_id = $1 ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC, id DESC LIMIT $2';
   const result = await pool.query(sql, [normalizedVendorId, rowLimit], {
     d1: true,
     d1Text: sql,
@@ -4834,7 +4834,7 @@ function buildRecentRowsStatement(selectSql, d1SelectSql, limit) {
   };
 }
 
-const RECENT_EVALUATIONS_SQL = 'SELECT raw FROM evaluations ORDER BY created_at DESC';
+const RECENT_EVALUATIONS_SQL = 'SELECT raw FROM evaluations ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC, id DESC';
 const RECENT_CATALOGUE_SQL = 'SELECT raw FROM vendor_catalogue ORDER BY created_at DESC';
 const RECENT_PAYMENT_LINKS_SQL = 'SELECT raw FROM payment_links ORDER BY created_at DESC';
 const RECENT_BUYER_ACCOUNTS_SQL = `SELECT b.id, b.is_active, b.raw
