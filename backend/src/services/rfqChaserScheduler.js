@@ -1121,6 +1121,9 @@ async function _recordAttemptOnRfq(targetRfq, targetVendor, result, followUpOpti
     // Cron batch: the cached RFQ is saved once at the end of the batch, so the
     // attempt is written onto it (a separate save would be overwritten).
     obdVoiceService.recordCallAttempt(targetRfq, targetVendor, result);
+    if (followUpOptions.rfqCache instanceof Map && !followUpOptions.rfqCache.has(targetRfq.rfqNumber)) {
+      followUpOptions.rfqCache.set(targetRfq.rfqNumber, targetRfq);
+    }
     followUpOptions.updatedRfqNumbers.add(targetRfq.rfqNumber);
     return;
   }
@@ -1770,6 +1773,7 @@ async function dispatchDueChaserJobs(limit = 25) {
     persist: false,
     preferFallback: true,
     updatedRfqNumbers,
+    rfqCache,
     firedJobIds,
   };
   let sent = 0;
