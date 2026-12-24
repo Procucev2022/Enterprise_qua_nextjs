@@ -502,6 +502,7 @@ async function parseEmailMessage(rawBuffer) {
     inReplyTo: String(parsed.inReplyTo || '').trim(),
     references: referencesText(parsed.references),
     automatedReason: detectAutomatedMessage(parsed.headers),
+    isProcucevSystemMessage: headerText(parsed.headers, 'x-procucev-system').trim() === '1',
   };
 }
 
@@ -619,6 +620,7 @@ async function prepareEmailForExtraction({ fileName, content }) {
     inReplyTo: message.inReplyTo || '',
     references: message.references || '',
     automatedReason: message.automatedReason || null,
+    isProcucevSystemMessage: Boolean(message.isProcucevSystemMessage),
   });
 
   if (!hasExtractableContent) {

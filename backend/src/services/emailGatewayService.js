@@ -1872,20 +1872,21 @@ async function extractRfqReferenceFromEmail(message, { vendorRecord = null, allo
  * Detects whether an email is outbound or sent from the platform itself,
  * so it is never treated as an inbound requisition or vendor quotation reply.
  */
+function normalizeMailboxAddress(value) {
+  const address = String(value || '').trim().match(/<\s*([^<>]+)\s*>/);
+  const bare = (address ? address[1] : String(value || '')).trim().toLowerCase();
+  const atIdx = bare.indexOf('@');
+  if (atIdx === -1) return bare;
+  const local = bare.slice(0, atIdx).split('+')[0];
+  const domain = bare.slice(atIdx + 1);
+  const normalizedLocal = domain === 'gmail.com' || domain === 'googlemail.com' ? local.replace(/\./g, '') : local;
+  return `${normalizedLocal}@${domain}`;
+}
+
 function isOutgoingSystemMessage(message, config = {}) {
   if (!message || !message.fromAddress) return false;
   const senderEmail = String(message.fromAddress).trim().toLowerCase();
-  const normalizeAddress = (value) => {
-    const address = String(value || '').trim().match(/<\s*([^<>]+)\s*>/);
-    const bare = (address ? address[1] : String(value || '')).trim().toLowerCase();
-    const atIdx = bare.indexOf('@');
-    if (atIdx === -1) return bare;
-    const local = bare.slice(0, atIdx).split('+')[0];
-    const domain = bare.slice(atIdx + 1);
-    const normalizedLocal = domain === 'gmail.com' || domain === 'googlemail.com' ? local.replace(/\./g, '') : local;
-    return `${normalizedLocal}@${domain}`;
-  };
-  const normalizedSender = normalizeAddress(senderEmail);
+  const normalizedSender = normalizeMailboxAddress(senderEmail);
   const platformSenders = [
     config.user,
     config.address,
@@ -1901,10 +1902,100 @@ function isOutgoingSystemMessage(message, config = {}) {
     process.env.VENDOR_SMTP_FROM,
     process.env.QUOTE_ALERT_GMAIL_SENDER_EMAIL,
   ]
-    .map(normalizeAddress)
+    .map(normalizeMailboxAddress)
     .filter(Boolean);
 
   return platformSenders.includes(normalizedSender);
+}
+
+const SYSTEM_TEMPLATE_BODY_MARKERS = [
+  'rfq invitation\ngreetings from procucev',
+  'quotation could not be processed',
+  'your quotation has been received',
+];
+
+function isVendorDirectSelfSender(message, config = {}) {
+  if (!message || !message.fromAddress || !config?.isVendorMailbox || config?.isInviteOnlyMailbox) return false;
+  const directMailbox = normalizeMailboxAddress(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || config.address || config.user);
+  if (!directMailbox) return false;
+  return normalizeMailboxAddress(message.fromAddress) === directMailbox;
+}
+
+function hasPriceTableAndRfqHint(message = {}) {
+  const subject = String(message.subject || '');
+  const body = String(message.bodyText || message.rawBodyText || '');
+  const hasRfqRef = /RFQ[A-Z0-9-]{6,}/i.test(`${subject}\n${body}`);
+  const hasRateLine = /\|[^|\n]+\|\s*(?:₹|rs\.?|inr|usd|\$)?\s*[1-9]\d*(?:[.,]\d+)?/i.test(body)
+    || /\b(?:unit\s*price|rate)\b[^\n]{0,30}[1-9]\d*/i.test(body);
+  return hasRfqRef && hasRateLine;
+}
+
+function isManualInternalProxyCandidate(message, config = {}) {
+  if (!isVendorDirectSelfSender(message, config)) return false;
+  if (message.isProcucevSystemMessage === true) return false;
+  if (message.automatedReason) return false;
+  if (isBounceOrAutoReplyMessage(message)) return false;
+  if (isOwnNoticeSubject(message.subject)) return false;
+  const strippedLower = String(message.bodyText || '').trim().toLowerCase();
+  if (SYSTEM_TEMPLATE_BODY_MARKERS.some((marker) => strippedLower.includes(marker))) return false;
+  return hasPriceTableAndRfqHint(message);
+}
+
+function resolveProxyTargetVendorFromRemarks(message = {}, targetRfq = null) {
+  if (!targetRfq) return { status: 'not_found', vendor: null, vendorEmail: null, matches: 0 };
+  const body = String(message.bodyText || message.rawBodyText || '');
+  const remarksMatch = body.match(/(?:^|\n)\s*remarks?\s*[:\-]\s*(.+?)(?=\n\s*\n|\n\s*(?:on\s+.+wrote:|regards|thanks|thank\s+you|best\s+regards)|$)/is);
+  const remarksText = remarksMatch ? remarksMatch[1].trim() : '';
+  if (!remarksText) return { status: 'not_found', vendor: null, vendorEmail: null, matches: 0 };
+
+  // Candidate pool: existing quotes + assigned vendors on this RFQ (deduped by vendorId)
+  const candidatesById = new Map();
+  const addCandidate = (entry) => {
+    if (!entry) return;
+    const vid = String(entry.vendorId || entry.id || '').trim();
+    if (!vid) return;
+    const existing = candidatesById.get(vid) || {};
+    candidatesById.set(vid, {
+      id: vid,
+      name: entry.vendorName || entry.name || existing.name || '',
+      email: (entry.vendorEmail || entry.email || entry.corporateEmail || existing.email || '').trim().toLowerCase(),
+      category: entry.vendorCategory || entry.category || existing.category || 'Client List',
+      ...existing,
+    });
+  };
+  (Array.isArray(targetRfq.quotes) ? targetRfq.quotes : []).forEach(addCandidate);
+  (Array.isArray(targetRfq.assignedVendors) ? targetRfq.assignedVendors : []).forEach(addCandidate);
+  const candidates = Array.from(candidatesById.values());
+
+  // Priority 1: exact email match in Remarks
+  const emailMatchesInText = (remarksText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [])
+    .map((e) => e.trim().toLowerCase());
+  if (emailMatchesInText.length > 0) {
+    const emailSet = new Set(emailMatchesInText);
+    const matched = candidates.filter((c) => c.email && emailSet.has(c.email));
+    if (matched.length === 1) {
+      return { status: 'matched', vendor: matched[0], vendorEmail: matched[0].email, matches: 1 };
+    }
+    if (matched.length > 1) {
+      return { status: 'ambiguous', vendor: null, vendorEmail: null, matches: matched.length };
+    }
+    return { status: 'not_found', vendor: null, vendorEmail: null, matches: 0 };
+  }
+
+  // Priority 2: exact normalized unique company name match in Remarks
+  const normRemarks = normalizeCompanyName(remarksText);
+  if (!normRemarks) return { status: 'not_found', vendor: null, vendorEmail: null, matches: 0 };
+  const nameMatched = candidates.filter((c) => {
+    const normName = normalizeCompanyName(c.name);
+    return normName && (normRemarks === normName || normRemarks.includes(normName));
+  });
+  if (nameMatched.length === 1) {
+    return { status: 'matched', vendor: nameMatched[0], vendorEmail: nameMatched[0].email || null, matches: 1 };
+  }
+  if (nameMatched.length > 1) {
+    return { status: 'ambiguous', vendor: null, vendorEmail: null, matches: nameMatched.length };
+  }
+  return { status: 'not_found', vendor: null, vendorEmail: null, matches: 0 };
 }
 
 /**
@@ -3891,6 +3982,8 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
 
   const quoteCurrency = normalizeCurrencyCode(extraction.currency || targetRfq.currency);
   const quoteCurrencyName = resolveCurrencyNameForCode(quoteCurrency, extraction.currencyName || targetRfq.currencyName);
+  const isInternalProxy = Boolean(attribution?.isInternalProxy);
+  const onBehalfOfVendorEmail = attribution?.onBehalfOfVendorEmail || actualVendorEmail || null;
   const quote = {
     ...(existingVendorQuote?.id ? { id: existingVendorQuote.id } : {}),
     vendorId: vendorRecord.id,
@@ -3911,10 +4004,11 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     paymentTerms: extraction.paymentTerms || existingVendorQuote?.paymentTerms || '',
     remarks: extraction.remarks || existingVendorQuote?.remarks || 'Email quotation submitted',
     submittedAt: new Date().toISOString(),
-    source: 'email',
-    submissionMethod: 'Email Submission',
+    source: isInternalProxy ? 'email_internal_proxy' : 'email',
+    submissionMethod: isInternalProxy ? 'Email Internal Proxy' : 'Email Submission',
     sourceMessageId: message.messageId || null,
     submittedByEmail: message.fromAddress || null,
+    ...(isInternalProxy && onBehalfOfVendorEmail ? { onBehalfOfVendorEmail } : {}),
     ...(isCcAttributed ? { ccAttributed: true, actualVendorEmail } : {}),
     ...(replyRecipients.ccList.length > 0 ? { ccRecipients: replyRecipients.ccList } : {}),
     lineItemQuotes: computedLines.length > 0 ? computedLines : (extraction.lineItemQuotes || existingVendorQuote?.lineItemQuotes || []),
@@ -4344,13 +4438,17 @@ async function processMessage(rawSource, config = resolveConfig()) {
   // check doesn't look at. Both report the same outcome (SKIPPED_OUTBOUND) —
   // there is nothing behaviourally different about "own address" vs "own
   // system message" once either is true, both stop here with no reply sent.
+  let isInternalProxyMessage = false;
   if (isOutgoingSystemMessage(message, config) && !hasTrustedForwarderBuyerContext(message, config)) {
-    logger.info(`Skipping outbound system message from ${message.fromAddress}`, { subject: message.subject }, 'EMAIL_GATEWAY');
-    return {
-      status: INGESTION_OUTCOME.SKIPPED_OUTBOUND,
-      detail: 'Skipped self-sent or outbound system message',
-      message,
-    };
+    if (!isManualInternalProxyCandidate(message, config)) {
+      logger.info(`Skipping outbound system message from ${message.fromAddress}`, { subject: message.subject }, 'EMAIL_GATEWAY');
+      return {
+        status: INGESTION_OUTCOME.SKIPPED_OUTBOUND,
+        detail: 'Skipped self-sent or outbound system message',
+        message,
+      };
+    }
+    isInternalProxyMessage = true;
   }
 
   // A bounce/auto-reply is never a real unauthorized sender — see
@@ -4391,8 +4489,38 @@ async function processMessage(rawSource, config = resolveConfig()) {
     vendorRecord: initialVendorRecord,
     allowInviteFallback: Boolean((initialVendorRecord && !isRegisteredBuyer) || config?.isVendorMailbox),
   });
-  const vendorAttribution = await resolveVendorAttribution(message, targetRfq || null, config);
-  const vendorRecord = vendorAttribution.vendorRecord || initialVendorRecord;
+  const vendorAttribution = isInternalProxyMessage
+    ? { vendorRecord: null, actualVendorEmail: null, isCcAttributed: false, conflict: false, isInternalProxy: true }
+    : await resolveVendorAttribution(message, targetRfq || null, config);
+  let vendorRecord = vendorAttribution.vendorRecord || (isInternalProxyMessage ? null : initialVendorRecord);
+
+  if (isInternalProxyMessage) {
+    if (!targetRfq) {
+      return {
+        status: INGESTION_OUTCOME.SKIPPED_OUTBOUND,
+        detail: 'SKIPPED_AMBIGUOUS_PROXY_VENDOR: no target RFQ resolved for internal proxy reply',
+        message,
+      };
+    }
+    const proxyMatch = resolveProxyTargetVendorFromRemarks(message, targetRfq);
+    if (proxyMatch.status !== 'matched' || !proxyMatch.vendor) {
+      logger.info(`Skipped internal proxy reply on ${targetRfq.rfqNumber}: vendor reference ${proxyMatch.status} (${proxyMatch.matches} match(es))`, {
+        fromAddress: message.fromAddress,
+        subject: message.subject,
+      }, 'EMAIL_GATEWAY');
+      return {
+        status: INGESTION_OUTCOME.SKIPPED_OUTBOUND,
+        detail: `SKIPPED_AMBIGUOUS_PROXY_VENDOR: remarks vendor reference ${proxyMatch.status} (${proxyMatch.matches} match(es))`,
+        message,
+        rfq: targetRfq,
+      };
+    }
+    vendorRecord = proxyMatch.vendor;
+    vendorAttribution.vendorRecord = proxyMatch.vendor;
+    vendorAttribution.actualVendorEmail = proxyMatch.vendorEmail;
+    vendorAttribution.onBehalfOfVendorEmail = proxyMatch.vendorEmail;
+    return await processVendorQuoteMessage(message, targetRfq, vendorRecord, vendorAttribution);
+  }
 
   // Network Invite mailbox (`VENDOR_INVITE_EMAIL_ADDRESS`) is strictly portal-only:
   // never create bids/quotations or fall through to buyer RFQ creation.
@@ -6022,6 +6150,8 @@ const emailGateway = {
   resolveVendorByCompanyName,
   escalateEmailFailureToCm,
   processCompanyNameOnlyQuoteMessage,
+  isManualInternalProxyCandidate,
+  resolveProxyTargetVendorFromRemarks,
 };
 
 function detectEmailNotificationMode(message, sourcingMode) {

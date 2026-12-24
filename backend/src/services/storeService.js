@@ -6701,6 +6701,30 @@ class StoreService {
     const previousQuote = incomingQuote?.vendorId
       ? existingQuotes.find((q) => q && String(q.vendorId) === String(incomingQuote.vendorId))
       : null;
+    // Defense-in-depth: re-applying the exact same sourceMessageId must never bump
+    // submissionCount, flip hasResubmitted to true, or record a fake changedFields: [] revision.
+    if (
+      previousQuote &&
+      incomingQuote?.sourceMessageId &&
+      previousQuote.sourceMessageId &&
+      String(incomingQuote.sourceMessageId).trim() === String(previousQuote.sourceMessageId).trim()
+    ) {
+      return {
+        ...previousQuote,
+        id: previousQuote.id || incomingQuote.id,
+        submissionCount: previousQuote.submissionCount ?? 1,
+        revisionCount: previousQuote.revisionCount ?? 0,
+        hasResubmitted: Boolean(previousQuote.hasResubmitted),
+        finalUnitPrice: previousQuote.finalUnitPrice ?? null,
+        finalNegotiatedPrice: previousQuote.finalNegotiatedPrice ?? null,
+        ...(Array.isArray(previousQuote.lineItemQuotes)
+          ? { lineItemQuotes: previousQuote.lineItemQuotes.map((li) => ({ ...li })) }
+          : {}),
+        ...(Array.isArray(previousQuote.revisionHistory) && previousQuote.revisionHistory.length > 0
+          ? { revisionHistory: previousQuote.revisionHistory.map((r) => ({ ...r })) }
+          : {}),
+      };
+    }
     const prevLines = Array.isArray(previousQuote?.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
 
     const prevCount = previousQuote
@@ -6819,6 +6843,7 @@ class StoreService {
             submissionNumber: submissionCount,
             timestamp: incomingQuote?.submittedAt || new Date().toISOString(),
             submittedByEmail: incomingQuote?.submittedByEmail || null,
+            ...(incomingQuote?.onBehalfOfVendorEmail ? { onBehalfOfVendorEmail: incomingQuote.onBehalfOfVendorEmail } : {}),
             sourceMessageId: incomingQuote?.sourceMessageId || null,
             source: incomingQuote?.source || 'portal',
             changedFields,
@@ -7110,13 +7135,30 @@ class StoreService {
 
       const resolvedQuoteId = existingVendorQuote?.id || durableQuoteId;
       const durableQuote = { ...quote, id: resolvedQuoteId };
+      // Clone RFQ and quotes array deeply enough so a compare-and-swap retry never
+      // mutates the snapshot's quotes in place and double-increments submissionCount.
+      const isolatedRfq = {
+        ...rfq,
+        quotes: Array.isArray(rfq.quotes)
+          ? rfq.quotes.map((q) => (q && typeof q === 'object'
+            ? {
+              ...q,
+              ...(Array.isArray(q.lineItemQuotes) ? { lineItemQuotes: q.lineItemQuotes.map((li) => (li && typeof li === 'object' ? { ...li } : li)) } : {}),
+              ...(Array.isArray(q.revisionHistory) ? { revisionHistory: q.revisionHistory.map((entry) => (entry && typeof entry === 'object' ? { ...entry } : entry)) } : {}),
+            }
+            : q))
+          : [],
+      };
+      const previousRfqs = this.rfqs.slice();
       const cachedIndex = this.rfqs.findIndex((item) => item.id === rfq.id);
-      const previousCached = cachedIndex === -1 ? null : this.rfqs[cachedIndex];
-      if (cachedIndex === -1) this.rfqs.unshift(rfq);
-      else this.rfqs[cachedIndex] = rfq;
-      const updatedRFQ = this.addQuoteToRFQ(rfq.id, durableQuote, { persist: false, notify: false });
-      if (cachedIndex === -1) this.rfqs = this.rfqs.filter((item) => item.id !== rfq.id);
-      else this.rfqs[cachedIndex] = previousCached;
+      if (cachedIndex === -1) this.rfqs.unshift(isolatedRfq);
+      else this.rfqs[cachedIndex] = isolatedRfq;
+      let updatedRFQ;
+      try {
+        updatedRFQ = this.addQuoteToRFQ(isolatedRfq.id, durableQuote, { persist: false, notify: false });
+      } finally {
+        this.rfqs = previousRfqs;
+      }
       if (!updatedRFQ) return null;
 
       const isV0Durable = this.isV0SourcingMode(rfq.sourcingMode);
