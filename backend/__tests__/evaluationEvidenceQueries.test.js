@@ -616,4 +616,55 @@ describe('evaluationEvidenceQueries — Dual-DB (.rows normalization) & SQLite M
     expect(consolidated.run.identity_status).toBe('MISMATCH');
     expect(consolidated.linkedRunIds).toEqual(['r1', 'r2']);
   });
+
+  test('saveEvaluationRunAndDocuments uses atomic batchD1 and logs+rethrows on batch failure', async () => {
+    const d1Bridge = require('../src/db/d1Bridge');
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const fakeD1 = {
+      prepare: (sql) => ({
+        _sql: sql,
+        _params: [],
+        bind(...args) {
+          return { _sql: sql, _params: args };
+        },
+      }),
+      batch: jest.fn(),
+    };
+    const getD1Spy = jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(fakeD1);
+    const getD1HttpSpy = jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValueOnce([{ rows: [] }]);
+
+    const runPayload = {
+      run_id: 'run_d1_batch_1',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'gemini-3.5-flash-lite',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 5,
+      evidence_coverage_pct: 4.17,
+      status: 'DISQUALIFIED SUPPLIER',
+      criteria_results: [
+        { ref_id: 'M1-Q1', module: 'M1', raw_score: 4, weighted_score: 5, match_status: 'VERIFIED_MATCH' },
+      ],
+      extracted_facts: [],
+    };
+    const docsPayload = [
+      { doc_id: 'doc_b1', filename: 'a.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_key: 'doc_b1', storage_provider: 'r2' },
+    ];
+
+    const savedId = await evaluationEvidenceQueries.saveEvaluationRunAndDocuments(runPayload, docsPayload, { vendorId: 'v_b1' });
+    expect(savedId).toBe('run_d1_batch_1');
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy.mock.calls[0][1]).toHaveLength(3); // run + 1 evidence + 1 document
+
+    batchSpy.mockRejectedValueOnce(new Error('D1 batch constraint failed'));
+    await expect(
+      evaluationEvidenceQueries.saveEvaluationRunAndDocuments(runPayload, docsPayload, { vendorId: 'v_b1' })
+    ).rejects.toThrow('D1 batch constraint failed');
+
+    batchSpy.mockRestore();
+    getD1Spy.mockRestore();
+    getD1HttpSpy.mockRestore();
+  });
 });

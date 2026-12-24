@@ -8,7 +8,7 @@
  */
 
 const pool = require('./pool');
-const { getD1, batchD1 } = require('./d1Bridge');
+const d1Bridge = require('./d1Bridge');
 const { logger } = require('../services/loggerService');
 const {
   ACCOUNT_DOCUMENT_MAX_BYTES,
@@ -243,11 +243,27 @@ async function saveEvaluationRunAndDocuments(run, storedDocs = [], { evaluationI
 
   const statements = buildRunStatements(run, { evaluationId, vendorId }, storedDocs);
   const resolvedVendorId = vendorId || run.vendor_id || null;
-  const d1 = typeof getD1 === 'function' ? getD1() : null;
+  const d1 = d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient();
 
   if (d1) {
-    // Single atomic D1 batch round trip instead of 26+ sequential HTTP INSERTs
-    await batchD1(d1, statements);
+    // Cloudflare D1 batch() executes inside a single implicit SQLite transaction:
+    // if any statement fails, D1 rolls back the entire batch atomically (no partial writes).
+    try {
+      await d1Bridge.batchD1(d1, statements);
+    } catch (err) {
+      logger.error(
+        'Atomic D1 batch failed while saving vendor evaluation run; transaction rolled back by D1',
+        {
+          runId: run.run_id,
+          evaluationId,
+          vendorId: resolvedVendorId,
+          statements: statements.length,
+          error: err?.message,
+        },
+        'EVAL_EVIDENCE_QUERIES'
+      );
+      throw err;
+    }
   } else {
     for (const stmt of statements) {
       await pool.query(stmt.text, stmt.params, { d1: true, d1Text: stmt.text });
