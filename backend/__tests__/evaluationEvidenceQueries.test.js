@@ -477,4 +477,143 @@ describe('evaluationEvidenceQueries — Dual-DB (.rows normalization) & SQLite M
     expect(res.linked).toBe(false);
     expect(res.reason).toBe('ALREADY_LINKED');
   });
+
+  test('mergeEvidenceEntries and linkMultipleRunsToEvaluation cover single, multi-run consolidated, conflict, and fallback paths', async () => {
+    const merged = evaluationEvidenceQueries.mergeEvidenceEntries([
+      {
+        evidence: [
+          null,
+          { ref_id: '' },
+          { ref_id: 'M1-Q1', raw_score: 4, match_status: 'VERIFIED_MATCH', document_id: 'doc_a' },
+          { ref_id: 'M1-Q2', raw_score: null, match_status: 'NOT_FOUND', document_id: null },
+        ],
+      },
+      {
+        evidence: [
+          { ref_id: 'M1-Q1', raw_score: null, match_status: 'NOT_FOUND', document_id: null },
+          { ref_id: 'M1-Q2', raw_score: 5, match_status: 'VERIFIED_MATCH', document_id: 'doc_b' },
+        ],
+      },
+      {},
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged.find((e) => e.ref_id === 'M1-Q1').document_id).toBe('doc_a');
+    expect(merged.find((e) => e.ref_id === 'M1-Q2').document_id).toBe('doc_b');
+    expect(evaluationEvidenceQueries.mergeEvidenceEntries()).toEqual([]);
+
+    // No storage / empty runIds
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    expect((await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({ runIds: ['r1'], evaluationId: 'e1' })).linked).toBe(false);
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    expect((await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({ evaluationId: 'e1' })).linked).toBe(false);
+
+    // Mock DB for single-run, multi-run, conflict, vendor mismatch, and missing run scenarios
+    const dbRuns = {
+      r1: {
+        run_id: 'r1', evaluation_id: null, vendor_id: 'v1', rubric_version: 'v1.0', prompt_version: 'v2.0',
+        model_id: 'm1', threshold_config_version: 'v1.0', identity_status: 'MATCHED', security_flags_json: '["flag1"]',
+      },
+      r2: {
+        run_id: 'r2', evaluation_id: null, vendor_id: 'v1', rubric_version: 'v1.0', prompt_version: 'v2.0',
+        model_id: 'm2', threshold_config_version: 'v1.0', identity_status: 'MISMATCH', security_flags_json: '[]',
+      },
+      r_other: {
+        run_id: 'r_other', evaluation_id: null, vendor_id: 'v_other', rubric_version: 'v1.0', prompt_version: 'v2.0',
+        model_id: 'm3', threshold_config_version: 'v1.0', identity_status: 'NOT_FOUND_IN_DOC',
+      },
+      r_linked: {
+        run_id: 'r_linked', evaluation_id: 'eval_old', vendor_id: 'v1', rubric_version: 'v1.0', prompt_version: 'v2.0',
+        model_id: 'm4', threshold_config_version: 'v1.0', identity_status: 'NOT_FOUND_IN_DOC',
+      },
+    };
+    jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+      if (sql.includes('SELECT * FROM vendor_evaluation_runs WHERE run_id')) {
+        const found = dbRuns[params[0]];
+        return { rows: found ? [found] : [] };
+      }
+      if (sql.includes('SELECT * FROM vendor_evaluation_evidence WHERE run_id')) {
+        return {
+          rows: params[0] === 'r1'
+            ? [{ run_id: 'r1', ref_id: 'M1-Q1', module: 'M1', raw_score: 4, weighted_score: 5, match_status: 'VERIFIED_MATCH', document_id: 'd1' }]
+            : [{ run_id: 'r2', ref_id: 'M1-Q2', module: 'M1', raw_score: null, weighted_score: 0, match_status: 'EMPTY_FILE', document_id: 'd2' }],
+        };
+      }
+      if (sql.includes('SELECT * FROM vendor_evaluation_documents WHERE evaluation_id')) {
+        return {
+          rows: [
+            { doc_id: 'd1', filename: 'a.pdf', storage_key: 'd1', storage_provider: 'r2' },
+            { doc_id: 'd1', filename: 'dup.pdf', storage_key: 'd1', storage_provider: 'r2' },
+          ],
+        };
+      }
+      if (sql.includes('SELECT * FROM vendor_evaluation_documents WHERE run_id')) {
+        return { rows: [{ doc_id: 'd1', filename: 'a.pdf', storage_key: 'd1', storage_provider: 'r2' }] };
+      }
+      if (sql.includes('SELECT * FROM vendor_evaluation_runs WHERE evaluation_id = $1')) {
+        return { rows: [dbRuns.r1] };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+
+    // Dedup check on getLatestRunForEvaluation combining runDocs + evalDocs
+    const latestDedup = await evaluationEvidenceQueries.getLatestRunForEvaluation('eval_dedup');
+    expect(latestDedup.uploaded_documents).toHaveLength(1);
+
+    // Single run delegation
+    const singleOk = await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({
+      runIds: ['r1'],
+      evaluationId: 'eval_single',
+      vendorId: 'v1',
+    });
+    expect(singleOk.linked).toBe(true);
+    expect(singleOk.linkedRunIds).toEqual(['r1']);
+
+    const singleMiss = await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({
+      runIds: ['r_missing'],
+      evaluationId: 'eval_single',
+      vendorId: 'v1',
+    });
+    expect(singleMiss.linked).toBe(false);
+    expect(singleMiss.linkedRunIds).toEqual([]);
+
+    // Multi-run conflict & vendor mismatch
+    expect((await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({ runIds: ['r1', 'r_linked'], evaluationId: 'e2', vendorId: 'v1' })).reason).toBe('ALREADY_LINKED');
+    expect((await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({ runIds: ['r1', 'r_other'], evaluationId: 'e2', vendorId: 'v1' })).reason).toBe('VENDOR_MISMATCH');
+    expect((await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({ runIds: ['r_missing_1', 'r_missing_2'], evaluationId: 'e2', vendorId: 'v1' })).reason).toBe('RUN_NOT_FOUND');
+
+    // Multi-run without scorer callbacks returns latest linked run
+    const noScorer = await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({
+      runIds: ['r1', 'r2'],
+      evaluationId: 'eval_multi_plain',
+      vendorId: 'v1',
+    });
+    expect(noScorer.linked).toBe(true);
+    expect(noScorer.run.run_id).toBe('r2');
+
+    // Multi-run with scorer callbacks creates consolidated run
+    const consolidated = await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({
+      runIds: ['r1', 'r2'],
+      evaluationId: 'eval_multi_scored',
+      vendorId: 'v1',
+      submittedSelfScores: { 'M1-Q1': 4, 'M1-Q2': 5 },
+      consolidatedRunId: 'run_consolidated_1',
+      getRubricFn: () => ({ version: 'v1.0', criteria: [] }),
+      getThresholdConfigFn: () => ({ version: 'v1.0' }),
+      scoreEvaluationRunFn: () => ({
+        verified_overall_score: 5,
+        indicator_score_found_only: 80,
+        evidence_coverage_pct: 4.17,
+        status: 'DISQUALIFIED SUPPLIER',
+        contradiction_count: 1,
+        conflict_count: 0,
+        security_flags: ['flag1'],
+        manual_review_required: true,
+        criteria_results: [],
+      }),
+    });
+    expect(consolidated.linked).toBe(true);
+    expect(consolidated.run.run_id).toBe('run_consolidated_1');
+    expect(consolidated.run.identity_status).toBe('MISMATCH');
+    expect(consolidated.linkedRunIds).toEqual(['r1', 'r2']);
+  });
 });
