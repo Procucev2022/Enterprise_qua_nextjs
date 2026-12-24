@@ -1285,16 +1285,28 @@ function getFollowUpCallStatusLabel(status: string, isQuoted: boolean): { label:
       className: 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border-slate-300 dark:border-gray-600',
     };
   }
-  if (norm === 'connected' || norm === 'completed') {
+  if (norm === 'connected' || norm === 'completed' || norm === 'answered') {
     return {
       label: 'CONNECTED',
       className: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  if (norm === 'queued' || norm === 'sent' || norm === 'initiated' || norm === 'scheduled') {
+    return {
+      label: 'QUEUED',
+      className: 'bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800',
     };
   }
   if (norm === 'no_answer' || norm === 'voicemail' || norm === 'busy' || norm === 'ringing') {
     return {
       label: 'NO ANSWER',
       className: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+    };
+  }
+  if (norm === 'failed' || norm === 'rate_limited' || norm === 'not_configured' || norm === 'throttled') {
+    return {
+      label: 'FAILED',
+      className: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
     };
   }
   return {
@@ -1492,14 +1504,14 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
   });
 
   const smsTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED'].includes(r.smsPill.label)).length;
-  const callTabCount = enrichedRows.filter((r) => ['CONNECTED', 'NO ANSWER'].includes(r.callPill.label)).length;
+  const callTabCount = enrichedRows.filter((r) => ['CONNECTED', 'NO ANSWER', 'QUEUED'].includes(r.callPill.label)).length;
   const waTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED', 'READ'].includes(r.waPill.label)).length;
   const emailTabCount = enrichedRows.filter((r) => r.emailPill.label === 'REMINDER SENT').length;
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredRows = enrichedRows.filter((row) => {
     if (activeChannelTab === 'sms' && !['SENT', 'DELIVERED'].includes(row.smsPill.label)) return false;
-    if (activeChannelTab === 'call' && row.vendor.call?.status === 'failed') return false;
+    if (activeChannelTab === 'call' && !['CONNECTED', 'NO ANSWER', 'QUEUED'].includes(row.callPill.label)) return false;
     if (activeChannelTab === 'whatsapp' && row.vendor.whatsapp?.status === 'failed') return false;
     if (activeChannelTab === 'email' && row.emailPill.label !== 'REMINDER SENT') return false;
     if (!normalizedQuery) return true;

@@ -4393,11 +4393,22 @@ async function initiateVendorCall(req, res, next) {
       return res.status(409).json({ success: false, alreadyCalledToday: true, error: MANUAL_CALL_ALREADY_TODAY });
     }
 
+    const obdCallRules = require('../services/obdCallRules');
+    const now = new Date();
+    const dayStart = obdCallRules.startOfCallDay(now);
+    const dayStartIso = dayStart.toISOString();
+    const dayEndIso = new Date(dayStart.getTime() + 86400000 - 1).toISOString();
+    const eligible = await rfqChaserScheduler
+      ._countEligibleDailyRfqsForVendor(targetVendor, dayStartIso, dayEndIso, rfq)
+      .catch(() => ({ count: 1 }));
+    const voiceFile = obdCallRules.resolveAggregatedRfqVoiceFile(Math.max(1, eligible?.count || 1));
+
     const callResult = await obdVoiceService.dispatchVendorCall({
       rfq,
       vendor: targetVendor,
       source: 'manual',
       dtmf,
+      ...(voiceFile ? { promptId: voiceFile.fileId, voiceFileName: voiceFile.fileName } : {}),
     });
 
     // The call is already placed (and billed). A failed save must not turn into an
