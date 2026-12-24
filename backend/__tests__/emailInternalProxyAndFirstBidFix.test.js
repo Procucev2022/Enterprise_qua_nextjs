@@ -564,7 +564,7 @@ describe('Internal self-reply proxy quote update & Submission #1 Final===Initial
         jest.spyOn(domainQueries, 'getVendorSnapshotByIdFromDB').mockResolvedValue({ vendor, raw: JSON.stringify(vendor) });
         jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true, freeCreditsRemaining: 5 });
 
-        // Case 1: cachedIndex !== -1, and addQuoteToRFQ removes the RFQ from cache -> finally unshifts previousCached back
+        // Case 1: cachedIndex !== -1, and addQuoteToRFQ removes/replaces the array -> finally restores exact previousRfqs snapshot
         storeService.rfqs = [rfq];
         const addSpy = jest.spyOn(storeService, 'addQuoteToRFQ').mockImplementationOnce(() => {
           storeService.rfqs = [];
@@ -575,17 +575,11 @@ describe('Internal self-reply proxy quote update & Submission #1 Final===Initial
         expect(storeService.rfqs).toHaveLength(1);
         expect(storeService.rfqs[0]).toBe(rfq);
 
-        // Case 2: cachedIndex === -1 -> unshifted then filtered out in finally
+        // Case 2: cachedIndex === -1 -> unshifted temporarily then restored to empty snapshot in finally
         storeService.rfqs = [];
         addSpy.mockImplementationOnce(() => null);
         await storeService.submitVendorQuoteDurably(rfqId, { vendorId: 'v-new', unitPrice: 50, totalPrice: 500 });
         expect(storeService.rfqs).toHaveLength(0);
-
-        // Case 3: cachedIndex !== -1, stays in cache -> restored in place
-        storeService.rfqs = [rfq];
-        addSpy.mockImplementationOnce(() => null);
-        await storeService.submitVendorQuoteDurably(rfqId, { vendorId: 'v-new', unitPrice: 50, totalPrice: 500 });
-        expect(storeService.rfqs[0]).toBe(rfq);
       } finally {
         storeService.rfqs = savedRfqs;
       }

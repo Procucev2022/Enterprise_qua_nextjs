@@ -7149,21 +7149,15 @@ class StoreService {
             : q))
           : [],
       };
+      const previousRfqs = this.rfqs.slice();
       const cachedIndex = this.rfqs.findIndex((item) => item.id === rfq.id);
-      const previousCached = cachedIndex === -1 ? null : this.rfqs[cachedIndex];
       if (cachedIndex === -1) this.rfqs.unshift(isolatedRfq);
       else this.rfqs[cachedIndex] = isolatedRfq;
       let updatedRFQ;
       try {
         updatedRFQ = this.addQuoteToRFQ(isolatedRfq.id, durableQuote, { persist: false, notify: false });
       } finally {
-        if (cachedIndex === -1) {
-          this.rfqs = this.rfqs.filter((item) => item.id !== rfq.id);
-        } else {
-          const restoreIndex = this.rfqs.findIndex((item) => item.id === rfq.id);
-          if (restoreIndex !== -1) this.rfqs[restoreIndex] = previousCached;
-          else this.rfqs.unshift(previousCached);
-        }
+        this.rfqs = previousRfqs;
       }
       if (!updatedRFQ) return null;
 
