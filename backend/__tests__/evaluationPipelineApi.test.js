@@ -867,6 +867,9 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(dlRes.headers['content-disposition']).toMatch(/^attachment;/);
 
     // getEvaluationRequests deduplicates orphan evaluations (no requested vendor) by email/name
+    const evaluation360Queries = require('../src/db/evaluation360Queries');
+    const accountDocumentQueries = require('../src/db/accountDocumentQueries');
+    const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
     const reqApp = express();
     reqApp.use(express.json());
     reqApp.use((req, _res, next) => { req.user = { role: 'category_manager', email: 'cm@procucev.com' }; next(); });

@@ -133,29 +133,28 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       });
       const latest = sorted[0];
 
-      setExistingEvalId(latest.id || null);
+      setExistingEvalId(latest.id);
       setPreviousSubmission({
-        submissionDate: latest.submissionDate || '',
+        submissionDate: latest.submissionDate,
         overallScore: Number(latest.overallScore) || 0,
-        status: latest.status || '',
+        status: latest.status,
       });
 
       if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
         const byRef = new Map(latest.questionBreakdown.map((item) => [item.refId, item]));
         const docsByCriteria = new Map(
-          (latest.documents || []).map((doc) => [doc.type, doc.name === 'Not Provided (Optional)' ? '' : doc.name])
+          latest.documents.map((doc) => [doc.type, doc.name === 'Not Provided (Optional)' ? '' : doc.name])
         );
         setQState((prev) => {
           const next = { ...prev };
           for (const [refId, current] of Object.entries(prev)) {
             const saved = byRef.get(refId);
             if (!saved) continue;
-            const restoredAttachment = saved.attachmentName || docsByCriteria.get(current.criteria) || '';
             next[refId] = {
               ...current,
               score: typeof saved.score === 'number' ? saved.score : current.score,
               weightedScore: typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
-              attachmentName: restoredAttachment,
+              attachmentName: saved.attachmentName || docsByCriteria.get(current.criteria) || '',
               remarks: saved.remarks || '',
             };
           }
@@ -239,7 +238,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     const storedDoc = (analysisRun?.uploaded_documents || []).find(
       (d) => d.filename === filename && d.storage_available
     );
-    const storedDocId = storedDoc?.doc_id || storedDoc?.document_id;
+    const storedDocId = storedDoc?.doc_id;
     if (!storedDocId) return;
     const res = await fetchEvaluationDocumentBlob(existingEvalId || 'pending', storedDocId, false);
     if ('error' in res) {
