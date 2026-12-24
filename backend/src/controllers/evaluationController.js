@@ -759,25 +759,63 @@ async function createEvaluation(req, res, next) {
     // unverified dropdown values award official verified points or qualify a vendor.
     const selfDeclaredScore = Number.isFinite(Number(body.overallScore)) ? Number(body.overallScore) : 0;
     const thresholdConfig = getThresholdConfig();
+    const rawRunIds = Array.isArray(body.run_ids) ? body.run_ids : [];
     const incomingRunId = firstText(body.run_id, body.analysisRunId);
+    const candidateRunIds = Array.from(
+      new Set([
+        ...rawRunIds.map((r) => firstText(r)).filter(Boolean),
+        ...(incomingRunId ? [incomingRunId] : []),
+      ])
+    ).slice(0, 50);
 
-    // Link-check run_id BEFORE persisting so official score is derived from server evidence.
-    let preCheckedRun = null;
-    if (incomingRunId && pool.hasStorage()) {
-      const existingRun = await evaluationEvidenceQueries.getRunById(incomingRunId).catch(() => null);
-      if (existingRun) {
+    // Link-check ALL run_ids BEFORE persisting so official score is derived from server evidence.
+    const intendedEvalId = firstText(body.id);
+    const preCheckedRuns = [];
+    if (candidateRunIds.length > 0 && pool.hasStorage()) {
+      for (const rid of candidateRunIds) {
+        const existingRun = await evaluationEvidenceQueries.getRunById(rid).catch(() => null);
+        if (!existingRun) continue;
         if (existingRun.vendor_id && identity.vendorId && existingRun.vendor_id !== identity.vendorId) {
           return res.status(403).json({ success: false, error: 'You cannot link an analysis run owned by another vendor.' });
         }
-        const intendedEvalId = firstText(body.id);
         if (existingRun.evaluation_id && (!intendedEvalId || existingRun.evaluation_id !== intendedEvalId)) {
           return res.status(409).json({
             success: false,
-            error: `Analysis run "${incomingRunId}" is already linked to another evaluation.`,
+            error: `Analysis run "${rid}" is already linked to another evaluation.`,
           });
         }
-        preCheckedRun = existingRun;
+        preCheckedRuns.push(existingRun);
       }
+    }
+
+    let preCheckedSummary = null;
+    if (preCheckedRuns.length === 1) {
+      preCheckedSummary = preCheckedRuns[0];
+    } else if (preCheckedRuns.length > 1) {
+      const runsWithEv = [];
+      for (const r of preCheckedRuns) {
+        const evRows = await evaluationEvidenceQueries.getEvidenceForRun(r.run_id).catch(() => []);
+        runsWithEv.push({ run: r, evidence: evRows });
+      }
+      const mergedEv = evaluationEvidenceQueries.mergeEvidenceEntries(runsWithEv);
+      const latestRun = preCheckedRuns[preCheckedRuns.length - 1];
+      const allFlags = Array.from(new Set(preCheckedRuns.flatMap((r) => r.security_flags || [])));
+      const hasOcrReq = mergedEv.some((e) =>
+        ['EMPTY_FILE', 'INVALID_PDF', 'OCR_REQUIRED', 'PARSE_ERROR'].includes(e.match_status)
+      );
+      const identityPriority = { MISMATCH: 4, MATCHED: 3, PARTIAL_MATCH: 2, NOT_FOUND_IN_DOC: 1 };
+      const bestIdentity = [...preCheckedRuns].sort(
+        (a, b) => (identityPriority[b.identity_status] || 0) - (identityPriority[a.identity_status] || 0)
+      )[0];
+      preCheckedSummary = scoreEvaluationRun({
+        rubric: getRubric(latestRun.rubric_version),
+        thresholdConfig: getThresholdConfig(latestRun.threshold_config_version),
+        criteriaEvidence: mergedEv,
+        selfScores: submittedSelfScores,
+        identityStatus: bestIdentity.identity_status,
+        securityFlags: allFlags,
+        hasOcrRequired: hasOcrReq,
+      });
     }
 
     const unverifiedContradictionCount = Object.values(submittedSelfScores).filter(
@@ -788,14 +826,14 @@ async function createEvaluation(req, res, next) {
       ...body,
       ...identity,
       self_declared_score: selfDeclaredScore,
-      overallScore: preCheckedRun ? Number(preCheckedRun.verified_overall_score || 0) : 0,
-      status: preCheckedRun
-        ? (preCheckedRun.status || thresholdConfig.labels.DISQUALIFIED)
+      overallScore: preCheckedSummary ? Number(preCheckedSummary.verified_overall_score || 0) : 0,
+      status: preCheckedSummary
+        ? (preCheckedSummary.status || thresholdConfig.labels.DISQUALIFIED)
         : thresholdConfig.labels.DISQUALIFIED,
-      evidence_verified: Boolean(preCheckedRun),
-      manual_review_required: preCheckedRun ? Boolean(preCheckedRun.manual_review_required) : true,
-      contradiction_count: preCheckedRun
-        ? Number(preCheckedRun.contradiction_count || 0)
+      evidence_verified: Boolean(preCheckedSummary),
+      manual_review_required: preCheckedSummary ? Boolean(preCheckedSummary.manual_review_required) : true,
+      contradiction_count: preCheckedSummary
+        ? Number(preCheckedSummary.contradiction_count || 0)
         : unverifiedContradictionCount,
     };
 
@@ -803,38 +841,51 @@ async function createEvaluation(req, res, next) {
       vendorName: identity.vendorName,
       verifiedScore: hardGatedPayload.overallScore,
       selfDeclaredScore,
-      hasLinkedRun: Boolean(preCheckedRun),
+      hasLinkedRun: Boolean(preCheckedSummary),
+      linkedRunCount: preCheckedRuns.length,
     }, 'EVALUATION_CONTROLLER');
     const created = await storeService.createEvaluationDurably(hardGatedPayload);
 
-    // Link ONLY a server-persisted run_id belonging to the authenticated vendor.
+    // Link ONLY server-persisted run_id(s) belonging to the authenticated vendor.
     // Never blindly trust client-supplied analysisRun/evidenceRun JSON or scores from the browser.
     let linkedRun = null;
-    if (incomingRunId && pool.hasStorage()) {
+    if (candidateRunIds.length > 0 && pool.hasStorage()) {
       try {
-        const linkRes = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
-          runId: incomingRunId,
-          evaluationId: created.id,
-          vendorId: identity.vendorId || null,
-          submittedSelfScores,
-        });
+        const linkRes =
+          candidateRunIds.length === 1
+            ? await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+                runId: candidateRunIds[0],
+                evaluationId: created.id,
+                vendorId: identity.vendorId || null,
+                submittedSelfScores,
+              })
+            : await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({
+                runIds: candidateRunIds,
+                evaluationId: created.id,
+                vendorId: identity.vendorId || null,
+                submittedSelfScores,
+                scoreEvaluationRunFn: scoreEvaluationRun,
+                getRubricFn: getRubric,
+                getThresholdConfigFn: getThresholdConfig,
+                consolidatedRunId: `run_${crypto.randomUUID()}`,
+              });
         if (linkRes.reason === 'ALREADY_LINKED') {
           return res.status(409).json({
             success: false,
-            error: `Analysis run "${incomingRunId}" is already linked to another evaluation.`,
+            error: `Analysis run "${linkRes.runId || candidateRunIds[0]}" is already linked to another evaluation.`,
           });
         }
         if (linkRes.reason === 'VENDOR_MISMATCH') {
           logger.warn('Rejected linking analysis run owned by a different vendor', {
             evaluationId: created.id,
-            runId: incomingRunId,
+            runId: linkRes.runId || candidateRunIds[0],
             vendorId: identity.vendorId,
           }, 'EVALUATION_CONTROLLER');
         } else if (linkRes.linked) {
           linkedRun = linkRes.run;
         }
       } catch (err) {
-        logger.warn('Failed to link evaluation evidence run', { evaluationId: created.id, runId: incomingRunId, error: err?.message }, 'EVALUATION_CONTROLLER');
+        logger.warn('Failed to link evaluation evidence run', { evaluationId: created.id, runIds: candidateRunIds, error: err?.message }, 'EVALUATION_CONTROLLER');
       }
     }
 
@@ -959,8 +1010,10 @@ async function analyzeDocuments(req, res, next) {
     };
 
     const selfScores = parseJsonFieldSafe(fields.self_scores || fields.selfScores, {});
-    const targetRefIdSingle = normalizeText(fields.target_ref_id || fields.targetRefId);
     const rubricVersion = normalizeText(fields.rubric_version || fields.rubricVersion) || undefined;
+    const validRefIds = new Set(getRubric(rubricVersion).criteria.map((c) => c.refId));
+    const rawTargetRefSingle = normalizeText(fields.target_ref_id || fields.targetRefId);
+    const targetRefIdSingle = rawTargetRefSingle && validRefIds.has(rawTargetRefSingle) ? rawTargetRefSingle : null;
 
     // Persist uploaded bytes through existing R2/S3 storage (rfqAttachmentService)
     // and assign durable UUID doc_ids so every evidence citation resolves to a stored file.
@@ -1009,7 +1062,8 @@ async function analyzeDocuments(req, res, next) {
         }, 'EVALUATION_CONTROLLER');
       }
 
-      const docTargetRef = normalizeText(f.target_ref_id || f.targetRefId) || (files.length === 1 ? targetRefIdSingle : null);
+      const rawDocTargetRef = normalizeText(f.target_ref_id || f.targetRefId);
+      const docTargetRef = (rawDocTargetRef && validRefIds.has(rawDocTargetRef) ? rawDocTargetRef : null) || (files.length === 1 ? targetRefIdSingle : null);
       if (docTargetRef) {
         targetRefByDocId[docId] = docTargetRef;
       }
@@ -1080,6 +1134,7 @@ async function analyzeDocuments(req, res, next) {
       targetContext,
       selfScores,
       targetRefByDocId: Object.keys(targetRefByDocId).length > 0 ? targetRefByDocId : null,
+      restrictToTargetedCriteria: Boolean(files.length === 1 && targetRefIdSingle),
       rubricVersion,
     });
 
@@ -1113,6 +1168,7 @@ async function analyzeDocuments(req, res, next) {
       success: true,
       data: {
         ...result,
+        ...(files.length === 1 && targetRefIdSingle ? { target_ref_id: targetRefIdSingle } : {}),
         criteria_results: enrichedCriteria,
         uploaded_documents: storedDocs.map((d) => {
           const storageAvailable = Boolean(d.storage_available && d.storage_key && d.storage_provider !== 'unavailable');

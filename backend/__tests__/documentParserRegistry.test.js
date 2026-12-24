@@ -172,7 +172,7 @@ describe('documentParserRegistry', () => {
       mimeType: 'application/pdf',
       buffer: Buffer.alloc(0),
     });
-    expect(emptyPdf[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(emptyPdf[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
 
     const failOcrSuccess = await parsePdfDocument({
       documentId: 'fail_pdf_1',
@@ -214,8 +214,8 @@ describe('documentParserRegistry', () => {
 
     expect(() => registerDocumentParser('', null)).toThrow();
     expect(validateUploadFile({ filename: 'noext', mimeType: 'application/x-bad', sizeBytes: 10 }).valid).toBe(false);
-    expect(parsePlainTextDocument({ documentId: 'e1', filename: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
-    expect(parseCsvDocument({ documentId: 'e2', filename: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(parsePlainTextDocument({ documentId: 'e1', filename: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
+    expect(parseCsvDocument({ documentId: 'e2', filename: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
 
     // Additional branch coverage: xlsx/docx/eml/msg stubs, readMultipartRequest, and fallback MIME resolution
     for (const [fn, mime] of [
@@ -318,9 +318,9 @@ describe('documentParserRegistry', () => {
 
     // Empty/null/non-buffer inputs, normalizeChunk defaults, and oversized file/request
     const emptyTextRes = await parseDocument({ document_id: 'e_t', filename: 'f.txt', mime_type: 'text/plain', content: '   ' });
-    expect(emptyTextRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(emptyTextRes[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
     const numBufRes = await parseDocument({ document_id: 'n_b', filename: 'f.txt', mime_type: 'text/plain', buffer: 12345 });
-    expect(numBufRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(numBufRes[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
     const emptyChunk = await parseDocument({});
     expect(emptyChunk[0].filename).toBe('document');
     expect(validateUploadFile({ filename: 'f.pdf', mimeType: 'application/octet-stream', sizeBytes: 10 }).mimeType).toBe('application/pdf');
@@ -439,7 +439,7 @@ describe('documentParserRegistry', () => {
       mimeType: 'application/pdf',
       buffer: Buffer.from('<html><body>not a pdf</body></html>'),
     });
-    expect(fakePdf[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(fakePdf[0].extraction_status).toBe(EXTRACTION_STATUS.INVALID_PDF);
     expect(fakePdf[0].section_heading).toContain('Invalid PDF Header');
 
     const threePageScanned = await parsePdfDocument({

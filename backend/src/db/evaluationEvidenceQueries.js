@@ -231,7 +231,13 @@ async function getLatestRunForEvaluation(evaluationId) {
   const run = normalizeRunRow(runRow);
   const evidence = await getEvidenceForRun(run.run_id);
   const overrides = await getLatestOverridesForRun(run.run_id);
-  const uploaded_documents = await getEvaluationDocumentsForRun(run.run_id);
+  const runDocs = await getEvaluationDocumentsForRun(run.run_id);
+  const evalDocs = await getEvaluationDocumentsForEvaluation(evaluationId);
+  const docsById = new Map();
+  for (const d of [...runDocs, ...evalDocs]) {
+    if (d && d.doc_id && !docsById.has(d.doc_id)) docsById.set(d.doc_id, d);
+  }
+  const uploaded_documents = Array.from(docsById.values());
   const availByDocId = new Map(uploaded_documents.map((d) => [d.doc_id, d.storage_available]));
   const enrichedEvidence = evidence.map((ev) => ({
     ...ev,
@@ -411,6 +417,19 @@ async function getEvaluationDocumentsForEvaluation(evaluationId) {
   return (res?.rows || []).map(mapDocumentRow);
 }
 
+const ZERO_SCORE_STATUSES_DB = new Set([
+  'NOT_FOUND',
+  'IRRELEVANT_DOCUMENT',
+  'EMPTY_FILE',
+  'INVALID_PDF',
+  'OCR_REQUIRED',
+  'PARSE_ERROR',
+  'EXPIRED_CERT',
+  'UNVERIFIED_QUOTE',
+  'NEEDS_REFERENCE_VALUE',
+  'NEEDS_MANUAL_REVIEW',
+]);
+
 async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, submittedSelfScores = null }) {
   if (!pool.hasStorage() || !runId || !evaluationId) return { linked: false, run: null };
   const run = await getRunById(runId);
@@ -448,8 +467,8 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
       const isContra =
         selfNum !== null &&
         Number.isFinite(selfNum) &&
-        typeof ev.raw_score === 'number' &&
-        selfNum !== ev.raw_score;
+        ((typeof ev.raw_score === 'number' && selfNum !== ev.raw_score) ||
+          (selfNum > 0 && ev.raw_score === null && ZERO_SCORE_STATUSES_DB.has(ev.match_status)));
       if (isContra) contradictionCount += 1;
       const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2 WHERE run_id = $3 AND ref_id = $4`;
       await pool.query(
@@ -478,6 +497,116 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
   };
 }
 
+function mergeEvidenceEntries(runsWithEvidence = []) {
+  const byRef = new Map();
+  for (const { evidence } of runsWithEvidence) {
+    for (const ev of evidence || []) {
+      if (!ev || !ev.ref_id) continue;
+      const existing = byRef.get(ev.ref_id);
+      const hasSignal = Boolean(ev.document_id || ev.match_status !== 'NOT_FOUND' || typeof ev.raw_score === 'number');
+      if (!existing || hasSignal) {
+        byRef.set(ev.ref_id, ev);
+      }
+    }
+  }
+  return Array.from(byRef.values());
+}
+
+async function linkMultipleRunsToEvaluation({
+  runIds = [],
+  evaluationId,
+  vendorId,
+  submittedSelfScores = null,
+  scoreEvaluationRunFn = null,
+  getRubricFn = null,
+  getThresholdConfigFn = null,
+  consolidatedRunId = null,
+}) {
+  if (!pool.hasStorage() || !evaluationId) return { linked: false, run: null, linkedRunIds: [] };
+  const uniqueIds = Array.from(new Set(runIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return { linked: false, run: null, linkedRunIds: [] };
+  if (uniqueIds.length === 1) {
+    const single = await linkRunAndDocumentsToEvaluation({
+      runId: uniqueIds[0],
+      evaluationId,
+      vendorId,
+      submittedSelfScores,
+    });
+    return { ...single, linkedRunIds: single.linked ? [uniqueIds[0]] : [] };
+  }
+
+  // Link each run sequentially (D1-safe) after checking ownership/conflicts
+  const runsWithEvidence = [];
+  const linkedRunIds = [];
+  for (const rid of uniqueIds) {
+    const res = await linkRunAndDocumentsToEvaluation({
+      runId: rid,
+      evaluationId,
+      vendorId,
+      submittedSelfScores,
+    });
+    if (res.reason === 'ALREADY_LINKED' || res.reason === 'VENDOR_MISMATCH') {
+      return { linked: false, run: null, reason: res.reason, runId: rid, linkedRunIds };
+    }
+    if (res.linked && res.run) {
+      linkedRunIds.push(rid);
+      const evRows = await getEvidenceForRun(rid);
+      runsWithEvidence.push({ run: res.run, evidence: evRows });
+    }
+  }
+  if (runsWithEvidence.length === 0) return { linked: false, run: null, reason: 'RUN_NOT_FOUND', linkedRunIds: [] };
+
+  const latest = runsWithEvidence[runsWithEvidence.length - 1].run;
+  const mergedEvidence = mergeEvidenceEntries(runsWithEvidence);
+  const allFlags = Array.from(new Set(runsWithEvidence.flatMap((x) => x.run.security_flags || [])));
+  const identityPriority = { MISMATCH: 4, MATCHED: 3, PARTIAL_MATCH: 2, NOT_FOUND_IN_DOC: 1 };
+  const bestIdentityRun = [...runsWithEvidence]
+    .map((x) => x.run)
+    .sort((a, b) => (identityPriority[b.identity_status] || 0) - (identityPriority[a.identity_status] || 0))[0];
+
+  if (typeof scoreEvaluationRunFn === 'function' && typeof getRubricFn === 'function' && typeof getThresholdConfigFn === 'function' && consolidatedRunId) {
+    const rubric = getRubricFn(latest.rubric_version);
+    const thresholdConfig = getThresholdConfigFn(latest.threshold_config_version);
+    const hasOcrRequired = mergedEvidence.some((e) =>
+      ['EMPTY_FILE', 'INVALID_PDF', 'OCR_REQUIRED', 'PARSE_ERROR'].includes(e.match_status)
+    );
+    const scored = scoreEvaluationRunFn({
+      rubric,
+      thresholdConfig,
+      criteriaEvidence: mergedEvidence,
+      selfScores: submittedSelfScores || {},
+      identityStatus: bestIdentityRun.identity_status,
+      securityFlags: allFlags,
+      hasOcrRequired,
+    });
+    const mergedRun = {
+      run_id: consolidatedRunId,
+      evaluation_id: evaluationId,
+      vendor_id: vendorId || latest.vendor_id || null,
+      rubric_version: latest.rubric_version,
+      prompt_version: latest.prompt_version,
+      model_id: latest.model_id,
+      threshold_config_version: latest.threshold_config_version,
+      identity_status: bestIdentityRun.identity_status,
+      identity_details: bestIdentityRun.identity_details || null,
+      verified_overall_score: scored.verified_overall_score,
+      indicator_score_found_only: scored.indicator_score_found_only,
+      evidence_coverage_pct: scored.evidence_coverage_pct,
+      status: scored.status,
+      contradiction_count: scored.contradiction_count,
+      conflict_count: scored.conflict_count,
+      security_flags: scored.security_flags,
+      manual_review_required: scored.manual_review_required,
+      criteria_results: scored.criteria_results,
+      extracted_facts: [],
+    };
+    await saveEvaluationRun(mergedRun, { evaluationId, vendorId: vendorId || latest.vendor_id || null });
+    return { linked: true, run: mergedRun, linkedRunIds };
+  }
+
+  return { linked: true, run: latest, linkedRunIds };
+}
+
 module.exports = {
   EVALUATION_DOCUMENT_STORAGE_CONFIG,
   saveEvaluationRun,
@@ -494,6 +623,8 @@ module.exports = {
   getEvaluationDocumentsForRun,
   getEvaluationDocumentsForEvaluation,
   linkRunAndDocumentsToEvaluation,
+  linkMultipleRunsToEvaluation,
+  mergeEvidenceEntries,
   normalizeRunRow,
   normalizeEvidenceRow,
   normalizeOverrideRow,

@@ -784,4 +784,102 @@ describe('Vendor Evaluation 3-Stage Pipeline — 12 Golden Fixture Scenarios', (
     expect(res.contradiction_count).toBeGreaterThanOrEqual(1);
     expect(res.manual_review_required).toBe(true);
   });
+
+  test('regression: empty, invalid PDF, OCR_REQUIRED, whitespace TXT, and wrong-field targeted uploads all award 0.00 verified pts', async () => {
+    const cases = [
+      { status: 'EMPTY_FILE', mime: 'application/pdf', filename: 'zero.pdf', expected: 'EMPTY_FILE', reasonSub: '0 bytes' },
+      { status: 'EMPTY_FILE', mime: 'text/plain', filename: 'blank.txt', expected: 'EMPTY_FILE', reasonSub: 'no readable text' },
+      { status: 'INVALID_PDF', mime: 'application/pdf', filename: 'fake.pdf', expected: 'INVALID_PDF', reasonSub: 'not a valid readable PDF' },
+      { status: 'OCR_REQUIRED', mime: 'application/pdf', filename: 'scan.pdf', expected: 'OCR_REQUIRED', reasonSub: 'No readable text' },
+      { status: 'PARSE_ERROR', mime: 'application/pdf', filename: 'corrupt.pdf', expected: 'PARSE_ERROR', reasonSub: 'Could not parse' },
+      { status: 'STUB_UNIMPLEMENTED', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', filename: 'doc.docx', expected: 'NEEDS_MANUAL_REVIEW', reasonSub: 'manual review' },
+    ];
+    for (const tc of cases) {
+      const res = await runEvaluationPipeline({
+        chunks: [
+          makeChunk({
+            document_id: `doc_${tc.filename}`,
+            filename: tc.filename,
+            mime_type: tc.mime,
+            text: '',
+            extraction_status: tc.status,
+          }),
+        ],
+        vendorProfile: BASE_VENDOR,
+        targetRefByDocId: { [`doc_${tc.filename}`]: 'M1-Q1' },
+        restrictToTargetedCriteria: true,
+        currentDate: '2026-12-24',
+        llmRunner: async () => ({
+          model: 'mock-gemini',
+          data: { vendor_identity: { identity_status: 'NOT_FOUND_IN_DOC' }, extracted_facts: [], criteria_results: [], security_flags: [] },
+        }),
+      });
+      const m1q1 = res.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+      expect(m1q1.match_status).toBe(tc.expected);
+      expect(m1q1.raw_score).toBeNull();
+      expect(m1q1.weighted_score).toBe(0);
+      expect(m1q1.reasoning).toContain(tc.reasonSub);
+      expect(res.verified_overall_score).toBe(0);
+      expect(res.manual_review_required).toBe(true);
+    }
+
+    // Valid payment terms doc uploaded to wrong field M3-Q1 must award 0.00 pts everywhere when restricted
+    const wrongFieldChunk = makeChunk({
+      document_id: 'doc_pay_terms',
+      filename: '01_M1-Q1_Payment_Terms.pdf',
+      text: 'Payment Terms: Net 30 Days from invoice date.',
+      extraction_status: 'OK',
+    });
+    const wrongRes = await runEvaluationPipeline({
+      chunks: [wrongFieldChunk],
+      vendorProfile: BASE_VENDOR,
+      selfScores: { 'M3-Q1': 5 },
+      targetRefByDocId: { doc_pay_terms: 'M3-Q1' },
+      restrictToTargetedCriteria: true,
+      currentDate: '2026-12-24',
+      llmRunner: async () => ({
+        model: 'mock-gemini',
+        data: {
+          vendor_identity: { identity_status: 'NOT_FOUND_IN_DOC' },
+          extracted_facts: [],
+          criteria_results: [
+            {
+              ref_id: 'M1-Q1',
+              module: 'M1',
+              raw_score: 4,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              document_id: 'doc_pay_terms',
+              filename: '01_M1-Q1_Payment_Terms.pdf',
+              unit_ref: '1',
+              evidence_quote: 'Payment Terms: Net 30 Days',
+            },
+          ],
+          security_flags: [],
+        },
+      }),
+    });
+    const m3q1 = wrongRes.criteria_results.find((c) => c.ref_id === 'M3-Q1');
+    const m1q1 = wrongRes.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(m3q1.match_status).toBe('IRRELEVANT_DOCUMENT');
+    expect(m3q1.weighted_score).toBe(0);
+    expect(m1q1.match_status).toBe('NOT_FOUND');
+    expect(m1q1.weighted_score).toBe(0);
+    expect(wrongRes.verified_overall_score).toBe(0);
+
+    // Deterministic fallback mode (missing GEMINI_API_KEY) awards 0.00 pts with clear message
+    const geminiService = require('../src/services/geminiService');
+    const cfgSpy = jest.spyOn(geminiService, 'isConfigured').mockReturnValue(false);
+    const fbRes = await runEvaluationPipeline({
+      chunks: [wrongFieldChunk],
+      vendorProfile: BASE_VENDOR,
+      currentDate: '2026-12-24',
+    });
+    cfgSpy.mockRestore();
+    const fbM1Q1 = fbRes.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(fbM1Q1.match_status).toBe('NEEDS_MANUAL_REVIEW');
+    expect(fbM1Q1.raw_score).toBeNull();
+    expect(fbM1Q1.weighted_score).toBe(0);
+    expect(fbM1Q1.reasoning).toContain('AI key not configured locally');
+  });
 });

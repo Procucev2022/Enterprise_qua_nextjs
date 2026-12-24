@@ -26,6 +26,8 @@ const EXTRACTION_STATUS = Object.freeze({
   OK: 'OK',
   OCR_USED: 'OCR_USED',
   OCR_REQUIRED: 'OCR_REQUIRED',
+  EMPTY_FILE: 'EMPTY_FILE',
+  INVALID_PDF: 'INVALID_PDF',
   STUB_UNIMPLEMENTED: 'STUB_UNIMPLEMENTED',
   PARSE_ERROR: 'PARSE_ERROR',
 });
@@ -227,14 +229,14 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
         section_heading: `${filename} (Empty File)`,
         text: '',
         ocr_used: false,
-        extraction_status: EXTRACTION_STATUS.PARSE_ERROR,
+        extraction_status: EXTRACTION_STATUS.EMPTY_FILE,
       }),
     ];
   }
 
   // Reject fake/renamed non-PDF files cleanly when using the real extractor
   if (typeof pdfExtractor !== 'function' && buffer.slice(0, 5).toString('latin1') !== '%PDF-') {
-    logger.warn('Uploaded .pdf file is missing %PDF- header; marking PARSE_ERROR', { filename }, 'DOC_PARSER');
+    logger.warn('Uploaded .pdf file is missing %PDF- header; marking INVALID_PDF', { filename }, 'DOC_PARSER');
     return [
       normalizeChunk({
         document_id: documentId,
@@ -246,7 +248,7 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
         section_heading: `${filename} (Invalid PDF Header)`,
         text: '',
         ocr_used: false,
-        extraction_status: EXTRACTION_STATUS.PARSE_ERROR,
+        extraction_status: EXTRACTION_STATUS.INVALID_PDF,
       }),
     ];
   }
@@ -392,7 +394,7 @@ function parsePlainTextDocument({ documentId, filename, mimeType, buffer, author
       section_heading: extractHeading(text, filename),
       text,
       ocr_used: false,
-      extraction_status: text.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.PARSE_ERROR,
+      extraction_status: text.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.EMPTY_FILE,
     }),
   ];
 }
@@ -411,7 +413,7 @@ function parseCsvDocument({ documentId, filename, mimeType, buffer, authorityOve
       section_heading: extractHeading(text, filename),
       text,
       ocr_used: false,
-      extraction_status: text.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.PARSE_ERROR,
+      extraction_status: text.trim() ? EXTRACTION_STATUS.OK : EXTRACTION_STATUS.EMPTY_FILE,
     }),
   ];
 }

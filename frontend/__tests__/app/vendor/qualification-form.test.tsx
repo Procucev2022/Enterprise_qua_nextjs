@@ -136,8 +136,8 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       fireEvent.change(sel, { target: { value: '0' } });
     });
 
-    // Change question remarks
-    const remarksInputs = screen.getAllByPlaceholderText(/Write compliance remarks/i);
+    // Change question remarks via reused ExpandableCellInput popover
+    const remarksInputs = screen.getAllByPlaceholderText(/Add remarks/i);
     if (remarksInputs.length > 0) {
       fireEvent.change(remarksInputs[0], { target: { value: 'Updated payment remarks for Net 60 compliance.' } });
     }
@@ -456,17 +456,17 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
     await waitForFormLoaded();
 
-    expect(screen.getAllByText('No File Attached').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('No file').length).toBeGreaterThan(0);
 
     const fileInputs = document.querySelectorAll('input[type="file"]');
     const fileInput = fileInputs[1] as HTMLInputElement;
     const file = new File(['dummy'], 'evidence.pdf', { type: 'application/pdf' });
     fireEvent.change(fileInput, { target: { files: [file] } });
 
-    // The file name is recorded, but its contents are never checked, so the attachment is never labelled verified.
+    // Attaching a file now immediately triggers auto-scan (Scanning... pill shown, never labelled Verified prematurely).
     expect(screen.getAllByText('evidence.pdf').length).toBeGreaterThan(0);
-    expect(screen.getByText('📎 File Attached (Not OCR-Verified)')).toBeInTheDocument();
-    expect(screen.getByText('Change File')).toBeInTheDocument();
+    expect(screen.getAllByText(/Scanning\.\.\./i).length).toBeGreaterThan(0);
+    expect(screen.getByText('Change')).toBeInTheDocument();
   });
 
   test('opens and closes the detailed report modal', async () => {
@@ -584,10 +584,10 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       fireEvent.click(screen.getByLabelText('Remove terms.txt'));
       expect(screen.queryByText('terms.txt')).not.toBeInTheDocument();
 
-      // Trigger Scan & Match
-      fireEvent.click(screen.getByRole('button', { name: /Scan & Match Documents/i }));
+      // Adding files auto-triggers Scan & Match; wait for Evidence Verification Summary
       await waitFor(() => {
         expect(screen.getByText(/Evidence Verification Summary/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Scan & Match Documents/i })).not.toBeDisabled();
       });
 
       // Trigger error path on next scan (both explicit error and manual_review_required=true)
@@ -789,10 +789,9 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         expect(screen.getByText('stored.pdf')).toBeInTheDocument();
       });
 
-      // Scan a separate file so analysisRun.uploaded_documents populates with stored.pdf
+      // Adding scan.pdf auto-triggers analysis so analysisRun.uploaded_documents populates with stored.pdf
       const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
       fireEvent.change(fileInput, { target: { files: [new File(['%PDF'], 'scan.pdf', { type: 'application/pdf' })] } });
-      fireEvent.click(screen.getByRole('button', { name: /Scan & Match Documents/i }));
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'View stored.pdf' })).toBeInTheDocument();
@@ -879,7 +878,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       renderWithProvider(<QualificationFormWithSession />);
       // Must show loading skeleton and NEVER flash default 11%
       expect(screen.getByTestId('evaluation-loading-skeleton')).toBeInTheDocument();
-      expect(screen.queryByText(/LATEST COMPLETION SCORE/i)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('banner-verified-score')).not.toBeInTheDocument();
 
       await act(async () => {
         resolveEvals({
@@ -904,7 +903,535 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
         expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
       });
-      expect(screen.getAllByText(/0 \/ 5\.0 verified/i).length).toBeGreaterThan(0);
+      // Verified score is 0% (unscanned) while self-claim is shown separately
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
+      expect(screen.getByTestId('banner-self-claim-score')).toHaveTextContent(/Self-claim:\s*\d+%\s*\(unverified\)/i);
+      // Descriptive subtitle paragraph removed
+      expect(screen.queryByText(/Complete your 360° AI Self-Evaluation/i)).not.toBeInTheDocument();
+      expect(screen.getAllByText(/0 \/ 6\.25/i).length).toBeGreaterThan(0);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('opens reused JUSTIFICATION REMARKS popover, commits multiline edits on Done, and displays verified/rejected/pending score states', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/api/evaluations/analyze-documents')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_grid_1',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              verified_overall_score: 6.25,
+              indicator_score_found_only: 100,
+              evidence_coverage_pct: 4.17,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 1,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: true,
+              criteria_results: [
+                {
+                  ref_id: 'M1-Q1',
+                  module: 'M1',
+                  raw_score: 5,
+                  weighted_score: 6.25,
+                  match_status: 'VERIFIED_MATCH',
+                  confidence: 'HIGH',
+                  evidence_quote: 'Net 60 days payment terms agreed.',
+                  quote_verified: true,
+                  reasoning: 'Matched contract.',
+                  is_contradiction: false,
+                },
+                {
+                  ref_id: 'M1-Q2',
+                  module: 'M1',
+                  raw_score: null,
+                  weighted_score: 0,
+                  match_status: 'IRRELEVANT_DOCUMENT',
+                  confidence: 'LOW',
+                  evidence_quote: null,
+                  quote_verified: false,
+                  reasoning: "Uploaded file 'offer.pdf' does not contain evidence for M1-Q2.",
+                  is_contradiction: true,
+                },
+              ],
+              uploaded_documents: [
+                { doc_id: 'd_m1', filename: 'terms.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+              ],
+            },
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      const ToastProbe = () => {
+        const { toastMessage } = useApp();
+        return toastMessage ? <div data-testid="toast-probe">{toastMessage.title}: {toastMessage.description}</div> : null;
+      };
+      renderWithProvider(
+        <>
+          <VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />
+          <ToastProbe />
+        </>
+      );
+      await waitForFormLoaded();
+
+      // Open reused ExpandableCellInput popover for M1-Q1 Remarks
+      const remarkInputs = screen.getAllByPlaceholderText('Add remarks...');
+      fireEvent.click(remarkInputs[0]);
+      const expandedTextarea = screen.getByRole('textbox', { name: 'JUSTIFICATION REMARKS (expanded)' });
+      fireEvent.change(expandedTextarea, { target: { value: 'Line 1: Net 60\nLine 2: Signed addendum' } });
+      fireEvent.click(screen.getByRole('button', { name: /Done/i }));
+      expect(screen.queryByTestId('expanded-cell-popover')).not.toBeInTheDocument();
+      // Native <input type="text"> strips newlines in closed view; reopening confirms multiline state preserved
+      expect((remarkInputs[0] as HTMLInputElement).value).toBe('Line 1: Net 60Line 2: Signed addendum');
+      fireEvent.click(remarkInputs[0]);
+      expect((screen.getByRole('textbox', { name: 'JUSTIFICATION REMARKS (expanded)' }) as HTMLTextAreaElement).value).toBe(
+        'Line 1: Net 60\nLine 2: Signed addendum'
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Done/i }));
+
+      // Attach files on M1-Q1 and M1-Q2 so badges render Verified / Rejected cleanly after scan
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF'], 'terms.pdf', { type: 'application/pdf' })] } });
+      fireEvent.change(fileInputs[2], { target: { files: [new File(['%PDF'], 'offer.pdf', { type: 'application/pdf' })] } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('6%');
+      });
+      expect(screen.getByText('+6.25 / 6.25')).toBeInTheDocument();
+      expect(screen.getByText('Verified · Mismatch')).toBeInTheDocument();
+      expect(screen.getAllByText('Rejected: No match').length).toBeGreaterThan(0);
+
+      // Re-scan with verified_overall_score >= 80 to cover emerald banner threshold + verified without quote / rejected without reasoning fallbacks
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            run_id: 'run_grid_high',
+            rubric_version: 'v1.0',
+            prompt_version: 'v2.0',
+            model_id: 'mock',
+            threshold_config_version: 'v1.0',
+            identity_status: 'MATCHED',
+            verified_overall_score: 85,
+            indicator_score_found_only: 85,
+            evidence_coverage_pct: 100,
+            status: 'PREFERRED ENTERPRISE SUPPLIER',
+            contradiction_count: 0,
+            conflict_count: 0,
+            security_flags: [],
+            manual_review_required: false,
+            criteria_results: [
+              {
+                ref_id: 'M1-Q1',
+                module: 'M1',
+                raw_score: 5,
+                weighted_score: 6.25,
+                match_status: 'VERIFIED_MATCH',
+                confidence: 'HIGH',
+                evidence_quote: null,
+                quote_verified: true,
+                reasoning: '',
+                is_contradiction: false,
+              },
+              {
+                ref_id: 'M1-Q2',
+                module: 'M1',
+                raw_score: null,
+                weighted_score: 0,
+                match_status: 'NOT_FOUND',
+                confidence: 'LOW',
+                evidence_quote: null,
+                quote_verified: false,
+                reasoning: '',
+                is_contradiction: false,
+              },
+            ],
+            uploaded_documents: [],
+          },
+        }),
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Scan & Match Documents/i }));
+      await waitFor(() => {
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('85%');
+      });
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('auto-scans immediately on row Attach with target_ref_id, drops stale rapid replacement responses, and preserves multi-row run_ids on submit', async () => {
+    const origFetch = global.fetch;
+    let resolveFirst!: (val: unknown) => void;
+    let callCount = 0;
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+    const seenTargetRefs: string[] = [];
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/api/evaluations/analyze-documents')) {
+        callCount += 1;
+        const fd = init?.body as FormData;
+        const ref = String(fd?.get?.('target_ref_id') || '');
+        seenTargetRefs.push(ref);
+        if (callCount === 1) {
+          // Slow first scan on M1-Q1 (will be superseded by rapid replacement)
+          return new Promise((resolve) => {
+            resolveFirst = resolve;
+          }) as unknown as Promise<Response>;
+        }
+        if (ref === 'M1-Q1') {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_m1q1_new',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'MATCHED',
+                verified_overall_score: 5,
+                indicator_score_found_only: 80,
+                evidence_coverage_pct: 4.17,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 1,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: true,
+                criteria_results: [
+                  {
+                    ref_id: 'M1-Q1',
+                    module: 'M1',
+                    raw_score: 4,
+                    weighted_score: 5,
+                    match_status: 'VERIFIED_MATCH',
+                    confidence: 'HIGH',
+                    evidence_quote: 'Net 30 Days',
+                    quote_verified: true,
+                    reasoning: 'Matched Net 30',
+                    is_contradiction: true,
+                  },
+                ],
+                uploaded_documents: [
+                  { doc_id: 'doc_1_new', filename: '01_M1-Q1_Payment_Terms.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_m1q2',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'NOT_FOUND_IN_DOC',
+              verified_overall_score: 0,
+              indicator_score_found_only: null,
+              evidence_coverage_pct: 0,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: true,
+              criteria_results: [
+                {
+                  ref_id: 'M1-Q2',
+                  module: 'M1',
+                  raw_score: null,
+                  weighted_score: 0,
+                  match_status: 'EMPTY_FILE',
+                  confidence: 'LOW',
+                  evidence_quote: null,
+                  quote_verified: false,
+                  reasoning: "File 'zero.pdf' is empty (0 bytes).",
+                  is_contradiction: false,
+                },
+              ],
+              uploaded_documents: [
+                { doc_id: 'doc_2', filename: 'zero.pdf', mime_type: 'application/pdf', size_bytes: 0, storage_provider: 'unavailable', storage_available: false },
+              ],
+            },
+          }),
+        } as unknown as Response;
+      }
+      if (target === '/api/evaluations' && init?.method === 'POST') {
+        submittedPayloads.push(JSON.parse(String(init.body || '{}')));
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ success: false, error: 'Analysis run already linked to another evaluation.' }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      const ToastProbe = () => {
+        const { toastMessage } = useApp();
+        return toastMessage ? <div data-testid="toast-probe">{toastMessage.title}: {toastMessage.description}</div> : null;
+      };
+      renderWithProvider(
+        <>
+          <VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />
+          <ToastProbe />
+        </>
+      );
+      await waitForFormLoaded();
+
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      // Trigger first scan on M1-Q1 and wait until the request is actually in flight
+      fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF'], 'blank.pdf', { type: 'application/pdf' })] } });
+      expect(screen.getAllByText(/Scanning\.\.\./i).length).toBeGreaterThan(0);
+      await waitFor(() => {
+        expect(callCount).toBe(1);
+      });
+
+      // Immediately replace M1-Q1 file before first scan resolves
+      fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF Net 30'], '01_M1-Q1_Payment_Terms.pdf', { type: 'application/pdf' })] } });
+      // Also attach empty file on M1-Q2
+      fireEvent.change(fileInputs[2], { target: { files: [new File([], 'zero.pdf', { type: 'application/pdf' })] } });
+
+      // Now resolve stale first scan with EMPTY_FILE — must be ignored!
+      resolveFirst({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            run_id: 'run_stale',
+            rubric_version: 'v1.0',
+            prompt_version: 'v2.0',
+            model_id: 'mock',
+            threshold_config_version: 'v1.0',
+            identity_status: 'NOT_FOUND_IN_DOC',
+            verified_overall_score: 0,
+            indicator_score_found_only: null,
+            evidence_coverage_pct: 0,
+            status: 'DISQUALIFIED SUPPLIER',
+            contradiction_count: 0,
+            conflict_count: 0,
+            security_flags: [],
+            manual_review_required: true,
+            criteria_results: [
+              { ref_id: 'M1-Q1', module: 'M1', raw_score: null, weighted_score: 0, match_status: 'EMPTY_FILE', confidence: 'LOW', reasoning: 'Stale empty', is_contradiction: false },
+            ],
+            uploaded_documents: [],
+          },
+        }),
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('+5.00 / 6.25')).toBeInTheDocument();
+        expect(screen.getByText('Rejected: Empty')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('5%');
+      expect(seenTargetRefs).toContain('M1-Q1');
+      expect(seenTargetRefs).toContain('M1-Q2');
+
+      // Submit sends BOTH run_ids and surfaces readable backend error on 409
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(submittedPayloads.length).toBe(1);
+        expect(screen.getByTestId('toast-probe')).toHaveTextContent(/Analysis run already linked to another evaluation/i);
+      });
+      expect(submittedPayloads[0].run_ids).toEqual(['run_m1q1_new', 'run_m1q2']);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('transitions failed row auto-scan to Error · Retry and recovers cleanly when Retry is clicked', async () => {
+    const origFetch = global.fetch;
+    let attempt = 0;
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/api/evaluations/analyze-documents')) {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => ({ success: false, error: 'Temporary scan failure' }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_retry_ok',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              verified_overall_score: 0,
+              indicator_score_found_only: null,
+              evidence_coverage_pct: 0,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: true,
+              criteria_results: [
+                {
+                  ref_id: 'M1-Q1',
+                  module: 'M1',
+                  raw_score: null,
+                  weighted_score: 0,
+                  match_status: 'OCR_REQUIRED',
+                  confidence: 'LOW',
+                  reasoning: 'No readable text found in file.',
+                  is_contradiction: false,
+                },
+              ],
+              uploaded_documents: [],
+            },
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+      await waitForFormLoaded();
+
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF'], 'scan.pdf', { type: 'application/pdf' })] } });
+
+      await waitFor(() => {
+        expect(screen.getAllByRole('button', { name: /Error · Retry/i }).length).toBeGreaterThan(0);
+      });
+      expect(screen.getByText(/Temporary scan failure/i)).toBeInTheDocument();
+
+      // Click Retry on Evidence cell button
+      fireEvent.click(screen.getAllByRole('button', { name: /Error · Retry/i })[0]);
+      await waitFor(() => {
+        expect(screen.getByText('OCR Req')).toBeInTheDocument();
+      });
+
+      // Also exercise second Error · Retry button in Score cell by attaching a failing file on M1-Q2
+      attempt = 0;
+      fireEvent.change(fileInputs[2], { target: { files: [new File(['%PDF'], 'scan2.pdf', { type: 'application/pdf' })] } });
+      await waitFor(() => {
+        expect(screen.getAllByRole('button', { name: /Error · Retry/i }).length).toBe(2);
+      });
+      fireEvent.click(screen.getAllByRole('button', { name: /Error · Retry/i })[1]);
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: /Error · Retry/i })).not.toBeInTheDocument();
+      });
+
+      // Top Add Files auto-scan merges with previous row run (covers mergeAnalysisRuns non-targetRefId & document_id/filename keys)
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            run_id: 'run_top_merge',
+            rubric_version: 'v1.0',
+            prompt_version: 'v2.0',
+            model_id: 'mock',
+            threshold_config_version: 'v1.0',
+            identity_status: 'MATCHED',
+            verified_overall_score: 0,
+            indicator_score_found_only: null,
+            evidence_coverage_pct: 0,
+            status: 'DISQUALIFIED SUPPLIER',
+            contradiction_count: 0,
+            conflict_count: 0,
+            security_flags: ['flag-1'],
+            manual_review_required: false,
+            criteria_results: [
+              { ref_id: 'M1-Q1', module: 'M1', raw_score: null, weighted_score: 0, match_status: 'NOT_FOUND', confidence: 'LOW', reasoning: '', is_contradiction: false },
+              { ref_id: 'M1-Q3', module: 'M1', raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', evidence_quote: 'DDP included', quote_verified: true, reasoning: 'ok', is_contradiction: false },
+            ],
+            uploaded_documents: [
+              { document_id: 'doc_top_merge', filename: 'top.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_provider: 'r2', storage_available: true },
+              { filename: 'fallback_name_only.pdf', mime_type: 'application/pdf', size_bytes: 20, storage_provider: 'unavailable', storage_available: false },
+            ],
+          },
+        }),
+      });
+      const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+      fireEvent.change(multiInput, { target: { files: [new File(['%PDF'], 'top.pdf', { type: 'application/pdf' })] } });
+      await waitFor(() => {
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('6%');
+      });
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('handles legacy evaluations with missing submissionDate, equal-timestamp tie-breaks, and Not Provided (Optional) docs', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/api/evaluations?limit=')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'ev-tie-b',
+                overallScore: 0,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '',
+                questionBreakdown: [{ refId: 'M1-Q1', score: 2, weightedScore: 2.5, attachmentName: '', remarks: '' }],
+                documents: [{ id: 'd-opt', type: 'Commercial Payment Terms', name: 'Not Provided (Optional)', uploadDate: '', verified: false, status: 'Missing' }],
+              },
+              {
+                id: 'ev-tie-a',
+                overallScore: 0,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '',
+                questionBreakdown: [],
+                documents: [],
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      const LegacySessionForm = () => {
+        const { setCurrentUserSession } = useApp();
+        React.useEffect(() => {
+          setCurrentUserSession({
+            id: 'u-legacy',
+            name: 'Legacy Vendor',
+            email: 'legacy@apex.test',
+            role: 'vendor',
+            orgId: 'org-legacy',
+            orgName: 'Legacy Org',
+          });
+        }, [setCurrentUserSession]);
+        return <VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />;
+      };
+      renderWithProvider(<LegacySessionForm />);
+      await waitFor(() => {
+        expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/Previously Submitted Evaluation:/i).closest('span')).toHaveTextContent(/Score\s+0%/i);
     } finally {
       global.fetch = origFetch;
     }

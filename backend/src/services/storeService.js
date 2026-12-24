@@ -11790,7 +11790,14 @@ class StoreService {
       category: evalData.category || null,
       submissionDate: evalData.submissionDate || new Date().toISOString().substring(0, 10),
       status: evalData.status || status,
-      overallScore: evalData.overallScore || overallScore,
+      overallScore:
+        typeof evalData.overallScore === 'number' && Number.isFinite(evalData.overallScore)
+          ? evalData.overallScore
+          : overallScore,
+      ...(evalData.self_declared_score !== undefined ? { self_declared_score: evalData.self_declared_score } : {}),
+      ...(evalData.evidence_verified !== undefined ? { evidence_verified: Boolean(evalData.evidence_verified) } : {}),
+      ...(evalData.manual_review_required !== undefined ? { manual_review_required: Boolean(evalData.manual_review_required) } : {}),
+      ...(evalData.contradiction_count !== undefined ? { contradiction_count: Number(evalData.contradiction_count) || 0 } : {}),
       systemAction: evalData.systemAction || systemAction,
       moduleScores: mergedModuleScores,
       documents: evalData.documents || [],

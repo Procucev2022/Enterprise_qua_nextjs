@@ -321,6 +321,9 @@ describe('Vendor Screens Comprehensive Suite', () => {
       const onSuccess = jest.fn();
 
       const { container } = renderWithProvider(<VendorQualificationForm onBack={onBack} onSuccess={onSuccess} />);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(50);
+      });
 
       expect(screen.getByText(/360-Degree AI Self-Evaluation/i)).toBeInTheDocument();
       expect(screen.getByText(/Module 1: Commercial Terms/i)).toBeInTheDocument();
@@ -384,10 +387,13 @@ describe('Vendor Screens Comprehensive Suite', () => {
       jest.useRealTimers();
     });
 
-    test('blocks submission when evidence is missing', () => {
+    test('blocks submission when evidence is missing', async () => {
       const onBack = jest.fn();
       const onSuccess = jest.fn();
       renderWithProvider(<VendorQualificationForm onBack={onBack} onSuccess={onSuccess} />);
+      await waitFor(() => {
+        expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
+      });
 
       // Submit only appears on the last module tab
       fireEvent.click(screen.getByRole('button', { name: /6 Governance & ESG/i }));

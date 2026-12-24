@@ -45,6 +45,10 @@ const MATCH_BADGE_CLASSES: Record<string, string> = {
   NEEDS_MANUAL_REVIEW: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
   NOT_FOUND: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
   IRRELEVANT_DOCUMENT: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  EMPTY_FILE: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  INVALID_PDF: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  OCR_REQUIRED: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  PARSE_ERROR: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
 };
 
 export default function EvaluationEvidencePanel({

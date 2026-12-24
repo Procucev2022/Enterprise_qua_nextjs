@@ -1217,6 +1217,8 @@ export interface VendorEvaluationRecord {
   manualReviewRequired?: boolean;
   rubricVersion?: string | null;
   promptVersion?: string | null;
+  run_id?: string;
+  run_ids?: string[];
 }
 
 /** Outcome of asking the server for a vendor evaluation. */
@@ -3136,6 +3138,8 @@ export interface VendorEvaluation360Record {
   manualReviewRequired?: boolean;
   rubricVersion?: string | null;
   promptVersion?: string | null;
+  run_id?: string;
+  run_ids?: string[];
 }
 
 export interface VendorEvaluation360Summary {

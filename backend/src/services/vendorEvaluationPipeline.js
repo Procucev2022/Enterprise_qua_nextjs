@@ -43,6 +43,10 @@ const ALLOWED_MATCH_STATUSES = new Set([
   'NEEDS_REFERENCE_VALUE',
   'NOT_FOUND',
   'IRRELEVANT_DOCUMENT',
+  'EMPTY_FILE',
+  'INVALID_PDF',
+  'OCR_REQUIRED',
+  'PARSE_ERROR',
   'UNVERIFIED_QUOTE',
   'NEEDS_MANUAL_REVIEW',
 ]);
@@ -50,6 +54,10 @@ const ALLOWED_CONFIDENCE = new Set(['HIGH', 'MEDIUM', 'LOW']);
 const ZERO_SCORE_MATCH_STATUSES = new Set([
   'NOT_FOUND',
   'IRRELEVANT_DOCUMENT',
+  'EMPTY_FILE',
+  'INVALID_PDF',
+  'OCR_REQUIRED',
+  'PARSE_ERROR',
   'EXPIRED_CERT',
   'UNVERIFIED_QUOTE',
   'NEEDS_REFERENCE_VALUE',
@@ -340,7 +348,7 @@ function validateLlmOutput(raw) {
 // ---------------------------------------------------------------------------
 // Deterministic Fallback when LLM is unavailable / fails
 // ---------------------------------------------------------------------------
-function buildDeterministicFallback(rubric, targetedChunks, targetContext) {
+function buildDeterministicFallback(rubric, targetedChunks, targetContext, fallbackReason = 'AI key not configured locally — manual review required.') {
   const criteria_results = rubric.criteria.map((criterion) => {
     let bestChunk = null;
     let bestScore = 0;
@@ -379,7 +387,7 @@ function buildDeterministicFallback(rubric, targetedChunks, targetContext) {
       expiry_date: null,
       conflict_notes: null,
       reasoning: bestChunk
-        ? 'LLM extraction unavailable; keyword candidate retrieved for manual review.'
+        ? fallbackReason
         : 'No matching evidence found in uploaded documents.',
     };
   });
@@ -472,7 +480,15 @@ function scoreEvaluationRun({
     if (ev.match_status === 'EXPIRED_CERT') hasExpiredCert = true;
     if (ev.match_status === 'UNVERIFIED_QUOTE') hasUnverifiedQuote = true;
     if (ev.match_status === 'NEEDS_MANUAL_REVIEW') hasNeedsManualReview = true;
-    if (ev.match_status === 'IRRELEVANT_DOCUMENT') hasIrrelevantDoc = true;
+    if (
+      ev.match_status === 'IRRELEVANT_DOCUMENT' ||
+      ev.match_status === 'EMPTY_FILE' ||
+      ev.match_status === 'INVALID_PDF' ||
+      ev.match_status === 'OCR_REQUIRED' ||
+      ev.match_status === 'PARSE_ERROR'
+    ) {
+      hasIrrelevantDoc = true;
+    }
 
     const selfClaimed =
       selfScores && selfScores[criterion.refId] !== undefined && selfScores[criterion.refId] !== null && selfScores[criterion.refId] !== ''
@@ -554,6 +570,7 @@ async function runEvaluationPipeline({
   targetContext = {},
   selfScores = {},
   targetRefByDocId = null,
+  restrictToTargetedCriteria = false,
   rubricVersion = DEFAULT_RUBRIC_VERSION,
   thresholdConfigVersion = DEFAULT_THRESHOLD_CONFIG_VERSION,
   currentDate,
@@ -584,6 +601,8 @@ async function runEvaluationPipeline({
     (c) =>
       c &&
       (c.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED ||
+        c.extraction_status === EXTRACTION_STATUS.EMPTY_FILE ||
+        c.extraction_status === EXTRACTION_STATUS.INVALID_PDF ||
         c.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED ||
         c.extraction_status === EXTRACTION_STATUS.PARSE_ERROR)
   );
@@ -739,9 +758,20 @@ async function runEvaluationPipeline({
     // Normalize unit_type from referenced chunk
     const unitType = refChunk?.unit_type || null;
 
-    // Targeted-upload irrelevant-document rejection:
-    // If a file was explicitly attached to this question row (target_ref_id) and yields
-    // no verified/valid evidence for it, emit IRRELEVANT_DOCUMENT with 0 pts and a clear message.
+    // Targeted-upload strict rejection:
+    // If a file was explicitly attached to a question row (target_ref_id), map
+    // empty/invalid/OCR/parse/unrelated/wrong-field outcomes deterministically to
+    // 0.00 verified points with a clear actionable reason.
+    const targetedRefSet =
+      targetRefByDocId && typeof targetRefByDocId === 'object'
+        ? new Set(Object.values(targetRefByDocId).filter(Boolean))
+        : null;
+    if (restrictToTargetedCriteria && targetedRefSet && targetedRefSet.size > 0 && !targetedRefSet.has(criterion.refId)) {
+      rawScore = null;
+      matchStatus = 'NOT_FOUND';
+      confidence = 'LOW';
+    }
+
     let finalFilename = raw.filename || refChunk?.filename || null;
     let finalDocId = raw.document_id || null;
     let finalReasoning = raw.reasoning || '';
@@ -751,14 +781,36 @@ async function runEvaluationPipeline({
         const [targetDocId] = targetedEntry;
         const targetChunk = chunks.find((c) => c && c.document_id === targetDocId) || null;
         const hasValidEvidenceForCriterion =
-          rawScore !== null && !ZERO_SCORE_MATCH_STATUSES.has(matchStatus);
-        if (!hasValidEvidenceForCriterion && targetChunk && targetChunk.extraction_status === EXTRACTION_STATUS.OK) {
-          matchStatus = 'IRRELEVANT_DOCUMENT';
-          rawScore = null;
-          confidence = 'LOW';
+          rawScore !== null &&
+          !ZERO_SCORE_MATCH_STATUSES.has(matchStatus) &&
+          (!finalDocId || finalDocId === targetDocId);
+        if (!hasValidEvidenceForCriterion && targetChunk) {
           finalDocId = targetDocId;
           finalFilename = targetChunk.filename;
-          finalReasoning = `Uploaded file '${targetChunk.filename}' does not contain evidence for ${criterion.refId} (${criterion.parameter}).`;
+          confidence = 'LOW';
+          rawScore = null;
+          if (targetChunk.extraction_status === EXTRACTION_STATUS.EMPTY_FILE) {
+            matchStatus = 'EMPTY_FILE';
+            const isTextDoc = targetChunk.mime_type === 'text/plain' || targetChunk.mime_type === 'text/csv';
+            finalReasoning = isTextDoc
+              ? `File '${targetChunk.filename}' is empty or contains no readable text.`
+              : `File '${targetChunk.filename}' is empty (0 bytes).`;
+          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.INVALID_PDF) {
+            matchStatus = 'INVALID_PDF';
+            finalReasoning = `File '${targetChunk.filename}' is not a valid readable PDF.`;
+          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED) {
+            matchStatus = 'OCR_REQUIRED';
+            finalReasoning = `No readable text found in file '${targetChunk.filename}'.`;
+          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.PARSE_ERROR) {
+            matchStatus = 'PARSE_ERROR';
+            finalReasoning = `Could not parse uploaded file '${targetChunk.filename}'.`;
+          } else if (targetChunk.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED) {
+            matchStatus = 'NEEDS_MANUAL_REVIEW';
+            finalReasoning = `File '${targetChunk.filename}' format requires manual review.`;
+          } else {
+            matchStatus = 'IRRELEVANT_DOCUMENT';
+            finalReasoning = `Uploaded file '${targetChunk.filename}' does not contain evidence for ${criterion.refId} (${criterion.parameter}).`;
+          }
         }
       }
     }

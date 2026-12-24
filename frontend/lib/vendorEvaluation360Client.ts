@@ -139,6 +139,7 @@ export async function analyzeEvaluationDocuments(params: {
   targetBoqSummary?: string | null;
   selfScores?: Record<string, number>;
   rubricVersion?: string;
+  targetRefId?: string;
   timeoutMs?: number;
 }): Promise<AnalyzeDocumentsResult> {
   const controller = new AbortController();
@@ -158,6 +159,7 @@ export async function analyzeEvaluationDocuments(params: {
     if (params.targetBoqSummary) formData.append('target_boq_summary', params.targetBoqSummary);
     if (params.selfScores) formData.append('self_scores', JSON.stringify(params.selfScores));
     if (params.rubricVersion) formData.append('rubric_version', params.rubricVersion);
+    if (params.targetRefId) formData.append('target_ref_id', params.targetRefId);
 
     const res = await fetch('/api/evaluations/analyze-documents', {
       method: 'POST',
