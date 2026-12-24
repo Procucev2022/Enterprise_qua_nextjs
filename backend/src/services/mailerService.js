@@ -1066,6 +1066,10 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
 
   const outgoing = {
     ...message,
+    headers: {
+      ...(message.headers || {}),
+      'X-Procucev-System': '1',
+    },
     to: Array.isArray(message.to) ? validTo : validTo.join(', '),
   };
   const resolvedVendorChannel =
