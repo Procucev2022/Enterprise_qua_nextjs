@@ -12,13 +12,22 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import type { CriterionEvidenceResult, EvaluationAnalysisRun } from '@/lib/evaluationRubric';
+import {
+  EVALUATION_UI_LABELS,
+  formatVerifiedMatchBadge,
+  getEvidenceStatusLabel,
+  getIdentityDisplayLabel,
+  type CriterionEvidenceResult,
+  type EvaluationAnalysisRun,
+} from '@/lib/evaluationRubric';
 import { fetchEvaluationDocumentBlob, submitEvidenceOverride } from '@/lib/vendorEvaluation360Client';
 
 interface EvaluationEvidencePanelProps {
   evaluationId?: string | null;
   run: EvaluationAnalysisRun | null | undefined;
   allowOverride?: boolean;
+  showUploadedFilesList?: boolean;
+  compactSummaryRow?: boolean;
   onOverrideSaved?: (updated: {
     verified_overall_score: number;
     indicator_score_found_only: number | null;
@@ -44,12 +53,22 @@ const MATCH_BADGE_CLASSES: Record<string, string> = {
   UNVERIFIED_QUOTE: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
   NEEDS_MANUAL_REVIEW: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
   NOT_FOUND: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
+  IRRELEVANT_DOCUMENT: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  WRONG_DOCUMENT_TYPE: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  IDENTITY_MISMATCH: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  IDENTITY_UNVERIFIED: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+  EMPTY_FILE: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  INVALID_PDF: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  OCR_REQUIRED: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  PARSE_ERROR: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
 };
 
 export default function EvaluationEvidencePanel({
   evaluationId,
   run,
   allowOverride = false,
+  showUploadedFilesList = true,
+  compactSummaryRow = false,
   onOverrideSaved,
 }: EvaluationEvidencePanelProps) {
   const [expanded, setExpanded] = useState(false);
@@ -87,6 +106,30 @@ export default function EvaluationEvidencePanel({
   const uploadedDocs = Array.isArray(run.uploaded_documents) ? run.uploaded_documents : [];
   const securityFlags = Array.isArray(run.security_flags) ? run.security_flags : [];
   const identityClass = IDENTITY_BADGE_CLASSES[run.identity_status] || IDENTITY_BADGE_CLASSES.NOT_FOUND_IN_DOC;
+  const identityLabel = getIdentityDisplayLabel(run.identity_status);
+  const totalChecks = items.length;
+  const verifiedChecksCount = items.filter(
+    (c) => Boolean(c.override || (typeof c.raw_score === 'number' && c.match_status === 'VERIFIED_MATCH'))
+  ).length;
+  const computedFoundOnly = (() => {
+    if (run.indicator_score_found_only !== null && run.indicator_score_found_only !== undefined) {
+      return run.indicator_score_found_only;
+    }
+    const matchedWithMax = items.filter(
+      (c) =>
+        Boolean(c.override || (typeof c.raw_score === 'number' && c.match_status === 'VERIFIED_MATCH')) &&
+        typeof c.max_weight === 'number' &&
+        c.max_weight > 0
+    );
+    if (matchedWithMax.length === 0) return null;
+    const earned = matchedWithMax.reduce((acc, c) => acc + Number(c.weighted_score || 0), 0);
+    const maxSum = matchedWithMax.reduce((acc, c) => acc + Number(c.max_weight || 0), 0);
+    return maxSum > 0 ? Math.round((earned / maxSum) * 1000) / 10 : null;
+  })();
+  const indicatorText = computedFoundOnly !== null ? `${computedFoundOnly}%` : 'N/A';
+  const proofAddedText =
+    totalChecks > 0 ? `${run.evidence_coverage_pct}% (${verifiedChecksCount}/${totalChecks})` : `${run.evidence_coverage_pct}%`;
+  const hasAnyIssues = run.contradiction_count > 0 || run.conflict_count > 0 || securityFlags.length > 0;
 
   const handleSaveOverride = async (refId: string) => {
     if (!evaluationId) return;
@@ -116,84 +159,138 @@ export default function EvaluationEvidencePanel({
     onOverrideSaved?.(res.data);
   };
 
+  const renderFlagsPills = () => (
+    <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-bold">
+      {run.contradiction_count > 0 && (
+        <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800 whitespace-nowrap">
+          {run.contradiction_count} Mismatch{run.contradiction_count > 1 ? 'es' : ''}
+        </span>
+      )}
+      {run.conflict_count > 0 && (
+        <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 whitespace-nowrap">
+          {run.conflict_count} Conflict{run.conflict_count > 1 ? 's' : ''}
+        </span>
+      )}
+      {securityFlags.length > 0 && (
+        <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 whitespace-nowrap">
+          {securityFlags.length} Security
+        </span>
+      )}
+      {!hasAnyIssues && (
+        <span className="text-emerald-600 flex items-center gap-1 whitespace-nowrap">
+          <CheckCircle2 size={12} /> 0 Issues
+        </span>
+      )}
+    </div>
+  );
+
   return (
-    <div className="p-4 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-900/60 space-y-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-            {run.manual_review_required ? (
-              <ShieldAlert size={15} className="text-amber-600" />
-            ) : (
-              <ShieldCheck size={15} className="text-emerald-600" />
-            )}
-            Evidence Verification Summary
-          </span>
-          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${identityClass}`}>
-            Identity: {run.identity_status}
-          </span>
-          <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 text-[10px] font-mono font-bold">
-            Rubric {run.rubric_version} • Prompt {run.prompt_version}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setExpanded((prev) => !prev)}
-          className="btn btn-secondary btn-xs flex items-center gap-1 font-bold cursor-pointer"
-        >
-          <span>{expanded ? 'Hide Criteria Evidence' : `View Evidence (${items.length})`}</span>
-          {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-        </button>
-      </div>
-
-      {/* KPI Metrics */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
-          <span className="text-[10px] uppercase font-bold text-slate-500 block">Verified Score</span>
-          <span className="text-base font-black font-mono text-slate-900 dark:text-white">
-            {run.verified_overall_score}%
-          </span>
-        </div>
-        <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
-          <span className="text-[10px] uppercase font-bold text-slate-500 block">Indicator (Found-Only)</span>
-          <span className="text-base font-black font-mono text-indigo-600 dark:text-indigo-400">
-            {run.indicator_score_found_only !== null && run.indicator_score_found_only !== undefined
-              ? `${run.indicator_score_found_only}%`
-              : 'N/A'}
-          </span>
-        </div>
-        <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
-          <span className="text-[10px] uppercase font-bold text-slate-500 block">Evidence Coverage</span>
-          <span className="text-base font-black font-mono text-emerald-600 dark:text-emerald-400">
-            {run.evidence_coverage_pct}%
-          </span>
-        </div>
-        <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
-          <span className="text-[10px] uppercase font-bold text-slate-500 block">Flags</span>
-          <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[10px] font-bold">
-            {run.contradiction_count > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
-                {run.contradiction_count} Contradiction{run.contradiction_count > 1 ? 's' : ''}
-              </span>
-            )}
-            {run.conflict_count > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700">
-                {run.conflict_count} Conflict{run.conflict_count > 1 ? 's' : ''}
-              </span>
-            )}
-            {securityFlags.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800">
-                {securityFlags.length} Security
-              </span>
-            )}
-            {run.contradiction_count === 0 && run.conflict_count === 0 && securityFlags.length === 0 && (
-              <span className="text-emerald-600 flex items-center gap-1">
-                <CheckCircle2 size={12} /> Clear
-              </span>
-            )}
+    <div
+      data-testid={compactSummaryRow ? 'compact-summary-row' : 'full-summary-panel'}
+      className={
+        compactSummaryRow
+          ? 'px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-xs space-y-2 text-xs'
+          : 'p-4 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-900/60 space-y-3 text-xs'
+      }
+    >
+      {compactSummaryRow ? (
+        <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5 lg:min-h-[32px]">
+          <div className="flex items-center gap-2 flex-wrap lg:flex-nowrap min-w-0">
+            <span className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap">
+              {run.manual_review_required ? (
+                <ShieldAlert size={15} className="text-amber-600 shrink-0" />
+              ) : (
+                <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
+              )}
+              {EVALUATION_UI_LABELS.summaryTitle}
+            </span>
           </div>
+
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-3 lg:divide-x lg:divide-slate-200 dark:lg:divide-gray-800">
+            <div className="lg:pl-3 first:lg:pl-0 whitespace-nowrap">
+              <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.verifiedScore}</span>
+              <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{run.verified_overall_score}%</span>
+            </div>
+            <div className="lg:pl-3 whitespace-nowrap">
+              <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.indicatorFoundOnly}</span>
+              <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{indicatorText}</span>
+            </div>
+            <div className="lg:pl-3 whitespace-nowrap">
+              <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.evidenceCoverage}</span>
+              <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{proofAddedText}</span>
+            </div>
+            <div className="lg:pl-3 whitespace-nowrap">
+              <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.issuesFound}</span>
+              {renderFlagsPills()}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="btn btn-secondary btn-xs flex items-center gap-1 font-bold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <span>{expanded ? EVALUATION_UI_LABELS.hideAllChecks : EVALUATION_UI_LABELS.viewAllChecks(items.length)}</span>
+            {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </button>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                {run.manual_review_required ? (
+                  <ShieldAlert size={15} className="text-amber-600" />
+                ) : (
+                  <ShieldCheck size={15} className="text-emerald-600" />
+                )}
+                {EVALUATION_UI_LABELS.summaryTitle}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${identityClass}`}
+                title={`Identity status: ${run.identity_status}`}
+              >
+                {identityLabel}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => !prev)}
+              className="btn btn-secondary btn-xs flex items-center gap-1 font-bold cursor-pointer"
+            >
+              <span>{expanded ? EVALUATION_UI_LABELS.hideAllChecks : EVALUATION_UI_LABELS.viewAllChecks(items.length)}</span>
+              {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+          </div>
+
+          {/* KPI Metrics */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] uppercase font-bold text-slate-500 block">{EVALUATION_UI_LABELS.verifiedScore}</span>
+              <span className="text-base font-black font-mono text-slate-900 dark:text-white">
+                {run.verified_overall_score}%
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] uppercase font-bold text-slate-500 block">{EVALUATION_UI_LABELS.indicatorFoundOnly}</span>
+              <span className="text-base font-black font-mono text-indigo-600 dark:text-indigo-400">
+                {indicatorText}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] uppercase font-bold text-slate-500 block">{EVALUATION_UI_LABELS.evidenceCoverage}</span>
+              <span className="text-base font-black font-mono text-emerald-600 dark:text-emerald-400">
+                {proofAddedText}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] uppercase font-bold text-slate-500 block">{EVALUATION_UI_LABELS.issuesFound}</span>
+              <div className="mt-0.5">{renderFlagsPills()}</div>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Warning Banners */}
       {run.has_ocr_required && (
@@ -213,11 +310,11 @@ export default function EvaluationEvidencePanel({
         </div>
       )}
 
-      {/* Uploaded Evaluation Files List (includes files not cited by AI on any criterion) */}
-      {uploadedDocs.length > 0 && (
+      {/* Uploaded Files List (hidden on vendor form where top upload chips are the single list) */}
+      {showUploadedFilesList && uploadedDocs.length > 0 && (
         <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-1.5">
           <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-            Uploaded Evaluation Files ({uploadedDocs.length})
+            {EVALUATION_UI_LABELS.uploadedFiles} ({uploadedDocs.length})
           </div>
           <div className="divide-y divide-slate-100 dark:divide-gray-800">
             {uploadedDocs.map((doc, idx) => {
@@ -262,7 +359,23 @@ export default function EvaluationEvidencePanel({
         <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
           {items.map((item) => {
             const activeOverride = localOverrides[item.ref_id] || run.overrides?.[item.ref_id] || item.override || null;
-            const badgeClass = MATCH_BADGE_CLASSES[item.match_status] || MATCH_BADGE_CLASSES.NOT_FOUND;
+            const isVerifiedWithScore = Boolean(
+              (activeOverride || item.match_status === 'VERIFIED_MATCH') && Number(item.weighted_score) > 0
+            );
+            const verifiedBadge = isVerifiedWithScore
+              ? formatVerifiedMatchBadge({
+                  weightedScore: item.weighted_score,
+                  maxWeight: item.max_weight,
+                  rawScore: activeOverride ? activeOverride.overridden_score : item.raw_score,
+                  selfClaimedScore: item.self_claimed_score,
+                  isContradiction: item.is_contradiction,
+                })
+              : null;
+            const badgeClass = verifiedBadge
+              ? verifiedBadge.isAmber
+                ? 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+              : MATCH_BADGE_CLASSES[item.match_status] || MATCH_BADGE_CLASSES.NOT_FOUND;
 
             return (
               <div
@@ -273,15 +386,18 @@ export default function EvaluationEvidencePanel({
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono font-bold text-blue-700 dark:text-blue-300">{item.ref_id}</span>
                     {item.parameter && <span className="font-bold text-slate-800 dark:text-gray-200">{item.parameter}</span>}
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeClass}`}>
-                      {item.match_status}
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeClass}`}
+                      title={verifiedBadge ? verifiedBadge.tooltip : (item.reasoning || item.match_status)}
+                    >
+                      {verifiedBadge ? verifiedBadge.label : getEvidenceStatusLabel(item.match_status)}
                     </span>
                     {item.doc_authority && (
                       <span className="text-[10px] text-slate-500 font-mono">{item.doc_authority}</span>
                     )}
                     {item.is_contradiction && (
                       <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
-                        Contradiction (Self: {item.self_claimed_score} vs AI: {item.raw_score})
+                        Mismatch (Your Selection: {item.self_claimed_score} vs Check: {item.raw_score})
                       </span>
                     )}
                   </div>

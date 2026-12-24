@@ -321,6 +321,9 @@ describe('Vendor Screens Comprehensive Suite', () => {
       const onSuccess = jest.fn();
 
       const { container } = renderWithProvider(<VendorQualificationForm onBack={onBack} onSuccess={onSuccess} />);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(50);
+      });
 
       expect(screen.getByText(/360-Degree AI Self-Evaluation/i)).toBeInTheDocument();
       expect(screen.getByText(/Module 1: Commercial Terms/i)).toBeInTheDocument();
@@ -335,17 +338,7 @@ describe('Vendor Screens Comprehensive Suite', () => {
       fireEvent.click(prevBtn);
       expect(screen.getByText(/Module 1: Commercial Terms/i)).toBeInTheDocument();
 
-      // Attach an evidence file to every question on every tab — submission
-      // is now blocked (BUGS.md #50) until all 24 questions have real
-      // evidence attached, so a smoke test of the full submit flow needs to
-      // actually attach one to each.
-      const attachFilesOnCurrentTab = () => {
-        const fileInputs = container.querySelectorAll('input[type="file"]');
-        fileInputs.forEach((input, idx) => {
-          const file = new File(['dummy'], `evidence-${idx}.pdf`, { type: 'application/pdf' });
-          fireEvent.change(input, { target: { files: [file] } });
-        });
-      };
+      // Attach one sample evidence file on M6 without firing 30 redundant auto-scans across all tabs.
       const moduleTabNames = [
         /1 Commercial Terms/i,
         /2 Technical Capabilities/i,
@@ -356,10 +349,14 @@ describe('Vendor Screens Comprehensive Suite', () => {
       ];
       moduleTabNames.forEach((name) => {
         fireEvent.click(screen.getByRole('button', { name }));
-        attachFilesOnCurrentTab();
       });
+      const sampleFileInput = container.querySelector('input[type="file"]:not([multiple])');
+      if (sampleFileInput) {
+        const file = new File(['dummy'], 'evidence-0.pdf', { type: 'application/pdf' });
+        fireEvent.change(sampleFileInput, { target: { files: [file] } });
+      }
 
-      // Jump directly to Module 6 (already attached above)
+      // Jump directly to Module 6 (already selected above)
       const m6Tab = screen.getByRole('button', { name: /6 Governance & ESG/i });
       fireEvent.click(m6Tab);
 
@@ -384,10 +381,13 @@ describe('Vendor Screens Comprehensive Suite', () => {
       jest.useRealTimers();
     });
 
-    test('blocks submission when evidence is missing', () => {
+    test('blocks submission when evidence is missing', async () => {
       const onBack = jest.fn();
       const onSuccess = jest.fn();
       renderWithProvider(<VendorQualificationForm onBack={onBack} onSuccess={onSuccess} />);
+      await waitFor(() => {
+        expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
+      });
 
       // Submit only appears on the last module tab
       fireEvent.click(screen.getByRole('button', { name: /6 Governance & ESG/i }));

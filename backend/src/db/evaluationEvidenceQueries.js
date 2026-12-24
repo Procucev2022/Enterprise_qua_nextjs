@@ -8,6 +8,7 @@
  */
 
 const pool = require('./pool');
+const d1Bridge = require('./d1Bridge');
 const { logger } = require('../services/loggerService');
 const {
   ACCOUNT_DOCUMENT_MAX_BYTES,
@@ -107,26 +108,18 @@ function normalizeOverrideRow(row) {
   };
 }
 
-async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } = {}) {
-  if (!pool.hasStorage() || !run || !run.run_id) return null;
-
-  const pgRunSql = `INSERT INTO vendor_evaluation_runs (
+function buildRunStatements(run, { evaluationId = null, vendorId = null } = {}, storedDocs = []) {
+  const statements = [];
+  const runSql = `INSERT INTO vendor_evaluation_runs (
       run_id, evaluation_id, vendor_id, rubric_version, prompt_version, model_id,
       threshold_config_version, identity_status, identity_details_json,
       verified_overall_score, indicator_score_found_only, evidence_coverage_pct,
       status, contradiction_count, conflict_count, security_flags_json, manual_review_required
     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`;
 
-  const d1RunSql = `INSERT INTO vendor_evaluation_runs (
-      run_id, evaluation_id, vendor_id, rubric_version, prompt_version, model_id,
-      threshold_config_version, identity_status, identity_details_json,
-      verified_overall_score, indicator_score_found_only, evidence_coverage_pct,
-      status, contradiction_count, conflict_count, security_flags_json, manual_review_required
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`;
-
-  await pool.query(
-    pgRunSql,
-    [
+  statements.push({
+    text: runSql,
+    params: [
       run.run_id,
       evaluationId || run.evaluation_id || null,
       vendorId || run.vendor_id || null,
@@ -145,10 +138,8 @@ async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } =
       JSON.stringify(run.security_flags || []),
       run.manual_review_required ? 1 : 0,
     ],
-    { d1: true, d1Text: d1RunSql }
-  );
+  });
 
-  // Persist immutable per-criterion evidence rows sequentially (D1-safe)
   const evSql = `INSERT INTO vendor_evaluation_evidence (
       run_id, ref_id, module, raw_score, weighted_score, selected_option,
       extracted_value, match_status, confidence, doc_authority, document_id,
@@ -158,9 +149,9 @@ async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } =
     ON CONFLICT (run_id, ref_id) DO NOTHING`;
 
   for (const item of run.criteria_results || []) {
-    await pool.query(
-      evSql,
-      [
+    statements.push({
+      text: evSql,
+      params: [
         run.run_id,
         item.ref_id,
         item.module,
@@ -183,11 +174,9 @@ async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } =
         item.self_claimed_score ?? null,
         item.is_contradiction ? 1 : 0,
       ],
-      { d1: true, d1Text: evSql }
-    );
+    });
   }
 
-  // Persist reusable vendor extracted facts
   const resolvedVendorId = vendorId || run.vendor_id || null;
   if (resolvedVendorId && Array.isArray(run.extracted_facts) && run.extracted_facts.length > 0) {
     const factSql = `INSERT INTO vendor_extracted_facts (
@@ -195,9 +184,9 @@ async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } =
         expiry_date, doc_authority, source_document_id, filename, unit_ref, evidence_quote, run_id
       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`;
     for (const fact of run.extracted_facts) {
-      await pool.query(
-        factSql,
-        [
+      statements.push({
+        text: factSql,
+        params: [
           resolvedVendorId,
           fact.fact_key,
           fact.value_normalized === null || fact.value_normalized === undefined ? null : String(fact.value_normalized),
@@ -212,12 +201,86 @@ async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } =
           fact.evidence_quote || null,
           run.run_id,
         ],
-        { d1: true, d1Text: factSql }
-      );
+      });
     }
   }
 
-  logger.info('Saved immutable vendor evaluation evidence run', { runId: run.run_id, evaluationId, vendorId: resolvedVendorId }, 'EVAL_EVIDENCE_QUERIES');
+  if (Array.isArray(storedDocs) && storedDocs.length > 0) {
+    const docSql = `INSERT INTO vendor_evaluation_documents (
+        doc_id, run_id, evaluation_id, vendor_id, filename, mime_type,
+        size_bytes, storage_key, storage_provider, uploaded_by
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      ON CONFLICT (doc_id) DO NOTHING`;
+    for (const doc of storedDocs) {
+      if (!doc || !doc.doc_id) continue;
+      statements.push({
+        text: docSql,
+        params: [
+          doc.doc_id,
+          run.run_id,
+          doc.evaluation_id || evaluationId || null,
+          doc.vendor_id || resolvedVendorId || null,
+          doc.filename || 'document',
+          doc.mime_type || 'application/octet-stream',
+          Number(doc.size_bytes ?? 0),
+          doc.storage_key || null,
+          doc.storage_provider || (doc.storage_key ? 'r2' : 'unavailable'),
+          doc.uploaded_by || null,
+        ],
+      });
+    }
+  }
+
+  return statements;
+}
+
+async function saveEvaluationRun(run, { evaluationId = null, vendorId = null } = {}) {
+  return saveEvaluationRunAndDocuments(run, [], { evaluationId, vendorId });
+}
+
+async function saveEvaluationRunAndDocuments(run, storedDocs = [], { evaluationId = null, vendorId = null } = {}) {
+  if (!pool.hasStorage() || !run || !run.run_id) return null;
+
+  const statements = buildRunStatements(run, { evaluationId, vendorId }, storedDocs);
+  const resolvedVendorId = vendorId || run.vendor_id || null;
+  const d1 = d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient();
+
+  if (d1) {
+    // Cloudflare D1 batch() executes inside a single implicit SQLite transaction:
+    // if any statement fails, D1 rolls back the entire batch atomically (no partial writes).
+    try {
+      await d1Bridge.batchD1(d1, statements);
+    } catch (err) {
+      logger.error(
+        'Atomic D1 batch failed while saving vendor evaluation run; transaction rolled back by D1',
+        {
+          runId: run.run_id,
+          evaluationId,
+          vendorId: resolvedVendorId,
+          statements: statements.length,
+          error: err?.message,
+        },
+        'EVAL_EVIDENCE_QUERIES'
+      );
+      throw err;
+    }
+  } else {
+    for (const stmt of statements) {
+      await pool.query(stmt.text, stmt.params, { d1: true, d1Text: stmt.text });
+    }
+  }
+
+  logger.info(
+    'Saved immutable vendor evaluation evidence run',
+    {
+      runId: run.run_id,
+      evaluationId,
+      vendorId: resolvedVendorId,
+      statements: statements.length,
+      batched: Boolean(d1),
+    },
+    'EVAL_EVIDENCE_QUERIES'
+  );
   return run.run_id;
 }
 
@@ -231,7 +294,13 @@ async function getLatestRunForEvaluation(evaluationId) {
   const run = normalizeRunRow(runRow);
   const evidence = await getEvidenceForRun(run.run_id);
   const overrides = await getLatestOverridesForRun(run.run_id);
-  const uploaded_documents = await getEvaluationDocumentsForRun(run.run_id);
+  const runDocs = await getEvaluationDocumentsForRun(run.run_id);
+  const evalDocs = await getEvaluationDocumentsForEvaluation(evaluationId);
+  const docsById = new Map();
+  for (const d of [...runDocs, ...evalDocs]) {
+    if (d && d.doc_id && !docsById.has(d.doc_id)) docsById.set(d.doc_id, d);
+  }
+  const uploaded_documents = Array.from(docsById.values());
   const availByDocId = new Map(uploaded_documents.map((d) => [d.doc_id, d.storage_available]));
   const enrichedEvidence = evidence.map((ev) => ({
     ...ev,
@@ -411,6 +480,22 @@ async function getEvaluationDocumentsForEvaluation(evaluationId) {
   return (res?.rows || []).map(mapDocumentRow);
 }
 
+const ZERO_SCORE_STATUSES_DB = new Set([
+  'NOT_FOUND',
+  'IRRELEVANT_DOCUMENT',
+  'WRONG_DOCUMENT_TYPE',
+  'IDENTITY_MISMATCH',
+  'IDENTITY_UNVERIFIED',
+  'EMPTY_FILE',
+  'INVALID_PDF',
+  'OCR_REQUIRED',
+  'PARSE_ERROR',
+  'EXPIRED_CERT',
+  'UNVERIFIED_QUOTE',
+  'NEEDS_REFERENCE_VALUE',
+  'NEEDS_MANUAL_REVIEW',
+]);
+
 async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, submittedSelfScores = null }) {
   if (!pool.hasStorage() || !runId || !evaluationId) return { linked: false, run: null };
   const run = await getRunById(runId);
@@ -445,16 +530,18 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
     for (const ev of evidenceRows) {
       const rawSelf = submittedSelfScores[ev.ref_id];
       const selfNum = rawSelf !== undefined && rawSelf !== null && rawSelf !== '' ? Number(rawSelf) : null;
+      const rawAi = ev.raw_score !== undefined && ev.raw_score !== null && ev.raw_score !== '' ? Number(ev.raw_score) : null;
+      const hasValidSelf = selfNum !== null && Number.isFinite(selfNum);
+      const hasValidAi = rawAi !== null && Number.isFinite(rawAi);
       const isContra =
-        selfNum !== null &&
-        Number.isFinite(selfNum) &&
-        typeof ev.raw_score === 'number' &&
-        selfNum !== ev.raw_score;
+        hasValidSelf &&
+        ((hasValidAi && selfNum !== rawAi) ||
+          (!hasValidAi && selfNum > 0 && ZERO_SCORE_STATUSES_DB.has(ev.match_status)));
       if (isContra) contradictionCount += 1;
       const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2 WHERE run_id = $3 AND ref_id = $4`;
       await pool.query(
         updateEvSql,
-        [Number.isFinite(selfNum) ? selfNum : null, isContra ? 1 : 0, runId, ev.ref_id],
+        [hasValidSelf ? selfNum : null, isContra ? 1 : 0, runId, ev.ref_id],
         { d1: true, d1Text: updateEvSql }
       );
     }
@@ -478,9 +565,120 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
   };
 }
 
+function mergeEvidenceEntries(runsWithEvidence = []) {
+  const byRef = new Map();
+  for (const { evidence } of runsWithEvidence) {
+    for (const ev of evidence || []) {
+      if (!ev || !ev.ref_id) continue;
+      const existing = byRef.get(ev.ref_id);
+      const hasSignal = Boolean(ev.document_id || ev.match_status !== 'NOT_FOUND' || typeof ev.raw_score === 'number');
+      if (!existing || hasSignal) {
+        byRef.set(ev.ref_id, ev);
+      }
+    }
+  }
+  return Array.from(byRef.values());
+}
+
+async function linkMultipleRunsToEvaluation({
+  runIds = [],
+  evaluationId,
+  vendorId,
+  submittedSelfScores = null,
+  scoreEvaluationRunFn = null,
+  getRubricFn = null,
+  getThresholdConfigFn = null,
+  consolidatedRunId = null,
+}) {
+  if (!pool.hasStorage() || !evaluationId) return { linked: false, run: null, linkedRunIds: [] };
+  const uniqueIds = Array.from(new Set(runIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return { linked: false, run: null, linkedRunIds: [] };
+  if (uniqueIds.length === 1) {
+    const single = await linkRunAndDocumentsToEvaluation({
+      runId: uniqueIds[0],
+      evaluationId,
+      vendorId,
+      submittedSelfScores,
+    });
+    return { ...single, linkedRunIds: single.linked ? [uniqueIds[0]] : [] };
+  }
+
+  // Link each run sequentially (D1-safe) after checking ownership/conflicts
+  const runsWithEvidence = [];
+  const linkedRunIds = [];
+  for (const rid of uniqueIds) {
+    const res = await linkRunAndDocumentsToEvaluation({
+      runId: rid,
+      evaluationId,
+      vendorId,
+      submittedSelfScores,
+    });
+    if (res.reason === 'ALREADY_LINKED' || res.reason === 'VENDOR_MISMATCH') {
+      return { linked: false, run: null, reason: res.reason, runId: rid, linkedRunIds };
+    }
+    if (res.linked && res.run) {
+      linkedRunIds.push(rid);
+      const evRows = await getEvidenceForRun(rid);
+      runsWithEvidence.push({ run: res.run, evidence: evRows });
+    }
+  }
+  if (runsWithEvidence.length === 0) return { linked: false, run: null, reason: 'RUN_NOT_FOUND', linkedRunIds: [] };
+
+  const latest = runsWithEvidence[runsWithEvidence.length - 1].run;
+  const mergedEvidence = mergeEvidenceEntries(runsWithEvidence);
+  const allFlags = Array.from(new Set(runsWithEvidence.flatMap((x) => x.run.security_flags || [])));
+  const identityPriority = { MISMATCH: 4, MATCHED: 3, PARTIAL_MATCH: 2, NOT_FOUND_IN_DOC: 1 };
+  const bestIdentityRun = [...runsWithEvidence]
+    .map((x) => x.run)
+    .sort((a, b) => (identityPriority[b.identity_status] || 0) - (identityPriority[a.identity_status] || 0))[0];
+
+  if (typeof scoreEvaluationRunFn === 'function' && typeof getRubricFn === 'function' && typeof getThresholdConfigFn === 'function' && consolidatedRunId) {
+    const rubric = getRubricFn(latest.rubric_version);
+    const thresholdConfig = getThresholdConfigFn(latest.threshold_config_version);
+    const hasOcrRequired = mergedEvidence.some((e) =>
+      ['EMPTY_FILE', 'INVALID_PDF', 'OCR_REQUIRED', 'PARSE_ERROR'].includes(e.match_status)
+    );
+    const scored = scoreEvaluationRunFn({
+      rubric,
+      thresholdConfig,
+      criteriaEvidence: mergedEvidence,
+      selfScores: submittedSelfScores || {},
+      identityStatus: bestIdentityRun.identity_status,
+      securityFlags: allFlags,
+      hasOcrRequired,
+    });
+    const mergedRun = {
+      run_id: consolidatedRunId,
+      evaluation_id: evaluationId,
+      vendor_id: vendorId || latest.vendor_id || null,
+      rubric_version: latest.rubric_version,
+      prompt_version: latest.prompt_version,
+      model_id: latest.model_id,
+      threshold_config_version: latest.threshold_config_version,
+      identity_status: bestIdentityRun.identity_status,
+      identity_details: bestIdentityRun.identity_details || null,
+      verified_overall_score: scored.verified_overall_score,
+      indicator_score_found_only: scored.indicator_score_found_only,
+      evidence_coverage_pct: scored.evidence_coverage_pct,
+      status: scored.status,
+      contradiction_count: scored.contradiction_count,
+      conflict_count: scored.conflict_count,
+      security_flags: scored.security_flags,
+      manual_review_required: scored.manual_review_required,
+      criteria_results: scored.criteria_results,
+      extracted_facts: [],
+    };
+    await saveEvaluationRun(mergedRun, { evaluationId, vendorId: vendorId || latest.vendor_id || null });
+    return { linked: true, run: mergedRun, linkedRunIds };
+  }
+
+  return { linked: true, run: latest, linkedRunIds };
+}
+
 module.exports = {
   EVALUATION_DOCUMENT_STORAGE_CONFIG,
   saveEvaluationRun,
+  saveEvaluationRunAndDocuments,
   getRunById,
   getLatestRunForEvaluation,
   getLatestRunsByEvaluationIds,
@@ -494,6 +692,8 @@ module.exports = {
   getEvaluationDocumentsForRun,
   getEvaluationDocumentsForEvaluation,
   linkRunAndDocumentsToEvaluation,
+  linkMultipleRunsToEvaluation,
+  mergeEvidenceEntries,
   normalizeRunRow,
   normalizeEvidenceRow,
   normalizeOverrideRow,

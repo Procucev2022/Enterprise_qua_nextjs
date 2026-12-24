@@ -438,7 +438,7 @@ interface AppContextType {
   setDeepDiveModalOpen: (open: boolean) => void;
   openRFQDeepDive: (rfq: RFQItem) => void;
   vendorEvaluations: VendorEvaluationRecord[];
-  addVendorEvaluation: (record: VendorEvaluationRecord) => Promise<boolean>;
+  addVendorEvaluation: (record: VendorEvaluationRecord, onError?: (message: string) => void) => Promise<boolean>;
   fetchVendorEvaluation: (vendorIdOrName: string) => Promise<VendorEvaluationRecord | null>;
   selectedVendorEvaluation: VendorEvaluationRecord | null;
   setSelectedVendorEvaluation: (evalRecord: VendorEvaluationRecord | null) => void;
@@ -2063,19 +2063,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Was fire-and-forget (optimistic local update, response never checked) —
   // now awaits the real response and only updates local state on confirmed
   // success, so a caller can gate its own success UI on the actual outcome.
-  const addVendorEvaluation = async (record: VendorEvaluationRecord): Promise<boolean> => {
+  const addVendorEvaluation = async (
+    record: VendorEvaluationRecord,
+    onError?: (message: string) => void
+  ): Promise<boolean> => {
     try {
       const res = await fetch('/api/evaluations', {
         method: 'POST',
         headers: authFetchHeaders(),
         body: JSON.stringify(record),
       });
-      const data = await res.json();
+      const data = await res.json().catch((): { success?: boolean; error?: string; data?: VendorEvaluationRecord } => ({}));
       if (!res.ok || !data.success) {
+        const errMessage =
+          data?.error ||
+          `Could not save your qualification evaluation (HTTP ${res.status}). Please try again.`;
         logger.log('ERROR', 'Failed to save evaluation to backend', {
           responseError: data?.error || res.statusText,
           status: res.status,
         }, 'EVALUATION');
+        onError?.(errMessage);
         return false;
       }
       const serverRecord =
@@ -2099,28 +2106,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSelectedVendorEvaluation(savedRecord);
       return true;
     } catch (e) {
+      const rawMsg = e instanceof Error ? e.message : '';
+      const errMessage =
+        !rawMsg || /failed to fetch|networkerror|load failed/i.test(rawMsg)
+          ? 'Could not reach the backend server to save your evaluation. Check that the backend is running and try again.'
+          : rawMsg;
       logger.log('ERROR', 'Failed to save evaluation to backend', { error: e }, 'EVALUATION');
+      onError?.(errMessage);
       return false;
     }
   };
 
   const fetchVendorEvaluation = async (vendorIdOrName: string): Promise<VendorEvaluationRecord | null> => {
     if (!vendorIdOrName) return null;
-    const norm = String(vendorIdOrName).trim().toLowerCase();
-    const existing = vendorEvaluations.find(
-      (e) => (e.vendorId && e.vendorId.toLowerCase() === norm) || (e.vendorName && e.vendorName.toLowerCase() === norm)
-    );
-    if (existing && typeof existing.overallScore === 'number') {
-      return existing;
-    }
     try {
       const res = await fetch(`/api/evaluations?vendorId=${encodeURIComponent(vendorIdOrName)}`, {
+        cache: 'no-store',
         headers: authFetchHeaders(),
       });
       if (res.ok) {
         const body = await res.json();
         if (body.success && Array.isArray(body.data) && body.data.length > 0) {
-          const rec = body.data[0];
+          const sorted = [...body.data].sort((a: VendorEvaluationRecord, b: VendorEvaluationRecord) => {
+            const diff = (Date.parse(b.submissionDate || '') || 0) - (Date.parse(a.submissionDate || '') || 0);
+            return diff !== 0 ? diff : String(b.id || '').localeCompare(String(a.id || ''));
+          });
+          const rec = sorted[0];
           if (rec && typeof rec.overallScore === 'number') {
             setVendorEvaluations((prev) => {
               const filtered = prev.filter((e) => e.id !== rec.id && e.vendorId !== rec.vendorId);
@@ -2133,7 +2144,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       logger.log('WARN', 'Failed to fetch vendor evaluation from database', { error: err, vendorIdOrName }, 'EVALUATION');
     }
-    return null;
+    const norm = String(vendorIdOrName).trim().toLowerCase();
+    return (
+      vendorEvaluations.find(
+        (e) => (e.vendorId && e.vendorId.toLowerCase() === norm) || (e.vendorName && e.vendorName.toLowerCase() === norm)
+      ) || null
+    );
   };
 
   // Helper to check if vendor exists in platform central database

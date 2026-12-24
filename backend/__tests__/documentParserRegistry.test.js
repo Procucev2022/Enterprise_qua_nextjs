@@ -172,7 +172,7 @@ describe('documentParserRegistry', () => {
       mimeType: 'application/pdf',
       buffer: Buffer.alloc(0),
     });
-    expect(emptyPdf[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(emptyPdf[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
 
     const failOcrSuccess = await parsePdfDocument({
       documentId: 'fail_pdf_1',
@@ -214,8 +214,8 @@ describe('documentParserRegistry', () => {
 
     expect(() => registerDocumentParser('', null)).toThrow();
     expect(validateUploadFile({ filename: 'noext', mimeType: 'application/x-bad', sizeBytes: 10 }).valid).toBe(false);
-    expect(parsePlainTextDocument({ documentId: 'e1', filename: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
-    expect(parseCsvDocument({ documentId: 'e2', filename: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(parsePlainTextDocument({ documentId: 'e1', filename: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
+    expect(parseCsvDocument({ documentId: 'e2', filename: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('') })[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
 
     // Additional branch coverage: xlsx/docx/eml/msg stubs, readMultipartRequest, and fallback MIME resolution
     for (const [fn, mime] of [
@@ -318,9 +318,9 @@ describe('documentParserRegistry', () => {
 
     // Empty/null/non-buffer inputs, normalizeChunk defaults, and oversized file/request
     const emptyTextRes = await parseDocument({ document_id: 'e_t', filename: 'f.txt', mime_type: 'text/plain', content: '   ' });
-    expect(emptyTextRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(emptyTextRes[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
     const numBufRes = await parseDocument({ document_id: 'n_b', filename: 'f.txt', mime_type: 'text/plain', buffer: 12345 });
-    expect(numBufRes[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(numBufRes[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
     const emptyChunk = await parseDocument({});
     expect(emptyChunk[0].filename).toBe('document');
     expect(validateUploadFile({ filename: 'f.pdf', mimeType: 'application/octet-stream', sizeBytes: 10 }).mimeType).toBe('application/pdf');
@@ -439,7 +439,7 @@ describe('documentParserRegistry', () => {
       mimeType: 'application/pdf',
       buffer: Buffer.from('<html><body>not a pdf</body></html>'),
     });
-    expect(fakePdf[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(fakePdf[0].extraction_status).toBe(EXTRACTION_STATUS.INVALID_PDF);
     expect(fakePdf[0].section_heading).toContain('Invalid PDF Header');
 
     const threePageScanned = await parsePdfDocument({
@@ -510,5 +510,240 @@ describe('documentParserRegistry', () => {
     const timeoutRes = await timeoutPromise;
     jest.useRealTimers();
     expect(timeoutRes[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+  });
+
+  test('enforces MAX_TEXT_PAGES_PER_DOC (15), MAX_TEXT_DOC_CHARS, and deadlineAt budget for <60s scan', async () => {
+    const { MAX_TEXT_PAGES_PER_DOC, MAX_TEXT_DOC_CHARS, SCAN_LIMIT_MESSAGE } = require('../src/services/documentParserRegistry');
+
+    // 1. >15-page text PDF stops at 15 pages and emits truncation note
+    const twentyPages = Array.from({ length: 20 }, (_, i) => `Page ${i + 1}: Veera Solutions Pvt LTD offers comprehensive warranty and Net 60 payment terms across enterprise orders.`);
+    const cappedChunks = await parsePdfDocument({
+      documentId: 'pdf_20p',
+      filename: 'long_dossier.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 20pages'),
+      pdfExtractor: async () => twentyPages,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(cappedChunks).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
+    expect(cappedChunks[0].truncated).toBe(true);
+    expect(cappedChunks[0].pages_scanned).toBe(MAX_TEXT_PAGES_PER_DOC);
+    expect(cappedChunks[0].total_pages).toBe(20);
+    expect(cappedChunks[0].truncation_reason).toContain(`Scanned first ${MAX_TEXT_PAGES_PER_DOC} of 20 pages within the 60s limit`);
+
+    // 2. Small 1–5 page text PDF finishes cleanly with no truncation
+    const smallPages = Array.from({ length: 3 }, (_, i) => `Page ${i + 1}: Veera Solutions Pvt LTD ISO 9001:2015 certified supplier with Net 60 payment terms.`);
+    const smallChunks = await parsePdfDocument({
+      documentId: 'pdf_3p',
+      filename: 'small_dossier.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 3pages'),
+      pdfExtractor: async () => smallPages,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(smallChunks).toHaveLength(3);
+    expect(smallChunks[0].truncated).toBeUndefined();
+    expect(smallChunks[0].pages_scanned).toBe(3);
+    expect(smallChunks[0].total_pages).toBe(3);
+
+    // 3. Expired deadlineAt immediately returns PARSE_ERROR with 60s limit message
+    const expiredChunks = await parsePdfDocument({
+      documentId: 'pdf_expired',
+      filename: 'late.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 late'),
+      pdfExtractor: async () => smallPages,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() - 10,
+    });
+    expect(expiredChunks[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(expiredChunks[0].truncated).toBe(true);
+    expect(expiredChunks[0].pages_scanned).toBe(0);
+    expect(expiredChunks[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
+
+    // 4. Slow extractor hitting a short deadlineAt stops cleanly without OCR retry
+    const hitBudgetChunks = await parsePdfDocument({
+      documentId: 'pdf_budget_timeout',
+      filename: 'slow_budget.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 slow'),
+      pdfExtractor: () => new Promise(() => {}),
+      ocrRunner: async () => 'should not run',
+      deadlineAt: Date.now() + 20,
+    });
+    expect(hitBudgetChunks[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
+    expect(hitBudgetChunks[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
+
+    // 5. Large TXT and CSV documents are capped to MAX_TEXT_DOC_CHARS
+    const hugeTxt = parsePlainTextDocument({
+      documentId: 'huge_txt',
+      filename: 'huge.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('X'.repeat(MAX_TEXT_DOC_CHARS + 500)),
+    });
+    expect(hugeTxt[0].text.length).toBeLessThanOrEqual(MAX_TEXT_DOC_CHARS);
+    expect(hugeTxt[0].truncated).toBe(true);
+    expect(hugeTxt[0].truncation_reason).toContain('within the 60s limit');
+
+    const hugeCsv = parseCsvDocument({
+      documentId: 'huge_csv',
+      filename: 'huge.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('a,b\n' + '1,2\n'.repeat(Math.ceil(MAX_TEXT_DOC_CHARS / 3))),
+    });
+    expect(hugeCsv[0].text.length).toBeLessThanOrEqual(MAX_TEXT_DOC_CHARS);
+    expect(hugeCsv[0].truncated).toBe(true);
+
+    // 6. Pre-parsed text exceeding cap also truncates cleanly
+    const hugeDirect = await parseDocument({
+      document_id: 'huge_direct',
+      filename: 'huge.eml',
+      mime_type: 'message/rfc822',
+      text: 'Y'.repeat(MAX_TEXT_DOC_CHARS + 200),
+    });
+    expect(hugeDirect[0].text.length).toBeLessThanOrEqual(MAX_TEXT_DOC_CHARS);
+    expect(hugeDirect[0].truncated).toBe(true);
+
+    // 7. Route CSV through parseDocument registry wrapper (covers PARSER_REGISTRY text/csv arrow)
+    const csvViaRegistry = await parseDocument({
+      document_id: 'csv_reg',
+      filename: 'metrics.csv',
+      mime_type: 'text/csv',
+      buffer: Buffer.from('metric,value\nOTIF,98%'),
+    });
+    expect(csvViaRegistry[0].unit_type).toBe('sheet');
+    expect(csvViaRegistry[0].extraction_status).toBe(EXTRACTION_STATUS.OK);
+
+    // 8. Real valid PDF parsed through unpdf getPage() loop + pdf-lib multi-page & truncation coverage
+    const { PDFDocument } = require('pdf-lib');
+    const smallPdfDoc = await PDFDocument.create();
+    const p1 = smallPdfDoc.addPage([400, 200]);
+    p1.drawText('Veera Solutions Pvt LTD extends Net 60 days payment terms with full DDP freight inclusivity and ISO 9001:2015 certification.', { x: 10, y: 100, size: 10 });
+    const smallPdfBytes = Buffer.from(await smallPdfDoc.save());
+    const realSmall = await parsePdfDocument({
+      documentId: 'real_small_pdf',
+      filename: 'real_small.pdf',
+      mimeType: 'application/pdf',
+      buffer: smallPdfBytes,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(realSmall).toHaveLength(1);
+    expect(realSmall[0].pages_scanned).toBe(1);
+    expect(realSmall[0].total_pages).toBe(1);
+    expect(realSmall[0].truncated).toBeUndefined();
+
+    const longPdfDoc = await PDFDocument.create();
+    for (let i = 0; i < 16; i += 1) {
+      const pg = longPdfDoc.addPage([400, 200]);
+      pg.drawText(`Page ${i + 1}: Veera Solutions Pvt LTD certified enterprise supplier policy document text content for testing.`, { x: 10, y: 100, size: 10 });
+    }
+    const longPdfBytes = Buffer.from(await longPdfDoc.save());
+    const realLong = await parsePdfDocument({
+      documentId: 'real_long_pdf',
+      filename: 'real_long.pdf',
+      mimeType: 'application/pdf',
+      buffer: longPdfBytes,
+      ocrRunner: async () => null,
+      deadlineAt: Date.now() + 50000,
+    });
+    expect(realLong).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
+    expect(realLong[0].truncated).toBe(true);
+    expect(realLong[0].total_pages).toBe(16);
+    expect(realLong[0].truncation_reason).toContain(`Scanned first ${MAX_TEXT_PAGES_PER_DOC} of 16 pages within the 60s limit`);
+
+    // 9 & 10. Mocked unpdf via isolateModulesAsync: covers extractText fallback (lines 372-376) and mid-loop deadline break (line 354)
+    await jest.isolateModulesAsync(async () => {
+      let mode = 'fallback';
+      const baseNow = 10000;
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(baseNow);
+      let pageCalls = 0;
+
+      jest.unstable_mockModule('unpdf', () => ({
+        getDocumentProxy: async () => {
+          if (mode === 'fallback') return { numPages: 0 };
+          return {
+            numPages: 3,
+            getPage: async (p) => {
+              pageCalls += 1;
+              if (p === 1) nowSpy.mockReturnValue(baseNow + 60000);
+              return {
+                getTextContent: async () => ({
+                  items: [{ str: 'Veera Solutions Pvt LTD Net 60 payment terms policy text line item.' }, { bad: true }],
+                }),
+              };
+            },
+          };
+        },
+        extractText: async () => ({
+          text: Array.from({ length: 17 }, (_, i) => `Fallback page ${i + 1} with sufficient readable text content for parser verification.`),
+        }),
+      }));
+
+      const isolatedRegistry = require('../src/services/documentParserRegistry');
+      const fallbackSliced = await isolatedRegistry.parsePdfDocument({
+        documentId: 'mock_unpdf_fallback',
+        filename: 'fallback.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 mock'),
+        ocrRunner: async () => null,
+        deadlineAt: baseNow + 50000,
+      });
+      expect(fallbackSliced).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
+      expect(fallbackSliced[0].truncated).toBe(true);
+
+      mode = 'break';
+      const breakChunks = await isolatedRegistry.parsePdfDocument({
+        documentId: 'mock_unpdf_break',
+        filename: 'break.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 mock'),
+        ocrRunner: async () => null,
+        deadlineAt: baseNow + 50000,
+      });
+      nowSpy.mockRestore();
+      expect(pageCalls).toBe(1);
+      expect(breakChunks).toHaveLength(1);
+      expect(breakChunks[0].truncated).toBe(true);
+      expect(breakChunks[0].pages_scanned).toBe(1);
+      expect(breakChunks[0].total_pages).toBe(3);
+    });
+
+    // 11. OCR runner rejection inside PDF extraction error catch path (line 420)
+    const ocrThrowInCatch = await parsePdfDocument({
+      documentId: 'ocr_throw_catch',
+      filename: 'ocr_throw.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      pdfExtractor: async () => {
+        throw new Error('corrupt stream');
+      },
+      ocrRunner: async () => {
+        throw new Error('ocr failed');
+      },
+      deadlineAt: Date.now() + 5000,
+    });
+    expect(ocrThrowInCatch[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // 12. OCR budget exhausted during PDF extraction error path (covers ocrBudgetMs <= 0 branch deterministically)
+    const nowSpy2 = jest.spyOn(Date, 'now').mockReturnValue(50000);
+    const ocrExhausted = await parsePdfDocument({
+      documentId: 'ocr_budget_zero',
+      filename: 'ocr_zero.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      pdfExtractor: async () => {
+        nowSpy2.mockReturnValue(60000);
+        throw new Error('corrupt stream');
+      },
+      ocrRunner: async () => 'should not run',
+      deadlineAt: 55000,
+    });
+    nowSpy2.mockRestore();
+    expect(ocrExhausted[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    expect(ocrExhausted[0].truncated).toBe(true);
+    expect(ocrExhausted[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
   });
 });

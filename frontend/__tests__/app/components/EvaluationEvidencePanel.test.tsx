@@ -111,15 +111,96 @@ describe('EvaluationEvidencePanel', () => {
   test('renders KPI summary, warnings, Uploaded Evaluation Files, and gates View/Download strictly on storage_available', () => {
     render(<EvaluationEvidencePanel evaluationId="eval_1" run={BASE_RUN} allowOverride={true} />);
 
-    expect(screen.getAllByText('50%')).toHaveLength(2);
+    expect(screen.getAllByText('50%')).toHaveLength(1);
+    expect(screen.getByText('50% (1/2)')).toBeInTheDocument();
     expect(screen.getByText('80%')).toBeInTheDocument();
-    expect(screen.getByText(/Identity:\s*MATCHED/i)).toBeInTheDocument();
+    expect(screen.getByText('Document Check Summary')).toBeInTheDocument();
+    expect(screen.getByText('Company Matched')).toBeInTheDocument();
+    expect(screen.queryByText('Rules v1.0')).not.toBeInTheDocument();
+    expect(screen.getByText('Avg. on Matched Files')).toBeInTheDocument();
+    expect(screen.getByText('Proof Added')).toBeInTheDocument();
+    expect(screen.getByText('Issues Found')).toBeInTheDocument();
+    expect(screen.getByText('1 Mismatch')).toBeInTheDocument();
     expect(screen.getByText(/OCR_REQUIRED/i)).toBeInTheDocument();
     expect(screen.getByText(/Prompt injection detected/i)).toBeInTheDocument();
-    expect(screen.getByText(/Uploaded Evaluation Files \(2\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Uploaded Files \(2\)/i)).toBeInTheDocument();
     expect(screen.getByText('No file stored')).toBeInTheDocument();
     expect(screen.getAllByText('View')).toHaveLength(1);
     expect(screen.getAllByText('Download')).toHaveLength(1);
+  });
+
+  test('renders compact single-row summary without duplicate Uploaded Files list and maps all 17 status labels', () => {
+    const {
+      getEvidenceStatusLabel,
+      getIdentityDisplayLabel,
+      EVALUATION_UI_LABELS,
+    } = require('@/lib/evaluationRubric');
+
+    expect(getIdentityDisplayLabel('MATCHED')).toBe('Company Matched');
+    expect(getIdentityDisplayLabel('PARTIAL_MATCH')).toBe('Name Matched');
+    expect(getIdentityDisplayLabel('MISMATCH')).toBe('Wrong Company');
+    expect(getIdentityDisplayLabel('NOT_FOUND_IN_DOC')).toBe('Company Not Found in Files');
+    expect(getIdentityDisplayLabel('UNKNOWN_VALUE')).toBe('Company Not Found in Files');
+
+    expect(getEvidenceStatusLabel('VERIFIED_MATCH')).toBe('Verified');
+    expect(getEvidenceStatusLabel('NOT_FOUND')).toBe('No Proof Found');
+    expect(getEvidenceStatusLabel('IRRELEVANT_DOCUMENT')).toBe('Unrelated File');
+    expect(getEvidenceStatusLabel('WRONG_DOCUMENT_TYPE')).toBe('Wrong File Type');
+    expect(getEvidenceStatusLabel('IDENTITY_MISMATCH')).toBe('Wrong Company');
+    expect(getEvidenceStatusLabel('IDENTITY_UNVERIFIED')).toBe('Company Not Found');
+    expect(getEvidenceStatusLabel('EMPTY_FILE')).toBe('Empty File');
+    expect(getEvidenceStatusLabel('INVALID_PDF')).toBe('Broken PDF');
+    expect(getEvidenceStatusLabel('OCR_REQUIRED')).toBe('No Readable Text');
+    expect(getEvidenceStatusLabel('PARSE_ERROR')).toBe('Could Not Read File');
+    expect(getEvidenceStatusLabel('EXPIRED_CERT')).toBe('Expired');
+    expect(getEvidenceStatusLabel('NEGATION_OR_LOW_TIER')).toBe('In Progress');
+    expect(getEvidenceStatusLabel('UNVERIFIED_QUOTE')).toBe('Proof Text Unclear');
+    expect(getEvidenceStatusLabel('NEEDS_REFERENCE_VALUE')).toBe('Needs Target Value');
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW')).toBe('Needs Review');
+    expect(getEvidenceStatusLabel('PENDING')).toBe(EVALUATION_UI_LABELS.waitingToCheck);
+    expect(getEvidenceStatusLabel('UNKNOWN_STATUS')).toBe('No Proof Found');
+
+    const threeVerifiedRun: EvaluationAnalysisRun = {
+      ...BASE_RUN,
+      identity_status: 'NOT_FOUND_IN_DOC',
+      has_ocr_required: false,
+      verified_overall_score: 17.5,
+      indicator_score_found_only: null, // Verify fallback computation => 17.50 / 18.75 = 93.3%
+      evidence_coverage_pct: 12.5,
+      contradiction_count: 12,
+      conflict_count: 0,
+      security_flags: [],
+      criteria_results: [
+        { ...BASE_RUN.criteria_results![0], ref_id: 'M1-Q1', raw_score: 4, weighted_score: 5, max_weight: 6.25, match_status: 'VERIFIED_MATCH' },
+        { ...BASE_RUN.criteria_results![0], ref_id: 'M1-Q2', raw_score: 5, weighted_score: 6.25, max_weight: 6.25, match_status: 'VERIFIED_MATCH' },
+        { ...BASE_RUN.criteria_results![0], ref_id: 'M1-Q3', raw_score: 5, weighted_score: 6.25, max_weight: 6.25, match_status: 'VERIFIED_MATCH' },
+      ],
+    };
+
+    render(
+      <EvaluationEvidencePanel
+        evaluationId="eval_compact"
+        run={threeVerifiedRun}
+        showUploadedFilesList={false}
+        compactSummaryRow={true}
+      />
+    );
+    expect(screen.getByTestId('compact-summary-row')).toBeInTheDocument();
+    // Compact strip hides identity status pill and Rules v1.0 pill
+    expect(screen.queryByText('Company Not Found in Files')).not.toBeInTheDocument();
+    expect(screen.queryByText('Rules v1.0')).not.toBeInTheDocument();
+    expect(screen.getByText('93.3%')).toBeInTheDocument();
+    expect(screen.getByText('12.5% (3/3)')).toBeInTheDocument();
+    expect(screen.getByText('12 Mismatches')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /View All Checks \(3\)/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Uploaded Files/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Differs from Answer/i)).not.toBeInTheDocument();
+
+    // Expand to confirm Verified · <pct>% Match badge renders (amber on mismatch, green on 100%)
+    fireEvent.click(screen.getByRole('button', { name: /View All Checks \(3\)/i }));
+    expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
+    expect(screen.getAllByText('Verified · 100% Match')).toHaveLength(2);
+    expect(screen.queryByText(/Differs from Answer/i)).not.toBeInTheDocument();
   });
 
   test('opens inline View and triggers Download with authenticated blob fetch and handles errors', async () => {
@@ -161,7 +242,7 @@ describe('EvaluationEvidencePanel', () => {
     });
 
     render(<EvaluationEvidencePanel evaluationId="eval_1" run={BASE_RUN} allowOverride={true} onOverrideSaved={onOverrideSaved} />);
-    fireEvent.click(screen.getByRole('button', { name: /View Evidence/i }));
+    fireEvent.click(screen.getByRole('button', { name: /View All Checks/i }));
     expect(screen.getByText('M1-Q1')).toBeInTheDocument();
     expect(screen.getByText(/Conflicting brochure note/i)).toBeInTheDocument();
 
@@ -197,7 +278,7 @@ describe('EvaluationEvidencePanel', () => {
         }}
       />
     );
-    expect(screen.getByText('Clear')).toBeInTheDocument();
+    expect(screen.getByText('0 Issues')).toBeInTheDocument();
     expect(screen.getByText('N/A')).toBeInTheDocument();
   });
 
@@ -213,7 +294,7 @@ describe('EvaluationEvidencePanel', () => {
     });
 
     render(<EvaluationEvidencePanel evaluationId="eval_1" run={BASE_RUN} allowOverride={true} />);
-    fireEvent.click(screen.getByRole('button', { name: /View Evidence/i }));
+    fireEvent.click(screen.getByRole('button', { name: /View All Checks/i }));
 
     // View & Download inside expanded criteria evidence row
     const viewButtons = screen.getAllByText('View');
@@ -270,9 +351,9 @@ describe('EvaluationEvidencePanel', () => {
     };
 
     render(<EvaluationEvidencePanel run={pluralRun} allowOverride={false} />);
-    expect(screen.getByText('2 Contradictions')).toBeInTheDocument();
+    expect(screen.getByText('2 Mismatches')).toBeInTheDocument();
     expect(screen.getByText('3 Conflicts')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /View Evidence/i }));
+    fireEvent.click(screen.getByRole('button', { name: /View All Checks/i }));
     expect(screen.getByText(/Human Override: 4\/5/i)).toBeInTheDocument();
     fireEvent.click(screen.getAllByText('Download')[0]);
     await waitFor(() => expect(evalClient.fetchEvaluationDocumentBlob).toHaveBeenCalledWith('pending', 'doc_alt', true));
@@ -292,7 +373,7 @@ describe('EvaluationEvidencePanel', () => {
         }}
       />
     );
-    expect(screen.getByText(/View Evidence \(0\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/View All Checks \(0\)/i)).toBeInTheDocument();
 
     // Cover fallback doc key (no doc_id/document_id) and unknown match_status + empty override/raw_score
     render(
@@ -316,7 +397,7 @@ describe('EvaluationEvidencePanel', () => {
         }}
       />
     );
-    fireEvent.click(screen.getAllByRole('button', { name: /View Evidence/i })[1]);
+    fireEvent.click(screen.getAllByRole('button', { name: /View All Checks/i })[1]);
     expect(screen.getByText('M6-Q1')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Override Score/i }));
   });

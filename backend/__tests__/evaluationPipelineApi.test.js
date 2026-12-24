@@ -155,8 +155,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
       },
       error: null,
     });
-    const saveRunSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRun').mockResolvedValue('run_1');
-    const saveDocSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationDocumentRecord').mockResolvedValue({});
+    const saveRunAndDocsSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValue('run_1');
 
     const app = createTestApp({ role: 'vendor', email: 'sales@apexprecision.in', name: 'Apex' });
     const res = await request(app)
@@ -173,14 +172,18 @@ describe('evaluationController — Pipeline API Endpoints', () => {
 
     expect(res.status).toBe(200);
     expect(saveAttachmentSpy).toHaveBeenCalledTimes(1);
-    expect(saveRunSpy).toHaveBeenCalledTimes(1);
-    expect(saveDocSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        doc_id: '11111111-1111-4111-8111-111111111111',
-        storage_key: '11111111-1111-4111-8111-111111111111',
-        storage_provider: 'r2',
-        vendor_id: 'vend_1',
-      })
+    expect(saveRunAndDocsSpy).toHaveBeenCalledTimes(1);
+    expect(saveRunAndDocsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ run_id: expect.any(String) }),
+      [
+        expect.objectContaining({
+          doc_id: '11111111-1111-4111-8111-111111111111',
+          storage_key: '11111111-1111-4111-8111-111111111111',
+          storage_provider: 'r2',
+          vendor_id: 'vend_1',
+        }),
+      ],
+      { vendorId: 'vend_1' }
     );
     expect(res.body.data.uploaded_documents[0].storage_available).toBe(true);
   });
@@ -889,5 +892,263 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(orphanRes.status).toBe(200);
     expect(orphanRes.body.data).toHaveLength(2);
     expect(orphanRes.body.data.find((r) => r.vendorEmail === 'orphan@test.com').overallScore).toBe(55);
+  });
+
+  it('hard-gates POST /api/evaluations: no run_id forces verified overallScore=0 while preserving self_declared_score', async () => {
+    const vendorApp = createTestApp({ role: 'vendor', email: 'bypass@apex.in', name: 'Bypass Vendor' });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({ id: 'vend_bp', name: 'Bypass Vendor', email: 'bypass@apex.in' });
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    const createSpy = jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (payload) => ({
+      id: 'eval_bp_1',
+      ...payload,
+    }));
+
+    const res = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        overallScore: 100,
+        status: 'PREFERRED ENTERPRISE SUPPLIER',
+        documents: [{ name: 'offer_letter.pdf', type: 'ISO 9001:2015 Certification' }],
+        questionBreakdown: [{ refId: 'M3-Q1', score: 5, weightedScore: 5 }],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.overallScore).toBe(0);
+    expect(res.body.data.self_declared_score).toBe(100);
+    expect(res.body.data.status).toBe('DISQUALIFIED SUPPLIER');
+    expect(res.body.data.evidence_verified).toBe(false);
+    expect(res.body.data.manual_review_required).toBe(true);
+    expect(createSpy).toHaveBeenCalled();
+  });
+
+  it('ignores invalid target_ref_id values not present in the active rubric criteria', async () => {
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    const res = await request(adminApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        target_ref_id: 'INVALID-REF; DROP TABLE',
+        files: [
+          {
+            filename: 'offer.txt',
+            mimeType: 'text/plain',
+            text: 'Offer letter for engineer role',
+            target_ref_id: 'ALSO-INVALID',
+          },
+        ],
+      });
+    expect(res.status).toBe(200);
+    // Must not emit an IRRELEVANT_DOCUMENT for a fabricated/invalid refId
+    expect(res.body.data.criteria_results.every((c) => c.match_status !== 'IRRELEVANT_DOCUMENT')).toBe(true);
+
+    const validRes = await request(adminApp)
+      .post('/api/evaluations/analyze-documents')
+      .send({
+        target_ref_id: 'M3-Q1',
+        files: [
+          {
+            filename: 'offer.txt',
+            mimeType: 'text/plain',
+            text: 'Offer letter for engineer role',
+          },
+        ],
+      });
+    expect(validRes.status).toBe(200);
+    const m3q1 = validRes.body.data.criteria_results.find((c) => c.ref_id === 'M3-Q1');
+    expect(m3q1.match_status).toBe('WRONG_DOCUMENT_TYPE');
+    expect(validRes.body.data.target_ref_id).toBe('M3-Q1');
+  });
+
+  it('POST /api/evaluations links multiple run_ids cleanly and keeps verified overallScore=0 with storeService', async () => {
+    const storeService = require('../src/services/storeService');
+    const builtZero = storeService._buildEvaluationRecord({
+      id: 'eval_zero_check',
+      overallScore: 0,
+      self_declared_score: 46,
+      evidence_verified: false,
+      manual_review_required: true,
+      contradiction_count: 5,
+      status: 'DISQUALIFIED SUPPLIER',
+      moduleScores: { commercial: { score: 5, maxScore: 5, weight: 25, weightedScore: 25 } },
+    });
+    expect(builtZero.overallScore).toBe(0);
+    expect(builtZero.self_declared_score).toBe(46);
+    expect(builtZero.manual_review_required).toBe(true);
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_multi',
+      name: 'Multi Run Vendor',
+      email: 'vendor@multi.test',
+    });
+    const runs = {
+      run_a: {
+        run_id: 'run_a',
+        vendor_id: 'vend_multi',
+        evaluation_id: null,
+        rubric_version: 'v1.0',
+        prompt_version: 'v2.0',
+        model_id: 'mock',
+        threshold_config_version: 'v1.0',
+        identity_status: 'MATCHED',
+        verified_overall_score: 5,
+        status: 'DISQUALIFIED SUPPLIER',
+        security_flags: [],
+      },
+      run_b: {
+        run_id: 'run_b',
+        vendor_id: 'vend_multi',
+        evaluation_id: null,
+        rubric_version: 'v1.0',
+        prompt_version: 'v2.0',
+        model_id: 'mock',
+        threshold_config_version: 'v1.0',
+        identity_status: 'NOT_FOUND_IN_DOC',
+        verified_overall_score: 6.25,
+        status: 'DISQUALIFIED SUPPLIER',
+        security_flags: [],
+      },
+    };
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockImplementation(async (rid) => runs[rid] || null);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockImplementation(async (rid) =>
+      rid === 'run_a'
+        ? [{ ref_id: 'M1-Q1', module: 'M1', raw_score: 4, weighted_score: 5, match_status: 'VERIFIED_MATCH', document_id: 'doc_a' }]
+        : [{ ref_id: 'M1-Q2', module: 'M1', raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', document_id: 'doc_b' }]
+    );
+    const linkMultiSpy = jest.spyOn(evaluationEvidenceQueries, 'linkMultipleRunsToEvaluation').mockResolvedValue({
+      linked: true,
+      run: { run_id: 'run_merged_1', verified_overall_score: 11.25, status: 'DISQUALIFIED SUPPLIER' },
+      linkedRunIds: ['run_a', 'run_b'],
+    });
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementation(async (payload) => payload);
+
+    const vendorApp = createTestApp({ role: 'vendor', email: 'vendor@multi.test', name: 'Multi Vendor' });
+    const res = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        overallScore: 80,
+        run_ids: ['run_a', 'run_b'],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 4, weightedScore: 5 },
+          { refId: 'M1-Q2', score: 5, weightedScore: 6.25 },
+        ],
+        documents: [{ name: 'doc_a.pdf', type: 'Commercial Payment Terms' }],
+      });
+    expect(res.status).toBe(201);
+    expect(res.body.data.overallScore).toBe(11.25);
+    expect(res.body.data.self_declared_score).toBe(80);
+    expect(linkMultiSpy).toHaveBeenCalled();
+  });
+
+  test('analyzeDocuments hard 55s server deadline responds cleanly with timed_out=true and 0 pts', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_t',
+      name: 'Timeout Vendor',
+      email: 't@vendor.test',
+    });
+    let resolveParse;
+    const documentParserRegistry = require('../src/services/documentParserRegistry');
+    jest.spyOn(documentParserRegistry, 'parseDocument').mockImplementation(
+      () => new Promise((resolve) => { resolveParse = resolve; })
+    );
+
+    const req = {
+      headers: { 'content-type': 'application/json' },
+      user: { role: 'vendor', email: 't@vendor.test', name: 'Timeout Vendor' },
+      query: {},
+      body: {
+        files: [
+          {
+            filename: 'slow.txt',
+            mimeType: 'text/plain',
+            text: 'Slow content',
+          },
+        ],
+      },
+    };
+    const res = {
+      headersSent: false,
+      statusCode: 200,
+      jsonBody: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.jsonBody = body; this.headersSent = true; return this; },
+    };
+    const next = jest.fn();
+
+    const p = evaluationController.analyzeDocuments(req, res, next);
+    await jest.advanceTimersByTimeAsync(56000);
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody.success).toBe(true);
+    expect(res.jsonBody.data.timed_out).toBe(true);
+    expect(res.jsonBody.data.verified_overall_score).toBe(0);
+    expect(res.jsonBody.data.manual_review_required).toBe(true);
+    expect(res.jsonBody.data.truncation_notes[0]).toContain('60s time limit');
+
+    if (resolveParse) resolveParse([]);
+    await p;
+    jest.useRealTimers();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  test('analyzeDocuments covers already-sent hardTimer guard and catch after timeout', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_t2',
+      name: 'Timeout Vendor 2',
+      email: 't2@vendor.test',
+    });
+    const documentParserRegistry = require('../src/services/documentParserRegistry');
+    jest.spyOn(documentParserRegistry, 'parseDocument').mockImplementation(
+      () => new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('late parse boom')), 57000);
+      })
+    );
+    const req = {
+      headers: { 'content-type': 'application/json' },
+      user: { role: 'vendor', email: 't2@vendor.test', name: 'Timeout Vendor 2' },
+      query: {},
+      body: { files: [{ filename: 'slow2.txt', mimeType: 'text/plain', text: 'Slow' }] },
+    };
+    const res = {
+      headersSent: false,
+      statusCode: 200,
+      jsonBody: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.jsonBody = body; this.headersSent = true; return this; },
+    };
+    const next = jest.fn();
+    const p = evaluationController.analyzeDocuments(req, res, next);
+    await jest.advanceTimersByTimeAsync(58000);
+    await p;
+
+    // Also cover hardTimer returning early when headers were already sent
+    let rejectVendor;
+    const parseSpy = jest.spyOn(documentParserRegistry, 'parseDocument');
+    parseSpy.mockResolvedValue([]);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectVendor = reject; })
+    );
+    const res2 = {
+      headersSent: true,
+      statusCode: 200,
+      status() { return this; },
+      json() { return this; },
+    };
+    const p2 = evaluationController.analyzeDocuments(
+      { headers: { 'content-type': 'application/json' }, user: { role: 'vendor', email: 't2@vendor.test' }, query: {}, body: { files: [{ filename: 's.txt', mimeType: 'text/plain', text: 'x' }] } },
+      res2,
+      next
+    );
+    await jest.advanceTimersByTimeAsync(56000);
+    rejectVendor(new Error('late vendor boom'));
+    await p2;
+
+    parseSpy.mockRestore();
+    jest.useRealTimers();
+    expect(res.jsonBody.data.timed_out).toBe(true);
+    expect(next).not.toHaveBeenCalled();
   });
 });

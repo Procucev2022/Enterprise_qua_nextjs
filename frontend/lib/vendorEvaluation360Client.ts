@@ -130,7 +130,7 @@ export interface OverrideEvidenceResult {
   error?: string;
 }
 
-const ANALYZE_DOCUMENTS_TIMEOUT_MS = 90_000;
+const ANALYZE_DOCUMENTS_TIMEOUT_MS = 60_000;
 
 export async function analyzeEvaluationDocuments(params: {
   files: File[];
@@ -139,6 +139,7 @@ export async function analyzeEvaluationDocuments(params: {
   targetBoqSummary?: string | null;
   selfScores?: Record<string, number>;
   rubricVersion?: string;
+  targetRefId?: string;
   timeoutMs?: number;
 }): Promise<AnalyzeDocumentsResult> {
   const controller = new AbortController();
@@ -158,6 +159,7 @@ export async function analyzeEvaluationDocuments(params: {
     if (params.targetBoqSummary) formData.append('target_boq_summary', params.targetBoqSummary);
     if (params.selfScores) formData.append('self_scores', JSON.stringify(params.selfScores));
     if (params.rubricVersion) formData.append('rubric_version', params.rubricVersion);
+    if (params.targetRefId) formData.append('target_ref_id', params.targetRefId);
 
     const res = await fetch('/api/evaluations/analyze-documents', {
       method: 'POST',
@@ -186,7 +188,7 @@ export async function analyzeEvaluationDocuments(params: {
       return {
         success: false,
         data: null,
-        error: 'Document scan timed out. Please try scanning smaller batches of 3–5 PDFs at a time.',
+        error: 'Document scan timed out after 1 minute. Please try fewer pages or a smaller batch of 3–5 PDFs.',
       };
     }
     const rawMsg = err instanceof Error ? err.message : '';
