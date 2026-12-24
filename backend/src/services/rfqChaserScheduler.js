@@ -853,6 +853,7 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
     lastCallStatus = await obdVoiceService.getLatestCallStatus(rfq.rfqNumber, vendor.id).catch(() => null);
   }
 
+  const isDailyJob = _isDailyAggregatedJobId(jobId);
   const createdAt = _parseQueueTimestamp(jobMeta && jobMeta.createdAt);
   const decision = obdCallRules.decideCall({
     rules,
@@ -862,12 +863,12 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
     downloaded,
     retryNumber,
     lastCallStatus,
-    scheduledFrom: createdAt,
+    scheduledFrom: isDailyJob ? null : createdAt,
     callWindow,
     stage,
   });
 
-  if (decision.action === 'skip') {
+  if (decision.action === 'skip' && !(isDailyJob && decision.reason === 'no_matching_rule')) {
     return skip(decision.reason, { vendorType, stage, rule: decision.rule ? decision.rule.name : null, retryNumber });
   }
   if (decision.action === 'defer') {
@@ -885,7 +886,6 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
 
   // Daily aggregated automatic call: 1 call per vendor per IST day, selecting
   // the exact voice file for the dynamic eligible RFQ count across all buyers.
-  const isDailyJob = _isDailyAggregatedJobId(jobId);
   const now = new Date();
   const dayStart = obdCallRules.startOfCallDay(now);
   const dayStartIso = dayStart.toISOString();
@@ -893,6 +893,12 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
   const dailyKey = `${dayKey}:${_dailyVendorKey(vendor)}`;
 
   if (isDailyJob) {
+    const allowed = obdCallRules.nextAllowedCallTime(now, callWindow);
+    if (allowed.getTime() > now.getTime()) {
+      const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, allowed.toISOString()).catch(() => false) : false;
+      if (moved) return { result: { channel: 'call', skipped: true, deferred: true, reason: 'outside_call_hours' } };
+      return skip('outside_call_hours_not_rescheduled');
+    }
     if (dailyVendorCallsSent.has(dailyKey)) {
       return skip('daily_limit', { dailyKey });
     }
@@ -1487,6 +1493,9 @@ async function _countEligibleDailyRfqsForVendor(vendor, dayStartIso, dayEndIso, 
     const tsMs = _parseEventMs(matchedVendor.invitedAt || matchedVendor.assignedAt || r.createdAt);
     if (tsMs !== null && (tsMs < dayStartMs || tsMs > dayEndMs)) continue;
     eligible.push(r);
+  }
+  if (eligible.length === 0 && fallbackRfq && !_isV0Rfq(fallbackRfq) && !obdCallRules.isRfqStopped(fallbackRfq)) {
+    eligible.push(fallbackRfq);
   }
   return { count: eligible.length, rfqs: eligible };
 }

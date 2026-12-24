@@ -465,6 +465,30 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
       expect(updatedRfqNumbers.has('RFQ-B-2')).toBe(true);
       expect(rfq2.followUpData.vendors[0].call.status).toBe('queued');
 
+      // Daily job still fires with 11-script mapping when OBD_CALL_RULES has no matching rule
+      // and when the RFQ rolled over from yesterday's calling hours.
+      process.env.OBD_AUTO_REMINDER_CALLS = 'true';
+      process.env.OBD_USERNAME = 'user';
+      process.env.OBD_PASSWORD = 'pass';
+      process.env.OBD_LOCATION = '{"locationList":[{"locationId":1,"locationName":"pune"}]}';
+      process.env.OBD_CALL_RULES = JSON.stringify([{ name: 'other', vendorType: 'auto_matched_network', when: 'not_downloaded', delayMinutes: 360, promptId: '999' }]);
+      jest.spyOn(obdCallRules, 'getCallHours').mockReturnValue({ window: { start: 0, end: 24 * 60 }, error: null });
+      jest.spyOn(obdVoiceService, 'getCallsToPhoneSince').mockResolvedValue([]);
+      const yesterday = new Date(Date.now() - 24 * 3600000).toISOString();
+      const cmRfq = { id: 'cm-1', rfqNumber: 'RFQ-CM-1', sourcingMode: 'mode_2', createdAt: yesterday, assignedVendors: [{ id: 'v-cm', name: 'CM V', phone: '9444455555', source: 'category_manager_upload' }] };
+      const cmVendor = { id: 'v-cm', name: 'CM V', phone: '9444455555', source: 'category_manager_upload' };
+      const cmPrep = await rfqChaserScheduler._prepareCall(cmRfq, cmVendor, 'daily-call-2026-12-24-9444455555', { firedJobIds: [] }, 1, { createdAt: yesterday });
+      expect(cmPrep.prepared).toBeDefined();
+      expect(cmPrep.prepared.rule.promptId).toBe('326460');
+      expect(cmPrep.prepared.rule.voiceFileName).toBe('1_One_RFQ_raised.wav');
+
+      // Outside calling hours with no_matching_rule still defers cleanly
+      jest.spyOn(obdCallRules, 'getCallHours').mockReturnValue({ window: { start: 0, end: 1 }, error: null });
+      jest.spyOn(obdCallRules, 'nextAllowedCallTime').mockReturnValueOnce(new Date(Date.now() + 3600000));
+      jest.spyOn(domainQueries, 'rescheduleChaserJobInDB').mockResolvedValueOnce(true);
+      const deferPrep = await rfqChaserScheduler._prepareCall(cmRfq, cmVendor, 'daily-call-2026-12-24-9444455555', { firedJobIds: [] }, 1, { createdAt: yesterday });
+      expect(deferPrep.result).toEqual({ channel: 'call', skipped: true, deferred: true, reason: 'outside_call_hours' });
+
       // Non-batch fallback logs and survives applyRfqCallUpdate failure
       jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValueOnce({ success: true, status: 'sent', campaignId: 'C-DIRECT' });
       jest.spyOn(storeService, 'applyRfqCallUpdate').mockRejectedValueOnce(new Error('save failed'));
