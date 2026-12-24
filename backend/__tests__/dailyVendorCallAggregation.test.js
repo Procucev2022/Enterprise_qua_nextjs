@@ -505,7 +505,6 @@ describe('Daily Vendor AI Call Aggregation & Fast Mode', () => {
       const expressRfq = { id: 'ex-1', rfqNumber: 'RFQ-EX-1', sourcingMode: 'mode_1', notificationMode: 'fast', assignedVendors: [{ id: 'v-cm', name: 'CM V', phone: '9444455555', source: 'category_manager_upload' }] };
       const expressPrep = await rfqChaserScheduler._prepareCall(expressRfq, cmVendor, 'express-call-RFQ-EX-1-9444455555', { firedJobIds: [] }, 1, { createdAt: new Date().toISOString() });
       expect(expressPrep).toMatchObject({ prepared: { rule: { promptId: '326460', voiceFileName: '1_One_RFQ_raised.wav' } } });
-
       // Non-batch fallback logs and survives applyRfqCallUpdate failure
       jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValueOnce({ success: true, status: 'sent', campaignId: 'C-DIRECT' });
       jest.spyOn(storeService, 'applyRfqCallUpdate').mockRejectedValueOnce(new Error('save failed'));
