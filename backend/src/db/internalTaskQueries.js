@@ -17,6 +17,8 @@ const {
   resolveCanonicalSubscriptionMode,
   hasExplicitSubscriptionModeHint,
   formatCurrencyAmount,
+  normalizeTrialBoundaryToIso,
+  SUBSCRIPTION_MODE_ENTITLEMENTS,
 } = require('../config/constants');
 
 const INTERNAL_TASK_ERRORS = Object.freeze({
@@ -1758,9 +1760,12 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   }`;
   const rawTrialDays = Number(task.raw?.duration_days ?? task.raw?.trial_days ?? task.credit_quantity);
   const trialDays = Number.isFinite(rawTrialDays) && rawTrialDays > 0 ? Math.floor(rawTrialDays) : 7;
-  const trialStartDate = String(task.raw?.start_date || new Date().toISOString());
-  const trialEndDate = String(task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString());
-  const trialTier = String(task.raw?.selected_mode || task.raw?.seller_source_mode || 'Connect Model');
+  const trialStartDate = normalizeTrialBoundaryToIso(task.raw?.start_date, false) || new Date().toISOString();
+  const trialEndDate = normalizeTrialBoundaryToIso(task.raw?.end_date, true) || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+  const trialTier = String(task.raw?.selected_mode || task.raw?.buyer_source_mode || task.raw?.seller_source_mode || 'Connect Model');
+  const buyerTrialMode = (task.raw?.selected_mode || task.raw?.buyer_source_mode)
+    ? (resolveBuyerOfflinePaymentPlan(task.raw?.selected_mode || task.raw?.buyer_source_mode)?.sourcingMode || null)
+    : null;
   const rawDiscountPct = Number(task.raw?.discount_percentage ?? task.credit_quantity ?? 0);
   const discountPct = Number.isFinite(rawDiscountPct) ? Math.min(100, Math.max(0, rawDiscountPct)) : 0;
   const discountLabel = `${discountPct}%`;
@@ -1795,7 +1800,25 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     if (buyerPlanInfo) {
       const effectiveModeLabel = resolvedModeLabel || buyerPlanInfo.sourcingMode;
       const effectiveSubMode = resolvedSubMode || buyerPlanInfo.sourcingMode;
-      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.sourcingMode', $5, '$.subscriptionPlan', $6, '$.mode', $7, '$.subscriptionMode', $8)`;
+      const purchasedModes = SUBSCRIPTION_MODE_ENTITLEMENTS[buyerPlanInfo.subscriptionPlan] || [buyerPlanInfo.sourcingMode];
+      const purchasedModesSql = purchasedModes.map((m) => `'${m}'`).join(', ');
+      accountJsonSetExpr = `json_set(
+        COALESCE(raw, '{}'),
+        '$.offlinePaymentStatus', 'VERIFIED',
+        '$.lastPaymentStatus', 'VERIFIED',
+        '$.sourcingMode', $5,
+        '$.subscriptionPlan', $6,
+        '$.mode', $7,
+        '$.subscriptionMode', $8,
+        '$.trialActive', CASE
+          WHEN lower(COALESCE(json_extract(raw, '$.trialMode'), '')) IN (${purchasedModesSql}) THEN json('false')
+          ELSE json_extract(raw, '$.trialActive')
+        END,
+        '$.trialMode', CASE
+          WHEN lower(COALESCE(json_extract(raw, '$.trialMode'), '')) IN (${purchasedModesSql}) THEN NULL
+          ELSE json_extract(raw, '$.trialMode')
+        END
+      )`;
       accountColumnSetSql = ', mode = $7, subscription_mode = $8';
       accountUpdateParams = [0, accountId, task.id, idempotencyKey, buyerPlanInfo.sourcingMode, buyerPlanInfo.subscriptionPlan, effectiveModeLabel, effectiveSubMode];
     } else {
@@ -1842,8 +1865,8 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.discountPercentage', $5, '$.subscriptionDiscount', $6, '$.discountMode', $7)`;
     accountUpdateParams = [0, accountId, task.id, idempotencyKey, discountPct, discountLabel, discountMode];
   } else if (isTrial && buyerAccount) {
-    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.trialActive', json('true'), '$.trialDays', $5, '$.trialPeriodDays', $5, '$.trialStartDate', $6, '$.trialEndDate', $7, '$.subscriptionTier', 'Free_trial')`;
-    accountUpdateParams = [0, accountId, task.id, idempotencyKey, trialDays, trialStartDate, trialEndDate];
+    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.trialActive', json('true'), '$.trialDays', $5, '$.trialPeriodDays', $5, '$.trialStartDate', $6, '$.trialEndDate', $7, '$.trialMode', $8, '$.trialTier', $9)`;
+    accountUpdateParams = [0, accountId, task.id, idempotencyKey, trialDays, trialStartDate, trialEndDate, buyerTrialMode, trialTier];
   } else if (isTrial && vendorAccount) {
     accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.isTrialActive', json('true'), '$.trialPeriodDays', $5, '$.trialTier', $6, '$.trialStartDate', $7, '$.trialEndDate', $8)`;
     accountUpdateParams = [0, accountId, task.id, idempotencyKey, trialDays, trialTier, trialStartDate, trialEndDate];
@@ -2249,9 +2272,12 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
   const isNonCreditAdjustment = isTrial || isOfflinePayment || isDiscount;
   const rawTrialDays = Number(task.raw?.duration_days ?? task.raw?.trial_days ?? task.credit_quantity);
   const trialDays = Number.isFinite(rawTrialDays) && rawTrialDays > 0 ? Math.floor(rawTrialDays) : 7;
-  const trialStartDate = String(task.raw?.start_date || new Date().toISOString());
-  const trialEndDate = String(task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString());
-  const trialTier = String(task.raw?.selected_mode || task.raw?.seller_source_mode || 'Connect Model');
+  const trialStartDate = normalizeTrialBoundaryToIso(task.raw?.start_date, false) || new Date().toISOString();
+  const trialEndDate = normalizeTrialBoundaryToIso(task.raw?.end_date, true) || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+  const trialTier = String(task.raw?.selected_mode || task.raw?.buyer_source_mode || task.raw?.seller_source_mode || 'Connect Model');
+  const buyerTrialMode = (task.raw?.selected_mode || task.raw?.buyer_source_mode)
+    ? (resolveBuyerOfflinePaymentPlan(task.raw?.selected_mode || task.raw?.buyer_source_mode)?.sourcingMode || null)
+    : null;
   const rawDiscountPct = Number(task.raw?.discount_percentage ?? task.credit_quantity ?? 0);
   const discountPct = Number.isFinite(rawDiscountPct) ? Math.min(100, Math.max(0, rawDiscountPct)) : 0;
   const discountLabel = `${discountPct}%`;
@@ -2351,18 +2377,21 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               jsonb_set(
                 jsonb_set(
                   jsonb_set(
-                    jsonb_set(COALESCE(raw, '{}'::jsonb), '{trialActive}', 'true'::jsonb, true),
-                    '{trialDays}', to_jsonb($1::integer), true
+                    jsonb_set(
+                      jsonb_set(COALESCE(raw, '{}'::jsonb), '{trialActive}', 'true'::jsonb, true),
+                      '{trialDays}', to_jsonb($1::integer), true
+                    ),
+                    '{trialPeriodDays}', to_jsonb($1::integer), true
                   ),
-                  '{trialPeriodDays}', to_jsonb($1::integer), true
+                  '{trialStartDate}', to_jsonb($2::text), true
                 ),
-                '{trialStartDate}', to_jsonb($2::text), true
+                '{trialEndDate}', to_jsonb($3::text), true
               ),
-              '{trialEndDate}', to_jsonb($3::text), true
+              '{trialMode}', COALESCE(to_jsonb($5::text), 'null'::jsonb), true
             ),
-            '{subscriptionTier}', to_jsonb('Free_trial'::text), true
+            '{trialTier}', to_jsonb($6::text), true
           ), updated_at = now() WHERE id = $4`;
-          await client.query(bSql, [trialDays, trialStartDate, trialEndDate, targetBuyerId]);
+          await client.query(bSql, [trialDays, trialStartDate, trialEndDate, targetBuyerId, buyerTrialMode, trialTier]);
 
           if (domainQueries.recordBuyerCreditTransactionInDB) {
             const txId = `ctx-trial-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -2413,6 +2442,11 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           }
           updatedBuyerInfo = { buyerId: targetBuyerId, prevBal, updatedBal: prevBal };
         } else if (isOfflinePayment) {
+          const purchasedModes = buyerPlanInfo
+            ? (SUBSCRIPTION_MODE_ENTITLEMENTS[buyerPlanInfo.subscriptionPlan] || [buyerPlanInfo.sourcingMode])
+            : [];
+          const existingTrialMode = String(bRaw.trialMode || '').trim().toLowerCase();
+          const shouldClearTrial = Boolean(buyerPlanInfo && existingTrialMode && purchasedModes.includes(existingTrialMode));
           const nextBuyerRaw = {
             ...bRaw,
             offlinePaymentStatus: 'VERIFIED',
@@ -2422,6 +2456,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               subscriptionPlan: buyerPlanInfo.subscriptionPlan,
               mode: canonicalModeInfo?.mode || buyerPlanInfo.sourcingMode,
               subscriptionMode: canonicalModeInfo?.subscriptionMode || buyerPlanInfo.sourcingMode,
+              ...(shouldClearTrial ? { trialActive: false, trialMode: null } : {}),
             } : {}),
           };
           const primaryModeLabel = canonicalModeInfo?.mode || buyerPlanInfo?.sourcingMode || null;

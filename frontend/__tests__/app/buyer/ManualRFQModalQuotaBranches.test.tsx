@@ -161,7 +161,7 @@ describe('ManualRFQModal: quota and plan come only from the store', () => {
   it('shows no quota banner or upgrade prompt when the free balance has not been reported', () => {
     mockedUseApp.mockReturnValue(storeWith({ activeBuyerAccount: { subscriptionPlan: 'free_trial' }, remainingFreeRFQs: null }));
     renderModal();
-    chooseMode('mode_1');
+    chooseMode('mode_0');
 
     expect(screen.queryByTestId('manual-rfq-quota-exhausted-banner')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: MODAL.saveAction })).toBeInTheDocument();
@@ -185,7 +185,7 @@ describe('ManualRFQModal: quota and plan come only from the store', () => {
     renderModal();
     fillRow();
     fillHeaderFields();
-    chooseMode('mode_1');
+    chooseMode('mode_0');
     clickSave();
 
     await waitFor(() => expect(createRFQ).toHaveBeenCalledTimes(1));

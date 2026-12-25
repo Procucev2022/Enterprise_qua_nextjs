@@ -1143,8 +1143,8 @@ describe('internalTaskQueries', () => {
           isTrialActive: true,
           trialPeriodDays: 90,
           trialTier: 'Select Model',
-          trialStartDate: '2026-01-01',
-          trialEndDate: '2026-04-01',
+          trialStartDate: '2025-12-31T18:30:00.000Z',
+          trialEndDate: '2026-04-01T18:29:59.999Z',
         }));
         expect(updateVendorSpy).toHaveBeenCalledWith('ven_c', expect.objectContaining({
           trialPeriodDays: 90,

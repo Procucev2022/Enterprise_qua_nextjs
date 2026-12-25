@@ -3380,7 +3380,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
           renderWizard({ forceSubscription: 'version_3', forceRemainingFreeRFQs: 5 });
         });
         expect(mockEntitlements).toHaveBeenCalledWith(null);
-        expect(mockEntitlements).toHaveBeenCalledWith('version_3', 5);
+        expect(mockEntitlements).toHaveBeenCalledWith('version_3', 5, false, null);
 
         await act(async () => {
           fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_1'));
@@ -4947,7 +4947,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
         const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
         fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), { target: { value: 'Pump Assembly' } });

@@ -246,38 +246,40 @@ describe('Header', () => {
     (storeModule.useApp as jest.Mock).mockReturnValue({
       ...(storeModule.useApp as jest.Mock)(),
       currentRole: 'buyer',
+      activeBuyerAccount: { organizationName: 'Tata Motors', subscriptionPlan: 'free_trial' },
       activeSubscription: 'free_trial',
       remainingFreeRFQs: 3,
     });
     render(<Header />);
-    expect(screen.getByText('Sourcing Credits:')).toBeInTheDocument();
-    expect(screen.getByText('Remaining: 3')).toBeInTheDocument();
+    expect(screen.getByText('Free: 3 credits')).toBeInTheDocument();
     // The server does not report the allowance, so no total or used figure is shown.
     expect(screen.queryByText(/^Total:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Used:/)).not.toBeInTheDocument();
   });
 
-  it('shows a dash instead of a sourcing balance the server has not reported', () => {
+  it('shows 0 credits instead of a sourcing balance the server has not reported', () => {
     (storeModule.useApp as jest.Mock).mockReturnValue({
       ...(storeModule.useApp as jest.Mock)(),
       currentRole: 'buyer',
+      activeBuyerAccount: { organizationName: 'Tata Motors', subscriptionPlan: 'free_trial' },
       activeSubscription: 'free_trial',
       remainingFreeRFQs: null,
     });
     render(<Header />);
-    expect(screen.getByText(`Remaining: ${UI_STRINGS.headerNav.creditBalanceUnknown}`)).toBeInTheDocument();
-    expect(screen.queryByText('Remaining: 5')).not.toBeInTheDocument();
+    expect(screen.getByText('Free: 0 credits')).toBeInTheDocument();
+    expect(screen.queryByText('Free: 5 credits')).not.toBeInTheDocument();
   });
 
   it('renders active plan badge when buyer is subscribed to a paid plan', () => {
     (storeModule.useApp as jest.Mock).mockReturnValue({
       ...(storeModule.useApp as jest.Mock)(),
       currentRole: 'buyer',
+      activeBuyerAccount: { organizationName: 'Tata Motors', subscriptionPlan: 'version_1' },
       activeSubscription: 'version_1',
       remainingFreeRFQs: 0,
     });
     render(<Header />);
-    expect(screen.queryByText('Sourcing Credits:')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('header-free-credits-badge')).not.toBeInTheDocument();
     expect(screen.getByText('Active Plan:')).toBeInTheDocument();
     expect(screen.getByText('Mode 1')).toBeInTheDocument();
   });

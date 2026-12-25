@@ -2311,8 +2311,8 @@ test('Payments tab renders exactly 4 summary cards and removes refund summary ca
       expect(screen.getByText('Request Trial Period Approval')).toBeInTheDocument();
       const startDateInput = document.getElementById('trial-start-date') as HTMLInputElement;
       const endDateInput = document.getElementById('trial-end-date') as HTMLInputElement;
-      fireEvent.change(startDateInput, { target: { value: '2026-11-01' } });
-      fireEvent.change(endDateInput, { target: { value: '2026-12-16' } });
+      fireEvent.change(startDateInput, { target: { value: '2026-11-01T00:00' } });
+      fireEvent.change(endDateInput, { target: { value: '2026-12-16T00:00' } });
       const submitBtn = screen.getByRole('button', { name: /Submit for Approval/i });
 
       // Valid trial automatically calculated from dates: 45 days

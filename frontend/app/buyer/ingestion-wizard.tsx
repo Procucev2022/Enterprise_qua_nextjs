@@ -20,6 +20,7 @@ import {
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
   entitledSourcingModes,
+  isBuyerTrialActive,
   isVendorActive,
   createBackdropClickHandler,
   canViewUnmaskedVendorContacts,
@@ -477,19 +478,13 @@ export default function IngestionWizard({
     forceRemainingFreeRFQs !== undefined
       ? forceRemainingFreeRFQs
       : (activeBuyerAccount?.remainingFreeRFQs ?? storeRemaining ?? 5);
-  const isTrialActive = Boolean(
-    activeBuyerAccount?.trialEndDate &&
-    new Date(activeBuyerAccount.trialEndDate).getTime() > Date.now() &&
-    activeBuyerAccount.trialActive !== false
-  );
-  const isPaidPlan = ['version_1', 'version_2', 'version_3'].includes(effectivePlan) || isTrialActive || Boolean(activeBuyerAccount?.unlimitedRfqAccess);
+  const hasUnlimitedAccess = Boolean(activeBuyerAccount?.unlimitedRfqAccess || activeBuyerAccount?.unlimitedAccess);
 
   let entitledModes: ReturnType<typeof entitledSourcingModes> = entitledSourcingModes(null);
   try {
-    const hasUnlimited = isTrialActive || Boolean(activeBuyerAccount?.unlimitedRfqAccess);
-    entitledModes = hasUnlimited
-      ? entitledSourcingModes(effectivePlan, effectiveRemaining, true)
-      : entitledSourcingModes(effectivePlan, effectiveRemaining);
+    entitledModes = hasUnlimitedAccess
+      ? entitledSourcingModes(effectivePlan, effectiveRemaining, true, activeBuyerAccount)
+      : entitledSourcingModes(effectivePlan, effectiveRemaining, false, activeBuyerAccount);
   } catch {
     entitledModes = ['mode_0', 'mode_1'];
   }
@@ -504,6 +499,8 @@ export default function IngestionWizard({
   useEffect(() => {
     setForm((prev) => syncHeaderCategory(prev));
   }, [form.lineItems]);
+  const isTrialActiveForMode = isBuyerTrialActive(activeBuyerAccount, form.sourcingMode);
+  const isPaidPlan = ['version_1', 'version_2', 'version_3'].includes(effectivePlan) || isTrialActiveForMode || hasUnlimitedAccess;
   const isQuotaExhausted = !isPaidPlan && effectiveRemaining <= 0 && form.sourcingMode !== 'mode_0';
 
   // Delivery location and pincode must come from the uploaded document, via

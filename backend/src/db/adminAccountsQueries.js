@@ -734,7 +734,7 @@ function buildRoleProfileStatements({
     ...buyerDeletes,
     {
       text: `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw)
-             VALUES ($1, $2, $3, ${activeFalseSql}, $4, $4, $5)`,
+             VALUES ($1, $2, $3, ${hasD1Runtime() ? '1' : 'true'}, $4, $4, $5)`,
       params: [
         buyerProfile.id,
         email,
@@ -981,6 +981,8 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
     : null;
 
   const phoneColumns = identityQueries.deriveUserPhoneColumns(phone);
+  const cleanAccountEmail = String(account.email || '').trim();
+  const cleanPhoneLast10 = String(phoneColumns.phoneLast10 || '').trim();
   const statements = [
     {
       text: `UPDATE "user"
@@ -993,9 +995,24 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
                     last_modified_by = $3,
                     last_modified_ts = $4
               WHERE uuid = $5`,
-      params: [roleUuid, statusUuid, actorEmail, nowIso, account.id, phoneColumns.phoneDigits, phoneColumns.phoneLast10],
+      params: [roleUuid, statusUuid, actorEmail, nowIso, account.id, phoneColumns.phoneDigits, cleanPhoneLast10],
     },
   ];
+  if (cleanAccountEmail && cleanPhoneLast10) {
+    statements.push({
+      text: `UPDATE "user"
+                SET role_uuid = $1,
+                    client_status_uuid = $2,
+                    is_active = ${activeTrueSql},
+                    is_approved = ${activeTrueSql},
+                    last_modified_by = $3,
+                    last_modified_ts = $4
+              WHERE lower(username) = lower($5)
+                AND phone_last10 = $6
+                AND uuid <> $7`,
+      params: [roleUuid, statusUuid, actorEmail, nowIso, cleanAccountEmail, cleanPhoneLast10, account.id],
+    });
+  }
 
   if (account.organizationId) {
     statements.push({

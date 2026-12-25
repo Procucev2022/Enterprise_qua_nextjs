@@ -58,6 +58,7 @@ import {
   formatCurrency,
   formatCurrencyValue,
   formatIndianDateTime,
+  RFQ_MODES,
   RFQ_MODE_LABELS,
   CALL_OUTCOMES,
   FOLLOWUP_PRIORITIES,
@@ -77,6 +78,8 @@ import {
   INTERNAL_TASK_USERS,
   isBuyerTrialActive,
   getRemainingTrialDays,
+  normalizeTrialBoundaryToIso,
+  formatTrialIstDateTime,
   LOADING_INDICATOR_SIZES,
 } from '@/lib/constants';
 import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
@@ -511,16 +514,34 @@ export default function BuyerDossierDrawer({
   const [creditPage, setCreditPage] = useState<number>(1);
   const creditPageSize = 10;
 
-  const isTrialActive = Boolean(
-    ((creditSummary as any)?.trialEndDate || (buyer as any)?.trialEndDate) &&
-    new Date((creditSummary as any)?.trialEndDate || (buyer as any)?.trialEndDate).getTime() > Date.now() &&
-    (creditSummary as any)?.trialActive !== false &&
-    (buyer as any)?.trialActive !== false
+  const trialSource = useMemo(
+    () => ({
+      trialActive: (creditSummary as any)?.trialActive ?? (buyer as any)?.trialActive,
+      trialStartDate: (creditSummary as any)?.trialStartDate ?? (buyer as any)?.trialStartDate,
+      trialEndDate: (creditSummary as any)?.trialEndDate ?? (buyer as any)?.trialEndDate,
+      trialMode: (creditSummary as any)?.trialMode ?? (buyer as any)?.trialMode,
+      trialTier: (creditSummary as any)?.trialTier ?? (buyer as any)?.trialTier,
+    }),
+    [creditSummary, buyer]
   );
-  const trialEndDateStr = (creditSummary as any)?.trialEndDate || (buyer as any)?.trialEndDate;
+  const isTrialActive = isBuyerTrialActive(trialSource);
+  const trialStartDateStr = trialSource.trialStartDate;
+  const trialEndDateStr = trialSource.trialEndDate;
+  const trialModeDisplay =
+    trialSource.trialMode && RFQ_MODE_LABELS[trialSource.trialMode as keyof typeof RFQ_MODE_LABELS]
+      ? RFQ_MODE_LABELS[trialSource.trialMode as keyof typeof RFQ_MODE_LABELS]
+      : trialSource.trialTier || null;
+  const trialEndIstDisplay = isTrialActive ? formatTrialIstDateTime(trialEndDateStr, true) : null;
+  const trialStartIstDisplay = isTrialActive && trialStartDateStr ? formatTrialIstDateTime(trialStartDateStr, false) : null;
   const trialDaysLeft = isTrialActive && trialEndDateStr
     ? getRemainingTrialDays(trialEndDateStr)
     : 0;
+
+  const handleRevokeTrial = () => {
+    appContext?.updateBuyerAccount?.(canonicalBuyerId, { trialActive: false });
+    setCreditSummary((prev) => (prev ? { ...prev, trialActive: false } : prev));
+    showToast('Trial Revoked: Active trial override has been revoked without changing the base subscription plan.', 'success');
+  };
 
   // Add Credit / Request Type modal states
   const [isAddCreditModalOpen, setIsAddCreditModalOpen] = useState<boolean>(false);
@@ -857,8 +878,8 @@ export default function BuyerDossierDrawer({
         amount: selectedRequestType === 'Discounts' ? discountPercentage : (selectedRequestType === 'Trial Periods' ? trialDays : addCreditAmount),
         discountPercentage: selectedRequestType === 'Discounts' ? discountPercentage : undefined,
         durationDays: selectedRequestType === 'Trial Periods' ? trialDays : undefined,
-        startDate: selectedRequestType === 'Trial Periods' ? trialStartDate : undefined,
-        endDate: selectedRequestType === 'Trial Periods' ? trialEndDate : undefined,
+        startDate: selectedRequestType === 'Trial Periods' ? (normalizeTrialBoundaryToIso(trialStartDate, false) || trialStartDate) : undefined,
+        endDate: selectedRequestType === 'Trial Periods' ? (normalizeTrialBoundaryToIso(trialEndDate, true) || trialEndDate) : undefined,
         paymentReference: selectedRequestType === 'Offline Payments' ? paymentReference.trim() : undefined,
         selectedMode: selectedRequestType === 'Discounts' ? selectedDiscountMode : (selectedRequestType === 'Trial Periods' ? selectedTrialMode : undefined),
         billingDuration: selectedRequestType === 'Discounts' ? selectedBillingDuration : undefined,
@@ -1598,9 +1619,9 @@ export default function BuyerDossierDrawer({
                           : formatString(strings.credit.trialAvailableQuota || '{days} Days Trial Period', { days: trialDaysLeft })}
                       </p>
                       <p className="text-[10px] text-slate-400">
-                        {formatString(strings.credit.trialUnlimitedSubtext || 'Unlimited RFQs (Expires {expiryDate})', {
-                          expiryDate: new Date(trialEndDateStr!).toLocaleDateString(),
-                        })}
+                        Unlimited RFQs{trialModeDisplay ? ` (${trialModeDisplay})` : ''} •{' '}
+                        {trialStartIstDisplay ? `${trialStartIstDisplay} – ` : 'Expires '}
+                        {trialEndIstDisplay ? `${trialEndIstDisplay} IST` : new Date(trialEndDateStr!).toLocaleDateString()}
                       </p>
                     </>
                   ) : (
@@ -1844,10 +1865,18 @@ export default function BuyerDossierDrawer({
                           : formatString(strings.credit.trialPeriodCountdown || '{days} Days Trial Period — Unlimited RFQs', { days: trialDaysLeft })}
                       </p>
                       <p className="text-[10px] text-slate-400 mt-0.5">
-                        {formatString(strings.credit.trialExpiresOn || 'Expires: {expiryDate}', {
+                        {trialModeDisplay ? `${trialModeDisplay} • ` : ''}
+                        {trialEndIstDisplay ? `Expires: ${trialEndIstDisplay} IST` : formatString(strings.credit.trialExpiresOn || 'Expires: {expiryDate}', {
                           expiryDate: new Date(trialEndDateStr!).toLocaleDateString(),
                         })}
                       </p>
+                      <button
+                        type="button"
+                        onClick={handleRevokeTrial}
+                        className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 cursor-pointer"
+                      >
+                        Revoke Trial
+                      </button>
                     </>
                   ) : (
                     <p className="text-xl font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
@@ -3067,15 +3096,20 @@ export default function BuyerDossierDrawer({
                         </div>
 
                         <div>
-                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          <label htmlFor="trial-mode-select" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             {strings.creditApproval?.trialPeriodWorkflow?.selectedModeLabel || 'Selected Mode'}
                           </label>
-                          <input
-                            type="text"
-                            readOnly
+                          <select
+                            id="trial-mode-select"
                             value={selectedTrialMode}
-                            className="w-full px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 font-semibold cursor-not-allowed text-xs"
-                          />
+                            onChange={(e) => setSelectedTrialMode(e.target.value)}
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-xs cursor-pointer"
+                          >
+                            <option value={RFQ_MODE_LABELS[RFQ_MODES.MODE_0]}>{RFQ_MODE_LABELS[RFQ_MODES.MODE_0]}</option>
+                            <option value={RFQ_MODE_LABELS[RFQ_MODES.MODE_1]}>{RFQ_MODE_LABELS[RFQ_MODES.MODE_1]}</option>
+                            <option value={RFQ_MODE_LABELS[RFQ_MODES.MODE_2]}>{RFQ_MODE_LABELS[RFQ_MODES.MODE_2]}</option>
+                            <option value={RFQ_MODE_LABELS[RFQ_MODES.MODE_3]}>{RFQ_MODE_LABELS[RFQ_MODES.MODE_3]}</option>
+                          </select>
                         </div>
                       </div>
 
@@ -3103,11 +3137,11 @@ export default function BuyerDossierDrawer({
 
                         <div>
                           <label htmlFor="trial-start-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            {strings.creditApproval?.trialPeriodWorkflow?.startDateLabel || 'Starting Date'}
+                            {strings.creditApproval?.trialPeriodWorkflow?.startDateLabel || 'Starting Date & Time (IST)'}
                           </label>
                           <input
                             id="trial-start-date"
-                            type="date"
+                            type="datetime-local"
                             value={trialStartDate}
                             onChange={(e) => handleTrialDateChange(e.target.value, trialEndDate)}
                             onClick={(e) => {
@@ -3123,11 +3157,11 @@ export default function BuyerDossierDrawer({
 
                         <div>
                           <label htmlFor="trial-end-date" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            {strings.creditApproval?.trialPeriodWorkflow?.endDateLabel || 'Ending Date'}
+                            {strings.creditApproval?.trialPeriodWorkflow?.endDateLabel || 'Ending Date & Time (IST)'}
                           </label>
                           <input
                             id="trial-end-date"
-                            type="date"
+                            type="datetime-local"
                             value={trialEndDate}
                             onChange={(e) => handleTrialDateChange(trialStartDate, e.target.value)}
                             onClick={(e) => {

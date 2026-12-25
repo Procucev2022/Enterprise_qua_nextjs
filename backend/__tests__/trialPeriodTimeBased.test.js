@@ -16,6 +16,7 @@ const storeService = require('../src/services/storeService');
 const {
   isTrialActive,
   hasUnlimitedRfqAccess,
+  normalizeTrialBoundaryToIso,
   BUYER_TRIAL_TRANSACTION_TYPE,
 } = require('../src/config/constants');
 const buyerAccountController = require('../src/controllers/buyerAccountController');
@@ -88,16 +89,21 @@ describe('Time-Based Trial Period vs Numeric Credit Addition', () => {
       expect(hasUnlimitedRfqAccess(account)).toBe(false);
     });
 
-    test('returns false when trialActive is explicitly false even if date is in the future', () => {
+    test('returns false when trialActive is false/0/null/undefined or start date is in the future or mode mismatches', () => {
       const futureDate = new Date(Date.now() + 7 * 86400000).toISOString();
-      const account = {
-        id: 'buyer-trial-disabled',
-        trialActive: false,
-        trialEndDate: futureDate,
-      };
+      const futureStart = new Date(Date.now() + 3600000).toISOString();
 
-      expect(isTrialActive(account)).toBe(false);
-      expect(hasUnlimitedRfqAccess(account)).toBe(false);
+      expect(isTrialActive({ trialActive: false, trialEndDate: futureDate })).toBe(false);
+      expect(isTrialActive({ trialActive: 0, trialEndDate: futureDate })).toBe(false);
+      expect(isTrialActive({ trialActive: '0', trialEndDate: futureDate })).toBe(false);
+      expect(isTrialActive({ trialEndDate: futureDate })).toBe(false);
+      expect(isTrialActive({ trialActive: true, trialStartDate: futureStart, trialEndDate: futureDate })).toBe(false);
+      expect(isTrialActive({ trialActive: true, trialMode: 'mode_2', trialEndDate: futureDate }, 'mode_2')).toBe(true);
+      expect(isTrialActive({ trialActive: true, trialMode: 'mode_2', trialEndDate: futureDate }, 'mode_3')).toBe(false);
+      expect(hasUnlimitedRfqAccess({ trialActive: false, trialEndDate: futureDate })).toBe(false);
+      expect(normalizeTrialBoundaryToIso('2026-12-24T14:30', false)).toBe('2026-12-24T09:00:00.000Z');
+      expect(normalizeTrialBoundaryToIso('2026-12-24', false)).toBe('2026-12-23T18:30:00.000Z');
+      expect(normalizeTrialBoundaryToIso('2026-12-24', true)).toBe('2026-12-24T18:29:59.999Z');
     });
 
     test('returns false for null, undefined, invalid account or date', () => {

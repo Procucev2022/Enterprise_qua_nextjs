@@ -315,8 +315,24 @@ export function rfqVersionLabel(mode?: SourcingMode | null): string {
  * and then hitting a rejection after filling out the whole form, rather than
  * being the source of truth for access control.
  */
+export const BUYER_PLAN_LABELS: Record<string, string> = {
+  free_trial: 'Free Trial',
+  version_0: 'Mode 0 (Free Trial)',
+  v0: 'Mode 0 (Free Trial)',
+  version_1: 'Version 1',
+  version_2: 'Version 2',
+  version_3: 'Version 3',
+  unlimited: 'Unlimited',
+};
+
+export function formatBuyerPlanLabel(plan?: string | null): string {
+  const key = String(plan || '').trim().toLowerCase();
+  if (!key) return BUYER_PLAN_LABELS.free_trial;
+  return BUYER_PLAN_LABELS[key] || key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export const SUBSCRIPTION_MODE_ENTITLEMENTS: Record<string, SourcingMode[]> = {
-  free_trial: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3],
+  free_trial: [RFQ_MODES.MODE_0],
   version_0: [RFQ_MODES.MODE_0],
   v0: [RFQ_MODES.MODE_0],
   version_1: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1],
@@ -325,13 +341,94 @@ export const SUBSCRIPTION_MODE_ENTITLEMENTS: Record<string, SourcingMode[]> = {
   unlimited: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3],
 };
 
+export type TrialAccountLike = {
+  trialActive?: boolean | number | string;
+  trial_active?: boolean | number | string;
+  trialStartDate?: string;
+  trial_start_date?: string;
+  trialEndDate?: string;
+  trial_end_date?: string;
+  trialMode?: string;
+  trial_mode?: string;
+  trialTier?: string;
+  trial_tier?: string;
+  trialModes?: string[];
+  trial_modes?: string[];
+};
+
+export function normalizeTrialBoundaryToIso(rawVal?: string | null, isEnd = false): string | null {
+  if (!rawVal) return null;
+  const str = String(rawVal).trim();
+  if (!str) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return new Date(`${str}T${isEnd ? '23:59:59.999' : '00:00:00.000'}+05:30`).toISOString();
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/.test(str)) {
+    const normalized = str.replace(' ', 'T');
+    return new Date(`${normalized}+05:30`).toISOString();
+  }
+  const parsed = new Date(str);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+}
+
+export function formatTrialIstDateTime(rawVal?: string | null, isEnd = true): string | null {
+  const iso = normalizeTrialBoundaryToIso(rawVal, isEnd);
+  if (!iso) return null;
+  return new Date(iso).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function getActiveBuyerTrialModes(account?: TrialAccountLike | null): SourcingMode[] {
+  if (!account) return [];
+  const rawActive = account.trialActive ?? account.trial_active;
+  if (rawActive !== true && rawActive !== 1 && rawActive !== '1' && rawActive !== 'true') {
+    return [];
+  }
+  const nowMs = Date.now();
+  const startRaw = account.trialStartDate || account.trial_start_date;
+  if (startRaw) {
+    const startIso = normalizeTrialBoundaryToIso(startRaw, false);
+    if (!startIso) return [];
+    const startMs = new Date(startIso).getTime();
+    if (!Number.isFinite(startMs) || startMs > nowMs) return [];
+  }
+  const endRaw = account.trialEndDate || account.trial_end_date;
+  if (!endRaw) return [];
+  const endIso = normalizeTrialBoundaryToIso(endRaw, true);
+  if (!endIso) return [];
+  const endMs = new Date(endIso).getTime();
+  if (!Number.isFinite(endMs) || endMs <= nowMs) return [];
+
+  const rawModes = account.trialModes ?? account.trial_modes;
+  if (Array.isArray(rawModes) && rawModes.length > 0) {
+    const normalized = rawModes.map((m) => normalizeSourcingMode(m)).filter(Boolean) as SourcingMode[];
+    if (normalized.length > 0) return Array.from(new Set(normalized));
+  }
+  const singleMode = account.trialMode || account.trial_mode || account.trialTier || account.trial_tier;
+  if (singleMode) {
+    const normalized = normalizeSourcingMode(singleMode);
+    if (normalized) return [normalized];
+  }
+  return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+}
+
 /**
- * Check if a buyer has an active trial period based on canonical trialEndDate.
+ * Check if a buyer has an active trial period based on canonical trialStartDate/trialEndDate,
+ * strict trialActive flag (true/1 only), and optional mode scope.
  */
-export function isBuyerTrialActive(account?: { trialActive?: boolean; trialEndDate?: string } | null): boolean {
-  if (!account || account.trialActive === false || !account.trialEndDate) return false;
-  const end = new Date(account.trialEndDate).getTime();
-  return Number.isFinite(end) && end > Date.now();
+export function isBuyerTrialActive(account?: TrialAccountLike | null, mode?: string | null): boolean {
+  const activeModes = getActiveBuyerTrialModes(account);
+  if (activeModes.length === 0) return false;
+  if (!mode) return true;
+  const normalized = normalizeSourcingMode(mode);
+  return Boolean(normalized && activeModes.includes(normalized));
 }
 
 /**
@@ -362,22 +459,30 @@ export function getRemainingTrialDays(trialEndDate?: string | null): number {
  */
 export function entitledSourcingModes(
   subscriptionPlan?: string | null,
-  remainingFreeRFQs?: number | null,
-  unlimitedRfqAccess?: boolean
+  _remainingFreeRFQs?: number | null,
+  unlimitedRfqAccess?: boolean,
+  account?: TrialAccountLike | null
 ): SourcingMode[] {
   if (unlimitedRfqAccess) {
     return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
   }
-  if (!subscriptionPlan) return SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
-  const plan = subscriptionPlan.trim().toLowerCase();
-  if (plan === 'unlimited') {
-    return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+  const trialModes = getActiveBuyerTrialModes(account);
+  let baseModes: SourcingMode[];
+  if (!subscriptionPlan) {
+    baseModes = SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
+  } else {
+    const plan = subscriptionPlan.trim().toLowerCase();
+    if (plan === 'unlimited') {
+      return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+    }
+    if (plan === 'free_trial') {
+      baseModes = [RFQ_MODES.MODE_0];
+    } else {
+      baseModes = SUBSCRIPTION_MODE_ENTITLEMENTS[plan] || SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
+    }
   }
-  // A null count is a balance the server has not reported. It has always been read as no credits left.
-  if (plan === 'free_trial' && remainingFreeRFQs !== undefined && (remainingFreeRFQs === null || remainingFreeRFQs <= 0)) {
-    return ['mode_0'];
-  }
-  return SUBSCRIPTION_MODE_ENTITLEMENTS[plan] || SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
+  if (trialModes.length === 0) return baseModes;
+  return Array.from(new Set([...baseModes, ...trialModes]));
 }
 
 /** RFQ downloads included per paid vendor plan per 3-month period (mirrors backend VENDOR_PLAN_RFQ_QUOTA). */

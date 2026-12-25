@@ -3711,7 +3711,7 @@ describe('Store Service & Business Operations', () => {
     test('notifyBuyerOfFinalComparison suppresses final comparison email for portal RFQ within 48h', () => {
       const finalEmailSpy = jest.spyOn(mailerService, 'sendRfqFinalComparisonEmail').mockResolvedValue({ sent: true });
       const buyer = storeService.addBuyerAccount({ organizationName: 'Portal Buyer 2', corporateEmail: 'pb2@ex.com' });
-      const rfq = storeService.createRFQ({ title: 'Portal RFQ 48h Compare', category: 'Raw Material', source: 'portal' }, buyer);
+      const rfq = storeService.createRFQ({ title: 'Portal RFQ 48h Compare', category: 'Raw Material', source: 'portal', sourcingMode: 'mode_1' }, buyer);
 
       const result = storeService.notifyBuyerOfFinalComparison(rfq);
       expect(result).toBeNull();

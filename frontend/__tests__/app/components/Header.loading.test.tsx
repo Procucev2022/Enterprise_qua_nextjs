@@ -91,19 +91,60 @@ describe('Header loading states', () => {
       expect(screen.queryByText(RFQ_MODE_LABELS[RFQ_MODES.MODE_1])).not.toBeInTheDocument();
     });
 
-    it('shows the "not reported" balance once the account has loaded without one', async () => {
+    it('shows Free: 0 credits once the account has loaded without a balance', async () => {
       await renderHeader();
 
       const badge = screen.getByTestId(FREE_CREDITS_BADGE);
-      expect(badge).toHaveTextContent(UNKNOWN);
+      expect(badge).toHaveTextContent('Free: 0 credits');
       expect(screen.queryByRole('img', { name: LOADING.messages.subscription })).not.toBeInTheDocument();
     });
 
-    it('shows the remaining credits once the account has loaded', async () => {
-      await renderHeader({ activeSubscription: 'free_trial', remainingFreeRFQs: 3 });
+    it('shows Free: 5 credits, Free: 1 credit (singular), and Free: 0 credits for unsubscribed buyers', async () => {
+      await renderHeader({ activeSubscription: 'free_trial', remainingFreeRFQs: 5 });
+      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free: 5 credits');
 
-      expect(within(screen.getByTestId(FREE_CREDITS_BADGE)).getByText(/3/)).toBeInTheDocument();
-      expect(screen.queryByRole('img', { name: LOADING.messages.subscription })).not.toBeInTheDocument();
+      await renderHeader({ activeSubscription: 'free_trial', remainingFreeRFQs: 1 });
+      expect(screen.getAllByTestId(FREE_CREDITS_BADGE).at(-1)).toHaveTextContent('Free: 1 credit');
+
+      await renderHeader({ activeSubscription: 'free_trial', remainingFreeRFQs: 0 });
+      expect(screen.getAllByTestId(FREE_CREDITS_BADGE).at(-1)).toHaveTextContent('Free: 0 credits');
+    });
+
+    it('shows Active Plan only for unexpired paid subscriptions and falls back to Free: X credits when expired', async () => {
+      await renderHeader({
+        activeBuyerAccount: {
+          organizationName: 'Paid Co',
+          subscriptionPlan: 'version_1',
+          subscriptionExpiry: new Date(Date.now() + 10 * DAY_MS).toISOString(),
+          remainingFreeRFQs: 5,
+        },
+      });
+      expect(screen.getByTestId('header-active-plan-badge')).toHaveTextContent('Active Plan:');
+
+      await renderHeader({
+        remainingFreeRFQs: 2,
+        activeBuyerAccount: {
+          organizationName: 'Expired Co',
+          subscriptionPlan: 'version_1',
+          subscriptionExpiry: new Date(Date.now() - DAY_MS).toISOString(),
+          remainingFreeRFQs: 2,
+        },
+      });
+      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free: 2 credits');
+    });
+
+    it('shows both Active Plan and Trial badge when a paid buyer also has an active trial override', async () => {
+      await renderHeader({
+        activeBuyerAccount: {
+          organizationName: 'Hybrid Trial Co',
+          subscriptionPlan: 'version_1',
+          trialActive: true,
+          trialMode: 'mode_2',
+          trialEndDate: new Date(Date.now() + 2 * DAY_MS).toISOString(),
+        },
+      });
+      expect(screen.getByTestId('header-active-plan-badge')).toBeInTheDocument();
+      expect(screen.getByTestId(TRIAL_BADGE)).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
     });
 
     it('shows the trial badge once a trial account has loaded', async () => {

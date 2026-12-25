@@ -180,13 +180,19 @@ describe('Frontend Time-Based Trial Period', () => {
       expect(getRemainingTrialDays(undefined)).toBe(0);
     });
 
-    test('isBuyerTrialActive accurately checks trial validity and active flag', () => {
+    test('isBuyerTrialActive accurately checks trial validity, strict active flag, start/end window, and mode scope', () => {
       const future = new Date(Date.now() + 5 * 86400000).toISOString();
       const past = new Date(Date.now() - 5 * 86400000).toISOString();
+      const futureStart = new Date(Date.now() + 3600000).toISOString();
 
       expect(isBuyerTrialActive({ trialActive: true, trialEndDate: future })).toBe(true);
-      expect(isBuyerTrialActive({ trialEndDate: future })).toBe(true);
+      expect(isBuyerTrialActive({ trialActive: 1, trialEndDate: future })).toBe(true);
+      expect(isBuyerTrialActive({ trialEndDate: future })).toBe(false);
+      expect(isBuyerTrialActive({ trialActive: 0, trialEndDate: future })).toBe(false);
       expect(isBuyerTrialActive({ trialActive: false, trialEndDate: future })).toBe(false);
+      expect(isBuyerTrialActive({ trialActive: true, trialStartDate: futureStart, trialEndDate: future })).toBe(false);
+      expect(isBuyerTrialActive({ trialActive: true, trialMode: 'mode_2', trialEndDate: future }, 'mode_2')).toBe(true);
+      expect(isBuyerTrialActive({ trialActive: true, trialMode: 'mode_2', trialEndDate: future }, 'mode_3')).toBe(false);
       expect(isBuyerTrialActive({ trialActive: true, trialEndDate: past })).toBe(false);
       expect(isBuyerTrialActive(null)).toBe(false);
       expect(isBuyerTrialActive(undefined)).toBe(false);
@@ -194,7 +200,7 @@ describe('Frontend Time-Based Trial Period', () => {
   });
 
   describe('2. Header Live Trial Badge Display', () => {
-    test('renders Day 1 badge "7 Days Trial Period (Unlimited RFQs)"', () => {
+    test('renders Trial until <IST> badge for active trial override', () => {
       const trialEndDate = new Date(Date.now() + 7 * 86400000).toISOString();
       const trialBuyerAccount = createMockBuyerAccount({
         id: 'buyer-trial-test',
@@ -212,18 +218,18 @@ describe('Frontend Time-Based Trial Period', () => {
 
       render(<Header />);
 
-      expect(screen.getByTestId('header-trial-period-badge')).toBeInTheDocument();
-      expect(screen.getByText('7 Days Trial Period (Unlimited RFQs)')).toBeInTheDocument();
+      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent(/Trial until .* IST/);
       // Should NOT render numeric sourcing credits badge
       expect(screen.queryByTestId('header-free-credits-badge')).toBeNull();
     });
 
-    test('renders Day 2 badge "6 Days Trial Period (Unlimited RFQs)"', () => {
+    test('renders Trial (Mode 2) until <IST> when trialMode is set', () => {
       const trialEndDate = new Date(Date.now() + 6 * 86400000).toISOString();
       const trialBuyerAccount = createMockBuyerAccount({
         id: 'buyer-trial-test',
         remainingFreeRFQs: 0,
         trialActive: true,
+        trialMode: 'mode_2',
         trialDays: 7,
         trialEndDate,
       });
@@ -235,10 +241,10 @@ describe('Frontend Time-Based Trial Period', () => {
 
       render(<Header />);
 
-      expect(screen.getByText('6 Days Trial Period (Unlimited RFQs)')).toBeInTheDocument();
+      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
     });
 
-    test('renders Final Day badge "1 Day Left (Unlimited RFQs)"', () => {
+    test('renders Trial until <IST> on final day', () => {
       const trialEndDate = new Date(Date.now() + 10 * 3600000).toISOString(); // 10 hours
       const trialBuyerAccount = createMockBuyerAccount({
         id: 'buyer-trial-test',
@@ -255,7 +261,7 @@ describe('Frontend Time-Based Trial Period', () => {
 
       render(<Header />);
 
-      expect(screen.getByText('1 Day Left (Unlimited RFQs)')).toBeInTheDocument();
+      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent(/Trial until .* IST/);
     });
 
     test('reverts to normal credits badge after trial expires', () => {
@@ -281,7 +287,7 @@ describe('Frontend Time-Based Trial Period', () => {
       // Should revert to normal sourcing credits badge
       const creditsBadge = screen.getByTestId('header-free-credits-badge');
       expect(creditsBadge).toBeInTheDocument();
-      expect(creditsBadge).toHaveTextContent(/Remaining:\s*4/i);
+      expect(creditsBadge).toHaveTextContent('Free: 4 credits');
     });
   });
 
