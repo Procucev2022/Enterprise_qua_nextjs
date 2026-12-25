@@ -132,6 +132,7 @@
 
 ## 18. Pre-Commit Quality Gate & Git Hooks Protocol
 - Enforce git pre-commit hooks (`.husky/pre-commit` or `npm run pre-commit`) executing linting, typechecking, building, and unit tests with 90% per-file coverage before allowing any commit to proceed.
+- **Mandatory Post-Change Commit-Issue Check**: After any change, inspect `git status --short` / `git diff` for drifted or mismatched staged vs. working-tree hunks, run `npm run pre-commit -- --staged` (when changes are staged) or `npm run pre-commit` (when unstaged), and resolve all commit-blocking errors before reporting completion.
 
 ---
 

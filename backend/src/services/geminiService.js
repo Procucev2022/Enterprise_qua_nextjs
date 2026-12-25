@@ -39,6 +39,7 @@ const pdfBatchService = require('./pdfBatchService');
 const {
   parseSpreadsheetDate,
   matchHeaderField,
+  isNonItemSummaryRow,
   extractSpreadsheetLineItems,
 } = spreadsheetExtractionService;
 const {
@@ -111,6 +112,8 @@ MONETARY VALUES
 - Report money as a plain number with no currency symbol, thousands separator or words. "Rs. 1,45,000/-" becomes 145000.
 - DO NOT calculate, estimate or infer a price that is not printed in the document. Omit unstated prices entirely; never invent or calculate them.
 - "estimatedBudget" is only for a stated overall value such as a grand total, total amount, estimated value or budget ceiling. If the document only prices individual lines, omit "estimatedBudget".
+- NEVER extract footer, summary, tax, commercial, or heading rows (e.g. "TOTAL AMOUNT (EXCLUDING GST)", "Grand Total", "Sub-Total", "CGST/SGST/IGST", "Freight Charges", "Discount", "Round Off", "Amount in words", "Terms & Conditions", or bare section headings with no quantity/unit) as line items in "items".
+- For tabular spreadsheets: treat serial/index columns (e.g. "NOS", "S.No", "Sr.No", "1.01", "2.03") as row numbers, NOT quantities. When a sheet has both a short "ITEM" column and a "Description" (or misspelled "Discription") column, keep the short name in "itemDescription" and put the full technical paragraph in "specification". Preserve any "MAKE"/"Brand" value in "brand" and/or "specification". For dependent sub-rows starting with "(" or "Same as above", inherit the parent item name and put the detail in "specification". Ignore lines marked "[CONTEXT ONLY - DO NOT RE-EXTRACT PREVIOUS ITEM]".
 
 OUTPUT JSON SPECIFICATION:
 Return a SINGLE JSON object with this shape and no surrounding prose or markdown:
@@ -484,7 +487,7 @@ function toRawLineItems(parsed) {
       if (Array.isArray(item)) {
         let [rawDesc, rawQty, rawUnit, rawSpec, rawUnitPrice, rawTotalPrice, p6, p7, p8, p9] = item;
         const itemName = typeof rawDesc === 'string' ? rawDesc.trim() : (rawDesc !== null && rawDesc !== undefined ? String(rawDesc).trim() : '');
-        if (!itemName) return null;
+        if (!itemName || isNonItemSummaryRow(itemName)) return null;
 
         let rawBrand = '';
         let rawCat = '';
@@ -571,7 +574,7 @@ function toRawLineItems(parsed) {
         item?.itemDetails ||
         '';
       const itemName = typeof rawItemDesc === 'string' ? rawItemDesc.trim() : String(rawItemDesc || '').trim();
-      if (!itemName) return null;
+      if (!itemName || isNonItemSummaryRow(itemName)) return null;
 
       const rawItemQty =
         item?.q ??
@@ -1605,9 +1608,109 @@ function mergeSpreadsheetMetadata(detMeta, aiMeta) {
   };
 }
 
+/** Resolve spreadsheet extraction mode dynamically so CF Worker bindings and env overrides take effect cleanly. */
+function resolveSpreadsheetExtractionMode() {
+  const raw =
+    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.SPREADSHEET_EXTRACTION_MODE) ||
+    (typeof process !== 'undefined' && process.env && process.env.SPREADSHEET_EXTRACTION_MODE) ||
+    SPREADSHEET_EXTRACTION_CONFIG.EXTRACTION_MODE ||
+    'full_ai';
+  const mode = String(raw).trim().toLowerCase();
+  return mode === 'full_ai' || mode === 'deterministic' || mode === 'hybrid' ? mode : 'full_ai';
+}
+
+/** Resolve maximum total rows allowed for Full AI spreadsheet extraction in hybrid mode. */
+function resolveSpreadsheetFullAiMaxRows() {
+  const raw =
+    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.SPREADSHEET_FULL_AI_MAX_ROWS) ||
+    (typeof process !== 'undefined' && process.env && process.env.SPREADSHEET_FULL_AI_MAX_ROWS) ||
+    SPREADSHEET_EXTRACTION_CONFIG.FULL_AI_MAX_ROWS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 200;
+}
+
 /**
- * Hybrid Deterministic + AI Schema-Mapping fast path for spreadsheets.
- * Returns a finalized extraction result when handled, or null to fall through to full LLM extraction.
+ * Full AI spreadsheet extraction using header-repeating chunks so continuation
+ * chunks never lose column alignment or parent item context.
+ */
+async function runFullAiSpreadsheetExtraction({
+  det,
+  fileName,
+  startedAt,
+  deadline,
+  extractionTier = 'extraction',
+  perModelTimeoutMs = null,
+  allowMissingQuantity = false,
+}) {
+  const chunks = spreadsheetExtractionService.splitSpreadsheetIntoChunks(
+    det.sheets,
+    SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS,
+    SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES
+  );
+  if (chunks.length === 0) return null;
+
+  const safeFileName = sanitizeTextForModel(fileName || '').text || undefined;
+  const specs = chunks.map((chunk, idx) => {
+    const label = chunks.length > 1 ? `PART ${idx + 1} OF ${chunks.length} (${chunk.sheetName})` : undefined;
+    const sanitizedChunk = sanitizeTextForModel(chunk.text, GEMINI_CONFIG.MAX_DOCUMENT_TEXT_CHARS).text;
+    const docText = label ? `[${label}]\n${sanitizedChunk}` : sanitizedChunk;
+    return {
+      tag: chunks.length > 1 ? `spreadsheet chunk ${idx + 1}/${chunks.length}` : 'spreadsheet',
+      body: buildRequestBody({
+        documentText: docText,
+        fileName: safeFileName,
+        pageRangeLabel: label,
+        allowMissingQuantity,
+      }),
+    };
+  });
+
+  const { succeeded } = await runExtractionBatchPool(specs, {
+    concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
+    deadline,
+    label: 'Spreadsheet Full AI',
+    tier: extractionTier,
+    perModelTimeoutMs,
+  });
+
+  const mergedItems = succeeded.flatMap((c) => c.items);
+  const mergedAiMeta = mergeBatchMetadata(succeeded);
+  if (mergedItems.length === 0) return { result: null, aiMeta: mergedAiMeta };
+
+  // Safety guard against lazy LLM truncation on medium BOQs (e.g. returning 10 items out of 100).
+  if (
+    det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD &&
+    det.items.length >= 20 &&
+    mergedItems.length < Math.ceil(det.items.length * 0.5)
+  ) {
+    logger.warn(
+      `[GEMINI] Full AI spreadsheet extraction returned ${mergedItems.length} items vs ${det.items.length} deterministic items; falling back to deterministic rows to prevent truncation`,
+      { fileName, aiItemCount: mergedItems.length, deterministicItemCount: det.items.length },
+      'GEMINI'
+    );
+    return { result: null, aiMeta: mergedAiMeta };
+  }
+
+  const mergedMeta = mergeSpreadsheetMetadata(det.metadata, mergedAiMeta);
+  return {
+    result: finalizeExtractionResponse(mergedMeta, mergedItems, {
+      model: succeeded[0].model,
+      extractionMethod: chunks.length > 1 ? 'gemini_spreadsheet_chunked' : 'gemini_spreadsheet',
+      durationMs: Date.now() - startedAt,
+      fallbackDeliveryDate: det.metadata.deliveryDate,
+      sourceText: det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n'),
+    }),
+    aiMeta: mergedAiMeta,
+  };
+}
+
+/**
+ * Size-tiered hybrid extraction pipeline for spreadsheets (and legacy deterministic
+ * mode when `modeOverride === 'deterministic'` is supplied for digital PDF tables):
+ * - hybrid (default): Full AI (header-repeating chunks) for <= FULL_AI_MAX_ROWS,
+ *   Always-AI 20-row Schema-Mapper above that threshold, with deterministic fallback.
+ * - full_ai: always Full AI with deterministic fallback.
+ * - deterministic: regex-first deterministic + tiny metadata call (or 20-row schema map if low confidence).
  */
 async function tryHybridSpreadsheetExtraction({
   spreadsheetData,
@@ -1618,21 +1721,26 @@ async function tryHybridSpreadsheetExtraction({
   deterministicMethod = 'deterministic_spreadsheet',
   schemaMappedMethod = 'ai_schema_mapped_spreadsheet',
   metadataTier = 'fast',
+  modeOverride = null,
 }) {
   const hasStructuredPayload = Boolean(
     spreadsheetData && Array.isArray(spreadsheetData.sheets) && spreadsheetData.sheets.length > 0
   );
   const det = preParsed;
-  const fastTimeoutBase = metadataTier === 'email'
+  const effectiveMode = modeOverride || resolveSpreadsheetExtractionMode();
+  const fullAiMaxRows = resolveSpreadsheetFullAiMaxRows();
+  const totalRows = det.sheets.reduce((sum, s) => sum + (Array.isArray(s.rows) ? s.rows.length : 0), 0);
+  const isEmailTier = metadataTier === 'email';
+  const extractionTier = isEmailTier ? 'email' : 'extraction';
+  const fastTimeoutBase = isEmailTier
     ? (GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS || 180000)
     : (GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS || 12000);
   const remainingBudgetMs = deadline !== null ? Math.max(1000, deadline - Date.now()) : undefined;
   const metaTimeout = remainingBudgetMs ? Math.min(fastTimeoutBase, remainingBudgetMs) : fastTimeoutBase;
   const catBlock = categoryPromptBlock();
+  const sampleSourceText = det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n');
 
-  // Case A: High-confidence deterministic extraction (>= 0.85) — 0 LLM row-transcription calls!
-  // Only dispatch one tiny (~400-token) Flash-Lite metadata/taxonomy call.
-  if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
+  const runDeterministicWithMetadata = async () => {
     logger.info(
       `[GEMINI] High-confidence deterministic spreadsheet extraction (${det.items.length} items, confidence=${det.confidence}); running lightweight metadata pass`,
       { fileName, itemCount: det.items.length, confidence: det.confidence, tablesDetected: det.tablesDetected },
@@ -1665,16 +1773,23 @@ async function tryHybridSpreadsheetExtraction({
       extractionMethod: isAiOk ? deterministicMethod : `${deterministicMethod}_fallback`,
       durationMs: Date.now() - startedAt,
       fallbackDeliveryDate: det.metadata.deliveryDate,
-      sourceText: det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n'),
+      sourceText: sampleSourceText,
     });
-  }
+  };
 
-  // Case B: Structured spreadsheet upload with unfamiliar/ambiguous headers (confidence < 0.85) —
-  // send ONLY top 20 sample rows per sheet to Flash-Lite to map column indices, then extract ALL rows in JS.
-  if (hasStructuredPayload) {
+  const buildDeterministicFallbackResult = (aiMeta = null) =>
+    finalizeExtractionResponse(mergeSpreadsheetMetadata(det.metadata, aiMeta), det.items, {
+      model: 'deterministic-spreadsheet',
+      extractionMethod: `${deterministicMethod}_fallback`,
+      durationMs: Date.now() - startedAt,
+      fallbackDeliveryDate: det.metadata.deliveryDate,
+      sourceText: sampleSourceText,
+    });
+
+  const runSchemaMapper = async (reason) => {
     logger.info(
-      `[GEMINI] Low deterministic spreadsheet confidence (${det.confidence}); invoking 20-row AI Schema-Mapper`,
-      { fileName, sheetsCount: det.sheets.length, confidence: det.confidence },
+      `[GEMINI] ${reason}; invoking 20-row AI Schema-Mapper`,
+      { fileName, sheetsCount: det.sheets.length, totalRows, confidence: det.confidence, mode: effectiveMode },
       'GEMINI'
     );
 
@@ -1702,12 +1817,60 @@ async function tryHybridSpreadsheetExtraction({
           extractionMethod: schemaMappedMethod,
           durationMs: Date.now() - startedAt,
           fallbackDeliveryDate: mergedMeta.deliveryDate,
-          sourceText: det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n'),
+          sourceText: sampleSourceText,
         });
       }
     }
+    return null;
+  };
+
+  // Explicit deterministic mode (and digital PDF table fast-path): regex-first + tiny metadata call.
+  if (effectiveMode === 'deterministic') {
+    if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
+      return runDeterministicWithMetadata();
+    }
+    if (hasStructuredPayload) {
+      return runSchemaMapper(`Low deterministic spreadsheet confidence (${det.confidence})`);
+    }
+    return null;
   }
 
+  // Size-tiered hybrid (<= FULL_AI_MAX_ROWS) or forced full_ai mode: Full AI with header-repeating chunks.
+  if (effectiveMode === 'full_ai' || totalRows <= fullAiMaxRows) {
+    logger.info(
+      `[GEMINI] Running Full AI spreadsheet extraction (${totalRows} rows across ${det.sheets.length} sheet(s), mode=${effectiveMode}, maxRows=${fullAiMaxRows})`,
+      { fileName, totalRows, sheetsCount: det.sheets.length, mode: effectiveMode, fullAiMaxRows },
+      'GEMINI'
+    );
+    const fullAiOutcome = await runFullAiSpreadsheetExtraction({
+      det,
+      fileName,
+      startedAt,
+      deadline,
+      extractionTier,
+      allowMissingQuantity: isEmailTier,
+    });
+    if (fullAiOutcome && fullAiOutcome.result) return fullAiOutcome.result;
+
+    logger.warn(
+      `[GEMINI] Full AI spreadsheet extraction did not produce complete items for "${fileName || 'spreadsheet'}"; attempting fallback`,
+      { fileName, totalRows, confidence: det.confidence, deterministicItems: det.items.length },
+      'GEMINI'
+    );
+    if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
+      return buildDeterministicFallbackResult(fullAiOutcome ? fullAiOutcome.aiMeta : null);
+    }
+    return null;
+  }
+
+  // Large spreadsheets (> FULL_AI_MAX_ROWS) in hybrid mode: Always-AI 20-row Schema-Mapper first.
+  if (hasStructuredPayload) {
+    const mappedRes = await runSchemaMapper(`Large spreadsheet (${totalRows} rows > ${fullAiMaxRows})`);
+    if (mappedRes) return mappedRes;
+  }
+  if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
+    return buildDeterministicFallbackResult();
+  }
   return null;
 }
 
@@ -2010,6 +2173,7 @@ async function extractLineItems(input = {}) {
           deterministicMethod: 'deterministic_pdf_table',
           schemaMappedMethod: 'ai_schema_mapped_pdf',
           metadataTier,
+          modeOverride: 'deterministic',
         });
         if (hybridPdfResult) {
           return hybridPdfResult;
@@ -3105,4 +3269,6 @@ module.exports = {
   inferMinorCategoryFromLineItems,
   getBackoffMs,
   parseSpreadsheetDate,
+  resolveSpreadsheetExtractionMode,
+  resolveSpreadsheetFullAiMaxRows,
 };

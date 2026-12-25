@@ -57,6 +57,9 @@ function formatSpreadsheetCell(cell: unknown, escapePipes = false): string {
     const midday = new Date(cell.getTime() + 12 * 3600 * 1000);
     return midday.toISOString().slice(0, 10);
   }
+  if (typeof cell === 'number' && Number.isFinite(cell) && !Number.isInteger(cell)) {
+    return String(Number(cell.toPrecision(12)));
+  }
   const normalized = String(cell ?? '')
     .replace(/\r\n|\r|\n/g, ' ; ')
     .replace(/\s+/g, ' ')
