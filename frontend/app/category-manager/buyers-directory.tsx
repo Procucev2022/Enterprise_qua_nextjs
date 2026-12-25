@@ -82,6 +82,9 @@ import {
   formatIndianDateTime,
   DEFAULT_BUYER_DIRECTORY_COLUMNS,
   BUYER_DIRECTORY_COLUMN_PREF_KEY,
+  formatBuyerPlanLabel,
+  isBuyerTrialActive,
+  formatTrialIstDateTime,
   LOADING_INDICATOR_SIZES,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -495,7 +498,11 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
         matchesSource = buyerSource === selectedSource.toLowerCase();
       }
 
-      const matchesPlan = selectedPlan === 'all' || buyer.subscriptionPlan === selectedPlan;
+      const matchesPlan =
+        selectedPlan === 'all' ||
+        (selectedPlan === 'active_trial'
+          ? isBuyerTrialActive(buyer)
+          : (buyer.subscriptionPlan || 'free_trial') === selectedPlan);
 
       return matchesSearch && matchesMode && matchesStatus && matchesPlan && matchesSource;
     });
@@ -1066,6 +1073,22 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
           <option value="ACTIVE_VERIFIED">Active & Verified</option>
         </select>
 
+        {/* Plan Filter */}
+        <select
+          value={selectedPlan}
+          onChange={(e) => setSelectedPlan(e.target.value)}
+          aria-label="Filter by subscription plan"
+          className="!w-auto shrink-0 h-8.5 px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500 whitespace-nowrap cursor-pointer"
+        >
+          <option value="all">All Plans</option>
+          <option value="free_trial">Free Trial</option>
+          <option value="active_trial">Active Trial</option>
+          <option value="version_1">Version 1</option>
+          <option value="version_2">Version 2</option>
+          <option value="version_3">Version 3</option>
+          <option value="unlimited">Unlimited</option>
+        </select>
+
         {/* Source Type Filter: All Sources, Web App, WhatsApp, Email */}
         <select
           value={selectedSource}
@@ -1306,12 +1329,29 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
                                 </span>
                               </td>
                             );
-                          case 'subscriptionPlan':
+                          case 'subscriptionPlan': {
+                            const hasActiveTrial = isBuyerTrialActive(buyer);
+                            const trialModeLabel =
+                              buyer.trialMode && RFQ_MODE_LABELS[buyer.trialMode as keyof typeof RFQ_MODE_LABELS]
+                                ? RFQ_MODE_LABELS[buyer.trialMode as keyof typeof RFQ_MODE_LABELS]
+                                : null;
+                            const istEnd = hasActiveTrial ? formatTrialIstDateTime(buyer.trialEndDate, true) : null;
                             return (
-                              <td key={col.key} className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200 capitalize">
-                                {buyer.subscriptionPlan || 'Free Trial'}
+                              <td key={col.key} className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span>{formatBuyerPlanLabel(buyer.subscriptionPlan)}</span>
+                                  {hasActiveTrial && (
+                                    <span
+                                      title={istEnd ? `Trial expires ${istEnd} IST` : 'Active trial override'}
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                                    >
+                                      {trialModeLabel ? `Trial: ${trialModeLabel}` : 'Trial'}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                             );
+                          }
                           case 'totalRFQsCreated':
                             return (
                               <td key={col.key} className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200">

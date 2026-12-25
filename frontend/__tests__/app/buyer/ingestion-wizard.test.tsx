@@ -1665,7 +1665,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
           },
         });
 
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         chooseSourcingMode('mode_3');
 
         // Fill in required fields
@@ -3046,7 +3046,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
 
       setEnableMode3(true);
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
 
       fireEvent.change(screen.getByPlaceholderText(MODAL.titlePlaceholder), { target: { value: 'Mode 3 Test' } });
@@ -3380,7 +3380,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
           renderWizard({ forceSubscription: 'version_3', forceRemainingFreeRFQs: 5 });
         });
         expect(mockEntitlements).toHaveBeenCalledWith(null);
-        expect(mockEntitlements).toHaveBeenCalledWith('version_3', 5);
+        expect(mockEntitlements).toHaveBeenCalledWith('version_3', 5, false, null);
 
         await act(async () => {
           fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_1'));
@@ -3830,7 +3830,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
 
       setEnableMode3(true);
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
 
       // Verify line 2809/2814/2820 render
@@ -4277,7 +4277,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         const fileInput = screen.getByTestId('rfq-supporting-docs-input');
         const file = new File(['pdf'], 'Technical_Specs.pdf', { type: 'application/pdf' });
 
@@ -4337,7 +4337,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       jest.useFakeTimers();
       try {
         mockExtract.mockResolvedValueOnce(successResult());
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
 
         uploadFile(new File(['xlsx'], 'BOQ_AutoDismiss.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
         await act(async () => {
@@ -4482,7 +4482,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
         const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
         const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
@@ -4568,7 +4568,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
         const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
         const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
@@ -4687,7 +4687,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
         const row0 = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
         const [maj0, min0] = within(row0).getAllByRole('combobox') as HTMLSelectElement[];
@@ -4763,7 +4763,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
         const row0 = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
         const [maj0, min0] = within(row0).getAllByRole('combobox') as HTMLSelectElement[];
@@ -4830,7 +4830,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
         const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
         const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
@@ -4947,7 +4947,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }) as any;
 
       try {
-        renderWizard();
+        renderWizard({ forceSubscription: 'version_3' });
         fireEvent.click(screen.getByTestId('mode-mode_3'));
         const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
         fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), { target: { value: 'Pump Assembly' } });

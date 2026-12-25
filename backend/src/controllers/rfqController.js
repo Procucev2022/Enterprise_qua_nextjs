@@ -31,6 +31,7 @@ const {
   RFQ_MODE_MAP,
   RFQ_DOWNLOAD_ERRORS,
   hasUnlimitedRfqAccess,
+  getActiveTrialModes,
   hasUnlimitedQuoteAccess,
   hasUnlimitedDownloadAccess,
   resolveBuyerSourcingMode,
@@ -2263,16 +2264,24 @@ async function createRFQ(req, res, next) {
     // subscription to enforce against.
     if (requestingBuyerAccount) {
       const isUnlimited = hasUnlimitedRfqAccess(requestingBuyerAccount) || hasUnlimitedRfqAccess(req.user);
+      const isTrueUnlimited =
+        requestingBuyerAccount.unlimitedRfqAccess === true ||
+        requestingBuyerAccount.unlimitedAccess === true ||
+        requestingBuyerAccount.isUnlimited === true ||
+        String(requestingBuyerAccount.subscriptionPlan || '').trim().toLowerCase() === 'unlimited' ||
+        hasUnlimitedRfqAccess(req.user);
       const plan = requestingBuyerAccount.subscriptionPlan || 'free_trial';
-      const entitledModes = isUnlimited
+      const baseEntitledModes = SUBSCRIPTION_MODE_ENTITLEMENTS[plan] || SUBSCRIPTION_MODE_ENTITLEMENTS.free_trial;
+      const activeTrialModes = getActiveTrialModes(requestingBuyerAccount);
+      const entitledModes = isTrueUnlimited
         ? SUBSCRIPTION_MODE_ENTITLEMENTS.unlimited
-        : (SUBSCRIPTION_MODE_ENTITLEMENTS[plan] || SUBSCRIPTION_MODE_ENTITLEMENTS.free_trial);
+        : Array.from(new Set([...baseEntitledModes, ...activeTrialModes]));
       const requestedMode = body.sourcingMode || 'mode_0';
       const isV0 = requestedMode === 'mode_0' || requestedMode === 'v0' || requestedMode === 'version_0';
 
       // Enterprise QUA – V0 (Free Starter Trial) is universally available to all accounts (0 credits consumed).
-      // Entitlement check is NEVER applied to V0 (always allowed). Only enforced for V1 / V2 / V3 unless account has database-level unlimited access.
-      if (!isV0 && !isUnlimited && !entitledModes.includes(requestedMode)) {
+      // Entitlement check is NEVER applied to V0 (always allowed). Only enforced for V1 / V2 / V3 unless account has database-level unlimited access or an active scoped admin trial override.
+      if (!isV0 && !isTrueUnlimited && !entitledModes.includes(requestedMode)) {
         logger.warn(
           `Rejected RFQ creation: ${plan} plan does not include ${requestedMode}`,
           { plan, requestedMode },

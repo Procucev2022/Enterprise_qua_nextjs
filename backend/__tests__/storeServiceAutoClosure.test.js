@@ -35,6 +35,7 @@ describe('storeService auto-closure, delayed-timer cancellation and invitation-b
       {
         title: 'Dual Vendor Pump RFQ',
         category: 'Pumps',
+        sourcingMode: 'mode_1',
         assignedVendors: [vendorA, vendorB],
       },
       buyer,
@@ -283,6 +284,7 @@ describe('storeService auto-closure, delayed-timer cancellation and invitation-b
       const rfq = storeService.createRFQ({
         title: 'Invite Unlock RFQ',
         category: 'Pumps',
+        sourcingMode: 'mode_1',
         buyerAccountId: 'other-buyer',
         assignedVendors: [{ id: vendor.id, name: vendor.name, email: vendor.email }],
       });

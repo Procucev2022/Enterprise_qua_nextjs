@@ -221,7 +221,7 @@ describe('BuyersDirectory table rows', () => {
 
     const pending = within(rowFor('Pending Co'));
     expect(pending.getByText('PENDING_VERIFICATION')).toHaveClass('bg-amber-50');
-    expect(pending.getByText('version_2')).toBeInTheDocument();
+    expect(pending.getByText('Version 2')).toBeInTheDocument();
     expect(pending.getByText(RFQ_MODE_LABELS[RFQ_MODES.MODE_2])).toBeInTheDocument();
     expect(within(rowFor('Verified Co')).getByText('ACTIVE_VERIFIED')).toHaveClass('bg-emerald-50');
   });

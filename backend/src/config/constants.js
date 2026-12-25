@@ -3141,17 +3141,63 @@ function unwrapAccountData(obj) {
 const BUYER_TRIAL_TRANSACTION_TYPE = 'TRIAL_GRANTED';
 const BUYER_TRIAL_GRANTED_DESCRIPTION = 'TRIAL_GRANTED: {days} Days Unlimited Trial';
 
-/**
- * Check if an account has an active trial period based on canonical trialEndDate.
- */
-function isTrialActive(account) {
+function normalizeTrialBoundaryToIso(rawVal, isEnd = false) {
+  if (rawVal === null || rawVal === undefined) return null;
+  const str = String(rawVal).trim();
+  if (!str) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return new Date(`${str}T${isEnd ? '23:59:59.999' : '00:00:00.000'}+05:30`).toISOString();
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/.test(str)) {
+    const normalized = str.replace(' ', 'T');
+    return new Date(`${normalized}+05:30`).toISOString();
+  }
+  const parsed = new Date(str);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+}
+
+function getActiveTrialModes(account) {
   const data = unwrapAccountData(account);
-  if (!data || typeof data !== 'object') return false;
-  if (data.trialActive === false) return false;
-  const trialEnd = data.trialEndDate || data.trial_end_date;
-  if (!trialEnd) return false;
-  const endTime = new Date(trialEnd).getTime();
-  return Number.isFinite(endTime) && endTime > Date.now();
+  if (!data || typeof data !== 'object') return [];
+  const rawActive = data.trialActive ?? data.trial_active;
+  if (rawActive !== true && rawActive !== 1 && rawActive !== '1' && rawActive !== 'true') {
+    return [];
+  }
+  const nowMs = Date.now();
+  const trialStartIso = normalizeTrialBoundaryToIso(data.trialStartDate || data.trial_start_date, false);
+  if (data.trialStartDate || data.trial_start_date) {
+    if (!trialStartIso) return [];
+    const startTime = new Date(trialStartIso).getTime();
+    if (!Number.isFinite(startTime) || startTime > nowMs) return [];
+  }
+  const trialEndIso = normalizeTrialBoundaryToIso(data.trialEndDate || data.trial_end_date, true);
+  if (!trialEndIso) return [];
+  const endTime = new Date(trialEndIso).getTime();
+  if (!Number.isFinite(endTime) || endTime <= nowMs) return [];
+
+  const rawModes = data.trialModes ?? data.trial_modes;
+  if (Array.isArray(rawModes) && rawModes.length > 0) {
+    const normalized = rawModes.map((m) => normalizeSourcingMode(m)).filter(Boolean);
+    if (normalized.length > 0) return Array.from(new Set(normalized));
+  }
+  const singleModeRaw = data.trialMode || data.trial_mode || data.trialTier || data.trial_tier;
+  if (singleModeRaw) {
+    const normalized = normalizeSourcingMode(singleModeRaw);
+    if (normalized) return [normalized];
+  }
+  return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+}
+
+/**
+ * Check if an account has an active trial period based on canonical trialStartDate/trialEndDate,
+ * strict trialActive flag (true/1 only), and optional requested sourcing mode.
+ */
+function isTrialActive(account, requestedMode = null) {
+  const activeModes = getActiveTrialModes(account);
+  if (activeModes.length === 0) return false;
+  if (!requestedMode) return true;
+  const normalizedRequested = normalizeSourcingMode(requestedMode);
+  return Boolean(normalizedRequested && activeModes.includes(normalizedRequested));
 }
 
 /**
@@ -3207,7 +3253,7 @@ function hasUnlimitedDownloadAccess(vendor) {
  * Entitled sourcing modes per subscription plan tier.
  */
 const SUBSCRIPTION_MODE_ENTITLEMENTS = {
-  free_trial: ['mode_0', 'mode_1', 'mode_2', 'mode_3'],
+  free_trial: ['mode_0'],
   version_0: ['mode_0'],
   v0: ['mode_0'],
   version_1: ['mode_0', 'mode_1'],
@@ -3235,11 +3281,21 @@ function resolveBuyerSourcingMode(buyerAccountOrPlan, preferredMode = null) {
     // Database-level unlimited access bypasses subscription restrictions
     if (hasUnlimitedRfqAccess(buyerAccountOrPlan)) {
       const requestedMode = (preferredMode || buyerAccountOrPlan.sourcingMode || buyerAccountOrPlan.sourcing_mode || '').trim().toLowerCase();
-      if (['mode_0', 'v0', 'version_0'].includes(requestedMode)) return 'mode_0';
-      if (['mode_1', 'v1', 'version_1'].includes(requestedMode)) return 'mode_1';
-      if (['mode_2', 'v2', 'version_2'].includes(requestedMode)) return 'mode_2';
-      if (['mode_3', 'v3', 'version_3'].includes(requestedMode)) return 'mode_3';
-      return 'mode_3';
+      const normalizedPreferred = normalizeSourcingMode(requestedMode);
+      const isTrueUnlimited =
+        buyerAccountOrPlan.unlimitedRfqAccess === true ||
+        buyerAccountOrPlan.unlimitedAccess === true ||
+        buyerAccountOrPlan.isUnlimited === true ||
+        String(buyerAccountOrPlan.subscriptionPlan || '').trim().toLowerCase() === 'unlimited';
+      if (isTrueUnlimited) {
+        if (normalizedPreferred) return normalizedPreferred;
+        return 'mode_3';
+      }
+      const trialModes = getActiveTrialModes(buyerAccountOrPlan);
+      if (trialModes.length > 0) {
+        if (normalizedPreferred && trialModes.includes(normalizedPreferred)) return normalizedPreferred;
+        return trialModes[trialModes.length - 1];
+      }
     }
 
     plan = buyerAccountOrPlan.subscriptionPlan || buyerAccountOrPlan.activeSubscription || null;
@@ -5799,6 +5855,8 @@ module.exports = {
   resolveBuyerSourcingMode,
   SUBSCRIPTION_MODE_ENTITLEMENTS,
   isTrialActive,
+  getActiveTrialModes,
+  normalizeTrialBoundaryToIso,
   BUYER_TRIAL_TRANSACTION_TYPE,
   BUYER_TRIAL_GRANTED_DESCRIPTION,
   hasUnlimitedRfqAccess,

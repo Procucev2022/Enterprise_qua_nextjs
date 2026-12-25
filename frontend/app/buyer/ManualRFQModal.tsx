@@ -72,6 +72,7 @@ import {
   RFQ_MODES,
   RFQ_MODE_LABELS,
   entitledSourcingModes,
+  isBuyerTrialActive,
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
   isVendorActive,
@@ -303,25 +304,21 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     () => reconciledBuyerVendors.filter((v) => isVendorActive(v)),
     [reconciledBuyerVendors]
   );
-  const isTrialActive = Boolean(
-    activeBuyerAccount?.trialEndDate &&
-    new Date(activeBuyerAccount.trialEndDate).getTime() > Date.now() &&
-    activeBuyerAccount.trialActive !== false
-  );
-  const hasUnlimited = Boolean(activeBuyerAccount?.unlimitedRfqAccess || activeBuyerAccount?.unlimitedAccess || isTrialActive);
+  const hasUnlimited = Boolean(activeBuyerAccount?.unlimitedRfqAccess || activeBuyerAccount?.unlimitedAccess);
   const reportedPlan = toReportedPlan(activeBuyerAccount?.subscriptionPlan ?? store?.activeSubscription);
   const reportedBalance = toReportedCount(activeBuyerAccount?.remainingFreeRFQs ?? store?.remainingFreeRFQs);
   // With no plan reported, the modes are not restricted here. The server checks the plan on every RFQ it receives.
   const entitledModes: SourcingMode[] = reportedPlan === null && !hasUnlimited
     ? ALL_SOURCING_MODES
-    : entitledSourcingModes(reportedPlan, reportedBalance ?? undefined, hasUnlimited);
+    : entitledSourcingModes(reportedPlan, reportedBalance ?? undefined, hasUnlimited, activeBuyerAccount);
   const [form, setForm] = useState<ManualRFQForm>(createEmptyManualRFQForm);
   // Keep the RFQ-level category in step with the rows so vendor matching and the
   // submitted RFQ never use a stale one.
   useEffect(() => {
     setForm((prev) => syncHeaderCategory(prev));
   }, [form.lineItems]);
-  const isPaidPlan = hasUnlimited || (reportedPlan !== null && PAID_PLANS.includes(reportedPlan));
+  const isTrialActiveForMode = isBuyerTrialActive(activeBuyerAccount, form.sourcingMode);
+  const isPaidPlan = hasUnlimited || isTrialActiveForMode || (reportedPlan !== null && PAID_PLANS.includes(reportedPlan));
   // The upgrade prompt appears only when the store reports the free balance as used up.
   const isQuotaExhausted = !isPaidPlan && reportedBalance !== null && reportedBalance <= 0 && form.sourcingMode !== 'mode_0';
 

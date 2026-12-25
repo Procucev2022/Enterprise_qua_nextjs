@@ -504,6 +504,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const seededRfq = storeService.createRFQ({
       title: 'RFQ for line-item pricing test',
       category: 'Mechanical',
+      sourcingMode: 'mode_1',
       targetDeliveryDate: A_FUTURE_DATE,
     });
     // Grant this vendor access the same way a CM invite does, so addQuote's
@@ -577,6 +578,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const seededRfq = storeService.createRFQ({
       title: 'Negotiation Tracking RFQ',
       category: 'Mechanical',
+      sourcingMode: 'mode_1',
       targetDeliveryDate: A_FUTURE_DATE,
     });
     storeService.updateRFQ(seededRfq.id, {
@@ -692,6 +694,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const seededRfq = storeService.createRFQ({
       title: 'RFQ for tax calculation test',
       category: 'Mechanical',
+      sourcingMode: 'mode_1',
       targetDeliveryDate: A_FUTURE_DATE,
     });
     storeService.updateRFQ(seededRfq.id, {
@@ -744,6 +747,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const seededRfq = storeService.createRFQ({
       title: 'RFQ for blended-price test',
       category: 'Mechanical',
+      sourcingMode: 'mode_1',
       targetDeliveryDate: A_FUTURE_DATE,
     });
     storeService.updateRFQ(seededRfq.id, {
@@ -776,6 +780,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const seededRfq = storeService.createRFQ({
       title: 'RFQ for per-item warranty & lead time test',
       category: 'Mechanical',
+      sourcingMode: 'mode_1',
       targetDeliveryDate: A_FUTURE_DATE,
       status: 'Published',
     });

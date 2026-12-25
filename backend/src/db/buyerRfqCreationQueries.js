@@ -2,7 +2,7 @@ const pool = require('./pool');
 const d1Bridge = require('./d1Bridge');
 const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
-const { hasUnlimitedRfqAccess, BUYER_FREE_TRIAL_RFQ_CREDITS } = require('../config/constants');
+const { hasUnlimitedRfqAccess, isTrialActive, BUYER_FREE_TRIAL_RFQ_CREDITS } = require('../config/constants');
 
 const PAID_BUYER_PLANS = new Set(['version_1', 'version_2', 'version_3', 'unlimited']);
 const V0_MODES = new Set(['mode_0', 'v0', 'version_0']);
@@ -25,7 +25,7 @@ function parseRaw(value) {
 function creditState(account, sourcingMode) {
   const plan = String(account.subscriptionPlan || 'free_trial').toLowerCase();
   const mode = String(sourcingMode || '').trim().toLowerCase();
-  const unlimited = hasUnlimitedRfqAccess(account);
+  const unlimited = hasUnlimitedRfqAccess(account) || isTrialActive(account, mode);
   const shouldCharge = !V0_MODES.has(mode) && !PAID_BUYER_PLANS.has(plan) && !unlimited;
   const rawRemaining = Number(account.remainingFreeRFQs !== undefined ? account.remainingFreeRFQs : BUYER_FREE_TRIAL_RFQ_CREDITS);
   const remaining = Number.isFinite(rawRemaining) ? Math.max(0, rawRemaining) : 0;
@@ -215,7 +215,31 @@ function d1ChargeExpression(sourcingModeParameter, rawExpression = 'raw') {
     WHEN COALESCE(json_extract(${rawExpression}, '$.unlimitedRfqAccess'), 0) = 1
       OR COALESCE(json_extract(${rawExpression}, '$.unlimitedAccess'), 0) = 1
       OR COALESCE(json_extract(${rawExpression}, '$.isUnlimited'), 0) = 1
-      OR (json_extract(${rawExpression}, '$.trialEndDate') IS NOT NULL AND json_extract(${rawExpression}, '$.trialEndDate') > CURRENT_TIMESTAMP AND COALESCE(json_extract(${rawExpression}, '$.trialActive'), 1) = 1) THEN 0
+      OR (
+        json_extract(${rawExpression}, '$.trialActive') IN (1, '1', 'true', true)
+        AND json_extract(${rawExpression}, '$.trialEndDate') IS NOT NULL
+        AND (
+          CASE
+            WHEN length(trim(json_extract(${rawExpression}, '$.trialEndDate'))) = 10
+              THEN datetime(trim(json_extract(${rawExpression}, '$.trialEndDate')) || ' 18:29:59')
+            ELSE datetime(json_extract(${rawExpression}, '$.trialEndDate'))
+          END
+        ) > datetime('now')
+        AND (
+          json_extract(${rawExpression}, '$.trialStartDate') IS NULL
+          OR (
+            CASE
+              WHEN length(trim(json_extract(${rawExpression}, '$.trialStartDate'))) = 10
+                THEN datetime(trim(json_extract(${rawExpression}, '$.trialStartDate')) || ' 00:00:00', '-5 hours', '-30 minutes')
+              ELSE datetime(json_extract(${rawExpression}, '$.trialStartDate'))
+            END
+          ) <= datetime('now')
+        )
+        AND (
+          json_extract(${rawExpression}, '$.trialMode') IS NULL
+          OR lower(json_extract(${rawExpression}, '$.trialMode')) = lower(COALESCE($${sourcingModeParameter}, ''))
+        )
+      ) THEN 0
     ELSE 1 END)`;
 }
 

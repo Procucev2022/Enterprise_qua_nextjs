@@ -2447,10 +2447,16 @@ export interface BuyerAccount {
   remainingFreeRFQs: number;
   creditBalance?: number;
   available_credits?: number;
-  trialActive?: boolean;
+  trialActive?: boolean | number | string;
   trialDays?: number;
   trialStartDate?: string;
   trialEndDate?: string;
+  trialMode?: string;
+  trialTier?: string;
+  trialModes?: string[];
+  subscriptionStatus?: string;
+  subscriptionExpiry?: string;
+  expiresAt?: string;
   unlimitedRfqAccess?: boolean;
   unlimitedAccess?: boolean;
   accountSource: 'public_system' | 'web_registration' | 'enterprise_sso';
@@ -3692,10 +3698,16 @@ export interface BuyerCreditSummary {
   adjustedCredits: number;
   currentEntitlementMode: string;
   currentSubscriptionPlan: string;
-  trialActive?: boolean;
+  trialActive?: boolean | number | string;
   trialDays?: number;
   trialStartDate?: string;
   trialEndDate?: string;
+  trialMode?: string;
+  trialTier?: string;
+  trialModes?: string[];
+  subscriptionStatus?: string;
+  subscriptionExpiry?: string;
+  expiresAt?: string;
 }
 
 export interface BuyerCreditTransaction {

@@ -734,7 +734,7 @@ function buildRoleProfileStatements({
     ...buyerDeletes,
     {
       text: `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw)
-             VALUES ($1, $2, $3, ${activeFalseSql}, $4, $4, $5)`,
+             VALUES ($1, $2, $3, ${hasD1Runtime() ? '1' : 'true'}, $4, $4, $5)`,
       params: [
         buyerProfile.id,
         email,
@@ -992,8 +992,9 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
                     is_approved = ${activeTrueSql},
                     last_modified_by = $3,
                     last_modified_ts = $4
-              WHERE uuid = $5`,
-      params: [roleUuid, statusUuid, actorEmail, nowIso, account.id, phoneColumns.phoneDigits, phoneColumns.phoneLast10],
+              WHERE uuid = $5
+                 OR ($8 <> '' AND $7 <> '' AND lower(username) = lower($8) AND phone_last10 = $7)`,
+      params: [roleUuid, statusUuid, actorEmail, nowIso, account.id, phoneColumns.phoneDigits, phoneColumns.phoneLast10 || '', account.email || ''],
     },
   ];
 

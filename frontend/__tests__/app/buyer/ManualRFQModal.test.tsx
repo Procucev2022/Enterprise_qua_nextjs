@@ -750,7 +750,7 @@ describe('ManualRFQModal: sourcing mode', () => {
     expect(screen.getAllByText(MANUAL.sourcingModeRequired).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('unlocks all 3 modes for a free_trial buyer', async () => {
+  it('locks Mode 1, Mode 2, and Mode 3 for a plain free_trial buyer without an active trial override', async () => {
     (useApp as jest.Mock).mockReturnValue({
       buyerVendors: [],
       activeBuyerAccount: { subscriptionPlan: 'free_trial' },
@@ -759,10 +759,10 @@ describe('ManualRFQModal: sourcing mode', () => {
     const mode1 = screen.getByLabelText(/(Mode 1|Version 1)/i);
     const mode2 = screen.getByLabelText(/(Mode 2|Version 2)/i);
     const mode3 = screen.getByLabelText(/(Mode 3|Version 3)/i);
-    expect(mode1).not.toBeDisabled();
-    expect(mode2).not.toBeDisabled();
-    expect(mode3).not.toBeDisabled();
-    expect(screen.queryByText('LOCKED')).not.toBeInTheDocument();
+    expect(mode1).toBeDisabled();
+    expect(mode2).toBeDisabled();
+    expect(mode3).toBeDisabled();
+    expect(screen.getAllByText('LOCKED')).toHaveLength(3);
   });
 
   it('locks Mode 2 and Mode 3 for a version_1 buyer and blocks selecting them', async () => {

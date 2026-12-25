@@ -358,71 +358,110 @@ export default function Header() {
                 }
 
                 const trialActive = isBuyerTrialActive(activeBuyerAccount);
-                const trialDaysLeft = trialActive ? getRemainingTrialDays(activeBuyerAccount?.trialEndDate) : 0;
+                const trialEndRaw = activeBuyerAccount?.trialEndDate;
+                const trialDaysLeft = trialActive ? getRemainingTrialDays(trialEndRaw) : 0;
 
-                if (trialActive && trialDaysLeft > 0) {
-                  const badgeText = trialDaysLeft === 1
-                    ? UI_STRINGS.headerNav.trialPeriodBadgeSingle
-                    : formatString(UI_STRINGS.headerNav.trialPeriodBadge, { days: trialDaysLeft });
-                  return (
-                    <div
-                      data-testid="header-trial-period-badge"
-                      className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shadow-xs"
-                      title={`Active Plan: ${badgeText}`}
-                    >
-                      <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">Active Plan:</span>
-                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white shadow-xs">
-                        {badgeText}
-                      </span>
-                    </div>
-                  );
-                }
+                const paidPlans = new Set(['version_1', 'version_2', 'version_3', 'unlimited']);
+                const accountPlan = String(activeBuyerAccount?.subscriptionPlan || '').trim().toLowerCase();
+                const storePlan = String(activeSubscription || '').trim().toLowerCase();
+                const subStatus = String(activeBuyerAccount?.subscriptionStatus || '').trim().toLowerCase();
+                const subExpiryRaw = activeBuyerAccount?.subscriptionExpiry || activeBuyerAccount?.expiresAt;
+                const subExpiryMs = subExpiryRaw ? new Date(subExpiryRaw).getTime() : NaN;
+                const isPaidExpired =
+                  subStatus === 'expired' ||
+                  subStatus === 'inactive' ||
+                  (Number.isFinite(subExpiryMs) && subExpiryMs <= Date.now());
+                const isBasePaid = (paidPlans.has(accountPlan) || paidPlans.has(storePlan)) && !isPaidExpired;
+                const derivedPlanFromLiveMode = isBasePaid
+                  ? resolveBuyerPlanFromSubscriptionMode(
+                      activeBuyerAccount?.subscriptionMode ||
+                        activeBuyerAccount?.mode ||
+                        currentUserSession?.subscriptionMode ||
+                        currentUserSession?.mode
+                    )
+                  : null;
+                const rawPlan = isBasePaid
+                  ? (derivedPlanFromLiveMode && paidPlans.has(derivedPlanFromLiveMode)
+                      ? derivedPlanFromLiveMode
+                      : paidPlans.has(accountPlan)
+                      ? accountPlan
+                      : storePlan)
+                  : 'free_trial';
+                const hasActivePaidPlan = isBasePaid && paidPlans.has(rawPlan);
 
-                const derivedPlanFromLiveMode = resolveBuyerPlanFromSubscriptionMode(
-                  activeBuyerAccount?.subscriptionMode ||
-                    activeBuyerAccount?.mode ||
-                    currentUserSession?.subscriptionMode ||
-                    currentUserSession?.mode
-                );
-                const resolvedActivePlan = derivedPlanFromLiveMode || activeSubscription;
+                const trialModeLabel =
+                  activeBuyerAccount?.trialMode && RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
+                    ? RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
+                    : null;
+                const formattedTrialEnd = trialActive && trialEndRaw
+                  ? new Date(trialEndRaw).toLocaleString('en-IN', {
+                      timeZone: 'Asia/Kolkata',
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: true,
+                    })
+                  : null;
+                const trialBadgeText = formattedTrialEnd
+                  ? `${trialModeLabel ? `Trial (${trialModeLabel})` : 'Trial'} until ${formattedTrialEnd} IST`
+                  : null;
 
-                if (!resolvedActivePlan || resolvedActivePlan === 'free_trial') {
+                if (!hasActivePaidPlan && !trialBadgeText) {
+                  const creditCount =
+                    typeof remainingFreeRFQs === 'number' && Number.isFinite(remainingFreeRFQs)
+                      ? Math.max(0, Math.floor(remainingFreeRFQs))
+                      : 0;
+                  const freeCreditLabel = `Free: ${creditCount} ${creditCount === 1 ? 'credit' : 'credits'}`;
                   return (
                     <div
                       data-testid="header-free-credits-badge"
                       className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-slate-50/80 dark:bg-gray-900/80 border border-slate-200 dark:border-gray-800 shadow-xs"
-                      title={
-                        remainingFreeRFQs == null
-                          ? `Sourcing Credits: ${UI_STRINGS.headerNav.creditBalanceUnknown}`
-                          : `Sourcing Credits: ${remainingFreeRFQs} remaining`
-                      }
+                      title={freeCreditLabel}
                     >
-                      <span className="text-[11px] font-bold text-slate-700 dark:text-gray-300">Sourcing Credits:</span>
                       <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800">
-                        Remaining: {remainingFreeRFQs ?? UI_STRINGS.headerNav.creditBalanceUnknown}
+                        {freeCreditLabel}
                       </span>
                     </div>
                   );
                 }
 
-                const activePlanBadgeLabel =
-                  resolvedActivePlan === 'version_1'
+                const activePlanBadgeLabel = hasActivePaidPlan
+                  ? rawPlan === 'version_1'
                     ? RFQ_MODE_LABELS[RFQ_MODES.MODE_1]
-                    : resolvedActivePlan === 'version_2'
+                    : rawPlan === 'version_2'
                     ? RFQ_MODE_LABELS[RFQ_MODES.MODE_2]
-                    : resolvedActivePlan === 'version_3'
+                    : rawPlan === 'version_3'
                     ? RFQ_MODE_LABELS[RFQ_MODES.MODE_3]
-                    : resolvedActivePlan;
+                    : rawPlan
+                  : null;
 
                 return (
-                  <div
-                    className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shadow-xs"
-                    title={`Active Plan: ${activePlanBadgeLabel}`}
-                  >
-                    <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">Active Plan:</span>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white shadow-xs">
-                      {activePlanBadgeLabel}
-                    </span>
+                  <div className="flex items-center gap-1.5">
+                    {activePlanBadgeLabel && (
+                      <div
+                        data-testid="header-active-plan-badge"
+                        className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shadow-xs"
+                        title={`Active Plan: ${activePlanBadgeLabel}`}
+                      >
+                        <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">Active Plan:</span>
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white shadow-xs">
+                          {activePlanBadgeLabel}
+                        </span>
+                      </div>
+                    )}
+                    {trialBadgeText && (
+                      <div
+                        data-testid="header-trial-period-badge"
+                        className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 shadow-xs"
+                        title={trialDaysLeft > 0 ? `${trialBadgeText} (${trialDaysLeft}d left)` : trialBadgeText}
+                      >
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-600 text-white shadow-xs">
+                          {trialBadgeText}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })()}

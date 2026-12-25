@@ -13,6 +13,7 @@ const {
   PERSISTENCE_MESSAGES,
   DOSSIER_MESSAGES,
   formatMessage,
+  isTrialActive,
 } = require('../config/constants');
 const identityQueries = require('../db/identityQueries');
 const domainQueries = require('../db/domainQueries');
@@ -1092,11 +1093,7 @@ async function getCreditHistory(req, res, next) {
       ).catch(() => {});
     }
 
-    const isTrial = Boolean(
-      buyer.trialEndDate &&
-      new Date(buyer.trialEndDate).getTime() > Date.now() &&
-      buyer.trialActive !== false
-    );
+    const isTrial = isTrialActive(buyer);
 
     const summary = {
       totalCreditsAllocated: totalAllocated,

@@ -36,6 +36,7 @@ import {
   BUYER_SUBSCRIPTION_TO_SOURCING_MODE,
   resolveBuyerSourcingMode,
   entitledSourcingModes,
+  normalizeTrialBoundaryToIso,
   normalizePoDate,
   EXTENSION_HOURS_PER_DAY,
   DEFAULT_EXTENSION_DAYS,
@@ -405,7 +406,7 @@ describe('resolveBuyerSourcingMode & BUYER_SUBSCRIPTION_TO_SOURCING_MODE', () =>
 
 describe('entitledSourcingModes', () => {
   it('mirrors the backend SUBSCRIPTION_MODE_ENTITLEMENTS tiers exactly', () => {
-    expect(entitledSourcingModes('free_trial')).toEqual(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
+    expect(entitledSourcingModes('free_trial')).toEqual(['mode_0']);
     expect(entitledSourcingModes('version_1')).toEqual(['mode_0', 'mode_1']);
     expect(entitledSourcingModes('version_2')).toEqual(['mode_0', 'mode_1', 'mode_2']);
     expect(entitledSourcingModes('version_3')).toEqual(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
@@ -430,6 +431,21 @@ describe('entitledSourcingModes', () => {
   it('defaults to the most restrictive tier when the plan is unresolved (null/undefined), not to allowing everything', () => {
     expect(entitledSourcingModes(null)).toEqual(['mode_0', 'mode_1']);
     expect(entitledSourcingModes(undefined)).toEqual(['mode_0', 'mode_1']);
+  });
+
+  it('grants scoped trial override modes without mutating base plan and reverts on expiry or trialActive=0', () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    const past = new Date(Date.now() - 86400000).toISOString();
+    const futureStart = new Date(Date.now() + 3600000).toISOString();
+
+    expect(entitledSourcingModes('version_1', 0, false, { trialActive: true, trialMode: 'mode_2', trialEndDate: future })).toEqual(['mode_0', 'mode_1', 'mode_2']);
+    expect(entitledSourcingModes('version_1', 0, false, { trialActive: true, trialMode: 'mode_2', trialEndDate: past })).toEqual(['mode_0', 'mode_1']);
+    expect(entitledSourcingModes('version_1', 0, false, { trialActive: 0, trialMode: 'mode_2', trialEndDate: future })).toEqual(['mode_0', 'mode_1']);
+    expect(entitledSourcingModes('version_1', 0, false, { trialActive: true, trialMode: 'mode_2', trialStartDate: futureStart, trialEndDate: future })).toEqual(['mode_0', 'mode_1']);
+    expect(entitledSourcingModes('free_trial', 0, false, { trialActive: true, trialMode: 'mode_2', trialEndDate: future })).toEqual(['mode_0', 'mode_2']);
+    expect(normalizeTrialBoundaryToIso('2026-12-24T14:30', false)).toBe('2026-12-24T09:00:00.000Z');
+    expect(normalizeTrialBoundaryToIso('2026-12-24', false)).toBe('2026-12-23T18:30:00.000Z');
+    expect(normalizeTrialBoundaryToIso('2026-12-24', true)).toBe('2026-12-24T18:29:59.999Z');
   });
 });
 

@@ -1123,24 +1123,24 @@ describe('BuyerDossierDrawer branch coverage', () => {
 
       // 3. start date after end date (calcDays <= 0)
       fireEvent.change(daysInput, { target: { value: '10' } });
-      fireEvent.change(startInput, { target: { value: '2026-11-20' } });
-      fireEvent.change(endInput, { target: { value: '2026-11-10' } });
+      fireEvent.change(startInput, { target: { value: '2026-11-20T00:00' } });
+      fireEvent.change(endInput, { target: { value: '2026-11-10T00:00' } });
       fireEvent.submit(form);
       expect(screen.getAllByText('Ending date cannot be earlier than starting date.').length).toBeGreaterThanOrEqual(1);
 
       // 4. days mismatch with date range
-      fireEvent.change(startInput, { target: { value: '2026-11-01' } });
-      fireEvent.change(endInput, { target: { value: '2026-11-11' } }); // 10 days
+      fireEvent.change(startInput, { target: { value: '2026-11-01T00:00' } });
+      fireEvent.change(endInput, { target: { value: '2026-11-11T00:00' } }); // 10 days
       fireEvent.change(daysInput, { target: { value: '15' } }); // mismatch with 10 days
       fireEvent.submit(form);
       expect(screen.getAllByText(/The entered number of days \(15\) does not match the selected date range/i).length).toBeGreaterThanOrEqual(1);
 
       // Test date handlers with start date only (empty end date)
       fireEvent.change(endInput, { target: { value: '' } });
-      fireEvent.change(startInput, { target: { value: '2026-11-05' } });
+      fireEvent.change(startInput, { target: { value: '2026-11-05T00:00' } });
 
       // Test matching days
-      fireEvent.change(endInput, { target: { value: '2026-11-15' } }); // 10 days
+      fireEvent.change(endInput, { target: { value: '2026-11-15T00:00' } }); // 10 days
       fireEvent.change(daysInput, { target: { value: '10' } });
 
       // Test back button to step 1
@@ -1712,16 +1712,16 @@ describe('BuyerDossierDrawer branch coverage', () => {
       const endInput = document.getElementById('trial-end-date') as HTMLInputElement;
 
       // Set start date > end date
-      fireEvent.change(startInput, { target: { value: '2026-11-20' } });
-      fireEvent.change(endInput, { target: { value: '2026-11-10' } });
+      fireEvent.change(startInput, { target: { value: '2026-11-20T00:00' } });
+      fireEvent.change(endInput, { target: { value: '2026-11-10T00:00' } });
 
       // Change trialDays while calcDays <= 0 (triggers branch 529)
       fireEvent.change(daysInput, { target: { value: '15' } });
       expect(screen.getAllByText('Ending date cannot be earlier than starting date.').length).toBeGreaterThanOrEqual(1);
 
       // Set valid date range and matching days (triggers branch 531)
-      fireEvent.change(startInput, { target: { value: '2026-11-01' } });
-      fireEvent.change(endInput, { target: { value: '2026-11-11' } });
+      fireEvent.change(startInput, { target: { value: '2026-11-01T00:00' } });
+      fireEvent.change(endInput, { target: { value: '2026-11-11T00:00' } });
       fireEvent.change(daysInput, { target: { value: '10' } });
       expect(screen.queryByText('Ending date cannot be earlier than starting date.')).not.toBeInTheDocument();
     });
@@ -2402,12 +2402,12 @@ describe('BuyerDossierDrawer branch coverage', () => {
       const endDateInput = screen.getByLabelText(/Ending Date/i);
       const trialDaysInput = screen.getByLabelText(/Number of Trial Days/i);
 
-      fireEvent.change(startDateInput, { target: { value: '2026-11-20' } });
-      fireEvent.change(endDateInput, { target: { value: '2026-11-15' } });
+      fireEvent.change(startDateInput, { target: { value: '2026-11-20T00:00' } });
+      fireEvent.change(endDateInput, { target: { value: '2026-11-15T00:00' } });
       expect(screen.getAllByText('Ending date cannot be earlier than starting date.').length).toBeGreaterThanOrEqual(1);
 
       // Set ending date 5 days later
-      fireEvent.change(endDateInput, { target: { value: '2026-11-25' } });
+      fireEvent.change(endDateInput, { target: { value: '2026-11-25T00:00' } });
 
       // Change trial days to mismatched value
       fireEvent.change(trialDaysInput, { target: { value: '15' } });
@@ -2417,12 +2417,12 @@ describe('BuyerDossierDrawer branch coverage', () => {
       fireEvent.change(trialDaysInput, { target: { value: '' } });
 
       // Set trial days with end before start
-      fireEvent.change(endDateInput, { target: { value: '2026-11-10' } });
+      fireEvent.change(endDateInput, { target: { value: '2026-11-10T00:00' } });
       fireEvent.change(trialDaysInput, { target: { value: '10' } });
       expect(screen.getAllByText('Ending date cannot be earlier than starting date.').length).toBeGreaterThanOrEqual(1);
 
       // Valid date range and matching days
-      fireEvent.change(endDateInput, { target: { value: '2026-11-25' } });
+      fireEvent.change(endDateInput, { target: { value: '2026-11-25T00:00' } });
       fireEvent.change(trialDaysInput, { target: { value: '5' } });
 
       // Select approver

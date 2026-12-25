@@ -14,6 +14,7 @@ const {
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
   hasUnlimitedRfqAccess,
+  isTrialActive,
   hasUnlimitedQuoteAccess,
   hasUnlimitedDownloadAccess,
   VENDOR_FREE_CREDITS_LIMIT,
@@ -1973,8 +1974,8 @@ class StoreService {
     const hasEmail = Boolean(buyerAccount.corporateEmail || buyerAccount.email);
     if (!hasId && !hasEmail) return { consumed: false, remaining: null };
 
-    // Database-level unlimited RFQ access bypasses credit deductions
-    if (hasUnlimitedRfqAccess(buyerAccount)) {
+    // Database-level unlimited RFQ access or active scoped trial override bypasses credit deductions
+    if (hasUnlimitedRfqAccess(buyerAccount) || isTrialActive(buyerAccount, sourcingMode)) {
       const current =
         buyerAccount.remainingFreeRFQs !== undefined ? buyerAccount.remainingFreeRFQs : null;
       return { consumed: false, remaining: current };
@@ -5312,11 +5313,11 @@ class StoreService {
       emailRfqScenario: rfqData.emailRfqScenario || null,
       sourcingMode: rfqData.source === 'email_gateway'
         ? (resolvedBuyer ? resolveBuyerSourcingMode(resolvedBuyer) : (rfqData.sourcingMode || 'mode_0'))
-        : (rfqData.sourcingMode || (resolvedBuyer && resolvedBuyer.subscriptionPlan && resolvedBuyer.subscriptionPlan !== 'free_trial' ? resolveBuyerSourcingMode(resolvedBuyer) : 'mode_1')),
+        : (rfqData.sourcingMode || (resolvedBuyer && resolvedBuyer.subscriptionPlan && resolvedBuyer.subscriptionPlan !== 'free_trial' ? resolveBuyerSourcingMode(resolvedBuyer) : 'mode_0')),
       notificationMode: (() => {
         const mode = rfqData.source === 'email_gateway'
           ? (resolvedBuyer ? resolveBuyerSourcingMode(resolvedBuyer) : (rfqData.sourcingMode || 'mode_0'))
-          : (rfqData.sourcingMode || (resolvedBuyer && resolvedBuyer.subscriptionPlan && resolvedBuyer.subscriptionPlan !== 'free_trial' ? resolveBuyerSourcingMode(resolvedBuyer) : 'mode_1'));
+          : (rfqData.sourcingMode || (resolvedBuyer && resolvedBuyer.subscriptionPlan && resolvedBuyer.subscriptionPlan !== 'free_trial' ? resolveBuyerSourcingMode(resolvedBuyer) : 'mode_0'));
         const isV0Mode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
         return !isV0Mode && String(rfqData.notificationMode || '').trim().toLowerCase() === 'fast'
           ? 'fast'

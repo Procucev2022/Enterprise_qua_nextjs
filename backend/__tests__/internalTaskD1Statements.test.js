@@ -259,8 +259,8 @@ describeWithSqlite('internal task statements on the D1 schema', () => {
     expect(vTrialRaw.isTrialActive).toBe(true);
     expect(vTrialRaw.trialPeriodDays).toBe(30);
     expect(vTrialRaw.trialTier).toBe('Select Model');
-    expect(vTrialRaw.trialStartDate).toBe('2026-12-01');
-    expect(vTrialRaw.trialEndDate).toBe('2026-12-31');
+    expect(vTrialRaw.trialStartDate).toBe('2026-11-30T18:30:00.000Z');
+    expect(vTrialRaw.trialEndDate).toBe('2026-12-31T18:29:59.999Z');
     expect(vTrialRaw.rfqDownloadsUsed).toBe(3);
     expect(vTrialRaw.bonusRfqCredits).toBe(0);
     expect(vTrialRaw.freeQuotationCredits).toBe(5);
