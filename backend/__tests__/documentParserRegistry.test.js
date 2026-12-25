@@ -503,7 +503,7 @@ describe('documentParserRegistry', () => {
       filename: 'slow.pdf',
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4 slow'),
-      pdfExtractor: () => new Promise(() => { }),
+      pdfExtractor: () => new Promise(() => {}),
       ocrRunner: async () => null,
     });
     await jest.advanceTimersByTimeAsync(13000);
@@ -569,7 +569,7 @@ describe('documentParserRegistry', () => {
       filename: 'slow_budget.pdf',
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4 slow'),
-      pdfExtractor: () => new Promise(() => { }),
+      pdfExtractor: () => new Promise(() => {}),
       ocrRunner: async () => 'should not run',
       deadlineAt: Date.now() + 20,
     });
