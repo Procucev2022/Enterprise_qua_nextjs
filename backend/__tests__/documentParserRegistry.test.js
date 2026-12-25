@@ -503,7 +503,7 @@ describe('documentParserRegistry', () => {
       filename: 'slow.pdf',
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4 slow'),
-      pdfExtractor: () => new Promise(() => {}),
+      pdfExtractor: () => new Promise(() => { }),
       ocrRunner: async () => null,
     });
     await jest.advanceTimersByTimeAsync(13000);
@@ -569,7 +569,7 @@ describe('documentParserRegistry', () => {
       filename: 'slow_budget.pdf',
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4 slow'),
-      pdfExtractor: () => new Promise(() => {}),
+      pdfExtractor: () => new Promise(() => { }),
       ocrRunner: async () => 'should not run',
       deadlineAt: Date.now() + 20,
     });
@@ -654,62 +654,195 @@ describe('documentParserRegistry', () => {
     expect(realLong[0].total_pages).toBe(16);
     expect(realLong[0].truncation_reason).toContain(`Scanned first ${MAX_TEXT_PAGES_PER_DOC} of 16 pages within the 60s limit`);
 
-    // 9 & 10. Mocked unpdf via isolateModulesAsync: covers extractText fallback (lines 372-376) and mid-loop deadline break (line 354)
-    await jest.isolateModulesAsync(async () => {
-      let mode = 'fallback';
-      const baseNow = 10000;
-      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(baseNow);
-      let pageCalls = 0;
+    // 9 & 10. Direct unpdfModule injection: covers extractText fallback (array >15, string, empty, non-truncated) and mid-loop deadline break deterministically in both local and CI runs
+    const baseNow = 10000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(baseNow);
+    let pageCalls = 0;
 
-      jest.unstable_mockModule('unpdf', () => ({
-        getDocumentProxy: async () => {
-          if (mode === 'fallback') return { numPages: 0 };
+    const fallbackMockUnpdf = {
+      getDocumentProxy: async () => ({ numPages: 0 }),
+      extractText: async () => ({
+        text: Array.from({ length: 17 }, (_, i) => `Fallback page ${i + 1} with sufficient readable text content for parser verification.`),
+      }),
+    };
+    const fallbackSliced = await parsePdfDocument({
+      documentId: 'mock_unpdf_fallback',
+      filename: 'fallback.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      unpdfModule: fallbackMockUnpdf,
+      ocrRunner: async () => null,
+      deadlineAt: baseNow + 50000,
+    });
+    expect(fallbackSliced).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
+    expect(fallbackSliced[0].truncated).toBe(true);
+
+    const fallbackStr = await parsePdfDocument({
+      documentId: 'mock_unpdf_str',
+      filename: 'fallback_str.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      unpdfModule: {
+        getDocumentProxy: async () => ({ numPages: 0 }),
+        extractText: async () => ({ text: 'Single string page with more than fifty readable characters describing payment terms and ISO 9001.' }),
+      },
+      ocrRunner: async () => null,
+      deadlineAt: baseNow + 50000,
+    });
+    expect(fallbackStr).toHaveLength(1);
+    expect(fallbackStr[0].truncated).toBeUndefined();
+
+    const fallbackEmpty = await parsePdfDocument({
+      documentId: 'mock_unpdf_empty',
+      filename: 'fallback_empty.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      unpdfModule: {
+        getDocumentProxy: async () => ({ numPages: 0 }),
+        extractText: async () => ({ text: [] }),
+      },
+      ocrRunner: async () => null,
+      deadlineAt: baseNow + 50000,
+    });
+    expect(fallbackEmpty[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    const noItemsMockUnpdf = {
+      getDocumentProxy: async () => ({
+        numPages: 1,
+        getPage: async () => ({
+          getTextContent: async () => ({ items: null }),
+        }),
+      }),
+    };
+    const noItemsChunks = await parsePdfDocument({
+      documentId: 'mock_unpdf_noitems',
+      filename: 'noitems.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      unpdfModule: noItemsMockUnpdf,
+      ocrRunner: async () => null,
+      deadlineAt: baseNow + 50000,
+    });
+    expect(noItemsChunks[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    const breakMockUnpdf = {
+      getDocumentProxy: async () => ({
+        numPages: 3,
+        getPage: async (p) => {
+          pageCalls += 1;
+          if (p === 1) nowSpy.mockReturnValue(baseNow + 60000);
           return {
-            numPages: 3,
-            getPage: async (p) => {
-              pageCalls += 1;
-              if (p === 1) nowSpy.mockReturnValue(baseNow + 60000);
-              return {
-                getTextContent: async () => ({
-                  items: [{ str: 'Veera Solutions Pvt LTD Net 60 payment terms policy text line item.' }, { bad: true }],
-                }),
-              };
-            },
+            getTextContent: async () => ({
+              items: [{ str: 'Veera Solutions Pvt LTD Net 60 payment terms policy text line item.' }, { bad: true }],
+            }),
           };
         },
-        extractText: async () => ({
-          text: Array.from({ length: 17 }, (_, i) => `Fallback page ${i + 1} with sufficient readable text content for parser verification.`),
-        }),
-      }));
-
-      const isolatedRegistry = require('../src/services/documentParserRegistry');
-      const fallbackSliced = await isolatedRegistry.parsePdfDocument({
-        documentId: 'mock_unpdf_fallback',
-        filename: 'fallback.pdf',
-        mimeType: 'application/pdf',
-        buffer: Buffer.from('%PDF-1.4 mock'),
-        ocrRunner: async () => null,
-        deadlineAt: baseNow + 50000,
-      });
-      expect(fallbackSliced).toHaveLength(MAX_TEXT_PAGES_PER_DOC);
-      expect(fallbackSliced[0].truncated).toBe(true);
-
-      mode = 'break';
-      const breakChunks = await isolatedRegistry.parsePdfDocument({
-        documentId: 'mock_unpdf_break',
-        filename: 'break.pdf',
-        mimeType: 'application/pdf',
-        buffer: Buffer.from('%PDF-1.4 mock'),
-        ocrRunner: async () => null,
-        deadlineAt: baseNow + 50000,
-      });
-      nowSpy.mockRestore();
-      expect(pageCalls).toBe(1);
-      expect(breakChunks).toHaveLength(1);
-      expect(breakChunks[0].truncated).toBe(true);
-      expect(breakChunks[0].pages_scanned).toBe(1);
-      expect(breakChunks[0].total_pages).toBe(3);
+      }),
+    };
+    const breakChunks = await parsePdfDocument({
+      documentId: 'mock_unpdf_break',
+      filename: 'break.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      unpdfModule: breakMockUnpdf,
+      ocrRunner: async () => null,
+      deadlineAt: baseNow + 50000,
     });
+    nowSpy.mockRestore();
+    expect(pageCalls).toBe(1);
+    expect(breakChunks).toHaveLength(1);
+    expect(breakChunks[0].truncated).toBe(true);
+    expect(breakChunks[0].pages_scanned).toBe(1);
+    expect(breakChunks[0].total_pages).toBe(3);
+
+    // 10b. Low-text page OCR hitting budget limit inside the page loop (lines 511 & 522)
+    const nowSpyLoop = jest.spyOn(Date, 'now').mockReturnValue(1000);
+    const loopBudgetRes = await parsePdfDocument({
+      documentId: 'loop_budget_zero',
+      filename: 'loop_zero.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      pdfExtractor: async () => {
+        nowSpyLoop.mockReturnValue(9000);
+        return ['short'];
+      },
+      ocrRunner: async () => 'should not run',
+      deadlineAt: 5000,
+    });
+    nowSpyLoop.mockRestore();
+    expect(loopBudgetRes[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    expect(loopBudgetRes[0].truncated).toBe(true);
+    expect(loopBudgetRes[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
+
+    // 10c. Additional branch coverage: getRemainingBudgetMs default, normalizeChunk empty heading,
+    // null buffers on TXT/CSV, trailing-slash filenames, 3-value multipart field, missing Content-Disposition,
+    // truncated multipart buffer, and custom parser returning chunk without extraction_status
+    const { getRemainingBudgetMs, normalizeChunk } = require('../src/services/documentParserRegistry');
+    expect(getRemainingBudgetMs(undefined)).toBeGreaterThan(0);
+    expect(normalizeChunk({ section_heading: '' }).section_heading).toBe('General');
+    expect(parsePlainTextDocument({ documentId: 'nb1', filename: 'n.txt', mimeType: 'text/plain', buffer: null })[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
+    expect(parseCsvDocument({ documentId: 'nb2', filename: 'n.csv', mimeType: 'text/csv', buffer: null })[0].extraction_status).toBe(EXTRACTION_STATUS.EMPTY_FILE);
+
+    const trailingSlashDoc = await parseDocument({ filename: 'folder/', mime_type: 'text/plain', buffer: Buffer.from('hi') });
+    expect(trailingSlashDoc[0].filename).toBe('document');
+
+    registerDocumentParser('application/x-minimal-eval', async () => [{ text: 'minimal' }]);
+    const minimalParsed = await parseDocument({ filename: 'm.min', mime_type: 'application/x-minimal-eval', buffer: Buffer.from('x') });
+    expect(minimalParsed[0].text).toBe('minimal');
+
+    const b = '----CovB';
+    const mpExtra = Buffer.from(
+      [
+        `--${b}`,
+        'Content-Type: text/plain',
+        '',
+        'no-disp',
+        `--${b}`,
+        'Content-Disposition: form-data; name="arr"',
+        '',
+        '1',
+        `--${b}`,
+        'Content-Disposition: form-data; name="arr"',
+        '',
+        '2',
+        `--${b}`,
+        'Content-Disposition: form-data; name="arr"',
+        '',
+        '3',
+        `--${b}`,
+        'Content-Disposition: form-data; name="f"; filename="dir/"',
+        '',
+        'bytes',
+        `--${b}--`,
+      ].join('\r\n')
+    );
+    const extraParsed = parseMultipartBuffer(mpExtra, `multipart/form-data; boundary=${b}`);
+    expect(extraParsed.fields.arr).toEqual(['1', '2', '3']);
+    expect(extraParsed.files[0].filename).toBe('upload');
+    const truncatedMp = parseMultipartBuffer(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="x"\r\n\r\npartial`), `multipart/form-data; boundary=${b}`);
+    expect(truncatedMp.fields).toEqual({});
+
+    // defaultOcrRunner via parsePdfDocument error path (pageNumber === null) & empty buffer
+    const geminiSvc = require('../src/services/geminiService');
+    const cSpy = jest.spyOn(geminiSvc, 'isConfigured').mockReturnValue(true);
+    const gSpy = jest.spyOn(geminiSvc, 'generateJson').mockResolvedValue({ data: { text: 'Error fallback OCR' } });
+    const errOcrDef = await parsePdfDocument({
+      documentId: 'def_err_ocr',
+      filename: 'err_ocr.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+      pdfExtractor: async () => { throw new Error('corrupt'); },
+    });
+    expect(errOcrDef[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+    cSpy.mockRestore();
+    gSpy.mockRestore();
+
+    // Direct parseDocument passing unpdfModule option
+    const viaParseDoc = await parseDocument(
+      { filename: 'u.pdf', mime_type: 'application/pdf', buffer: Buffer.from('%PDF-1.4 mock') },
+      { unpdfModule: noItemsMockUnpdf, ocrRunner: async () => null }
+    );
+    expect(viaParseDoc[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
 
     // 11. OCR runner rejection inside PDF extraction error catch path (line 420)
     const ocrThrowInCatch = await parsePdfDocument({

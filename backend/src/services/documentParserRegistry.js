@@ -256,7 +256,7 @@ async function defaultOcrRunner({ buffer, mimeType, pageNumber, filename }) {
   }
 }
 
-async function parsePdfDocument({ documentId, filename, mimeType, buffer, authorityOverride, ocrRunner, pdfExtractor, deadlineAt }) {
+async function parsePdfDocument({ documentId, filename, mimeType, buffer, authorityOverride, ocrRunner, pdfExtractor, unpdfModule, deadlineAt }) {
   if (!buffer || buffer.length === 0) {
     return [
       normalizeChunk({
@@ -336,7 +336,7 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
       const extractTimeoutMs = Math.min(PDF_PARSE_TIMEOUT_MS, initialRemainingMs);
       const extractResult = await withTimeout(
         (async () => {
-          const unpdf = await import('unpdf');
+          const unpdf = unpdfModule || (await import('unpdf'));
           const uint8 = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
           const pdf = await unpdf.getDocumentProxy(uint8);
           const docTotalPages = typeof pdf?.numPages === 'number' && pdf.numPages > 0 ? pdf.numPages : 1;
@@ -726,6 +726,7 @@ async function parseDocument(input, options = {}) {
       authorityOverride: input?.authorityOverride || null,
       ocrRunner: options.ocrRunner,
       pdfExtractor: options.pdfExtractor,
+      unpdfModule: options.unpdfModule,
       deadlineAt: options.deadlineAt,
     });
     const ocrUsed = chunks.some((c) => Boolean(c?.ocr_used));
@@ -892,3 +893,4 @@ module.exports = {
   readMultipartRequest,
   countReadableChars,
 };
+   
