@@ -2451,12 +2451,8 @@ export interface BuyerAccount {
   trialDays?: number;
   trialStartDate?: string;
   trialEndDate?: string;
-  trialMode?: string;
-  trialTier?: string;
-  trialModes?: string[];
-  subscriptionStatus?: string;
-  subscriptionExpiry?: string;
-  expiresAt?: string;
+  trialMode?: string; trialTier?: string; trialModes?: string[];
+  subscriptionStatus?: string; subscriptionExpiry?: string; expiresAt?: string;
   unlimitedRfqAccess?: boolean;
   unlimitedAccess?: boolean;
   accountSource: 'public_system' | 'web_registration' | 'enterprise_sso';
@@ -3702,12 +3698,8 @@ export interface BuyerCreditSummary {
   trialDays?: number;
   trialStartDate?: string;
   trialEndDate?: string;
-  trialMode?: string;
-  trialTier?: string;
-  trialModes?: string[];
-  subscriptionStatus?: string;
-  subscriptionExpiry?: string;
-  expiresAt?: string;
+  trialMode?: string; trialTier?: string; trialModes?: string[];
+  subscriptionStatus?: string; subscriptionExpiry?: string; expiresAt?: string;
 }
 
 export interface BuyerCreditTransaction {
