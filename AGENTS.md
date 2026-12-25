@@ -223,6 +223,7 @@ The production database is **Cloudflare D1** (SQLite). The PostgreSQL pool in `b
   ```bash
   npm run pre-commit
   ```
+- **Mandatory Post-Change Commit-Issue Check (AI Assistants)**: After making any code, config, or test changes, AI assistants **MUST** verify the exact commit gate before concluding the task: check `git status --short` / `git diff` for stale, reverted, or mismatched staged vs. working-tree hunks, run `npm run pre-commit -- --staged` (when changes are staged) or `npm run pre-commit` (when unstaged), and fix every failing test, coverage, lint, typecheck, parity, or build error before reporting completion.
 
 ---
 

@@ -2242,11 +2242,15 @@ const GEMINI_CONFIG = {
 // ==============================================================================
 // HYBRID SPREADSHEET EXTRACTION CONFIGURATION
 // ==============================================================================
-// Deterministic-first Excel/CSV/TSV parser configuration shared across portal
-// uploads and pipe-delimited tabular text. High-confidence tables extract 100%
-// of rows locally in < 20ms and only ask Gemini Flash-Lite for tiny cover
-// metadata or (when column headers are unfamiliar) a 20-row schema map.
+// Excel/CSV/TSV extraction configuration shared across portal uploads and
+// pipe-delimited tabular text:
+// - full_ai (default): Full AI (with header-repeating chunking) for all row
+//   counts, with truncation guard and deterministic fallback on AI failure.
+// - hybrid: Full AI for <= FULL_AI_MAX_ROWS, Always-AI 20-row Schema-Mapper above.
+// - deterministic: regex-first deterministic extraction + metadata call (legacy).
 const SPREADSHEET_EXTRACTION_CONFIG = Object.freeze({
+  EXTRACTION_MODE: String(process.env.SPREADSHEET_EXTRACTION_MODE || 'full_ai').trim().toLowerCase(),
+  FULL_AI_MAX_ROWS: Number(process.env.SPREADSHEET_FULL_AI_MAX_ROWS || 200),
   CONFIDENCE_THRESHOLD: 0.85,
   AI_SAMPLE_ROWS: 20,
   METADATA_SAMPLE_ITEMS: 12,
@@ -2264,13 +2268,14 @@ const SPREADSHEET_EXTRACTION_CONFIG = Object.freeze({
   PDF_MAX_BATCHES: Number(process.env.GEMINI_PDF_MAX_BATCHES || 20),
   PDF_BATCH_MODEL_TIMEOUT_MS: Number(process.env.GEMINI_PDF_BATCH_TIMEOUT_MS || 45000),
   NON_ITEM_ROW_PATTERNS: Object.freeze([
-    /^(?:grand\s*)?total(?:\s*(?:amount|value|cost|price|qty|quantity|inr|rs|usd))?[\s:.-]*$/i,
-    /^sub[\s-]*total(?:\s*(?:amount|value|cost|price))?[\s:.-]*$/i,
-    /^(?:net|gross)\s*(?:total|amount|payable|value)[\s:.-]*$/i,
-    /^(?:gst|igst|cgst|sgst|vat|tax|taxes|duties)\b/i,
-    /^(?:freight|transport(?:ation)?|delivery|shipping|packing|forwarding|p\s*&\s*f|insurance|installation|commissioning|handling|loading|unloading)\s*(?:charges?|cost|extra|fee|@)?[\s:.-]*$/i,
-    /^(?:discount|less\s*discount|round(?:ing)?\s*off|other\s*charges?)[\s:.-]*$/i,
-    /^(?:terms?\s*(?:&|and)?\s*conditions?|payment\s*terms?|general\s*notes?|notes?|remarks?|important\s*note|disclaimer|validity|warranty|delivery\s*schedule|commercial\s*terms?)[\s:.-]*$/i,
+    /^(?:(?:grand|overall|final|estimated|total\s+estimated|net|gross)\s+)?total\b(?:\s*(?:amount|value|cost|price|payable|qty|quantity|sum|figure|inr|rs\.?|usd|eur|gbp|aed))?(?:\s*\([^)]*\)|[\s\-:,/]+(?:excl(?:uding|\.)?|incl(?:uding|\.)?|with|without|before|after|plus|less|in|of|per|c\/f|b\/f|carried\s*forward|brought\s*forward|payable)\b.*)?[\s:.*-]*$/i,
+    /^sub[\s-]*total\b(?:\s*(?:amount|value|cost|price|qty|quantity|inr|rs\.?|usd|eur|gbp|aed))?(?:\s*\([^)]*\)|[\s\-:,/]+(?:excl(?:uding|\.)?|incl(?:uding|\.)?|with|without|before|after|plus|less|c\/f|b\/f)\b.*)?[\s:.*-]*$/i,
+    /^(?:net|gross)\s*(?:total|amount|payable|value|cost|price)\b(?:\s*\([^)]*\)|[\s\-:,/]+(?:excl(?:uding|\.)?|incl(?:uding|\.)?|with|without|before|after|payable)\b.*)?[\s:.*-]*$/i,
+    /^(?:add\s*[:\-]?\s*)?(?:gst|igst|cgst|sgst|utgst|vat|cess|tds|tax|taxes|duties)\b/i,
+    /^(?:amount|total|rupees|sum)\s+in\s+words\b/i,
+    /^(?:freight|transport(?:ation)?|delivery|shipping|packing|forwarding|p\s*&\s*f|insurance|installation|commissioning|handling|loading|unloading)\s*(?:charges?|cost|extra|fee|@)?(?:\s*\([^)]*\))?[\s:.*-]*$/i,
+    /^(?:(?:add|less)\s*[:\-]?\s*)?(?:discount|round(?:ing)?\s*off|other\s*charges?|contingency|overheads?|profit|margin)(?:\s*(?:@|%|\([^)]*\)|[\d.]+\s*%))?[\s:.*-]*$/i,
+    /^(?:terms?\s*(?:&|and)?\s*conditions?|payment\s*terms?|general\s*notes?|notes?|remarks?|important\s*note|disclaimer|validity|warranty|delivery\s*schedule|commercial\s*terms?)[\s:.*-]*$/i,
   ]),
   GENERIC_SHEET_NAMES: Object.freeze(new Set([
     'sheet1', 'sheet2', 'sheet3', 'sheet4', 'sheet5',
@@ -2937,9 +2942,9 @@ const NON_BUYER_MAILBOX_BLOCKLIST = Object.freeze([
 const V0_QUOTES_DISPATCH_WINDOW_MS = 48 * 60 * 60 * 1000;
 const MODE_0_QUOTE_EMAIL_INTERVAL_MS =
   process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS !== undefined &&
-  process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS !== '' &&
-  Number.isFinite(Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS)) &&
-  Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS) >= 0
+    process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS !== '' &&
+    Number.isFinite(Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS)) &&
+    Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS) >= 0
     ? Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS)
     : 60 * 60 * 1000;
 

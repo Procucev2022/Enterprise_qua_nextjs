@@ -11562,123 +11562,165 @@ Strict Code-Reuse & Architecture Constraints:
 ---
 
 ... [truncated for diff preview]
-
-### Prompt 577
-- **Timestamp**: `2026-12-23 11:26:33 IST`
-- **User Prompt**:
-```text
-create the pr and pass all the coverages and gemini pr check and if any conversation conflict also
-```
-
-### Prompt 578
-- **Timestamp**: `2026-12-23 12:15:00 IST`
-- **User Prompt**:
-```text
-[Cloudflare Workers test logs for POST /api/rfqs (RFQ262312191896) and GET /api/ai-feed + Gmail Sent & RFQ Details screenshots]
 ```
 
 
-### Prompt 578
-- **Timestamp**: `2026-12-23 12:45:40 IST`
+---
+
+### Prompt 558
+
+**Timestamp**: 2026-12-11T11:58:31+05:30
+
+```text
+Keep all completed single-line Excel table and 4-row View Profile modal changes in frontend/src/components/buyer/vendor-summary.tsx intact, and apply this exact toolbar + modal alignment update:
+
+1. Icon-Only Gear Button at the Far Right Corner (No "Column Settings" Visible Text):
+   - Remove the visible "Column Settings" text label so the trigger renders as a compact square/rounded Gear icon-only button (Settings icon), keeping aria-label="Column Settings" and title="Column Settings".
+   - Place Select All (<N> suppliers) (and any active bulk action controls) on the left of the toolbar row and position the Gear icon button at the far right corner (flex items-center justify-between, flush with the right edge of the table).
+
+2. Keep Column Settings Modal Centered in the Middle of the Page:
+   - Ensure clicking the far-right Gear icon button continues opening the Column Settings dialog centered in the middle of the viewport (fixed inset-0 z-50 flex items-center justify-center overlay — do not convert it into a corner-anchored dropdown), with outside-click backdrop dismissal, Escape key closing, drag-and-drop column reordering, visibility checkboxes, Reset to Default, and Done working identically.
+
+3. Update Unit Tests & Re-Verify:
+   - Update any test selectors in vendor-summary.test.tsx, vendor-summary.loading.test.tsx, and vendor-summaryBranches.test.tsx to query the trigger by accessible role/label (getByRole('button', { name: /column settings/i })) instead of visible button text, and re-run the vendor-summary Jest test suites (>= 90% coverage), tsc --noEmit, and next lint.
+
+Create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+---
+
+### Prompt — 2026-12-11T12:17:31+05:30
+
+```text
+Give me the description for buyer CreateRFQ(AI) page description and behaviour backend connections
+```
+
+---
+
+### Prompt 560
+
+**Timestamp**: 2026-12-11T13:36:01+05:30
+
+```text
+Refine the UI text, dropdown labels, and compact vertical spacing on the **Buyer RFQ Summary** page (`/buyer/rfq-summary`) while strictly reusing all existing backend API connections, filter state, sorting logic, column customization modal, `View Details`, and `Quotes →` navigation without duplicating code.
+
+### 1. Strict Code Reuse & Backend API Preservation
+- **Zero Backend or Filter-Logic Changes:** Keep all existing backend API calls (`GET /api/rfqs` / store RFQ list fetch), filter state values, status/mode/source enum mappings, sorting handlers, `View Details` modal, `Quotes →` navigation, and `+ Create New RFQ` button intact—only update the UI display labels and tighten vertical padding/margins.
+- **Reuse Existing Column Settings Modal:** Keep the existing centered Column Settings modal, outside-click/Escape dismissal, visibility toggles, and column order state completely unchanged.
+
+---
+
+### 2. Compact Vertical Layout (Reduce Extra Whitespace Above the Table)
+1. **Tighten Top KPI Cards & Mode Distribution Strip:**
+   - Reduce excess vertical padding and gaps across the top 4 KPI cards (`TOTAL RFQS RAISED`, `AWAITING FIRST QUOTE`, `PORTFOLIO VALUE`, `VENDORS INVITED`) and the 4 mode progress cards (`Mode 0`–`Mode 3`) so more RFQ rows fit above the fold.
+   - **Remove `Sourcing Mode Distribution` Heading:** Remove the `Sourcing Mode Distribution` icon and section title above the `Mode 0`–`Mode 3` progress cards so those 4 cards sit cleanly with minimal vertical height.
+
+2. **Compact Single-Row Filter Toolbar (No Tall Toolbar Box or Extra Footer Line):**
+   - Keep the filter card slim and compact on **one single horizontal row** (`py-2.5 px-4`, standard closed `<select>` height—do not expand the toolbar container height) with these exact controls side-by-side:
+     - **Search Input (Wide Left):** Change the label above the input from `SEARCH PORTFOLIO` to **`SEARCH {filteredRfqs.length} OF {totalRfqs.length} RFQS`** (e.g., `SEARCH 13 OF 13 RFQS`), keeping the existing search placeholder and filter handler.
+     - **Remove Bottom Count Line:** Delete the redundant `Showing X of Y RFQs` text row underneath the search input so the filter card ends right below the inputs.
+     - **`STATUS` Dropdown:** Keep existing status options (`All Statuses`, etc.).
+     - **`SOURCING MODE` Dropdown:** Fix duplicated mode labels (`Mode 0 — Mode 0`) to clean single labels while keeping the exact underlying filter values (`mode_0`–`mode_3`):
+       - `All Modes`
+       - `Mode 0`
+       - `Mode 1`
+       - `Mode 2`
+       - `Mode 3`
+     - **`INTAKE SOURCE` Dropdown:** Update display labels to unnumbered source names while keeping the exact underlying backend source filter values (`email`, `ai_extraction`, `manual_entry`):
+       - `All Sources`
+       - `Email`
+       - `Upload RFQ`
+       - `Manual RFQ`
+     - **Inline Icon-Only Gear Button (Far Right of Filter Row):** Remove the visible `"Column Settings"` text label and place the compact square **Gear icon-only button** (`Settings` icon, keeping `aria-label="Column Settings"` and `title="Column Settings"`) inline on the right end of the same filter row directly after `INTAKE SOURCE`, eliminating the extra toolbar row underneath.
+
+---
+
+### 3. Table `SOURCE` Pill Labels (Match Dropdown Text)
+- Update the display label formatter for the **`SOURCE`** column badge in the RFQ table (without altering backend `source` values) so badges match the dropdown names:
+  - Email-ingested RFQs → **`Email`**
+  - Document/AI-extracted RFQs → **`Upload RFQ`**
+  - Manual RFQs → **`Manual RFQ`**
+
+---
+
+### 4. Verification
+- Verify `/buyer/rfq-summary` renders with reduced vertical height on the KPI/mode strip and a single compact filter toolbar row (`SEARCH X OF Y RFQS` | `STATUS` | `SOURCING MODE` | `INTAKE SOURCE` | Gear icon), displaying more RFQ rows immediately on screen.
+- Verify filtering by `Status`, `Sourcing Mode` (`Mode 0`–`Mode 3`), `Intake Source` (`Email`, `Upload RFQ`, `Manual RFQ`), and search query still hits/filters the existing backend data accurately, and clicking the Gear icon opens the centered Column Settings modal.
+- Update any affected UI text assertions in the `rfq-summary` Jest unit tests (e.g., `SEARCH 13 OF 13 RFQS`, `Upload RFQ`, `Manual RFQ`, `Email`, and `getByRole('button', { name: /column settings/i })`), then run `tsc --noEmit`, `next lint`, Jest tests (`>= 90%` per-file coverage), and `next build`.
+
+Create the pr  and pass all the covergaes and ready to merge in test-v3
+```
+---
+
+### Prompt — 2026-12-11T12:41:14+05:30
+
+```text
+Redesign the layout of `/buyer/create-rfq` (`frontend/src/components/buyer/ingestion-wizard.tsx` and its route wrapper `frontend/src/app/buyer/ingestion-wizard/page.tsx`) into a **Single-Viewport Two-Column Split Workspace (`lg:grid-cols-[1fr_340px] gap-6`)** while reusing 100% of existing state, validation, AI extraction, auto-categorization, vendor selection, modals, and API calls without duplicating code.
+
+### 1. Strict Code Reuse & Zero Backend/Logic Duplication
+- **Do NOT modify any backend routes, controllers, or `rfqClient.ts` / `store.tsx` functions.** Keep all existing connections intact:
+  - `stageDocumentForExtraction` (`POST /api/rfqs/extract/stage`) & `extractLineItemsFromDocument` (`POST /api/rfqs/extract`)
+  - `classifyLineItems` (`POST /api/rfqs/ingest`)
+  - `uploadRFQAttachment` (`POST /api/rfqs/attachments`)
+  - `fetchAllVendors` (`GET /api/vendors`), `addBuyerVendor` (`POST /api/vendors`), and `requestVendorCategoryUpdateEmail` (`POST /api/rfqs/request-vendor-category-update`)
+  - `validatePincode` (`GET /api/pincode/validate/:pincode`)
+  - `createRFQ` (`POST /api/rfqs`) and `adoptCreatedRFQ`
+- **Reuse All Existing Handlers & Modals:** Keep `isQuotaExhausted` banner (`patchForm('sourcingMode', 'mode_0')` + `RfqUpgradePlanModal`), `handleFilesSelected`, `handleExtractFromFiles`, `handleEnterManually`, `handleSupportingDocsSelected`, `handlePincodeBlur`, `handleClearForm`, `handleAutoCategorizeAll`, `handleAddVendorSubmit`, `handleSendCategoryUpdateEmail`, `handleSubmit`, `Add Approved Vendor` modal, `RfqUpgradePlanModal`, and the post-dispatch Confirmation Modal completely functional.
+
+---
+
+### 2. Page Header & Top Banner Behavior
+- **Remove Redundant Page Title/Subtitle Block:** Remove the standalone page heading/subtitle above the form cards so the workspace starts directly below the portal top bar (`PROCUCEV / QUA AI 2.0`), maximizing vertical viewport height.
+- **Preserve `isQuotaExhausted` Banner:** When `isQuotaExhausted` is true, render the existing quota exhausted alert banner full-width across the top of the workspace above the two-column grid.
+
+---
+
+### 3. Left Column (~70% Width — Core RFQ Form, Scrollable Line Items & Action Bar)
+1. **Card 1 — `1. RFQ Details & Delivery Terms`:**
+   - Card header with `1. RFQ Details & Delivery Terms` on the left and the `Clear Form` (`handleClearForm`) button on the top right.
+   - **Row 1 (75% / 25% Split — `grid-cols-1 md:grid-cols-[3fr_1fr] gap-4`):**
+     - Left (75%): `RFQ Title *` (`maxLength={200}`)
+     - Right (25%): `Estimated Budget (₹) (OPTIONAL)`
+   - **Row 2 (3 Equal Columns — `grid-cols-1 md:grid-cols-3 gap-4`):**
+     - `Pincode / Zipcode *` (wired to `handlePincodeBlur` 6-digit lookup)
+     - `Delivery Location *`
+     - `Target Delivery Date *`
+
+2. **Card 2 — `2. Line Items Specification (<lineItems.length>)`:**
+   - Card header showing live count `2. Line Items Specification ({lineItems.length})` on the left, and `Auto-Categorize All (AI)` (`handleAutoCategorizeAll`) + primary blue `+ Add Line Item` on the right.
+   - **Internally Scrollable Table Container (Handles 50+ Line Items on One Screen):**
+     - Wrap the line-item table in a bounded vertical scroll container (`max-h-[340px] overflow-y-auto border border-slate-200 rounded-lg`) so adding or extracting 50+ line items never stretches the page downward or pushes the bottom submit button off-screen.
+     - Keep the table header row (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, plus optional target date if configured, and `ACTION` delete button) sticky at the top (`sticky top-0 z-10 bg-slate-50`).
+     - Keep all existing inline inputs, `All Categories` option, and row delete handlers intact. When `+ Add Line Item` is clicked, auto-scroll the table container to the newly appended row.
+   - **Pinned Bottom Action Bar (No `Cancel` Button):**
+     - Directly below the scrollable line-items table inside Card 2, render a clean footer row (`flex items-center justify-between pt-4 border-t border-slate-100`):
+       - Left: `Clear Form` button (`handleClearForm`).
+       - Right: Primary blue **`Create RFQ →`** button (`handleSubmit`) — remove any `Cancel` button from this footer.
+
+---
+
+### 4. Right Column (`340px` Width — AI Document Import, Supporting Docs & 2×2 Sourcing Mode)
+1. **Top Card — `Upload Source Documents & Forwarded Emails`:**
+   - Compact drag-and-drop / file-picker dropzone (`handleFilesSelected`, supporting `.xlsx, .xls, .csv, .pdf, .docx, .doc, .txt, .eml, .msg` up to 15 MB) with `Select Document` button inside and full-width primary blue `Extract Line Items with AI` (`handleExtractFromFiles`) button below.
+   - Render the existing extraction summary badge (model, accepted/needs-review counts, duration) or error/warning banner with `Enter Manually` (`handleEnterManually`) cleanly inside this card when active.
+
+2. **Middle Card — `Supporting Documents (OPTIONAL)`:**
+... [truncated for diff preview]
+
+
+### Prompt 595
+- **Timestamp**: `2026-12-25 08:08:39 IST`
 - **User Prompt**:
 ```text
-Fix PR #714 Gemini review finding (discussion_r5029059888), resolve review conversations, and pass all CI checks.
+UT's coverage not met
 ```
 
 
-### Prompt 579
-- **Timestamp**: `2026-12-23 12:57:29 IST`
+### Prompt 596
+- **Timestamp**: `2026-12-25 08:53:27 IST`
 - **User Prompt**:
 ```text
-continue
-```
+Github actions, failing in last PR, Can you please check & fix
 
-### Prompt 579
-- **Timestamp**: `2026-12-23 12:58:28 IST`
-- **User Prompt**:
-```text
-The refresh tokens configured in the DEV environment have expired. I need to regenerate and update them for the following Gmail accounts:
-- invitationsprocucev@gmail.com
-- gmtrfqprocucev@gmail.com
-- notificationsprocucev@gmail.com
-- rfqprocucev1@gmail.com
-
-Please generate the OAuth authorization links for all four accounts. I will open each link, approve the required permissions, and authorize access to generate new refresh tokens.
-
-Once authorization is completed, please provide:
-1. The newly generated refresh token for each Gmail account.
-2. The corresponding environment variable KEY and VALUE for each account.
-3. Clear instructions on which existing DEV environment variables need to be replaced.
-4. Confirmation that the updated configuration is ready to use.
-
-Important: Do not modify the production environment. Only update or provide configuration details for DEV.
-```
-
-
-### Prompt 580
-- **Timestamp**: `2026-12-23 13:19:38 IST`
-- **User Prompt**:
-```text
-Fix the 8 files below 90% coverage and the 6 backend + 1 frontend test failures reported on PR #714 (run 51277103479).
-```
-
-
-### Prompt 581
-- **Timestamp**: `2026-12-23 14:35:34 IST`
-- **User Prompt**:
-```text
-Resolve the remaining 7 files below 90% coverage and Gemini review thread r5029515432 on PR #714 (all 14,356 tests passing).
-```
-
-
-### Prompt 582
-- **Timestamp**: `2026-12-23 15:07:18 IST`
-- **User Prompt**:
-```text
-please check the root cause and fix and pass all the coverages and run till the pr is merge
-```
-
-
-### Prompt 583
-- **Timestamp**: `2026-12-23 15:45:33 IST`
-- **User Prompt**:
-```text
-why in vendor follow deatils not showing 24 vendor and aother in mode 0 it is showing buyer vendor please check and what is the root cause
-```
-
-
-### Prompt 584
-- **Timestamp**: `2026-12-23 15:54:05 IST`
-- **User Prompt**:
-```text
-Please verify first (or confirm from the code/test fixtures) whether anything else could cause RFQ262312167620 to drop from 24 to 4, then apply these fixes:
-
-1. Mode 2 external buyers (RFQ262312167620):
-   - [Option A: Keep the 20 Procucev vendors hidden per PR #643. Make counts and copy consistent — show "4 buyer vendors shown (20 Procucev Network vendors hidden for privacy)" instead of "Showing 4 of 4 empanelled vendors", and clearly align/label the KPI card totals so 4 vs 24 isn't confusing.]
-   - [Option B: Show the 20 Procucev vendors masked as "Procucev Verified Vendor #N" in followUpData.vendors to match Mode 0, keeping real names/contact info redacted, and update procucevVendorContactVisibility.test.js accordingly.]
-
-2. Mode 0 source labels (RFQ262312936164):
-   - Stamp vendorCategory: 'Procucev Network' and isProcucevNetwork: true on redacted non-buyer rows in rfqController.js.
-   - Update classifyOutreachVendor to handle mode_0 / v0 / version_0 (and masked Procucev Verified Vendor # names only as a last-resort fallback).
-   - Before adding 'excel' to isProcucevAssignedVendor, verify that buyer-uploaded vendor lists cannot also have source: 'excel'; only add it if 'excel' is strictly Procucev network imports.
-   - Check whether the Call/WhatsApp/SMS/Email action buttons are safely disabled/guarded on masked Procucev rows.
-
-3. Tab count consistency (both Mode 0 and Mode 2):
-   - Fix the `filteredSentCount || formatFollowUpCount(metrics.*Total)` fallback where `0` falls back to total (e.g., SMS 5m (24)/(75) and WhatsApp 12h (24)/(75) while 24h Reminder shows (0)). Use consistent logic across all channel tabs (`??` instead of `||` if showing sent count, or explicit eligible counts across all tabs).
-```
-
-
-### Prompt 585
-- **Timestamp**: `2026-12-23 15:58:27 IST`
-- **User Prompt**:
-```text
-continue
-```
-
-
-### Prompt 583
-- **Timestamp**: `2026-12-23 15:58:42 IST`
-- **User Prompt**:
-```text
-continue
+https://github.com/Procucev2022/Enterprise_qua_nextjs/actions/runs/51713447849/job/159862820611?pr=736
 ```

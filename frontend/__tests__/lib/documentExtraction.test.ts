@@ -1032,6 +1032,23 @@ describe('parseWorkbookStructured & serializeStructuredSpreadsheet', () => {
     expect(structured.sheets[0].name).toBe('OnlyHidden');
     expect(structured.skippedHiddenSheets).toBeUndefined();
   });
+
+  test('rounds IEEE-754 floating-point noise in numeric spreadsheet cells', () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      book,
+      XLSX.utils.aoa_to_sheet([
+        ['Item Description', 'Qty', 'Unit'],
+        ['2x2 Grid Ceiling', 62.733000000000004, 'Sq.Ft'],
+        ['Frosted Film', 6057.9949999999999, 'Sq.Ft'],
+      ]),
+      'BOQ'
+    );
+    const written = XLSX.write(book, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+    const structured = parseWorkbookStructured(written);
+    expect(structured.sheets[0].rows[1][1]).toBe('62.733');
+    expect(structured.sheets[0].rows[2][1]).toBe('6057.995');
+  });
 });
 
 

@@ -102,7 +102,7 @@ function matchHeaderField(headerText) {
   }
 
   if (
-    /^(?:item|items|itemname|itemdesc|itemdescription|product|products|productname|productdescription|material|materials|materialname|materialdescription|description|desc|particulars|itemparticulars|lineitem|lineitemdescription|itemdetails|productdetails|itemtitle|workdescription|scopeofwork|shorttext|longtext|boqitem|boqdescription|itemdescriptionandspecification|itemnameanddescription|descriptionofitem|descriptionofgoods|descriptionofmaterial|descriptionofwork|nameoftheitem|equipmentname|servicename|servicedescription)$/.test(
+    /^(?:item|items|itemname|itemdesc|itemdescription|itemdiscription|product|products|productname|productdescription|productdiscription|material|materials|materialname|materialdescription|materialdiscription|description|discription|discriptions|decription|descripton|descirption|desc|briefdescription|particulars|itemparticulars|lineitem|lineitemdescription|itemdetails|productdetails|itemtitle|workdescription|workdiscription|scopeofwork|shorttext|longtext|boqitem|boqdescription|itemdescriptionandspecification|itemnameanddescription|descriptionofitem|descriptionofgoods|descriptionofmaterial|descriptionofwork|descriptionofworks|discriptionofwork|nameoftheitem|equipmentname|servicename|servicedescription)$/.test(
       clean
     )
   ) {
@@ -143,14 +143,22 @@ function matchHeaderField(headerText) {
   }
 
   if (
-    /^(?:spec|specs|specification|specifications|techspec|techspecs|technicalspecs|technicalspecifications|technicalspecification|detailedspecification|detailedtechnicalspecification|technicaldetails|itemspecification|itemspecifications|materialspecification|specificationdetails|grade|materialgrade|standard|dimensions|size|details)$/.test(
+    /^(?:spec|specs|specification|specifications|techspec|techspecs|techspecification|technicalspec|technicalspecs|technicalspecifications|technicalspecification|detailedspec|detailedspecs|detailedspecification|detailedspecifications|detailedtechnicalspec|detailedtechnicalspecification|detailedtechnicalspecifications|technicaldetails|techdetails|technicaldata|techdata|technicaldescription|technicaldiscription|techdescription|detaileddescription|detaileddiscription|fulldescription|itemspec|itemspecs|itemspecification|itemspecifications|productspec|productspecs|productspecification|productspecifications|materialspec|materialspecs|materialspecification|materialspecifications|materialdetails|workspec|workspecs|workspecification|workspecifications|boqspec|boqspecs|boqspecification|boqspecifications|designspec|designspecification|additionalspec|additionalspecs|additionalspecification|specificationdetails|specificationanddetails|specificationifany|specificationremarks|specsandremarks|specsremarks|specsanddetails|specsdetails|specgrade|scope|scopedetails|workscope|workdetails|technicalrequirement|technicalrequirements|grade|materialgrade|materialtype|standard|dimension|dimensions|size|sizes|thickness|capacity|rating|finish|details)$/.test(
       clean
-    )
+    ) ||
+    (clean.includes('spec') &&
+      !/(?:inspect|special|respective|prospect|aspect|qty|quant|price|rate|amount|value|date|unit|uom)/.test(clean)) ||
+    ((clean.includes('make') || clean.includes('brand')) &&
+      /(?:remark|detail|finish|grade|material|note|exclusion|desc)/.test(clean))
   ) {
     return 'specification';
   }
 
-  if (/^(?:remarks|remark|notes|note|comments|comment|specialinstructions|additionaldetails)$/.test(clean)) {
+  if (
+    /^(?:remarks|remark|notes|note|comments|comment|specialinstructions|specialnotes|additionaldetails|additionalremarks|technicalremarks|buyerremarks|notesremarks|remarksnotes|notesandremarks|remarksandnotes|otherdetails|exclusion|exclusions|inclusion|inclusions|scopeandexclusion|clarification|clarifications)$/.test(
+      clean
+    )
+  ) {
     return 'remarks';
   }
 
@@ -171,7 +179,7 @@ function matchHeaderField(headerText) {
   }
 
   if (
-    /^(?:brand|make|manufacturer|preferredmake|preferredbrand|approvedmake|approvedbrand|oem|makebrand|brandmake)$/.test(
+    /^(?:brand|brands|make|makes|manufacturer|preferredmake|preferredmakes|preferredbrand|approvedmake|approvedmakes|approvedbrand|equivalentmake|oem|makebrand|brandmake|makeorbrand|brandormake|makeandbrand|brandandmake)$/.test(
       clean
     )
   ) {
@@ -201,7 +209,7 @@ function matchHeaderField(headerText) {
   if (/^(?:category|majorcategory|minorcategory|itemcategory|productcategory|materialgroup)$/.test(clean)) {
     return 'category';
   }
-  if (/^(?:sno|slno|srno|itemno|no|serialno|serialnumber|lineno|linenumber)$/.test(clean)) {
+  if (/^(?:sno|slno|srno|sr|sl|itemno|no|serialno|serialnumber|lineno|linenumber|boqno|boqref|itemref|ref|refno|secno|sectionno)$/.test(clean)) {
     return 'sNo';
   }
   return null;
@@ -213,6 +221,11 @@ function headerFieldSpecificity(field, rawHeader) {
   if (field === 'itemDescription') {
     if (clean.includes('description') || clean.includes('particulars') || clean.includes('shorttext')) return 3;
     if (clean.includes('name') || clean.includes('title') || clean.includes('details')) return 2;
+    return 1;
+  }
+  if (field === 'specification') {
+    if (clean.includes('specification') || clean.includes('technical')) return 3;
+    if (clean.includes('spec') || clean.includes('material') || clean.includes('detail')) return 2;
     return 1;
   }
   if (field === 'quantity') {
@@ -401,6 +414,7 @@ function extractDocumentMetadataFromSheets(sheets, rawText = '') {
 function mapHeaderRowCells(cells, parentCells = null) {
   const colMap = new Map();
   const colPriority = new Map();
+  const itemDescCandidates = [];
   let recognizedCount = 0;
 
   const colCount = Math.max(cells.length, parentCells ? parentCells.length : 0);
@@ -421,20 +435,92 @@ function mapHeaderRowCells(cells, parentCells = null) {
 
     if (!field) continue;
 
+    if (field === 'itemDescription') {
+      itemDescCandidates.push({
+        idx,
+        clean: sourceLabel.trim().toLowerCase().replace(/[^a-z0-9]/g, ''),
+        sourceLabel,
+      });
+    }
+
     const priority = headerFieldSpecificity(field, sourceLabel);
     const existingPriority = colPriority.get(field) || 0;
-    if (!colMap.has(field) || priority > existingPriority) {
-      if (!colMap.has(field) && field !== 'sNo') {
-        recognizedCount += 1;
+    const preserveAsExtraSpec = (colIdx) => {
+      if (colIdx === undefined || colIdx === colMap.get('itemDescription') || colIdx === colMap.get('specification')) {
+        return;
       }
-      colMap.set(field, idx);
-      colPriority.set(field, priority);
+      const list = colMap.get('extraSpecCols') || [];
+      if (!list.includes(colIdx)) {
+        list.push(colIdx);
+        colMap.set('extraSpecCols', list);
+      }
+    };
+
+    if (!colMap.has(field) || priority > existingPriority) {
+      if (colMap.has(field) && (field === 'specification' || field === 'itemDescription')) {
+        const displacedIdx = colMap.get(field);
+        colMap.set(field, idx);
+        colPriority.set(field, priority);
+        preserveAsExtraSpec(displacedIdx);
+      } else {
+        if (!colMap.has(field) && field !== 'sNo') {
+          recognizedCount += 1;
+        }
+        colMap.set(field, idx);
+        colPriority.set(field, priority);
+      }
       if (field === 'quantity') {
         const hUnit = extractUnitFromHeader(sourceLabel) || extractUnitFromHeader(parent);
         if (hUnit) {
           colMap.set('headerQuantityUnit', hUnit);
         }
       }
+    } else if (field === 'specification' || field === 'itemDescription') {
+      preserveAsExtraSpec(idx);
+    }
+  }
+
+  // Indian Civil/Interior BOQs frequently pair a short "ITEM" column with a long
+  // "Description" / "Discription" paragraph column and no separate "Specification" column.
+  // Keep the short name as itemDescription and promote the long description to specification.
+  if (!colMap.has('specification') && itemDescCandidates.length >= 2) {
+    const shortNameCandidate = itemDescCandidates.find((c) =>
+      /^(?:item|items|itemname|product|products|productname|material|materials|materialname|shorttext|particulars|itemtitle|equipmentname|servicename)$/.test(
+        c.clean
+      )
+    );
+    const longDescCandidate = itemDescCandidates.find(
+      (c) =>
+        c.idx !== shortNameCandidate?.idx &&
+        /^(?:description|discription|discriptions|decription|descripton|descirption|desc|briefdescription|longtext|detaileddescription|detaileddiscription|fulldescription|workdescription|workdiscription|descriptionofwork|descriptionofworks|discriptionofwork|descriptionofitem|descriptionofgoods|descriptionofmaterial|scopeofwork|itemdetails|productdetails)$/.test(
+          c.clean
+        )
+    );
+    if (shortNameCandidate && longDescCandidate) {
+      colMap.set('itemDescription', shortNameCandidate.idx);
+      colMap.set('specification', longDescCandidate.idx);
+      colMap.set('specPromotedFromDescription', true);
+      colPriority.set('specification', headerFieldSpecificity('specification', longDescCandidate.sourceLabel));
+      recognizedCount += 1;
+      const currentExtra = colMap.get('extraSpecCols');
+      if (Array.isArray(currentExtra)) {
+        const filtered = currentExtra.filter(
+          (i) => i !== shortNameCandidate.idx && i !== longDescCandidate.idx
+        );
+        if (filtered.length > 0) {
+          colMap.set('extraSpecCols', filtered);
+        } else {
+          colMap.delete('extraSpecCols');
+        }
+      }
+    }
+  }
+
+  // In Indian BOQs col 0 titled "NOS" alongside a dedicated UNIT/UOM column holds serial numbers (1.00, 1.01, ...).
+  if (!colMap.has('sNo') && colMap.has('unit') && (colMap.get('itemDescription') ?? 0) > 0) {
+    const firstHeader = String(cells[0] || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (firstHeader === 'nos') {
+      colMap.set('sNo', 0);
     }
   }
 
@@ -548,7 +634,37 @@ function buildItemFromRow(cells, colMap, context) {
   const catIdx = colMap.get('category');
 
   const rawDesc = cells[descIdx] || '';
+  const extraSpecCols = Array.isArray(colMap.get('extraSpecCols')) ? colMap.get('extraSpecCols') : [];
+  const rawUnitCell = unitIdx !== undefined && cells[unitIdx] ? cells[unitIdx].trim() : '';
+  let rawSpecCell = specIdx !== undefined && cells[specIdx] ? cells[specIdx].trim() : '';
+  const rawItemCode = itemCodeIdx !== undefined && itemCodeIdx !== descIdx && cells[itemCodeIdx] ? cells[itemCodeIdx].trim() : '';
+  const rawRemarks = remarksIdx !== undefined && remarksIdx !== specIdx && cells[remarksIdx] ? cells[remarksIdx].trim() : '';
+  const rawBrand = brandIdx !== undefined && cells[brandIdx] ? cells[brandIdx].trim() : '';
+  const extraSpecVals = extraSpecCols
+    .filter((i) => i !== descIdx && i !== specIdx && cells[i])
+    .map((i) => cells[i].trim())
+    .filter(Boolean);
+
   const rawQty = cells[qtyIdx];
+  let itemName = String(rawDesc).trim();
+
+  // Handle BOQ sub-item rows where ITEM is blank and the detail sits in Description/Specification.
+  if (!itemName && rawSpecCell && (rawUnitCell || parseValidQuantity(rawQty) !== null || (unitPriceIdx !== undefined && normalizeAmount(cells[unitPriceIdx]) !== null))) {
+    const parentName = typeof context.lastParentItemName === 'string' ? context.lastParentItemName.trim() : '';
+    const isDependentSpec = /^(?:\(|same\s+as\s+above\b)/i.test(rawSpecCell);
+    if (isDependentSpec && parentName) {
+      itemName = parentName;
+    } else {
+      itemName = rawSpecCell;
+      rawSpecCell = '';
+    }
+  }
+  if (!itemName) return null;
+
+  // Skip repeating headers, unit-only cells, and summary/total/tax rows BEFORE any quantity fallback.
+  if (matchHeaderField(itemName) || UNIT_ONLY_CELL_PATTERN.test(itemName) || isNonItemSummaryRow(itemName)) {
+    return null;
+  }
 
   const isExplicitNonPositive =
     rawQty !== undefined &&
@@ -557,12 +673,39 @@ function buildItemFromRow(cells, colMap, context) {
     Number(String(rawQty).trim()) <= 0;
   if (isExplicitNonPositive) return null;
 
+  const lowerItemName = itemName.toLowerCase();
+  const distinctExtraSpecVals = extraSpecVals.filter((val) => !lowerItemName.includes(val.toLowerCase()));
+  // Narrow horizontal merges (e.g. B6:D6) copy the item heading into LOCATION/MAKE;
+  // ignore values that merely echo itemName when deciding whether a row is a real item.
+  const distinctBrand = rawBrand && !lowerItemName.includes(rawBrand.toLowerCase()) ? rawBrand : '';
+  const distinctRemarks = rawRemarks && !lowerItemName.includes(rawRemarks.toLowerCase()) ? rawRemarks : '';
+  const distinctRawSpec = rawSpecCell && !lowerItemName.includes(rawSpecCell.toLowerCase()) ? rawSpecCell : '';
+
   let validQty = parseValidQuantity(rawQty);
   let quantityDefaulted = false;
   if (validQty === null) {
-    // Fallback: try alternate numeric columns (e.g. QTY 2, MOQ) excluding sNo and description
+    // Only inspect unmapped non-metadata columns so S.No (e.g. 1.01, 2.03), specs, codes, dates, or pincodes never become quantities.
+    const excludedCols = new Set([
+      descIdx,
+      colMap.get('sNo'),
+      unitIdx,
+      specIdx,
+      itemCodeIdx,
+      remarksIdx,
+      unitPriceIdx,
+      totalPriceIdx,
+      brandIdx,
+      dateIdx,
+      cityIdx,
+      stateIdx,
+      pincodeIdx,
+      locIdx,
+      catIdx,
+      ...extraSpecCols,
+    ]);
     for (let i = 0; i < cells.length; i += 1) {
-      if (i === descIdx || i === colMap.get('sNo') || i === unitPriceIdx || i === totalPriceIdx) continue;
+      if (excludedCols.has(i)) continue;
+      if (colMap.get('sNo') === undefined && descIdx > 0 && i === 0) continue;
       const altQty = parseValidQuantity(cells[i]);
       if (altQty !== null) {
         validQty = altQty;
@@ -571,25 +714,29 @@ function buildItemFromRow(cells, colMap, context) {
     }
   }
   if (validQty === null) {
-    // Smart fallback: never drop a valid procurement item solely due to missing quantity
+    const hasProcurementSignal = Boolean(
+      rawUnitCell ||
+      distinctRawSpec ||
+      distinctExtraSpecVals.length > 0 ||
+      distinctRemarks ||
+      rawItemCode ||
+      distinctBrand ||
+      (unitPriceIdx !== undefined && normalizeAmount(cells[unitPriceIdx]) !== null)
+    );
+    if (!hasProcurementSignal) {
+      return null;
+    }
+    // Smart fallback: never drop a valid procurement item (e.g. TE Parts with UOM/code/brand) solely due to missing quantity
     validQty = 1;
     quantityDefaulted = true;
   }
 
-  const itemName = String(rawDesc).trim();
-  if (!itemName) return null;
-
-  // Skip repeating headers, unit-only cells, and summary/total/tax rows.
-  if (matchHeaderField(itemName) || UNIT_ONLY_CELL_PATTERN.test(itemName) || isNonItemSummaryRow(itemName)) {
-    return null;
-  }
-
-  let spec = specIdx !== undefined && cells[specIdx] ? cells[specIdx].trim() : '';
+  let spec = rawSpecCell;
   let cleanItemName = itemName;
 
   // Split compound "Item, Spec" only when no explicit specification column exists
   // AND the tail does not look like a continuation of a compound item name ("Bolts, Nuts & Washers").
-  if (!spec && itemName.includes(',')) {
+  if (!spec && extraSpecVals.length === 0 && itemName.includes(',')) {
     const parts = itemName.split(',').map((p) => p.trim()).filter(Boolean);
     if (parts.length >= 2 && !COMPOUND_ITEM_TAIL_PATTERN.test(parts[1])) {
       cleanItemName = parts[0];
@@ -597,32 +744,34 @@ function buildItemFromRow(cells, colMap, context) {
     }
   }
 
-  // Preserve item code / part no and remarks inside technicalSpecs so no BOQ detail is lost.
+  // Preserve secondary spec/description columns, item code / part no, remarks, and make/brand inside technicalSpecs so no BOQ detail is lost.
   const extraSpecs = [];
-  if (itemCodeIdx !== undefined && itemCodeIdx !== descIdx && cells[itemCodeIdx]) {
-    const codeVal = cells[itemCodeIdx].trim();
-    if (codeVal && !cleanItemName.includes(codeVal) && !spec.includes(codeVal)) {
-      extraSpecs.push(`Code: ${codeVal}`);
+  const lowerCleanName = cleanItemName.toLowerCase();
+  const lowerSpec = spec.toLowerCase();
+  const hasSpecPart = (val) => {
+    const lowerVal = val.toLowerCase();
+    return lowerCleanName.includes(lowerVal) || lowerSpec.includes(lowerVal) || extraSpecs.some((p) => p.toLowerCase().includes(lowerVal));
+  };
+  for (const val of extraSpecVals) {
+    if (!hasSpecPart(val)) {
+      extraSpecs.push(val);
     }
   }
-  if (remarksIdx !== undefined && remarksIdx !== specIdx && cells[remarksIdx]) {
-    const remVal = cells[remarksIdx].trim();
-    if (remVal && !spec.includes(remVal)) {
-      extraSpecs.push(remVal);
-    }
+  if (rawItemCode && !hasSpecPart(rawItemCode)) {
+    extraSpecs.push(`Code: ${rawItemCode}`);
   }
-  // extraSpecs already contains Code: <itemCode> (e.g. Mfg Part ID) and remarks; append Brand when no spec column exists.
-  if (!spec && brandIdx !== undefined && cells[brandIdx]) {
-    const brandVal = cells[brandIdx].trim();
-    if (brandVal && !cleanItemName.includes(brandVal)) {
-      extraSpecs.push(`Brand: ${brandVal}`);
-    }
+  if (distinctRemarks && !lowerSpec.includes(distinctRemarks.toLowerCase()) && !extraSpecs.some((p) => p.toLowerCase().includes(distinctRemarks.toLowerCase()))) {
+    extraSpecs.push(distinctRemarks);
+  }
+  // Keep MAKE/Brand in technicalSpecs when no explicit Specification column exists (including when Description/Discription was promoted to specification).
+  const shouldAppendBrand = !spec || Boolean(colMap.get('specPromotedFromDescription'));
+  if (shouldAppendBrand && distinctBrand && !hasSpecPart(distinctBrand)) {
+    extraSpecs.push(`Brand: ${distinctBrand}`);
   }
   if (extraSpecs.length > 0) {
     spec = spec ? `${spec} | ${extraSpecs.join(' | ')}` : extraSpecs.join(' | ');
   }
 
-  const rawUnitCell = unitIdx !== undefined && cells[unitIdx] ? cells[unitIdx].trim() : '';
   const resolvedUnit =
     rawUnitCell ||
     extractUnitFromText(rawQty) ||
@@ -728,6 +877,7 @@ function parseSpreadsheetDeterministically({ spreadsheetData, documentText } = {
     }
 
     let sheetTableCount = 1;
+    let lastParentItemName = '';
     while (r < rows.length) {
       const cells = rows[r];
       const joined = cells.join(' ');
@@ -752,16 +902,23 @@ function parseSpreadsheetDeterministically({ spreadsheetData, documentText } = {
           tablesDetected += 1;
           explicitHeaderTables += 1;
           sheetTableCount += 1;
+          lastParentItemName = '';
           r += nextHeader.headerRowSpan;
           continue;
         }
       }
 
+      const rawDescIdx = currentColMap.get('itemDescription') ?? (currentColMap.get('sNo') === 0 ? 1 : 0);
+      const explicitRowName = String(cells[rawDescIdx] || '').trim();
       totalCandidateRows += 1;
       const item = buildItemFromRow(cells, currentColMap, {
         sheetName: sheet.name,
         sheetDeliveryDate: metadata.deliveryDate || '',
+        lastParentItemName,
       });
+      if (explicitRowName && item && !isNonItemSummaryRow(explicitRowName)) {
+        lastParentItemName = explicitRowName;
+      }
       if (item) {
         allItems.push(item);
         totalAcceptedRows += 1;
@@ -829,6 +986,12 @@ const SPREADSHEET_SCHEMA_MAP_RESPONSE_SCHEMA = Object.freeze({
           quantityCol: { type: 'INTEGER' },
           unitCol: { type: 'INTEGER', nullable: true },
           specificationCol: { type: 'INTEGER', nullable: true },
+          additionalSpecCols: {
+            type: 'ARRAY',
+            items: { type: 'INTEGER' },
+            nullable: true,
+          },
+          remarksCol: { type: 'INTEGER', nullable: true },
           itemCodeCol: { type: 'INTEGER', nullable: true },
           unitPriceCol: { type: 'INTEGER', nullable: true },
           totalPriceCol: { type: 'INTEGER', nullable: true },
@@ -882,6 +1045,8 @@ function buildSchemaMapPrompt(sheets, fileName, categoryBlock = '') {
   return `You are a spreadsheet column-schema mapper for an enterprise procurement RFQ system.
 Analyze the sample rows below (0-based row and column indices) and identify the column mapping for each procurement table.
 - If the sheet has tabular line items (columns for description + quantity), set "layout" to "tabular" and map exact 0-based column indices in "tables".
+- Never map a serial number / S.No / reference number column (e.g. 1, 1.01, 2.03) to "quantityCol".
+- Map technical specifications, material grades, dimensions, or combined Make/Spec columns to "specificationCol" (and any extra spec/detail columns to "additionalSpecCols"). Map notes/exclusions/Make-Remarks columns to "remarksCol". Use "brandCol" only for pure manufacturer/brand names.
 - If the sheet is NOT tabular (e.g., free-form paragraphs or multi-row vertical cards with no consistent columns), set "layout" to "unstructured" and return "tables": [].
 - Also extract document-level metadata (title, target delivery date in YYYY-MM-DD, delivery location/city/state/pincode, overall estimatedBudget if printed) and choose the single best majorCategory + minorCategory from the CATEGORY LIST.
 - Never invent prices or dates that are not shown.${categoryBlock}
@@ -943,6 +1108,7 @@ function applyAiSchemaMapToSheets(sheets, schemaMap, fallbackDeliveryDate = '') 
     const optionalFields = [
       ['unitCol', 'unit'],
       ['specificationCol', 'specification'],
+      ['remarksCol', 'remarks'],
       ['itemCodeCol', 'itemCode'],
       ['unitPriceCol', 'unitPrice'],
       ['totalPriceCol', 'totalPrice'],
@@ -959,20 +1125,40 @@ function applyAiSchemaMapToSheets(sheets, schemaMap, fallbackDeliveryDate = '') 
       }
     }
 
+    if (Array.isArray(table.additionalSpecCols)) {
+      const extraSpecs = table.additionalSpecCols.filter(
+        (idx) =>
+          typeof idx === 'number' &&
+          Number.isInteger(idx) &&
+          idx >= 0 &&
+          idx !== descCol &&
+          idx !== colMap.get('specification')
+      );
+      if (extraSpecs.length > 0) {
+        colMap.set('extraSpecCols', extraSpecs);
+      }
+    }
+
     if (typeof table.headerQuantityUnit === 'string' && table.headerQuantityUnit.trim()) {
       const normalized = normalizeUnit(table.headerQuantityUnit.trim());
       if (normalized) colMap.set('headerQuantityUnit', normalized);
     }
 
+    let lastParentItemName = '';
     for (let r = startRow; r < sheet.rows.length; r++) {
       const cells = sheet.rows[r];
       if (QUOTE_SECTION_PATTERN.test(cells.join(' '))) break;
       if (sheet.bannerRows && sheet.bannerRows.has(r)) continue;
 
+      const explicitRowName = String(cells[descCol] || '').trim();
       const item = buildItemFromRow(cells, colMap, {
         sheetName: sheet.name,
         sheetDeliveryDate: fallbackDeliveryDate,
+        lastParentItemName,
       });
+      if (explicitRowName && item && !isNonItemSummaryRow(explicitRowName)) {
+        lastParentItemName = explicitRowName;
+      }
       if (item) {
         allItems.push(item);
       }
@@ -986,6 +1172,143 @@ function applyAiSchemaMapToSheets(sheets, schemaMap, fallbackDeliveryDate = '') 
   );
 
   return allItems;
+}
+
+/** Format a single row array as a safe pipe-delimited line for LLM spreadsheet prompts. */
+function formatSpreadsheetRowForPrompt(row) {
+  return (Array.isArray(row) ? row : [])
+    .map((cell) => String(cell ?? '').replace(/\|/g, '/').trim())
+    .join(' | ');
+}
+
+/**
+ * Split structured sheets into bounded chunks for Full AI extraction while
+ * repeating the sheet name, active table header row(s), and a non-extracted
+ * previous-item context line on continuation chunks so sub-rows ("Same as above",
+ * "(Size ...)") never lose column alignment or parent context.
+ */
+function splitSpreadsheetIntoChunks(
+  sheets,
+  maxChars = SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS || 6000,
+  maxLines = SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES || 50
+) {
+  if (!Array.isArray(sheets) || sheets.length === 0) return [];
+
+  const safeMaxChars = Math.max(500, Number(maxChars) || 6000);
+  const safeMaxLines = Math.max(10, Number(maxLines) || 50);
+  const chunks = [];
+
+  for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+    const sheet = sheets[sIdx];
+    const rows = Array.isArray(sheet?.rows) ? sheet.rows : [];
+    if (rows.length === 0) continue;
+
+    const sheetLabel = String(sheet.name || `Sheet${sIdx + 1}`).trim();
+    const bannerSet = sheet.bannerRows instanceof Set
+      ? sheet.bannerRows
+      : new Set(Array.isArray(sheet.bannerRows) ? sheet.bannerRows : []);
+
+    let firstHeaderIdx = -1;
+    let firstHeaderSpan = 0;
+    for (let i = 0; i < rows.length; i++) {
+      if (QUOTE_SECTION_PATTERN.test(rows[i].join(' '))) break;
+      if (bannerSet.has(i)) continue;
+      const cand = isHeaderCandidate(rows[i], rows[i + 1]);
+      if (cand) {
+        firstHeaderIdx = i;
+        firstHeaderSpan = cand.headerRowSpan;
+        break;
+      }
+    }
+
+    const coverLimit = firstHeaderIdx >= 0
+      ? Math.min(firstHeaderIdx, SPREADSHEET_EXTRACTION_CONFIG.MAX_METADATA_HEADER_ROWS)
+      : 0;
+    const coverLines = [];
+    for (let i = 0; i < coverLimit; i++) {
+      const line = formatSpreadsheetRowForPrompt(rows[i]);
+      if (line.replace(/\|/g, '').trim()) coverLines.push(line);
+    }
+
+    let activeHeaderLines = firstHeaderIdx >= 0
+      ? rows.slice(firstHeaderIdx, firstHeaderIdx + firstHeaderSpan).map(formatSpreadsheetRowForPrompt)
+      : [];
+    const dataStartIdx = firstHeaderIdx >= 0 ? firstHeaderIdx + firstHeaderSpan : 0;
+
+    let currentLines = [`SHEET: ${sheetLabel}`, ...coverLines, ...activeHeaderLines];
+    let currentChars = currentLines.reduce((sum, l) => sum + l.length + 1, 0);
+    let dataLinesInChunk = 0;
+    let isContinuation = false;
+    let lastContextRow = '';
+
+    const flushChunk = () => {
+      if (dataLinesInChunk > 0) {
+        chunks.push({
+          sheetName: sheetLabel,
+          text: currentLines.join('\n'),
+          isContinuation,
+          headerLine: activeHeaderLines.join('\n'),
+        });
+      }
+    };
+
+    for (let r = dataStartIdx; r < rows.length; r++) {
+      const cells = rows[r];
+      const joined = cells.join(' ');
+      if (QUOTE_SECTION_PATTERN.test(joined)) break;
+
+      const line = formatSpreadsheetRowForPrompt(cells);
+      if (!line.replace(/\|/g, '').trim()) continue;
+
+      if (!bannerSet.has(r) && cells.length >= 2 && activeHeaderLines.length > 0) {
+        const nextHeader = isHeaderCandidate(cells, rows[r + 1]);
+        if (nextHeader && nextHeader.colMap.has('itemDescription') && nextHeader.colMap.has('quantity')) {
+          const nextHeaderLines = rows
+            .slice(r, r + nextHeader.headerRowSpan)
+            .map(formatSpreadsheetRowForPrompt);
+          if (dataLinesInChunk > 0) {
+            flushChunk();
+            isContinuation = true;
+            currentLines = [`SHEET: ${sheetLabel}`];
+            currentChars = currentLines[0].length + 1;
+            dataLinesInChunk = 0;
+            lastContextRow = '';
+          }
+          activeHeaderLines = nextHeaderLines;
+          currentLines.push(...nextHeaderLines);
+          currentChars += nextHeaderLines.reduce((sum, l) => sum + l.length + 1, 0);
+          r += nextHeader.headerRowSpan - 1;
+          continue;
+        }
+      }
+
+      if (
+        dataLinesInChunk > 0 &&
+        (dataLinesInChunk >= safeMaxLines || currentChars + line.length + 1 > safeMaxChars)
+      ) {
+        flushChunk();
+        isContinuation = true;
+        currentLines = [`SHEET: ${sheetLabel}`, ...activeHeaderLines];
+        if (lastContextRow) {
+          currentLines.push(`[CONTEXT ONLY - DO NOT RE-EXTRACT PREVIOUS ITEM]: ${lastContextRow}`);
+        }
+        currentChars = currentLines.reduce((sum, l) => sum + l.length + 1, 0);
+        dataLinesInChunk = 0;
+      }
+
+      currentLines.push(line);
+      currentChars += line.length + 1;
+      dataLinesInChunk += 1;
+
+      if (!bannerSet.has(r) && !isNonItemSummaryRow(cells.find((c) => String(c || '').trim()) || '') && line.length <= 400) {
+        lastContextRow = line;
+      }
+    }
+
+    flushChunk();
+  }
+
+  return chunks;
 }
 
 module.exports = {
@@ -1002,4 +1325,5 @@ module.exports = {
   buildSchemaMapPrompt,
   buildSpreadsheetMetadataPrompt,
   applyAiSchemaMapToSheets,
+  splitSpreadsheetIntoChunks,
 };
