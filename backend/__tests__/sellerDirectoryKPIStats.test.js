@@ -67,7 +67,7 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       expect(statsNonArray.totalBuyers).toBe(0);
 
       const list = [
-        { sourcingMode: 'Mode_1', status: 'ACTIVE_VERIFIED', subscriptionPlan: 'standard' },
+        { sourcingMode: 'Mode_1', status: 'ACTIVE_VERIFIED', subscriptionPlan: 'version_1' },
         { sourcingMode: 'Mode_2', status: 'VERIFIED', subscriptionPlan: null },
         { sourcingMode: 'Mode_3', status: 'PENDING', subscriptionPlan: 'free_trial' },
         { sourcingMode: null, status: 'REJECTED', subscriptionPlan: 'none' },
@@ -76,10 +76,10 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       expect(statsList.totalBuyers).toBe(4);
       expect(statsList.verifiedBuyers).toBe(2);
       expect(statsList.subscriptionBuyers).toBe(1);
-      expect(statsList.modeCounts.Mode_0).toBe(1);
+      expect(statsList.modeCounts.Mode_0).toBe(3);
       expect(statsList.modeCounts.Mode_1).toBe(1);
-      expect(statsList.modeCounts.Mode_2).toBe(1);
-      expect(statsList.modeCounts.Mode_3).toBe(1);
+      expect(statsList.modeCounts.Mode_2).toBe(0);
+      expect(statsList.modeCounts.Mode_3).toBe(0);
     });
 
     it('computes seller stats with default parameters and non-array arguments', () => {

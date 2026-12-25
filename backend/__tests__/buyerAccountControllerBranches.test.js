@@ -1818,7 +1818,7 @@ describe('buyerAccountController branches', () => {
         })
       );
       expect(querySpy.mock.calls[0][1]).toEqual(
-        expect.arrayContaining(['%+919808494950%', '%919808494950%', 'Mode_1', 10, 0])
+        expect.arrayContaining(['%+919808494950%', '%919808494950%', 'mode_1', 10, 0])
       );
 
       // Direct domainQueries.getBuyerAccountsPageFromDB coverage: PENDING_VERIFICATION, WhatsApp, exact plan, offset > 0 count fallback

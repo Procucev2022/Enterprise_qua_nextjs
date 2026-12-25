@@ -85,6 +85,7 @@ import {
   formatBuyerPlanLabel,
   isBuyerTrialActive,
   formatTrialIstDateTime,
+  resolveBuyerSourcingMode,
   LOADING_INDICATOR_SIZES,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -452,7 +453,7 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
       [RFQ_MODES.MODE_3]: 0,
     };
     buyerAccounts.forEach((b) => {
-      const m = b.sourcingMode;
+      const m = resolveBuyerSourcingMode(b, b.sourcingMode);
       if (counts[m] !== undefined) counts[m]++;
       else counts[RFQ_MODES.MODE_0]++;
     });
@@ -476,7 +477,8 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
         buyer.city?.toLowerCase().includes(q) ||
         buyer.primaryPlantLocation?.toLowerCase().includes(q);
 
-      const matchesMode = selectedMode === 'all' || buyer.sourcingMode === selectedMode;
+      const matchesMode =
+        selectedMode === 'all' || resolveBuyerSourcingMode(buyer, buyer.sourcingMode) === selectedMode;
 
             const matchesStatus =
         selectedStatus === 'all' ||
@@ -545,8 +547,8 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
           return valA.localeCompare(valB) * multiplier;
         }
         case 'sourcingMode': {
-          const valA = (a.sourcingMode || '').toLowerCase();
-          const valB = (b.sourcingMode || '').toLowerCase();
+          const valA = resolveBuyerSourcingMode(a, a.sourcingMode).toLowerCase();
+          const valB = resolveBuyerSourcingMode(b, b.sourcingMode).toLowerCase();
           return valA.localeCompare(valB) * multiplier;
         }
         case 'subscriptionPlan': {
@@ -667,7 +669,7 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
       key: 'sourcingMode',
       label: 'Sourcing Mode',
       render: (item) => {
-        const mode = String(item.sourcingMode || '');
+        const mode = resolveBuyerSourcingMode(item, String(item.sourcingMode || ''));
         return (
           <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
             {RFQ_MODE_LABELS[mode as keyof typeof RFQ_MODE_LABELS] || mode || 'Mode 0'}
@@ -1259,7 +1261,8 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
                 )
               ) : (
                 paginatedBuyers.map((buyer) => {
-                  const modeLabel = RFQ_MODE_LABELS[buyer.sourcingMode] || 'Mode 0';
+                  const effectiveMode = resolveBuyerSourcingMode(buyer, buyer.sourcingMode);
+                  const modeLabel = RFQ_MODE_LABELS[effectiveMode] || 'Mode 0';
                   const metrics = buyerMetricsMap.get(buyer.id);
                   const rfqCount = metrics?.rfqCount ?? (buyer.totalRFQsCreated || 0);
                   const spendNumeric = metrics?.spendNumeric ?? 0;

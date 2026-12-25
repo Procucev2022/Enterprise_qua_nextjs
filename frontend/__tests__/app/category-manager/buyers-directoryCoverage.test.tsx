@@ -651,6 +651,7 @@ describe('BuyersDirectory pagination', () => {
         organizationName: `Buyer ${position}`,
         corporateEmail: `buyer${position}@directory.example`,
         sourcingMode: RFQ_MODES.MODE_1,
+        subscriptionPlan: 'version_1',
         status: 'ACTIVE_VERIFIED',
       });
     });

@@ -214,13 +214,20 @@ export function resolveBuyerSourcingMode(
   let isExpired = false;
 
   if (typeof buyerAccountOrPlan === 'object' && buyerAccountOrPlan !== null) {
+    const requested = (preferredMode || buyerAccountOrPlan.sourcingMode || buyerAccountOrPlan.sourcing_mode || '').trim().toLowerCase();
     if (buyerAccountOrPlan.unlimitedRfqAccess || buyerAccountOrPlan.unlimitedAccess) {
-      const requested = (preferredMode || buyerAccountOrPlan.sourcingMode || buyerAccountOrPlan.sourcing_mode || '').trim().toLowerCase();
       if (['mode_0', 'v0', 'version_0'].includes(requested)) return RFQ_MODES.MODE_0;
       if (['mode_1', 'v1', 'version_1'].includes(requested)) return RFQ_MODES.MODE_1;
       if (['mode_2', 'v2', 'version_2'].includes(requested)) return RFQ_MODES.MODE_2;
       if (['mode_3', 'v3', 'version_3'].includes(requested)) return RFQ_MODES.MODE_3;
       return RFQ_MODES.MODE_3;
+    }
+
+    const trialModes = getActiveBuyerTrialModes(buyerAccountOrPlan);
+    if (trialModes.length > 0) {
+      const normalizedReq = normalizeSourcingMode(requested);
+      if (normalizedReq && trialModes.includes(normalizedReq)) return normalizedReq;
+      return trialModes[trialModes.length - 1];
     }
 
     plan = buyerAccountOrPlan.subscriptionPlan || buyerAccountOrPlan.activeSubscription || null;
@@ -291,6 +298,11 @@ export function resolveBuyerSourcingMode(
     }
     if (['version_0', 'v0', 'mode_0'].includes(normalized)) {
       return RFQ_MODES.MODE_0;
+    }
+    if (normalized.includes('unlimited') || normalized.includes('enterprise') || normalized.includes('growth') || normalized.includes('custom')) {
+      const requestedMode = normalizeSourcingMode(preferredMode || (typeof buyerAccountOrPlan === 'object' ? buyerAccountOrPlan?.sourcingMode : undefined));
+      if (requestedMode) return requestedMode;
+      return normalized.includes('unlimited') ? RFQ_MODES.MODE_3 : RFQ_MODES.MODE_1;
     }
   }
 
