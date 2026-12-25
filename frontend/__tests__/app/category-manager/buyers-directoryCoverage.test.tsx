@@ -229,9 +229,9 @@ describe('BuyersDirectory table rows', () => {
 
 describe('BuyersDirectory search and filters', () => {
   const searchBuyers = [
-    makeBuyer({ id: 'f-1', organizationName: 'Alpha Forge', contactPerson: 'Ravi Menon', corporateEmail: 'ravi@alpha.example', city: 'Pune', primaryPlantLocation: 'Chakan MIDC', sourcingMode: RFQ_MODES.MODE_1, status: 'ACTIVE_VERIFIED' }),
-    makeBuyer({ id: 'f-2', organizationName: 'Beta Works', contactPerson: 'Meera Iyer', corporateEmail: 'meera@beta.example', city: 'Pune', primaryPlantLocation: 'Talegaon Plant', sourcingMode: RFQ_MODES.MODE_2, status: 'ACTIVE' }),
-    makeBuyer({ id: 'f-3', organizationName: 'Gamma Mills', sourcingMode: RFQ_MODES.MODE_1, status: 'PENDING_VERIFICATION' }),
+    makeBuyer({ id: 'f-1', organizationName: 'Alpha Forge', contactPerson: 'Ravi Menon', corporateEmail: 'ravi@alpha.example', city: 'Pune', primaryPlantLocation: 'Chakan MIDC', subscriptionPlan: 'version_1', sourcingMode: RFQ_MODES.MODE_1, status: 'ACTIVE_VERIFIED' }),
+    makeBuyer({ id: 'f-2', organizationName: 'Beta Works', contactPerson: 'Meera Iyer', corporateEmail: 'meera@beta.example', city: 'Pune', primaryPlantLocation: 'Talegaon Plant', subscriptionPlan: 'version_2', sourcingMode: RFQ_MODES.MODE_2, status: 'ACTIVE' }),
+    makeBuyer({ id: 'f-3', organizationName: 'Gamma Mills', subscriptionPlan: 'version_1', sourcingMode: RFQ_MODES.MODE_1, status: 'PENDING_VERIFICATION' }),
   ];
 
   test('matches contact person, plant location and city ignoring case, skipping buyers without them', () => {
