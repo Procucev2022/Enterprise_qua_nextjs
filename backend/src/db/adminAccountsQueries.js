@@ -983,12 +983,6 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
   const phoneColumns = identityQueries.deriveUserPhoneColumns(phone);
   const cleanAccountEmail = String(account.email || '').trim();
   const cleanPhoneLast10 = String(phoneColumns.phoneLast10 || '').trim();
-  const userUpdateParams = [roleUuid, statusUuid, actorEmail, nowIso, account.id, phoneColumns.phoneDigits, cleanPhoneLast10];
-  let userWhereClause = 'WHERE uuid = $5';
-  if (cleanAccountEmail && cleanPhoneLast10) {
-    userUpdateParams.push(cleanAccountEmail);
-    userWhereClause = `WHERE uuid = $5 OR (lower(username) = lower($${userUpdateParams.length}) AND phone_last10 = $7)`;
-  }
   const statements = [
     {
       text: `UPDATE "user"
@@ -1000,10 +994,25 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
                     is_approved = ${activeTrueSql},
                     last_modified_by = $3,
                     last_modified_ts = $4
-              ${userWhereClause}`,
-      params: userUpdateParams,
+              WHERE uuid = $5`,
+      params: [roleUuid, statusUuid, actorEmail, nowIso, account.id, phoneColumns.phoneDigits, cleanPhoneLast10],
     },
   ];
+  if (cleanAccountEmail && cleanPhoneLast10) {
+    statements.push({
+      text: `UPDATE "user"
+                SET role_uuid = $1,
+                    client_status_uuid = $2,
+                    is_active = ${activeTrueSql},
+                    is_approved = ${activeTrueSql},
+                    last_modified_by = $3,
+                    last_modified_ts = $4
+              WHERE lower(username) = lower($5)
+                AND phone_last10 = $6
+                AND uuid <> $7`,
+      params: [roleUuid, statusUuid, actorEmail, nowIso, cleanAccountEmail, cleanPhoneLast10, account.id],
+    });
+  }
 
   if (account.organizationId) {
     statements.push({
