@@ -18,8 +18,12 @@ const {
   BUYER_UPLOADED_SQL_PG,
   NETWORK_SUPPLIER_SQL_PG,
   SELLER_KPI_COLUMNS_D1,
+  buildEffectiveBuyerModeSql,
 } = require('./vendorKpiSql');
-const { reconcileBuyerSubscriptionFields } = require('../config/constants');
+const {
+  reconcileBuyerSubscriptionFields,
+  resolveBuyerSourcingMode,
+} = require('../config/constants');
 
 const KPI_LOCAL_CACHE_TTL_MS = 5 * 60 * 1000;
 const RFQ_KPI_CACHE_TTL_MS = 30 * 1000;
@@ -147,6 +151,8 @@ function isPaidVendorRecord(v) {
 function isPaidBuyerRecord(b) {
   if (!b) return false;
   const raw = b.raw && typeof b.raw === 'object' ? b.raw : {};
+  const subStatus = String(b.subscriptionStatus || raw.subscriptionStatus || '').toLowerCase().trim();
+  if (subStatus === 'expired' || subStatus === 'inactive') return false;
   const plan = String(b.subscriptionPlan || raw.subscriptionPlan || b.plan || raw.plan || '').toLowerCase().trim();
   const tier = String(b.subscriptionTier || raw.subscriptionTier || '').toLowerCase().trim();
   const isSub =
@@ -166,9 +172,16 @@ function computeBuyerKPIStatsFromAccounts(buyers = []) {
   const list = Array.isArray(buyers) ? buyers.filter(Boolean) : [];
   const modeCounts = { Mode_0: 0, Mode_1: 0, Mode_2: 0, Mode_3: 0 };
   for (const b of list) {
-    const m = b.sourcingMode || 'Mode_0';
-    if (modeCounts[m] !== undefined) modeCounts[m]++;
-    else modeCounts.Mode_0++;
+    const effective = resolveBuyerSourcingMode(b, b.sourcingMode);
+    const key =
+      effective === 'mode_1'
+        ? 'Mode_1'
+        : effective === 'mode_2'
+          ? 'Mode_2'
+          : effective === 'mode_3'
+            ? 'Mode_3'
+            : 'Mode_0';
+    modeCounts[key]++;
   }
   return {
     totalBuyers: list.length,
@@ -200,8 +213,8 @@ function computeSellerKPIStatsFromVendors(vendors = []) {
   };
 }
 
-const PAID_BUYER_SQL_PG = `((raw->>'subscriptionPlan' IS NOT NULL AND lower(raw->>'subscriptionPlan') NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (raw->>'subscriptionTier' IS NOT NULL AND lower(raw->>'subscriptionTier') NOT LIKE '%free%') OR raw->>'isSubscribed' = 'true' OR raw->>'unlimitedRfqAccess' = 'true' OR raw->>'unlimitedAccess' = 'true')`;
-const PAID_BUYER_SQL_D1 = `((json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionPlan')) NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (json_extract(raw, '$.subscriptionTier') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionTier')) NOT LIKE '%free%') OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true' OR json_extract(raw, '$.unlimitedRfqAccess') = 1 OR json_extract(raw, '$.unlimitedRfqAccess') = 'true' OR json_extract(raw, '$.unlimitedAccess') = 1 OR json_extract(raw, '$.unlimitedAccess') = 'true')`;
+const PAID_BUYER_SQL_PG = `(lower(coalesce(raw->>'subscriptionStatus', '')) NOT IN ('expired', 'inactive') AND ((raw->>'subscriptionPlan' IS NOT NULL AND lower(raw->>'subscriptionPlan') NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (raw->>'subscriptionTier' IS NOT NULL AND lower(raw->>'subscriptionTier') NOT LIKE '%free%') OR raw->>'isSubscribed' = 'true' OR raw->>'unlimitedRfqAccess' = 'true' OR raw->>'unlimitedAccess' = 'true'))`;
+const PAID_BUYER_SQL_D1 = `(lower(coalesce(json_extract(raw, '$.subscriptionStatus'), '')) NOT IN ('expired', 'inactive') AND ((json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionPlan')) NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (json_extract(raw, '$.subscriptionTier') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionTier')) NOT LIKE '%free%') OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true' OR json_extract(raw, '$.unlimitedRfqAccess') = 1 OR json_extract(raw, '$.unlimitedRfqAccess') = 'true' OR json_extract(raw, '$.unlimitedAccess') = 1 OR json_extract(raw, '$.unlimitedAccess') = 'true'))`;
 
 function buildPaidBuyerAliasSql(dialect, alias) {
   const base = dialect === 'd1' ? PAID_BUYER_SQL_D1 : PAID_BUYER_SQL_PG;
@@ -298,10 +311,10 @@ const BUYER_KPI_PG_SQL = `
       THEN 1
     END)::int AS verified_buyers,
     (SELECT COUNT(*)::int FROM buyer_accounts sb WHERE ${buildPaidBuyerAliasSql('pg', 'sb')}) AS subscription_buyers,
-    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_0' OR b.raw->>'sourcingMode' IS NULL THEN 1 END)::int AS mode_0,
-    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_1' THEN 1 END)::int AS mode_1,
-    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_2' THEN 1 END)::int AS mode_2,
-    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_3' THEN 1 END)::int AS mode_3
+    COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('pg', 'b')} = 'mode_0' THEN 1 END)::int AS mode_0,
+    COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('pg', 'b')} = 'mode_1' THEN 1 END)::int AS mode_1,
+    COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('pg', 'b')} = 'mode_2' THEN 1 END)::int AS mode_2,
+    COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('pg', 'b')} = 'mode_3' THEN 1 END)::int AS mode_3
   FROM "user" u
   JOIN role r ON r.uuid = u.role_uuid
   LEFT JOIN buyer_accounts b ON b.id = u.uuid
@@ -317,10 +330,10 @@ const BUYER_KPI_D1_SQL = `
       THEN 1
     END) AS INTEGER) AS verified_buyers,
     (SELECT CAST(COUNT(*) AS INTEGER) FROM buyer_accounts sb WHERE ${buildPaidBuyerAliasSql('d1', 'sb')}) AS subscription_buyers,
-    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_0' OR json_extract(b.raw, '$.sourcingMode') IS NULL THEN 1 END) AS INTEGER) AS mode_0,
-    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_1' THEN 1 END) AS INTEGER) AS mode_1,
-    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_2' THEN 1 END) AS INTEGER) AS mode_2,
-    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_3' THEN 1 END) AS INTEGER) AS mode_3
+    CAST(COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('d1', 'b')} = 'mode_0' THEN 1 END) AS INTEGER) AS mode_0,
+    CAST(COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('d1', 'b')} = 'mode_1' THEN 1 END) AS INTEGER) AS mode_1,
+    CAST(COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('d1', 'b')} = 'mode_2' THEN 1 END) AS INTEGER) AS mode_2,
+    CAST(COUNT(CASE WHEN ${buildEffectiveBuyerModeSql('d1', 'b')} = 'mode_3' THEN 1 END) AS INTEGER) AS mode_3
   FROM "user" u
   JOIN role r ON r.uuid = u.role_uuid
   LEFT JOIN buyer_accounts b ON b.id = u.uuid
@@ -706,6 +719,7 @@ module.exports = {
   PAID_VENDOR_SQL_PG,
   PAID_VENDOR_SQL_D1,
   buildPaidRfqPredicateSql,
+  buildEffectiveBuyerModeSql,
   isPaidBuyerRecord,
   isPaidVendorRecord,
   computeBuyerKPIStatsFromAccounts,

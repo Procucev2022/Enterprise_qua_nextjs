@@ -77,6 +77,7 @@ describe('BuyersDirectory Component Suite', () => {
       contactPerson: 'Anil Kumar',
       corporateEmail: 'anil@bel.co.in',
       sourcingMode: RFQ_MODES.MODE_3,
+      subscriptionPlan: 'version_3',
       status: 'ACTIVE',
       supportedMajorCategories: undefined,
     },
@@ -1125,6 +1126,137 @@ describe('BuyersDirectory Component Suite', () => {
         modeCounts: { mode_1: 2, mode_2: 1 },
       });
       pageMock.mockResolvedValue({ success: false, data: [] });
+    });
+
+    test('renders full-width toolbar and expanded flex-1 search input without max-w cap', () => {
+      render(<BuyersDirectory />);
+      const toolbar = screen.getByTestId('buyers-directory-toolbar');
+      const searchWrapper = screen.getByTestId('buyers-directory-search-wrapper');
+      expect(toolbar.className).toContain('w-full');
+      expect(searchWrapper.className).toContain('flex-1');
+      expect(searchWrapper.className).toContain('min-w-[260px]');
+      expect(searchWrapper.className).not.toContain('max-w-sm');
+    });
+
+    test('normalizes legacy free_trial and expired modes to Mode 0 while preserving active paid and active trial modes', () => {
+      const futureEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const pastEnd = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+      (useApp as jest.Mock).mockReturnValue({
+        buyerAccounts: [
+          {
+            id: 'b-legacy-free',
+            organizationName: 'Legacy Free Trial Co',
+            contactPerson: 'Asha',
+            corporateEmail: 'asha@legacyfree.com',
+            mobileNumber: '+919000000001',
+            city: 'Pune',
+            sourcingMode: RFQ_MODES.MODE_2,
+            subscriptionPlan: 'free_trial',
+            remainingFreeRFQs: 5,
+            totalRFQsCreated: 0,
+            totalSpend: '₹0',
+            status: 'ACTIVE_VERIFIED',
+          },
+          {
+            id: 'b-expired-paid',
+            organizationName: 'Expired Paid Co',
+            contactPerson: 'Ravi',
+            corporateEmail: 'ravi@expired.com',
+            mobileNumber: '+919000000002',
+            city: 'Mumbai',
+            sourcingMode: RFQ_MODES.MODE_1,
+            subscriptionPlan: 'version_1',
+            subscriptionStatus: 'expired',
+            remainingFreeRFQs: 0,
+            totalRFQsCreated: 1,
+            totalSpend: '₹0',
+            status: 'ACTIVE_VERIFIED',
+          },
+          {
+            id: 'b-active-paid',
+            organizationName: 'Active Paid V1 Co',
+            contactPerson: 'Meera',
+            corporateEmail: 'meera@activev1.com',
+            mobileNumber: '+919000000003',
+            city: 'Delhi',
+            sourcingMode: RFQ_MODES.MODE_1,
+            subscriptionPlan: 'version_1',
+            remainingFreeRFQs: 0,
+            totalRFQsCreated: 2,
+            totalSpend: '₹1,00,000',
+            status: 'ACTIVE_VERIFIED',
+          },
+          {
+            id: 'b-active-trial',
+            organizationName: 'Active Trial M2 Co',
+            contactPerson: 'Kiran',
+            corporateEmail: 'kiran@trialm2.com',
+            mobileNumber: '+919000000004',
+            city: 'Bengaluru',
+            sourcingMode: RFQ_MODES.MODE_0,
+            subscriptionPlan: 'free_trial',
+            trialActive: true,
+            trialMode: RFQ_MODES.MODE_2,
+            trialEndDate: futureEnd,
+            remainingFreeRFQs: 5,
+            totalRFQsCreated: 0,
+            totalSpend: '₹0',
+            status: 'ACTIVE_VERIFIED',
+          },
+          {
+            id: 'b-expired-trial',
+            organizationName: 'Expired Trial Co',
+            contactPerson: 'Neha',
+            corporateEmail: 'neha@exptrial.com',
+            mobileNumber: '+919000000005',
+            city: 'Chennai',
+            sourcingMode: RFQ_MODES.MODE_2,
+            subscriptionPlan: 'free_trial',
+            trialActive: true,
+            trialMode: RFQ_MODES.MODE_2,
+            trialEndDate: pastEnd,
+            remainingFreeRFQs: 5,
+            totalRFQsCreated: 0,
+            totalSpend: '₹0',
+            status: 'ACTIVE_VERIFIED',
+          },
+        ] as unknown as BuyerAccount[],
+        rfqs: [],
+        auditLogs: [],
+      });
+
+      render(<BuyersDirectory />);
+
+      const legacyRow = screen.getByText('Legacy Free Trial Co').closest('tr')!;
+      expect(within(legacyRow).getByText('Mode 0')).toBeInTheDocument();
+      expect(within(legacyRow).queryByText('Mode 2')).not.toBeInTheDocument();
+
+      const expiredPaidRow = screen.getByText('Expired Paid Co').closest('tr')!;
+      expect(within(expiredPaidRow).getByText('Mode 0')).toBeInTheDocument();
+      expect(within(expiredPaidRow).queryByText('Mode 1')).not.toBeInTheDocument();
+
+      const expiredTrialRow = screen.getByText('Expired Trial Co').closest('tr')!;
+      expect(within(expiredTrialRow).getByText('Mode 0')).toBeInTheDocument();
+
+      const activePaidRow = screen.getByText('Active Paid V1 Co').closest('tr')!;
+      expect(within(activePaidRow).getByText('Mode 1')).toBeInTheDocument();
+
+      const activeTrialRow = screen.getByText('Active Trial M2 Co').closest('tr')!;
+      expect(within(activeTrialRow).getByText('Free Trial')).toBeInTheDocument();
+      expect(within(activeTrialRow).getByText('Trial: Mode 2')).toBeInTheDocument();
+
+      const modeSelect = screen.getByDisplayValue('All Sourcing Modes');
+      fireEvent.change(modeSelect, { target: { value: RFQ_MODES.MODE_2 } });
+      expect(screen.getByText('Active Trial M2 Co')).toBeInTheDocument();
+      expect(screen.queryByText('Legacy Free Trial Co')).not.toBeInTheDocument();
+      expect(screen.queryByText('Expired Trial Co')).not.toBeInTheDocument();
+
+      fireEvent.change(modeSelect, { target: { value: RFQ_MODES.MODE_0 } });
+      expect(screen.getByText('Legacy Free Trial Co')).toBeInTheDocument();
+      expect(screen.getByText('Expired Paid Co')).toBeInTheDocument();
+      expect(screen.getByText('Expired Trial Co')).toBeInTheDocument();
+      expect(screen.queryByText('Active Paid V1 Co')).not.toBeInTheDocument();
     });
   });
 });

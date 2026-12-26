@@ -8,6 +8,8 @@ import {
   ArrowUpDown,
   ArrowLeftRight,
   Database,
+  Eye,
+  EyeOff,
   Filter,
   Lock,
   Plus,
@@ -231,6 +233,12 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
   const [createFormErrors, setCreateFormErrors] = useState<Record<string, string>>({});
   const [createSubmitError, setCreateSubmitError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState<boolean>(false);
+  const [showCreatePassword, setShowCreatePassword] = useState<boolean>(false);
+
+  const closeCreateModal = useCallback(() => {
+    setShowCreatePassword(false);
+    setIsCreateModalOpen(false);
+  }, []);
 
   const [convertingAccountId, setConvertingAccountId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminAccountRecord | null>(null);
@@ -431,7 +439,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
         'success'
       );
       setCreateForm(INITIAL_CREATE_FORM);
-      setIsCreateModalOpen(false);
+      closeCreateModal();
     } finally {
       setIsCreating(false);
     }
@@ -842,6 +850,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
               onClick={() => {
                 setCreateFormErrors({});
                 setCreateSubmitError(null);
+                setShowCreatePassword(false);
                 setIsCreateModalOpen(true);
               }}
               className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
@@ -1098,7 +1107,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
               </div>
               <button
                 type="button"
-                onClick={() => setIsCreateModalOpen(false)}
+                onClick={closeCreateModal}
                 aria-label="Close modal"
                 className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
               >
@@ -1220,21 +1229,32 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="create-account-password">
                   {STRINGS.fieldPasswordLabel}
                 </label>
-                <input
-                  id="create-account-password"
-                  type="password"
-                  value={createForm.password || ''}
-                  onChange={(e) => setCreateForm((prev) => ({ ...prev, password: e.target.value }))}
-                  placeholder={STRINGS.fieldPasswordPlaceholder}
-                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                />
+                <div className="relative">
+                  <input
+                    id="create-account-password"
+                    type={showCreatePassword ? 'text' : 'password'}
+                    value={createForm.password || ''}
+                    onChange={(e) => setCreateForm((prev) => ({ ...prev, password: e.target.value }))}
+                    placeholder={STRINGS.fieldPasswordPlaceholder}
+                    className="w-full h-9 pl-2.5 pr-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCreatePassword((prev) => !prev)}
+                    aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showCreatePassword}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer focus:outline-none focus:text-purple-600 dark:focus:text-purple-400"
+                  >
+                    {showCreatePassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
                 <FieldError message={createFormErrors.password} />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
+                  onClick={closeCreateModal}
                   className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold hover:bg-slate-50 cursor-pointer"
                 >
                   {STRINGS.cancelButton}

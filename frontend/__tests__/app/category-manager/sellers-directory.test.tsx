@@ -994,5 +994,15 @@ describe('SellersDirectory Component Suite', () => {
       }
     });
 
+    test('renders full-width toolbar and expanded flex-1 search input without max-w cap', () => {
+      render(<SellersDirectory />);
+      const toolbar = screen.getByTestId('sellers-directory-toolbar');
+      const searchWrapper = screen.getByTestId('sellers-directory-search-wrapper');
+      expect(toolbar.className).toContain('w-full');
+      expect(searchWrapper.className).toContain('flex-1');
+      expect(searchWrapper.className).toContain('min-w-[260px]');
+      expect(searchWrapper.className).not.toContain('max-w-sm');
+    });
+
   });
 });

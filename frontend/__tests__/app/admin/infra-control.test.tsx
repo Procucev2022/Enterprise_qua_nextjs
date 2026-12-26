@@ -1094,4 +1094,36 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.click(within(modal).getByTestId('create-account-submit-btn'));
     await waitFor(() => expect(screen.queryByTestId('create-account-modal')).not.toBeInTheDocument());
   });
+
+  test('toggles Initial Password visibility with eye button without submitting and resets on close/reopen', async () => {
+    render(
+      <AppProvider>
+        <InfraControl />
+      </AppProvider>
+    );
+    fireEvent.click(await screen.findByTestId('create-account-btn'));
+    const modal = await screen.findByTestId('create-account-modal');
+
+    const passwordInput = within(modal).getByLabelText(/Initial Password/i) as HTMLInputElement;
+    expect(passwordInput.type).toBe('password');
+
+    const toggleBtn = within(modal).getByRole('button', { name: 'Show password' });
+    expect(toggleBtn).toHaveAttribute('type', 'button');
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(toggleBtn);
+    expect(passwordInput.type).toBe('text');
+    const hideBtn = within(modal).getByRole('button', { name: 'Hide password' });
+    expect(hideBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('create-account-modal')).toBeInTheDocument();
+
+    // Close modal and reopen -> password visibility resets to hidden
+    fireEvent.click(within(modal).getByRole('button', { name: 'Close modal' }));
+    await waitFor(() => expect(screen.queryByTestId('create-account-modal')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('create-account-btn'));
+    const reopenedModal = await screen.findByTestId('create-account-modal');
+    expect((within(reopenedModal).getByLabelText(/Initial Password/i) as HTMLInputElement).type).toBe('password');
+    expect(within(reopenedModal).getByRole('button', { name: 'Show password' })).toHaveAttribute('aria-pressed', 'false');
+  });
 });

@@ -142,6 +142,52 @@ describe('Unified Buyers Directory KPI & modal SQL (real SQLite)', () => {
     expect(searchedRfqs.totalCount).toBe(1);
     const pastEndRfqs = await directoryKPIQueries.getDirectoryRfqsPageFromDB({ bucket: 'paid', limit: 10, offset: 50 });
     expect(pastEndRfqs.totalCount).toBe(4);
+
+    // Effective mode normalization in SQL + paged mapper:
+    // Insert legacy free_trial with stored mode_2, expired version_1, and active Mode 2 trial
+    const domainQueries = require('../src/db/domainQueries');
+    const futureTrialEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const pastTrialEnd = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    const insertExtraBuyer = sqliteDb.prepare('INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, raw) VALUES (?, ?, ?, 1, ?, ?)');
+
+    insertUser.run('u-leg-free', 'legfree@example.com', 'legfree@example.com', 'x', 'org-leg-free', 'role-buyer');
+    insertExtraBuyer.run('u-leg-free', 'legfree@example.com', 'ACTIVE_VERIFIED', '2026-12-22 00:00:00', JSON.stringify({
+      id: 'u-leg-free', corporateEmail: 'legfree@example.com', organizationName: 'Legacy Free Mode2', subscriptionPlan: 'free_trial', sourcingMode: 'mode_2',
+    }));
+
+    insertUser.run('u-exp-v1', 'expv1@example.com', 'expv1@example.com', 'x', 'org-exp-v1', 'role-buyer');
+    insertExtraBuyer.run('u-exp-v1', 'expv1@example.com', 'ACTIVE_VERIFIED', '2026-12-22 00:00:00', JSON.stringify({
+      id: 'u-exp-v1', corporateEmail: 'expv1@example.com', organizationName: 'Expired Paid V1', subscriptionPlan: 'version_1', subscriptionStatus: 'expired', sourcingMode: 'mode_1',
+    }));
+
+    insertUser.run('u-act-trial', 'acttrial@example.com', 'acttrial@example.com', 'x', 'org-act-trial', 'role-buyer');
+    insertExtraBuyer.run('u-act-trial', 'acttrial@example.com', 'ACTIVE_VERIFIED', '2026-12-22 00:00:00', JSON.stringify({
+      id: 'u-act-trial', corporateEmail: 'acttrial@example.com', organizationName: 'Active Trial Mode2', subscriptionPlan: 'free_trial', sourcingMode: 'mode_0', trialActive: 1, trialMode: 'mode_2', trialEndDate: futureTrialEnd,
+    }));
+
+    insertUser.run('u-exp-trial', 'exptrial@example.com', 'exptrial@example.com', 'x', 'org-exp-trial', 'role-buyer');
+    insertExtraBuyer.run('u-exp-trial', 'exptrial@example.com', 'ACTIVE_VERIFIED', '2026-12-22 00:00:00', JSON.stringify({
+      id: 'u-exp-trial', corporateEmail: 'exptrial@example.com', organizationName: 'Expired Trial Mode2', subscriptionPlan: 'free_trial', sourcingMode: 'mode_2', trialActive: 1, trialMode: 'mode_2', trialEndDate: pastTrialEnd,
+    }));
+
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
+    const kpiAfter = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+    // Active trial is NOT counted as a paid subscription buyer
+    expect(kpiAfter.subscriptionBuyers).toBe(4);
+    expect(kpiAfter.modeCounts.Mode_2).toBe(1); // u-act-trial (NOT u-leg-free or u-exp-trial)
+
+    const mode2Page = await domainQueries.getBuyerAccountsPageFromDB({ mode: 'mode_2', limit: 50, offset: 0 });
+    expect(mode2Page.accounts.map((a) => a.id)).toContain('u-act-trial');
+    expect(mode2Page.accounts.map((a) => a.id)).not.toContain('u-leg-free');
+    expect(mode2Page.accounts.map((a) => a.id)).not.toContain('u-exp-trial');
+
+    const mode0Page = await domainQueries.getBuyerAccountsPageFromDB({ mode: 'mode_0', search: 'Legacy Free Mode2', limit: 10, offset: 0 });
+    expect(mode0Page.accounts).toHaveLength(1);
+    expect(mode0Page.accounts[0].sourcingMode).toBe('mode_0');
+
+    const { buildEffectiveBuyerModeSql } = require('../src/db/vendorKpiSql');
+    expect(buildEffectiveBuyerModeSql('d1')).toContain("json_extract(b.raw, '$.subscriptionPlan')");
   });
 
   test('counts & pages subscription vendors using PAID_VENDOR_SQL_D1 partial index', async () => {

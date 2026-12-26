@@ -22,6 +22,7 @@ const vendorQuoteCreditQueries = require('./vendorQuoteCreditQueries');
 const vendorQuoteSubmissionQueries = require('./vendorQuoteSubmissionQueries');
 const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
 const vendorSearchTextQueries = require('./vendorSearchTextQueries');
+const { buildEffectiveBuyerModeSql } = require('./vendorKpiSql');
 const { queryCache } = require('./queryCache');
 const {
   INDIAN_STATES,
@@ -53,6 +54,7 @@ const {
   expandCategoryDashVariants,
   isVendorInactive,
   reconcileBuyerSubscriptionFields,
+  resolveBuyerSourcingMode,
 } = require('../config/constants');
 const { logger } = require('../services/loggerService');
 
@@ -4016,7 +4018,7 @@ function mapPagedBuyerUserRow(row) {
   const createdAt = rawAccount?.createdAt || row.b_created_at || row.user_created_ts || new Date().toISOString();
 
   if (rawAccount) {
-    return reconcileBuyerSubscriptionFields({
+    const reconciled = reconcileBuyerSubscriptionFields({
       ...rawAccount,
       id: rawAccount.id || row.user_uuid,
       organizationId: rawAccount.organizationId || row.org_uuid || undefined,
@@ -4026,11 +4028,20 @@ function mapPagedBuyerUserRow(row) {
       mobileNumber: phone || rawAccount.mobileNumber || '',
       city: rawAccount.city || row.org_city || '',
       status,
-      sourcingMode: rawAccount.sourcingMode || 'Mode_0',
+      sourcingMode: rawAccount.sourcingMode || 'mode_0',
       subscriptionPlan: rawAccount.subscriptionPlan || 'free_trial',
       sourceType: rawAccount.sourceType || row.user_source_type || 'WEB_APP',
       createdAt,
     });
+    const effectiveMode = resolveBuyerSourcingMode(reconciled, reconciled.sourcingMode);
+    if (reconciled.sourcingMode === effectiveMode) {
+      return reconciled;
+    }
+    return {
+      ...reconciled,
+      rawSourcingMode: reconciled.sourcingMode,
+      sourcingMode: effectiveMode,
+    };
   }
 
   return {
@@ -4045,7 +4056,7 @@ function mapPagedBuyerUserRow(row) {
     state: row.org_state || '',
     country: row.org_country || 'India',
     status,
-    sourcingMode: 'Mode_0',
+    sourcingMode: 'mode_0',
     subscriptionPlan: 'free_trial',
     remainingFreeRFQs: 5,
     totalRFQsCreated: 0,
@@ -4065,7 +4076,7 @@ function buildBuyerPageFilters(dialect, opts) {
   const phoneExpr = `lower(coalesce(${jsonText('b.raw', 'mobileNumber')}, ${jsonText('b.raw', 'phone')}, u.phone, o.organization_phonenumber, ''))`;
   const cityExpr = `lower(coalesce(${jsonText('b.raw', 'city')}, o.city, ''))`;
   const plantExpr = `lower(coalesce(${jsonText('b.raw', 'primaryPlantLocation')}, ''))`;
-  const modeExpr = `coalesce(nullif(${jsonText('b.raw', 'sourcingMode')}, ''), 'Mode_0')`;
+  const modeExpr = buildEffectiveBuyerModeSql(dialect, 'b');
   const planExpr = `lower(coalesce(nullif(${jsonText('b.raw', 'subscriptionPlan')}, ''), 'free_trial'))`;
   const sourceExpr = `lower(coalesce(${jsonText('b.raw', 'sourceType')}, ${jsonText('b.raw', 'accountSource')}, u.source_type, ''))`;
   const activeExpr = isD1 ? 'COALESCE(u.is_active, 1) = 1' : 'COALESCE(u.is_active, true) = true';
@@ -4107,7 +4118,7 @@ function buildBuyerPageFilters(dialect, opts) {
   }
 
   if (opts.mode && opts.mode !== 'all') {
-    const pMode = bindParam(opts.mode);
+    const pMode = bindParam(String(opts.mode).trim().toLowerCase());
     clauses.push(`${modeExpr} = ${pMode}`);
   }
 
