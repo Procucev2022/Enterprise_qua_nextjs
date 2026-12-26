@@ -1873,7 +1873,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (Number.isFinite(subExpiryMs) && subExpiryMs <= Date.now());
     const paidPlans = new Set(['version_1', 'version_2', 'version_3']);
     const upgradedPaidPlan =
-      !isExpired && !isExplicitFreePlan && paidPlans.has(rawPlan)
+      !isExpired && !isExplicitFreePlan
         ? resolveBuyerPlanFromSubscriptionMode(activeBuyerAccount.subscriptionMode || activeBuyerAccount.mode)
         : null;
     if (hasUnlimited && !isExpired) {
