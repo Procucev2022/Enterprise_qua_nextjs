@@ -124,7 +124,7 @@ const mockBuyer: BuyerAccount = {
   industrySector: 'Information Technology',
   accountSource: 'web_registration',
   sourcingMode: 'mode_1',
-  subscriptionPlan: 'free_trial',
+  subscriptionPlan: 'version_1',
   remainingFreeRFQs: 5,
   totalSpend: '₹0',
   totalRFQsCreated: 2,
@@ -717,20 +717,21 @@ describe('BuyerDossierDrawer branch coverage', () => {
   });
 
   describe('sourcing mode and RFQ labels', () => {
-    it('shows a dash for an unknown buyer sourcing mode on the profile and credit tabs', async () => {
+    it('falls back to Mode 0 for an unknown buyer sourcing mode and missing plan on the profile and credit tabs', async () => {
       const unknownModeBuyer = {
         ...mockBuyer,
+        subscriptionPlan: '' as unknown as BuyerAccount['subscriptionPlan'],
         sourcingMode: 'unknown_mode' as unknown as BuyerAccount['sourcingMode'],
       };
       const { unmount } = render(<BuyerDossierDrawer buyer={unknownModeBuyer} onClose={onCloseMock} />);
 
-      expect(screen.getAllByText(UI_STRINGS.dataLoad.emptyCell).length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Mode 0').length).toBeGreaterThan(0);
       unmount();
 
       render(<BuyerDossierDrawer buyer={unknownModeBuyer} onClose={onCloseMock} initialTab="credits" />);
 
       expect(await screen.findByText(UI_STRINGS.buyerDirectory.dossier.credit.totalAllocated)).toBeInTheDocument();
-      expect(screen.getAllByText(UI_STRINGS.dataLoad.emptyCell).length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Mode 0').length).toBeGreaterThan(0);
     });
 
     it('shows dashes for an RFQ with no mode, vendor, entity or quote lists when its popup opens', async () => {

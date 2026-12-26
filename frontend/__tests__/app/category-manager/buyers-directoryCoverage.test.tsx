@@ -390,7 +390,7 @@ describe('BuyersDirectory dossier profile', () => {
   test('shows the formatted registration time and mode badge in the dossier header', () => {
     const createdDate = '2026-03-04T05:06:07Z';
     mockStore({
-      buyerAccounts: [makeBuyer({ id: 'dated-1', organizationName: 'Dated Co', createdDate, sourcingMode: RFQ_MODES.MODE_3 })],
+      buyerAccounts: [makeBuyer({ id: 'dated-1', organizationName: 'Dated Co', createdDate, sourcingMode: RFQ_MODES.MODE_3, subscriptionPlan: 'version_3' })],
     });
     render(<BuyersDirectory />);
 
@@ -419,7 +419,7 @@ describe('BuyersDirectory dossier profile', () => {
     expect(contact.getByText('sparse@profile.example')).toBeInTheDocument();
     // Contact person, phone and location are not recorded, so each one shows a dash.
     expect(contact.getAllByText(UI_STRINGS.dataLoad.emptyCell)).toHaveLength(3);
-    expect(screen.getByText('Sourcing Mode:').parentElement).toHaveTextContent(`Sourcing Mode: ${UI_STRINGS.dataLoad.emptyCell}`);
+    expect(screen.getByText('Sourcing Mode:').parentElement).toHaveTextContent(`Sourcing Mode: ${RFQ_MODE_LABELS[RFQ_MODES.MODE_0]}`);
     expect(screen.getByText('Subscription Tier:').parentElement).toHaveTextContent(`Subscription Tier: ${UI_STRINGS.dataLoad.emptyCell}`);
     expect(screen.getByText('Status:').parentElement).toHaveTextContent(`Status: ${UI_STRINGS.dataLoad.emptyCell}`);
     expect(screen.getByText('Last Synced:').parentElement).toHaveTextContent(`Last Synced: ${UI_STRINGS.dataLoad.emptyCell}`);

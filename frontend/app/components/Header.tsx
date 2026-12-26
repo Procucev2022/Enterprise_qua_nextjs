@@ -432,7 +432,7 @@ export default function Header() {
                     : null
                   : null;
 
-                if (!activePlanBadgeLabel) {
+                if (!hasActivePaidPlan || !activePlanBadgeLabel) {
                   return (
                     <div className="flex items-center gap-1.5">
                       <div

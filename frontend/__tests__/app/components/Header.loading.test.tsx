@@ -235,5 +235,63 @@ describe('Header loading states', () => {
       expect(value).toHaveClass('bg-emerald-600');
       expect(screen.queryByRole('img', { name: LOADING.messages.credits })).not.toBeInTheDocument();
     });
+
+    it('renders Free RFQ Credits: 0 for remainingFreeRFQs=0, hides paid badge for expired version_2, and keeps upgraded Mode 3 for active paid plan', async () => {
+      const { unmount } = await renderHeader({
+        currentRole: 'buyer',
+        activeSubscription: 'free_trial',
+        remainingFreeRFQs: 0,
+        activeBuyerAccount: {
+          id: 'b-zero',
+          organizationName: 'HEAT PROCESS INSTRUMENTS',
+          corporateEmail: 'hpigks@outlook.com',
+          subscriptionPlan: 'free_trial',
+          sourcingMode: 'mode_2',
+          subscriptionMode: 'mode_2',
+          remainingFreeRFQs: 0,
+        },
+      });
+      expect(screen.getByTestId('header-free-credits-badge')).toHaveTextContent('Free RFQ Credits: 0');
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
+      unmount();
+
+      const { unmount: unmountExpired } = await renderHeader({
+        currentRole: 'buyer',
+        activeSubscription: 'version_2',
+        remainingFreeRFQs: 3,
+        activeBuyerAccount: {
+          id: 'b-exp',
+          organizationName: 'Expired Co',
+          corporateEmail: 'exp@co.com',
+          subscriptionPlan: 'version_2',
+          subscriptionStatus: 'expired',
+          subscriptionExpiry: '2020-01-01T00:00:00.000Z',
+          sourcingMode: 'mode_2',
+          subscriptionMode: 'mode_2',
+          remainingFreeRFQs: 3,
+        },
+      });
+      expect(screen.getByTestId('header-free-credits-badge')).toHaveTextContent('Free RFQ Credits: 3');
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
+      unmountExpired();
+
+      await renderHeader({
+        currentRole: 'buyer',
+        activeSubscription: 'version_1',
+        remainingFreeRFQs: 0,
+        activeBuyerAccount: {
+          id: 'b-upg',
+          organizationName: 'Upgraded Co',
+          corporateEmail: 'upg@co.com',
+          subscriptionPlan: 'version_1',
+          subscriptionStatus: 'active',
+          subscriptionExpiry: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          sourcingMode: 'mode_3',
+          subscriptionMode: 'mode_3',
+          remainingFreeRFQs: 0,
+        },
+      });
+      expect(screen.getByTestId('header-active-plan-badge')).toHaveTextContent(/Active Plan:\s*Mode 3/);
+    });
   });
 });
