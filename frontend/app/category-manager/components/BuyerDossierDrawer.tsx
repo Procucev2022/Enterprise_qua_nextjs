@@ -80,6 +80,8 @@ import {
   getRemainingTrialDays,
   normalizeTrialBoundaryToIso,
   formatTrialIstDateTime,
+  formatBuyerPlanLabel,
+  resolveBuyerSourcingMode,
   LOADING_INDICATOR_SIZES,
 } from '@/lib/constants';
 import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
@@ -671,7 +673,7 @@ export default function BuyerDossierDrawer({
   const [offlinePaymentType, setOfflinePaymentType] = useState<OfflinePaymentType>('NEFT / RTGS');
   const [offlineTransactionId, setOfflineTransactionId] = useState<string>('');
   const [offlinePaymentAmount, setOfflinePaymentAmount] = useState<string>('');
-  const [offlineBuyerSourceMode, setOfflineBuyerSourceMode] = useState<string>(() => RFQ_MODE_LABELS[buyer.sourcingMode] || 'Mode 2');
+  const [offlineBuyerSourceMode, setOfflineBuyerSourceMode] = useState<string>(() => RFQ_MODE_LABELS[resolveBuyerSourcingMode(buyer, buyer.sourcingMode)] || RFQ_MODE_LABELS[RFQ_MODES.MODE_0]);
   const [offlineProofFile, setOfflineProofFile] = useState<File | null>(null);
   const [offlineProofPreviewUrl, setOfflineProofPreviewUrl] = useState<string | null>(null);
   const [offlineProofFileName, setOfflineProofFileName] = useState<string>('');
@@ -1458,7 +1460,7 @@ export default function BuyerDossierDrawer({
                   {buyer.organizationName}
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                  {RFQ_MODE_LABELS[buyer.sourcingMode] || EMPTY_VALUE}
+                  {RFQ_MODE_LABELS[resolveBuyerSourcingMode(buyer, buyer.sourcingMode)] || EMPTY_VALUE}
                 </span>
                 <div className="relative inline-block text-left" ref={requestTypeDropdownRef}>
                   <button
@@ -1508,7 +1510,7 @@ export default function BuyerDossierDrawer({
                               setOfflinePaymentType('NEFT / RTGS');
                               setOfflineTransactionId('');
                               setOfflinePaymentAmount('');
-                              setOfflineBuyerSourceMode(RFQ_MODE_LABELS[buyer.sourcingMode] || 'Mode 2');
+                              setOfflineBuyerSourceMode(RFQ_MODE_LABELS[resolveBuyerSourcingMode(buyer, buyer.sourcingMode)] || RFQ_MODE_LABELS[RFQ_MODES.MODE_0]);
                               handleRemoveOfflineProof();
                               setOfflineRemarks('');
                               if (assignees.length > 0) {
@@ -1673,11 +1675,11 @@ export default function BuyerDossierDrawer({
                   <div className="space-y-1.5 text-xs text-slate-800 dark:text-slate-200">
                     <p>
                       <span className="text-slate-500">Sourcing Mode:</span>{' '}
-                      <span className="font-semibold">{RFQ_MODE_LABELS[buyer.sourcingMode] || EMPTY_VALUE}</span>
+                      <span className="font-semibold">{RFQ_MODE_LABELS[resolveBuyerSourcingMode(buyer, buyer.sourcingMode)] || EMPTY_VALUE}</span>
                     </p>
                     <p>
                       <span className="text-slate-500">Subscription Tier:</span>{' '}
-                      <span className="font-semibold capitalize">{buyer.subscriptionPlan || EMPTY_VALUE}</span>
+                      <span className="font-semibold">{buyer.subscriptionPlan ? formatBuyerPlanLabel(buyer.subscriptionPlan) : EMPTY_VALUE}</span>
                     </p>
                     <p>
                       <span className="text-slate-500">Status:</span>{' '}
@@ -1889,7 +1891,7 @@ export default function BuyerDossierDrawer({
                 <div className="bg-indigo-50/50 dark:bg-indigo-950/30 p-3.5 rounded-xl border border-indigo-100 dark:border-indigo-900/50">
                   <p className="text-[11px] font-medium text-slate-500">{strings.credit.entitlementMode}</p>
                   <p className="text-lg font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
-                    {RFQ_MODE_LABELS[buyer.sourcingMode] || EMPTY_VALUE}
+                    {RFQ_MODE_LABELS[resolveBuyerSourcingMode(buyer, buyer.sourcingMode)] || EMPTY_VALUE}
                   </p>
                 </div>
               </div>

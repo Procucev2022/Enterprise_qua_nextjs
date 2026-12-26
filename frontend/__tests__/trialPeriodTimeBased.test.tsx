@@ -219,8 +219,7 @@ describe('Frontend Time-Based Trial Period', () => {
       render(<Header />);
 
       expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent(/Trial until .* IST/);
-      // Should NOT render numeric sourcing credits badge
-      expect(screen.queryByTestId('header-free-credits-badge')).toBeNull();
+      expect(screen.getByTestId('header-free-credits-badge')).toHaveTextContent('Free RFQ Credits: 0');
     });
 
     test('renders Trial (Mode 2) until <IST> when trialMode is set', () => {
@@ -287,7 +286,7 @@ describe('Frontend Time-Based Trial Period', () => {
       // Should revert to normal sourcing credits badge
       const creditsBadge = screen.getByTestId('header-free-credits-badge');
       expect(creditsBadge).toBeInTheDocument();
-      expect(creditsBadge).toHaveTextContent('Free: 4 credits');
+      expect(creditsBadge).toHaveTextContent('Free RFQ Credits: 4');
     });
   });
 

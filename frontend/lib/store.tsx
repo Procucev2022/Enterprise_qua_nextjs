@@ -1370,7 +1370,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     const load = startRouteDataLoad();
     try {
-      const res = await fetch('/api/buyer-accounts/active', { headers: authFetchHeaders() });
+      const res = await fetch('/api/buyer-accounts/active', { headers: authFetchHeaders(), cache: 'no-store' });
       if (requestGeneration !== activeBuyerAccountRequestGenerationRef.current) return;
       if (!res.ok) {
         const metadata = {
@@ -1846,15 +1846,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeBuyerAccount.unlimitedAccess ||
       activeBuyerAccount.subscriptionPlan === 'unlimited'
     );
-    const mappedPlanFromMode = resolveBuyerPlanFromSubscriptionMode(
-      activeBuyerAccount.subscriptionMode || activeBuyerAccount.mode
-    );
+    const rawPlan = String(activeBuyerAccount.subscriptionPlan || '').trim().toLowerCase();
+    const isExplicitFreePlan = ['free_trial', 'free_tier', 'free', 'none', 'version_0', 'v0', 'mode_0'].includes(rawPlan);
+    const subStatus = String(activeBuyerAccount.subscriptionStatus || '').trim().toLowerCase();
+    const subExpiryRaw = activeBuyerAccount.subscriptionExpiry || activeBuyerAccount.expiresAt;
+    const subExpiryMs = subExpiryRaw ? new Date(subExpiryRaw).getTime() : NaN;
+    const isExpired =
+      subStatus === 'expired' ||
+      subStatus === 'inactive' ||
+      (Number.isFinite(subExpiryMs) && subExpiryMs <= Date.now());
+    const mappedPlanFromMode = !isExplicitFreePlan && !rawPlan
+      ? resolveBuyerPlanFromSubscriptionMode(activeBuyerAccount.subscriptionMode || activeBuyerAccount.mode)
+      : null;
     if (hasUnlimited) {
       setActiveSubscription('unlimited');
-    } else if (mappedPlanFromMode) {
-      setActiveSubscription(mappedPlanFromMode);
+    } else if (isExpired || isExplicitFreePlan) {
+      setActiveSubscription('free_trial');
     } else if (activeBuyerAccount.subscriptionPlan) {
       setActiveSubscription(activeBuyerAccount.subscriptionPlan);
+    } else if (mappedPlanFromMode) {
+      setActiveSubscription(mappedPlanFromMode);
+    } else {
+      setActiveSubscription('free_trial');
     }
     if (activeBuyerAccount.remainingFreeRFQs !== undefined) {
       setRemainingFreeRFQs(activeBuyerAccount.remainingFreeRFQs);
