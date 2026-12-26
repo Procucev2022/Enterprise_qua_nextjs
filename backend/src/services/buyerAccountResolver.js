@@ -95,24 +95,27 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
   );
   const rawPlan = String(legacyAccount?.subscriptionPlan || '').trim().toLowerCase();
   const isExplicitFreePlan = ['free_trial', 'free_tier', 'free', 'none', 'version_0', 'v0', 'mode_0'].includes(rawPlan);
+  const hasExplicitPaidPlan = Boolean(rawPlan && !isExplicitFreePlan);
   const liveModeCandidate =
     !isExplicitFreePlan
       ? (profile?.subscriptionMode ||
           profile?.mode ||
-          legacyAccount?.subscriptionMode ||
-          legacyAccount?.mode ||
-          legacyAccount?.sourcingMode ||
-          legacyAccount?.subscriptionPlan ||
+          (hasExplicitPaidPlan
+            ? (legacyAccount?.subscriptionMode ||
+                legacyAccount?.mode ||
+                legacyAccount?.sourcingMode ||
+                legacyAccount?.subscriptionPlan)
+            : null) ||
           null)
       : null;
   const parsedLiveMode = liveModeCandidate ? parseCanonicalSubscriptionMode(liveModeCandidate) : null;
   const subscriptionPlan = unlimitedRfqAccess
     ? 'unlimited'
     : isExplicitFreePlan
-    ? legacyAccount.subscriptionPlan
-    : (legacyAccount?.subscriptionPlan || parsedLiveMode?.buyerPlan || 'free_trial');
+    ? (legacyAccount?.subscriptionPlan || 'free_trial')
+    : (parsedLiveMode?.buyerPlan || legacyAccount?.subscriptionPlan || 'free_trial');
   const remainingFreeRFQs =
-    legacyAccount?.remainingFreeRFQs !== undefined
+    legacyAccount?.remainingFreeRFQs !== undefined && legacyAccount?.remainingFreeRFQs !== null
       ? legacyAccount.remainingFreeRFQs
       : BUYER_FREE_TRIAL_RFQ_CREDITS;
   const subscriptionStatus = legacyAccount?.subscriptionStatus;
@@ -210,7 +213,7 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     mode: resolvedMode,
     subscriptionMode: resolvedSubscriptionMode,
   };
-  return reconcileBuyerSubscriptionFields(account);
+  return account;
 }
 
 /**

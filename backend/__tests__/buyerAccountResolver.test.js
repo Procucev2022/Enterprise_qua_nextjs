@@ -309,7 +309,7 @@ describe('resolveActiveBuyerAccount', () => {
     dbPool.pool = { stub: true, query: jest.fn().mockResolvedValue({ rows: [{ total_rfqs: 0, total_spend: 0 }] }) };
     jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValue({
       found: true,
-      profile: profile({ mode: 'Mode 2', subscriptionMode: 'mode_2' }),
+      profile: profile(),
     });
     jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
       subscriptionPlan: 'free_trial',
@@ -357,5 +357,61 @@ describe('resolveActiveBuyerAccount', () => {
     expect(resolvedTrial.account.trialEndDate).toBe(futureEnd);
     expect(resolvedTrial.account.subscriptionStatus).toBe('active');
     expect(resolvedTrial.account.trialModes).toEqual(['mode_2']);
+  });
+
+  test('preserves remainingFreeRFQs=0, keeps missing/empty subscriptionPlan on free_trial mode_0, and handles expired vs upgraded paid plans', async () => {
+    dbPool.pool = { stub: true, query: jest.fn().mockResolvedValue({ rows: [{ total_rfqs: 0, total_spend: 0 }] }) };
+    jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValue({
+      found: true,
+      profile: profile(),
+    });
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      subscriptionPlan: '',
+      sourcingMode: 'mode_2',
+      subscriptionMode: 'mode_2',
+      remainingFreeRFQs: 0,
+    });
+
+    const resolvedZero = await buyerAccountResolver.resolveActiveBuyerAccount(SESSION);
+    expect(resolvedZero.ok).toBe(true);
+    expect(resolvedZero.account.subscriptionPlan).toBe('free_trial');
+    expect(resolvedZero.account.sourcingMode).toBe('mode_0');
+    expect(resolvedZero.account.remainingFreeRFQs).toBe(0);
+
+    // Expired paid plan with stale mode_2 must resolve to mode_0
+    jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValue({
+      found: true,
+      profile: profile(),
+    });
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      subscriptionPlan: 'version_2',
+      subscriptionStatus: 'expired',
+      subscriptionExpiry: '2020-01-01T00:00:00.000Z',
+      sourcingMode: 'mode_2',
+      subscriptionMode: 'mode_2',
+      remainingFreeRFQs: 2,
+    });
+    const resolvedExpired = await buyerAccountResolver.resolveActiveBuyerAccount(SESSION);
+    expect(resolvedExpired.account.sourcingMode).toBe('mode_0');
+    expect(resolvedExpired.account.remainingFreeRFQs).toBe(2);
+
+    // Active paid version_1 upgraded via offline payment to mode_3 keeps mode_3
+    const futureExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValue({
+      found: true,
+      profile: profile({ mode: 'Mode 3', subscriptionMode: 'mode_3' }),
+    });
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      subscriptionPlan: 'version_1',
+      subscriptionStatus: 'active',
+      subscriptionExpiry: futureExpiry,
+      sourcingMode: 'mode_3',
+      subscriptionMode: 'mode_3',
+      remainingFreeRFQs: 0,
+    });
+    const resolvedUpgraded = await buyerAccountResolver.resolveActiveBuyerAccount(SESSION);
+    expect(resolvedUpgraded.account.sourcingMode).toBe('mode_3');
+    expect(resolvedUpgraded.account.subscriptionMode).toBe('mode_3');
+    expect(resolvedUpgraded.account.mode).toBe('Mode 3');
   });
 });
