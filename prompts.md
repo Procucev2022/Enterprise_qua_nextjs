@@ -11724,3 +11724,31 @@ Github actions, failing in last PR, Can you please check & fix
 
 https://github.com/Procucev2022/Enterprise_qua_nextjs/actions/runs/51713447849/job/159862820611?pr=736
 ```
+
+
+### Prompt 597
+- **Timestamp**: `2026-12-26 08:57:47 IST`
+- **User Prompt**:
+```text
+26-12-2025- #739
+#739
+Open
+veerababuprocucev wants to merge 38 commits into prod-v5 from test-v3
+...
+backend/src/services/spreadsheetExtractionService.js
+frontend/app/buyer/rfq-summary.tsx
+
+in dev all pass  i move to production 2 conflicts are there please fix and ready to merge
+```
+
+
+### Prompt 598
+- **Timestamp**: `2026-12-26 09:23:02 IST`
+- **User Prompt**:
+```text
+Procucev@DESKTOP-C0PP5CM MINGW64 ~/AI/OneDrive/Desktop/Enterprise_qua_nextjs (test-v3)
+$ git push origin test-v3
+...
+remote: error: GH013: Repository rule violations found for refs/heads/test-v3.
+remote: - Changes must be made through a pull request.
+```
