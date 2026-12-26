@@ -41,6 +41,17 @@ import { useStableCallback } from './useStableCallback';
 import { createCoalescedRunner } from './coalescedRunner';
 import { resolveBuyerPlanFromSubscriptionMode } from './validationSchemas';
 
+function clearStaleBuyerSubscriptionStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('activeSubscription');
+    localStorage.removeItem('subscriptionMode');
+    localStorage.removeItem('activeBuyerAccount');
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
 installApiFetchPatch();
 
 import {
@@ -1764,6 +1775,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRfqs([]);
       setVendorOpportunities([]);
       setActiveBuyerAccount(null);
+      setActiveSubscription('free_trial');
+      clearStaleBuyerSubscriptionStorage();
       setIsLoadingActiveBuyerAccount(false);
       setIsLoadingAIFeed(false);
       setIsLoadingVendorCredits(false);
@@ -1792,6 +1805,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!lastUserSessionIdRef.current || lastUserSessionIdRef.current !== currentUserSession?.id) {
       activeBuyerAccountRequestGenerationRef.current += 1;
       clearActiveBuyerAccount();
+      clearStaleBuyerSubscriptionStorage();
       clearSessionCache();
       clearInFlightRequests();
       loadedEntitiesRef.current = {};
@@ -1847,7 +1861,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeBuyerAccount.subscriptionPlan === 'unlimited'
     );
     const rawPlan = String(activeBuyerAccount.subscriptionPlan || '').trim().toLowerCase();
-    const isExplicitFreePlan = ['free_trial', 'free_tier', 'free', 'none', 'version_0', 'v0', 'mode_0'].includes(rawPlan);
+    const isExplicitFreePlan =
+      !rawPlan ||
+      ['free_trial', 'free_tier', 'free', 'none', 'version_0', 'v0', 'mode_0'].includes(rawPlan);
     const subStatus = String(activeBuyerAccount.subscriptionStatus || '').trim().toLowerCase();
     const subExpiryRaw = activeBuyerAccount.subscriptionExpiry || activeBuyerAccount.expiresAt;
     const subExpiryMs = subExpiryRaw ? new Date(subExpiryRaw).getTime() : NaN;
@@ -1855,22 +1871,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       subStatus === 'expired' ||
       subStatus === 'inactive' ||
       (Number.isFinite(subExpiryMs) && subExpiryMs <= Date.now());
-    const mappedPlanFromMode = !isExplicitFreePlan && !rawPlan
-      ? resolveBuyerPlanFromSubscriptionMode(activeBuyerAccount.subscriptionMode || activeBuyerAccount.mode)
-      : null;
-    if (hasUnlimited) {
+    const paidPlans = new Set(['version_1', 'version_2', 'version_3']);
+    const upgradedPaidPlan =
+      !isExpired && !isExplicitFreePlan
+        ? resolveBuyerPlanFromSubscriptionMode(activeBuyerAccount.subscriptionMode || activeBuyerAccount.mode)
+        : null;
+    if (hasUnlimited && !isExpired) {
       setActiveSubscription('unlimited');
     } else if (isExpired || isExplicitFreePlan) {
       setActiveSubscription('free_trial');
-    } else if (activeBuyerAccount.subscriptionPlan) {
-      setActiveSubscription(activeBuyerAccount.subscriptionPlan);
-    } else if (mappedPlanFromMode) {
-      setActiveSubscription(mappedPlanFromMode);
+    } else if (upgradedPaidPlan && paidPlans.has(upgradedPaidPlan)) {
+      setActiveSubscription(upgradedPaidPlan);
+    } else if (paidPlans.has(rawPlan)) {
+      setActiveSubscription(rawPlan as 'version_1' | 'version_2' | 'version_3');
     } else {
       setActiveSubscription('free_trial');
     }
-    if (activeBuyerAccount.remainingFreeRFQs !== undefined) {
+    if (activeBuyerAccount.remainingFreeRFQs !== undefined && activeBuyerAccount.remainingFreeRFQs !== null) {
       setRemainingFreeRFQs(activeBuyerAccount.remainingFreeRFQs);
+    } else {
+      setRemainingFreeRFQs(0);
     }
     setCurrentMode(
       resolveBuyerSourcingMode(activeBuyerAccount, activeBuyerAccount.sourcingMode)

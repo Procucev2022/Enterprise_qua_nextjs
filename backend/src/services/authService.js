@@ -1579,7 +1579,7 @@ async function registerUser(payload, ipAddress) {
         zipCode: normalizedPincode,
         country: normalizedCountry,
         primaryPlantLocation: [normalizedCity, normalizedState && normalizedPincode ? `${normalizedState} (${normalizedPincode})` : normalizedState].filter(Boolean).join(', '),
-        sourcingMode: 'mode_2',
+        sourcingMode: 'mode_0',
         subscriptionPlan: 'free_trial',
         remainingFreeRFQs: BUYER_FREE_TRIAL_RFQ_CREDITS,
         accountSource: 'web_registration',
@@ -1987,7 +1987,7 @@ async function completeBuyerOnboarding(user, payload, ipAddress) {
       await storeService.addBuyerAccountDurably({
         id: dbUser.id,
         ...onboardingMirrorFields,
-        sourcingMode: 'mode_2',
+        sourcingMode: 'mode_0',
         subscriptionPlan: 'free_trial',
         remainingFreeRFQs: BUYER_FREE_TRIAL_RFQ_CREDITS,
         accountSource: 'web_registration',
