@@ -1855,7 +1855,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // refreshFromDB already does for vendorSubscription/vendorRfqDownloadsUsed.
   useEffect(() => {
     if (!activeBuyerAccount) return;
-    clearStaleBuyerSubscriptionStorage();
     const hasUnlimited = Boolean(
       activeBuyerAccount.unlimitedRfqAccess ||
       activeBuyerAccount.unlimitedAccess ||
