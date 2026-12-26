@@ -414,4 +414,37 @@ describe('resolveActiveBuyerAccount', () => {
     expect(resolvedUpgraded.account.subscriptionMode).toBe('mode_3');
     expect(resolvedUpgraded.account.mode).toBe('Mode 3');
   });
+
+  test('keeps exact production D1 free_trial row shapes (hpigks@outlook.com with mode_2 and sample with mode_1) on free_trial mode_0', async () => {
+    dbPool.pool = { stub: true, query: jest.fn().mockResolvedValue({ rows: [{ total_rfqs: 0, total_spend: 0 }] }) };
+    for (const sample of [
+      { id: '7489e900-1ff3-4064-91cf-d08618a89846', sourcingMode: 'mode_2', remainingFreeRFQs: 5 },
+      { id: '06a13d14-0950-4609-aca7-607c075d2c55', sourcingMode: 'mode_1', remainingFreeRFQs: 4 },
+    ]) {
+      jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValueOnce({
+        found: true,
+        profile: profile({ mode: null, subscriptionMode: null }),
+      });
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+        id: sample.id,
+        subscriptionPlan: 'free_trial',
+        sourcingMode: sample.sourcingMode,
+        subscriptionMode: null,
+        mode: null,
+        subscriptionStatus: null,
+        subscriptionExpiry: null,
+        billingCycle: null,
+        trialActive: null,
+        remainingFreeRFQs: sample.remainingFreeRFQs,
+      });
+
+      const res = await buyerAccountResolver.resolveActiveBuyerAccount(SESSION);
+      expect(res.ok).toBe(true);
+      expect(res.account.subscriptionPlan).toBe('free_trial');
+      expect(res.account.sourcingMode).toBe('mode_0');
+      expect(res.account.subscriptionMode).toBe('mode_0');
+      expect(res.account.mode).toBe('Mode 0');
+      expect(res.account.remainingFreeRFQs).toBe(sample.remainingFreeRFQs);
+    }
+  });
 });

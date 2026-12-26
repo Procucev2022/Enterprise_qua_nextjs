@@ -293,5 +293,35 @@ describe('Header loading states', () => {
       });
       expect(screen.getByTestId('header-active-plan-badge')).toHaveTextContent(/Active Plan:\s*Mode 3/);
     });
+
+    it('renders Free RFQ Credits: 5 and 4 (never Active Plan or Mode 0..3) for exact production D1 free_trial row shapes', async () => {
+      for (const sample of [
+        { id: '7489e900-1ff3-4064-91cf-d08618a89846', sourcingMode: 'mode_2', remainingFreeRFQs: 5 },
+        { id: '06a13d14-0950-4609-aca7-607c075d2c55', sourcingMode: 'mode_1', remainingFreeRFQs: 4 },
+      ]) {
+        const { unmount } = await renderHeader({
+          currentRole: 'buyer',
+          activeSubscription: 'free_trial',
+          remainingFreeRFQs: sample.remainingFreeRFQs,
+          activeBuyerAccount: {
+            id: sample.id,
+            organizationName: 'HEAT PROCESS INSTRUMENTS',
+            corporateEmail: 'hpigks@outlook.com',
+            subscriptionPlan: 'free_trial',
+            sourcingMode: sample.sourcingMode as 'mode_1' | 'mode_2',
+            subscriptionMode: undefined,
+            mode: undefined,
+            subscriptionStatus: undefined,
+            subscriptionExpiry: undefined,
+            trialActive: undefined,
+            remainingFreeRFQs: sample.remainingFreeRFQs,
+          },
+        });
+        expect(screen.getByTestId('header-free-credits-badge')).toHaveTextContent(`Free RFQ Credits: ${sample.remainingFreeRFQs}`);
+        expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Mode\s*[0-3]/i)).not.toBeInTheDocument();
+        unmount();
+      }
+    });
   });
 });

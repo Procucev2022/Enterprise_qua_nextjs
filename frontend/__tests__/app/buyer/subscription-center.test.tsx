@@ -717,4 +717,36 @@ describe('app/buyer/subscription-center.tsx', () => {
     await screen.findByText('₹9,999');
     expect(screen.getByText(/Active Premium Plan: Diamond Plan \(12 Months\)/i)).toBeInTheDocument();
   });
+
+  it('keeps exact production D1 free_trial row shapes (5 and 4 credits) on Free Starter Account with Subscribe Now', async () => {
+    for (const sample of [
+      { id: '7489e900-1ff3-4064-91cf-d08618a89846', sourcingMode: 'mode_2', remainingFreeRFQs: 5 },
+      { id: '06a13d14-0950-4609-aca7-607c075d2c55', sourcingMode: 'mode_1', remainingFreeRFQs: 4 },
+    ]) {
+      mockStore({
+        activeSubscription: 'free_trial',
+        remainingFreeRFQs: sample.remainingFreeRFQs,
+        activeBuyerAccount: {
+          id: sample.id,
+          subscriptionPlan: 'free_trial',
+          sourcingMode: sample.sourcingMode,
+          subscriptionMode: null,
+          mode: null,
+          subscriptionStatus: null,
+          subscriptionExpiry: null,
+          billingCycle: null,
+          trialActive: null,
+          remainingFreeRFQs: sample.remainingFreeRFQs,
+        },
+      });
+      const { unmount } = render(<SubscriptionCenter />);
+      await screen.findByText('₹7,499');
+      expect(screen.getByText(`Remaining: ${sample.remainingFreeRFQs} free RFQs`)).toBeInTheDocument();
+      expect(screen.queryByText(/Active Premium Plan:/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('subscribe-btn-version_1')).toHaveTextContent('Subscribe Now');
+      expect(screen.getByTestId('subscribe-btn-version_2')).toHaveTextContent('Subscribe Now');
+      expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Subscribe Now');
+      unmount();
+    }
+  });
 });
