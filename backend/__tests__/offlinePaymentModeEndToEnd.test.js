@@ -1028,7 +1028,7 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     });
     const meBuyerRes = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${meBuyerToken}`);
     expect(meBuyerRes.status).toBe(200);
-    expect(meBuyerRes.body.user.subscriptionMode).toBe('mode_2');
+    expect(meBuyerRes.body.user.subscriptionMode).toBe('mode_0');
     fallbackBuyerRes.mockRestore();
 
     const fallbackVendorRes = jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({

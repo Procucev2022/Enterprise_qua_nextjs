@@ -98,7 +98,7 @@ const mockBuyer: BuyerAccount = {
   industrySector: 'Information Technology',
   accountSource: 'web_registration',
   sourcingMode: 'mode_1',
-  subscriptionPlan: 'free_trial',
+  subscriptionPlan: 'version_1',
   remainingFreeRFQs: 5,
   totalSpend: '₹0',
   totalRFQsCreated: 2,
@@ -3032,6 +3032,27 @@ test('Payments tab renders exactly 4 summary cards and removes refund summary ca
       await waitFor(() => {
         expect(screen.getByText(/Available Quota/i)).toBeInTheDocument();
       });
+    });
+
+    it('normalizes legacy free_trial buyer stored with mode_2 to Mode 0 and Free Trial in the dossier', async () => {
+      render(
+        <BuyerDossierDrawer
+          buyer={{
+            ...mockBuyer,
+            subscriptionPlan: 'free_trial',
+            sourcingMode: 'mode_2',
+          }}
+          onClose={onCloseMock}
+          onSelectRFQ={onSelectRFQMock}
+          initialTab="profile"
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Free Trial')).toBeInTheDocument();
+      });
+      expect(screen.getAllByText('Mode 0').length).toBeGreaterThan(0);
+      expect(screen.queryByText('Mode 2')).not.toBeInTheDocument();
     });
   });
 

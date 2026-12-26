@@ -93,25 +93,53 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
       legacyAccount?.isUnlimited ||
       legacyAccount?.subscriptionPlan === 'unlimited'
   );
+  const rawPlan = String(legacyAccount?.subscriptionPlan || '').trim().toLowerCase();
+  const isExplicitFreePlan = ['free_trial', 'free_tier', 'free', 'none', 'version_0', 'v0', 'mode_0'].includes(rawPlan);
+  const hasExplicitPaidPlan = Boolean(rawPlan && !isExplicitFreePlan);
   const liveModeCandidate =
-    profile?.subscriptionMode ||
-    profile?.mode ||
-    legacyAccount?.subscriptionMode ||
-    legacyAccount?.mode ||
-    legacyAccount?.sourcingMode ||
-    legacyAccount?.subscriptionPlan ||
-    null;
-  const parsedLiveMode = parseCanonicalSubscriptionMode(liveModeCandidate);
+    !isExplicitFreePlan
+      ? (profile?.subscriptionMode ||
+          profile?.mode ||
+          (hasExplicitPaidPlan
+            ? (legacyAccount?.subscriptionMode ||
+                legacyAccount?.mode ||
+                legacyAccount?.sourcingMode ||
+                legacyAccount?.subscriptionPlan)
+            : null) ||
+          null)
+      : null;
+  const parsedLiveMode = liveModeCandidate ? parseCanonicalSubscriptionMode(liveModeCandidate) : null;
   const subscriptionPlan = unlimitedRfqAccess
     ? 'unlimited'
+    : isExplicitFreePlan
+    ? (legacyAccount?.subscriptionPlan || 'free_trial')
     : (parsedLiveMode?.buyerPlan || legacyAccount?.subscriptionPlan || 'free_trial');
   const remainingFreeRFQs =
-    legacyAccount?.remainingFreeRFQs !== undefined
+    legacyAccount?.remainingFreeRFQs !== undefined && legacyAccount?.remainingFreeRFQs !== null
       ? legacyAccount.remainingFreeRFQs
       : BUYER_FREE_TRIAL_RFQ_CREDITS;
+  const subscriptionStatus = legacyAccount?.subscriptionStatus;
+  const subscriptionExpiry = legacyAccount?.subscriptionExpiry;
+  const expiresAt = legacyAccount?.expiresAt;
+  const trialActive = legacyAccount?.trialActive;
+  const trialStartDate = legacyAccount?.trialStartDate;
+  const trialEndDate = legacyAccount?.trialEndDate;
+  const trialMode = legacyAccount?.trialMode;
+  const trialModes = legacyAccount?.trialModes;
+  const trialTier = legacyAccount?.trialTier;
+
   const sourcingMode = resolveBuyerSourcingMode(
     {
       subscriptionPlan,
+      subscriptionStatus,
+      subscriptionExpiry,
+      expiresAt,
+      trialActive,
+      trialStartDate,
+      trialEndDate,
+      trialMode,
+      trialModes,
+      trialTier,
       remainingFreeRFQs,
       unlimitedRfqAccess,
       sourcingMode: parsedLiveMode?.sourcingMode || legacyAccount?.sourcingMode,
@@ -119,14 +147,14 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     parsedLiveMode?.sourcingMode || legacyAccount?.sourcingMode
   );
   const resolvedMode =
-    parsedLiveMode?.mode ||
     RFQ_MODE_LABELS[sourcingMode] ||
+    parsedLiveMode?.mode ||
     legacyAccount?.mode ||
     profile?.mode ||
     null;
   const resolvedSubscriptionMode =
-    parsedLiveMode?.subscriptionMode ||
     sourcingMode ||
+    parsedLiveMode?.subscriptionMode ||
     legacyAccount?.subscriptionMode ||
     profile?.subscriptionMode ||
     null;
@@ -170,13 +198,22 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     totalRFQsCreated: extras.totalRFQsCreated || 0,
     totalSpend: extras.totalSpend || 0,
     subscriptionPlan,
+    ...(subscriptionStatus !== undefined ? { subscriptionStatus } : {}),
+    ...(subscriptionExpiry !== undefined ? { subscriptionExpiry } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(trialActive !== undefined ? { trialActive } : {}),
+    ...(trialStartDate !== undefined ? { trialStartDate } : {}),
+    ...(trialEndDate !== undefined ? { trialEndDate } : {}),
+    ...(trialMode !== undefined ? { trialMode } : {}),
+    ...(trialModes !== undefined ? { trialModes } : {}),
+    ...(trialTier !== undefined ? { trialTier } : {}),
     remainingFreeRFQs,
     unlimitedRfqAccess,
     sourcingMode,
     mode: resolvedMode,
     subscriptionMode: resolvedSubscriptionMode,
   };
-  return reconcileBuyerSubscriptionFields(account);
+  return account;
 }
 
 /**

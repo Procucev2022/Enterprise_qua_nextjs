@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, act, within } from '@testing-library/react';
+import { render, screen, act, within, cleanup } from '@testing-library/react';
 import Header from '@/app/components/Header';
 import * as storeModule from '@/lib/store';
 import { UI_STRINGS } from '@/lib/uiStrings';
@@ -91,26 +91,47 @@ describe('Header loading states', () => {
       expect(screen.queryByText(RFQ_MODE_LABELS[RFQ_MODES.MODE_1])).not.toBeInTheDocument();
     });
 
-    it('shows Free: 0 credits once the account has loaded without a balance', async () => {
+    it('shows Free RFQ Credits: 0 once the account has loaded without a balance', async () => {
       await renderHeader();
 
       const badge = screen.getByTestId(FREE_CREDITS_BADGE);
-      expect(badge).toHaveTextContent('Free: 0 credits');
+      expect(badge).toHaveTextContent('Free RFQ Credits: 0');
       expect(screen.queryByRole('img', { name: LOADING.messages.subscription })).not.toBeInTheDocument();
     });
 
-    it('shows Free: 5 credits, Free: 1 credit (singular), and Free: 0 credits for unsubscribed buyers', async () => {
+    it('shows Free RFQ Credits: 5, Free RFQ Credit: 1 (singular), and Free RFQ Credits: 0 for unsubscribed buyers', async () => {
       await renderHeader({ activeSubscription: 'free_trial', remainingFreeRFQs: 5 });
-      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free: 5 credits');
+      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free RFQ Credits: 5');
 
       await renderHeader({ activeSubscription: 'free_trial', remainingFreeRFQs: 1 });
-      expect(screen.getAllByTestId(FREE_CREDITS_BADGE).at(-1)).toHaveTextContent('Free: 1 credit');
+      expect(screen.getAllByTestId(FREE_CREDITS_BADGE).at(-1)).toHaveTextContent('Free RFQ Credit: 1');
 
       await renderHeader({ activeSubscription: 'free_trial', remainingFreeRFQs: 0 });
-      expect(screen.getAllByTestId(FREE_CREDITS_BADGE).at(-1)).toHaveTextContent('Free: 0 credits');
+      expect(screen.getAllByTestId(FREE_CREDITS_BADGE).at(-1)).toHaveTextContent('Free RFQ Credits: 0');
     });
 
-    it('shows Active Plan only for unexpired paid subscriptions and falls back to Free: X credits when expired', async () => {
+    it('never shows Active Plan or Mode 2 when free_trial buyer has legacy mode_2 fields or stale store plan', async () => {
+      await renderHeader({
+        activeSubscription: 'version_2',
+        remainingFreeRFQs: 5,
+        activeBuyerAccount: {
+          organizationName: 'HEAT PROCESS INSTRUMENTS',
+          subscriptionPlan: 'free_trial',
+          sourcingMode: 'mode_2',
+          subscriptionMode: 'mode_2',
+          mode: 'Mode 2',
+          remainingFreeRFQs: 5,
+        },
+      });
+      const badge = screen.getByTestId(FREE_CREDITS_BADGE);
+      expect(badge).toHaveTextContent('Free RFQ Credits: 5');
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Active Plan/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Mode 2/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Mode 0/i)).not.toBeInTheDocument();
+    });
+
+    it('shows Active Plan only for unexpired paid subscriptions and falls back to Free RFQ Credits: X when expired', async () => {
       await renderHeader({
         activeBuyerAccount: {
           organizationName: 'Paid Co',
@@ -121,6 +142,7 @@ describe('Header loading states', () => {
       });
       expect(screen.getByTestId('header-active-plan-badge')).toHaveTextContent('Active Plan:');
 
+      cleanup();
       await renderHeader({
         remainingFreeRFQs: 2,
         activeBuyerAccount: {
@@ -130,7 +152,25 @@ describe('Header loading states', () => {
           remainingFreeRFQs: 2,
         },
       });
-      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free: 2 credits');
+      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free RFQ Credits: 2');
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
+    });
+
+    it('shows Free RFQ Credits alongside Trial badge when an unpaid buyer has an active trial override', async () => {
+      await renderHeader({
+        remainingFreeRFQs: 5,
+        activeBuyerAccount: {
+          organizationName: 'Trial Only Co',
+          subscriptionPlan: 'free_trial',
+          trialActive: true,
+          trialMode: 'mode_2',
+          trialEndDate: new Date(Date.now() + 2 * DAY_MS).toISOString(),
+          remainingFreeRFQs: 5,
+        },
+      });
+      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free RFQ Credits: 5');
+      expect(screen.getByTestId(TRIAL_BADGE)).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
     });
 
     it('shows both Active Plan and Trial badge when a paid buyer also has an active trial override', async () => {
@@ -194,6 +234,64 @@ describe('Header loading states', () => {
       const value = screen.getByText('4');
       expect(value).toHaveClass('bg-emerald-600');
       expect(screen.queryByRole('img', { name: LOADING.messages.credits })).not.toBeInTheDocument();
+    });
+
+    it('renders Free RFQ Credits: 0 for remainingFreeRFQs=0, hides paid badge for expired version_2, and keeps upgraded Mode 3 for active paid plan', async () => {
+      const { unmount } = await renderHeader({
+        currentRole: 'buyer',
+        activeSubscription: 'free_trial',
+        remainingFreeRFQs: 0,
+        activeBuyerAccount: {
+          id: 'b-zero',
+          organizationName: 'HEAT PROCESS INSTRUMENTS',
+          corporateEmail: 'hpigks@outlook.com',
+          subscriptionPlan: 'free_trial',
+          sourcingMode: 'mode_2',
+          subscriptionMode: 'mode_2',
+          remainingFreeRFQs: 0,
+        },
+      });
+      expect(screen.getByTestId('header-free-credits-badge')).toHaveTextContent('Free RFQ Credits: 0');
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
+      unmount();
+
+      const { unmount: unmountExpired } = await renderHeader({
+        currentRole: 'buyer',
+        activeSubscription: 'version_2',
+        remainingFreeRFQs: 3,
+        activeBuyerAccount: {
+          id: 'b-exp',
+          organizationName: 'Expired Co',
+          corporateEmail: 'exp@co.com',
+          subscriptionPlan: 'version_2',
+          subscriptionStatus: 'expired',
+          subscriptionExpiry: '2020-01-01T00:00:00.000Z',
+          sourcingMode: 'mode_2',
+          subscriptionMode: 'mode_2',
+          remainingFreeRFQs: 3,
+        },
+      });
+      expect(screen.getByTestId('header-free-credits-badge')).toHaveTextContent('Free RFQ Credits: 3');
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
+      unmountExpired();
+
+      await renderHeader({
+        currentRole: 'buyer',
+        activeSubscription: 'version_1',
+        remainingFreeRFQs: 0,
+        activeBuyerAccount: {
+          id: 'b-upg',
+          organizationName: 'Upgraded Co',
+          corporateEmail: 'upg@co.com',
+          subscriptionPlan: 'version_1',
+          subscriptionStatus: 'active',
+          subscriptionExpiry: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          sourcingMode: 'mode_3',
+          subscriptionMode: 'mode_3',
+          remainingFreeRFQs: 0,
+        },
+      });
+      expect(screen.getByTestId('header-active-plan-badge')).toHaveTextContent(/Active Plan:\s*Mode 3/);
     });
   });
 });

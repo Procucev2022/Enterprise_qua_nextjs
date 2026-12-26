@@ -328,7 +328,7 @@ async function getSession(req, res, next) {
               sessionUser.emailVerified === true;
           }
 
-          const { parseCanonicalSubscriptionMode, reconcileBuyerSubscriptionFields } = require('../config/constants');
+          const { parseCanonicalSubscriptionMode, reconcileBuyerSubscriptionFields, resolveBuyerSourcingMode } = require('../config/constants');
           let liveMode = freshUser.mode || null;
           let liveSubscriptionMode = freshUser.subscriptionMode || null;
           let liveSourcingMode = null;
@@ -343,18 +343,20 @@ async function getSession(req, res, next) {
               });
               const buyerAcc = reconcileBuyerSubscriptionFields(buyerAccRaw);
               if (buyerAcc) {
-                const paidPlanMode = ['version_1', 'version_2', 'version_3'].includes(
+                const effectiveMode = resolveBuyerSourcingMode(buyerAcc, buyerAcc.sourcingMode);
+                const paidPlanMode = ['version_1', 'version_2', 'version_3', 'unlimited'].includes(
                   String(buyerAcc.subscriptionPlan || '').toLowerCase()
                 );
                 if (paidPlanMode) {
-                  liveMode = buyerAcc.mode || liveMode;
-                  liveSubscriptionMode = buyerAcc.subscriptionMode || liveSubscriptionMode;
-                  liveSourcingMode = buyerAcc.sourcingMode || liveSourcingMode;
+                  liveMode = buyerAcc.mode || effectiveMode || liveMode;
+                  liveSubscriptionMode = buyerAcc.subscriptionMode || effectiveMode || liveSubscriptionMode;
+                  liveSourcingMode = effectiveMode || buyerAcc.sourcingMode || liveSourcingMode;
                 } else {
-                  liveMode = liveMode || buyerAcc.mode || buyerAcc.sourcingMode || null;
-                  liveSubscriptionMode = liveSubscriptionMode || buyerAcc.subscriptionMode || buyerAcc.sourcingMode || null;
+                  liveMode = effectiveMode;
+                  liveSubscriptionMode = effectiveMode;
+                  liveSourcingMode = effectiveMode;
                 }
-                liveSubscriptionPlan = buyerAcc.subscriptionPlan || null;
+                liveSubscriptionPlan = buyerAcc.subscriptionPlan || 'free_trial';
               }
             } catch {
               // Best-effort buyer account fallback when user/org mode columns are unset
