@@ -304,4 +304,58 @@ describe('resolveActiveBuyerAccount', () => {
     expect(resolved.account.street).toBe('Bengaluru, Karnataka');
     expect(resolved.account.brandName).toBe('Veera Brands');
   });
+
+  test('does not upgrade free_trial to paid plan from legacy mode_2 fields and forwards trial metadata', async () => {
+    dbPool.pool = { stub: true, query: jest.fn().mockResolvedValue({ rows: [{ total_rfqs: 0, total_spend: 0 }] }) };
+    jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValue({
+      found: true,
+      profile: profile({ mode: 'Mode 2', subscriptionMode: 'mode_2' }),
+    });
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      subscriptionPlan: 'free_trial',
+      sourcingMode: 'mode_2',
+      subscriptionMode: 'mode_2',
+      mode: 'Mode 2',
+      remainingFreeRFQs: 5,
+    });
+
+    const resolvedFree = await buyerAccountResolver.resolveActiveBuyerAccount(SESSION);
+    expect(resolvedFree.ok).toBe(true);
+    expect(resolvedFree.account.subscriptionPlan).toBe('free_trial');
+    expect(resolvedFree.account.sourcingMode).toBe('mode_0');
+    expect(resolvedFree.account.subscriptionMode).toBe('mode_0');
+    expect(resolvedFree.account.mode).toBe('Mode 0');
+    expect(resolvedFree.account.remainingFreeRFQs).toBe(5);
+
+    const futureEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const pastStart = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValue({
+      found: true,
+      profile: profile(),
+    });
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      subscriptionPlan: 'free_trial',
+      subscriptionStatus: 'active',
+      subscriptionExpiry: futureEnd,
+      expiresAt: futureEnd,
+      sourcingMode: 'mode_0',
+      trialActive: true,
+      trialStartDate: pastStart,
+      trialEndDate: futureEnd,
+      trialMode: 'mode_2',
+      trialModes: ['mode_2'],
+      trialTier: 'mode_2',
+      remainingFreeRFQs: 5,
+    });
+
+    const resolvedTrial = await buyerAccountResolver.resolveActiveBuyerAccount(SESSION);
+    expect(resolvedTrial.ok).toBe(true);
+    expect(resolvedTrial.account.subscriptionPlan).toBe('free_trial');
+    expect(resolvedTrial.account.sourcingMode).toBe('mode_2');
+    expect(resolvedTrial.account.trialActive).toBe(true);
+    expect(resolvedTrial.account.trialMode).toBe('mode_2');
+    expect(resolvedTrial.account.trialEndDate).toBe(futureEnd);
+    expect(resolvedTrial.account.subscriptionStatus).toBe('active');
+    expect(resolvedTrial.account.trialModes).toEqual(['mode_2']);
+  });
 });

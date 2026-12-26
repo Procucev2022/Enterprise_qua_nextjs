@@ -251,7 +251,7 @@ describe('Header', () => {
       remainingFreeRFQs: 3,
     });
     render(<Header />);
-    expect(screen.getByText('Free: 3 credits')).toBeInTheDocument();
+    expect(screen.getByText('Free RFQ Credits: 3')).toBeInTheDocument();
     // The server does not report the allowance, so no total or used figure is shown.
     expect(screen.queryByText(/^Total:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Used:/)).not.toBeInTheDocument();
@@ -266,8 +266,8 @@ describe('Header', () => {
       remainingFreeRFQs: null,
     });
     render(<Header />);
-    expect(screen.getByText('Free: 0 credits')).toBeInTheDocument();
-    expect(screen.queryByText('Free: 5 credits')).not.toBeInTheDocument();
+    expect(screen.getByText('Free RFQ Credits: 0')).toBeInTheDocument();
+    expect(screen.queryByText('Free RFQ Credits: 5')).not.toBeInTheDocument();
   });
 
   it('renders active plan badge when buyer is subscribed to a paid plan', () => {
@@ -733,7 +733,7 @@ describe('Header Session Timer and Auto Logout', () => {
       activeSubscription: 'unlimited',
     });
     rerender(<Header />);
-    expect(screen.getByText('unlimited')).toBeInTheDocument();
+    expect(screen.getByText('Mode 3')).toBeInTheDocument();
 
     // 3. Vendor with 0 credits, then credits not loaded yet
     (storeModule.useApp as jest.Mock).mockReturnValue({
