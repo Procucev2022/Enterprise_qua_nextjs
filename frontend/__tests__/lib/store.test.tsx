@@ -1784,6 +1784,125 @@ describe('lib/store.tsx - AppProvider and useApp', () => {
       expect(await contextValue.fetchVendorEvaluation('V-001')).toEqual(savedForRequest);
       expect(await contextValue.fetchVendorEvaluation('apex industrial dynamics pvt ltd')).toEqual(savedForRequest);
     });
+
+    // refreshEvaluationQuota: success, non-ok, and network error
+    const sampleQuota = {
+      effectiveMode: 'mode_1' as const,
+      subscriptionActive: true,
+      monthlyLimit: 10,
+      used: 3,
+      remaining: 7,
+      canEvaluate: true,
+    };
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: sampleQuota }),
+    });
+    await act(async () => {
+      const q = await contextValue.refreshEvaluationQuota?.();
+      expect(q).toEqual(sampleQuota);
+    });
+    expect(contextValue.evaluationQuota).toEqual(sampleQuota);
+
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 500, json: async () => null });
+    await act(async () => {
+      expect(await contextValue.refreshEvaluationQuota?.()).toBeNull();
+    });
+
+    mockFetch.mockRejectedValueOnce(new Error('quota network fail'));
+    await act(async () => {
+      expect(await contextValue.refreshEvaluationQuota?.()).toBeNull();
+    });
+
+    // fetchVendorEvaluation: 403 SUBSCRIPTION_REQUIRED sets evaluationAccessError and quota
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        success: false,
+        code: 'SUBSCRIPTION_REQUIRED',
+        error: 'Active subscription required',
+        quota: { ...sampleQuota, effectiveMode: 'mode_0', subscriptionActive: false, monthlyLimit: 0, canEvaluate: false },
+      }),
+    });
+    await act(async () => {
+      expect(await contextValue.fetchVendorEvaluation('v-001')).toBeNull();
+    });
+    expect(contextValue.evaluationAccessError).toEqual({
+      code: 'SUBSCRIPTION_REQUIRED',
+      error: 'Active subscription required',
+    });
+
+    // fetchVendorEvaluation: 200 with quota clears evaluationAccessError
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: [savedForRequest],
+        quota: sampleQuota,
+      }),
+    });
+    await act(async () => {
+      expect(await contextValue.fetchVendorEvaluation('v-001')).toEqual(savedForRequest);
+    });
+    expect(contextValue.evaluationAccessError).toBeNull();
+
+    // requestVendorEvaluation: 429 EVALUATION_QUOTA_EXCEEDED updates quota and returns code
+    const exhaustedQuota = { ...sampleQuota, used: 10, remaining: 0 };
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: async () => ({
+        success: false,
+        code: 'EVALUATION_QUOTA_EXCEEDED',
+        error: 'Monthly vendor evaluation limit reached (10/10).',
+        quota: exhaustedQuota,
+      }),
+    });
+    await act(async () => {
+      const res = await contextValue.requestVendorEvaluation('v-001');
+      expect(res.success).toBe(false);
+      expect(res.code).toBe('EVALUATION_QUOTA_EXCEEDED');
+      expect(res.quota).toEqual(exhaustedQuota);
+    });
+
+    // requestVendorEvaluation: evaluationExists with quota
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        message: 'Existing',
+        evaluationExists: true,
+        data: { evaluation: savedForRequest },
+        quota: sampleQuota,
+      }),
+    });
+    await act(async () => {
+      const res = await contextValue.requestVendorEvaluation('v-001');
+      expect(res.quota).toEqual(sampleQuota);
+    });
+
+    // reviseVendorRating: 200 with quota updates evaluationQuota
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: {
+          revisionRecord: { id: 'rev-q1', newRating: 4.5, qualityScore: 90, costScore: 90, deliveryScore: 90, remarks: 'Good' },
+          updatedVendor: { id: 'v-001', rating: 4.5, score: 90 },
+        },
+        quota: sampleQuota,
+      }),
+    });
+    await act(async () => {
+      const rev = await contextValue.reviseVendorRating('v-001', 90, 90, 90, 'Good');
+      expect(rev).not.toBeNull();
+    });
+    expect(contextValue.evaluationQuota).toEqual(sampleQuota);
     const remoteEvaluation: VendorEvaluationRecord = {
       ...evalRecord,
       id: 'eval-remote-404',

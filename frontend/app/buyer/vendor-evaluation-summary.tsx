@@ -304,6 +304,9 @@ export default function VendorEvaluationSummary({
     isLoadingDB,
     refreshFromDB,
     fetchVendorEvaluation,
+    evaluationAccessError,
+    evaluationQuota,
+    currentMode,
   } = useApp();
 
   const isManagementMode = portalMode === 'management';
@@ -1025,6 +1028,52 @@ export default function VendorEvaluationSummary({
         error={kpiPopupError}
       />
     );
+
+  const isBuyerAccessBlocked =
+    !isManagementMode &&
+    Boolean(
+      evaluationAccessError ||
+        (evaluationQuota && !evaluationQuota.canEvaluate) ||
+        (!evaluationQuota && currentMode === 'mode_0')
+    );
+
+  if (isBuyerAccessBlocked) {
+    const isOwnershipBlock = evaluationAccessError?.code === 'VENDOR_NOT_OWNED';
+    const blockTitle = isOwnershipBlock
+      ? 'Vendor Evaluation Restricted'
+      : 'Subscription Required for Vendor Evaluation';
+    const blockBody =
+      evaluationAccessError?.error ||
+      (isOwnershipBlock
+        ? 'You can only evaluate vendors belonging to your organization.'
+        : 'Active subscription required to evaluate vendors. Upgrade from Mode 0 (Free Trial) to unlock evaluations.');
+
+    return (
+      <div className="space-y-4 animate-fade-in pb-4">
+        <div
+          data-testid="buyer-evaluation-locked-card"
+          className="space-y-4 p-8 text-center glass-panel rounded-2xl border border-amber-200 dark:border-amber-800/60 max-w-xl mx-auto my-12"
+        >
+          <div className="w-12 h-12 mx-auto rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+            <ShieldCheck size={24} />
+          </div>
+          <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+            {blockTitle}
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            {blockBody}
+          </p>
+          {onBack && (
+            <div className="pt-2">
+              <button onClick={onBack} className="btn btn-secondary btn-sm">
+                <ArrowLeft size={14} /> {SUMMARY.backAction}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!summary) {
     return (

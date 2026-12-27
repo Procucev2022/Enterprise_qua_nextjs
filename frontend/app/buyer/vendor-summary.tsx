@@ -206,6 +206,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     isLoadingCategoryTaxonomy,
     fetchVendorEvaluation,
     refreshFromDB,
+    evaluationQuota,
+    refreshEvaluationQuota,
   } = useApp();
 
   // The RFQ engagement badges are computed from the buyer's RFQs, which this route loads next to the
@@ -1682,9 +1684,67 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     return () => el.removeEventListener('wheel', handleShiftWheel);
   }, [hasTableRows]);
 
+  const effectiveQuota = evaluationQuota || serverVendorSummary?.evaluationQuota || null;
+  const hasActiveEvalSubscription = effectiveQuota
+    ? Boolean(effectiveQuota.subscriptionActive && (effectiveQuota.monthlyLimit ?? 0) > 0)
+    : currentMode !== 'mode_0';
+  const monthlyEvalLimit = effectiveQuota
+    ? Number(effectiveQuota.monthlyLimit ?? 0)
+    : currentMode === 'mode_1'
+      ? 10
+      : currentMode === 'mode_2'
+        ? 25
+        : currentMode === 'mode_3'
+          ? 50
+          : 0;
+  const usedEvalCount = Number(effectiveQuota?.used ?? 0);
+  const remainingEvalCount = effectiveQuota
+    ? Number(effectiveQuota.remaining ?? Math.max(0, monthlyEvalLimit - usedEvalCount))
+    : monthlyEvalLimit;
+  const evalQuotaResetLabel = effectiveQuota?.resetsAt
+    ? new Date(effectiveQuota.resetsAt).toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })
+    : 'next billing period';
+
+  useEffect(() => {
+    if (!hasSessionToken || evaluationQuota || typeof refreshEvaluationQuota !== 'function') return;
+    void refreshEvaluationQuota();
+  }, [hasSessionToken, evaluationQuota, refreshEvaluationQuota]);
+
+  const isVendorOwnForEvaluation = (v: any): boolean => {
+    if (!v) return false;
+    const src = String(v.source || '').trim().toLowerCase();
+    const isNetwork =
+      src === 'procucev_network' || v.isProcucevNetwork === true || isProcucevNetworkVendor(v);
+    return isBuyerUploaded(v) && !isNetwork;
+  };
+
+  const vendorHasCompletedEvalRecord = (v: any): boolean => {
+    if (!v) return false;
+    return Boolean(
+      (v.storeRecord && typeof v.storeRecord.overallScore === 'number') ||
+        allEvaluations.some(
+          (e) =>
+            ((e.vendorId && e.vendorId === v.id) ||
+              (e.vendorName && e.vendorName.toLowerCase() === String(v.name || '').toLowerCase())) &&
+            typeof e.overallScore === 'number'
+        )
+    );
+  };
+
   // Vendor Table Row Renderer (strict single-line Excel-style row)
   const renderVendorCard = (vendor: any) => {
     const isUploaded = isBuyerUploaded(vendor);
+    const srcLower = String(vendor?.source || '').trim().toLowerCase();
+    const isNetworkVendor =
+      srcLower === 'procucev_network' ||
+      vendor?.isProcucevNetwork === true ||
+      isProcucevNetworkVendor(vendor);
+    const isOwnVendor = isUploaded && !isNetworkVendor;
     const canManage = canBuyerManageVendor(vendor, activeBuyerAccount, currentUserSession);
     const originDetails = getVendorOriginDetails(vendor);
     const sourceBadgeLabel = isUploaded
@@ -1697,49 +1757,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       normalizeVendorRating(vendor.latestRatingRevision?.newRating) ??
       normalizeVendorRating(vendor.rating, vendor.score);
 
-    // Check if this vendor has submitted a quote in any RFQ
-    const vendorNameLower = (vendor.name || '').toLowerCase();
-    const hasSubmittedQuote = rfqs.some((r) =>
-      (r.quotes || []).some((q) => {
-        const qNameLower = (q.vendorName || '').toLowerCase();
-        return (
-          (qNameLower && qNameLower.includes(vendorNameLower)) ||
-          (vendorNameLower && vendorNameLower.includes(qNameLower))
-        );
-      })
-    );
-
-    // Version Rules
-    const hasCompletedEvaluation = Boolean(
-      (vendor.storeRecord && typeof vendor.storeRecord.overallScore === 'number') ||
-      allEvaluations.some(
-        (e) =>
-          ((e.vendorId && e.vendorId === vendor.id) ||
-            (e.vendorName && e.vendorName.toLowerCase() === (vendor.name || '').toLowerCase())) &&
-          typeof e.overallScore === 'number'
-      )
-    );
-    let showEvaluation = false;
-    let isLockedForProcucevV2 = false;
-
-    if (currentMode === 'mode_1') {
-      showEvaluation = isUploaded;
-    } else if (currentMode === 'mode_2') {
-      if (vendor.source === 'procucev_network') {
-        if (hasSubmittedQuote) {
-          showEvaluation = true;
-        } else {
-          isLockedForProcucevV2 = true;
-        }
-      } else {
-        // Mode 2 (Hybrid Sourcing Plan) includes Mode 1 features: buyer roster
-        // ("Internal Vendor") suppliers always expose "View 360° Evaluation".
-        showEvaluation = isUploaded;
-      }
-    } else {
-      // Version 3: AI Sourcing Engine
-      showEvaluation = true;
-    }
+    const hasCompletedEvaluation = vendorHasCompletedEvalRecord(vendor);
+    const showEvaluation = isOwnVendor && hasActiveEvalSubscription;
+    const showSubscriptionLockedEval = isOwnVendor && !hasActiveEvalSubscription;
 
     const engagement = getVendorRfqEngagement(vendor);
     const isSelected = selectedVendorIds.includes(vendor.id);
@@ -1922,12 +1942,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 </LoadingValue>
               </span>
             )}
-            {/* Whether the vendor has quoted is not known until the RFQs load, so the badge waits for them. */}
-            {isLockedForProcucevV2 && !isRFQListLoading && (
-              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 inline-flex items-center gap-0.5">
-                <Lock size={9} /> Quote Submission Pending
-              </span>
-            )}
           </div>
         </td>
 
@@ -1955,17 +1969,11 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             </span>
           ) : (
             <span className="text-[11px] font-semibold text-slate-400 italic">
-              {currentMode === 'mode_1' && !isUploaded
-                ? 'Hidden (V1 Restriction)'
-                : isLockedForProcucevV2
-                  ? (
-                    <LoadingValue loading={isRFQListLoading} size={11} label={UI_STRINGS.loadingStates.messages.rfqs}>
-                      Locked (Awaiting Quote)
-                    </LoadingValue>
-                  )
-                  : currentMode === 'mode_2' && isUploaded && !(vendor as any).overlap
-                    ? 'Locked (Buyer Roster Only)'
-                    : 'Not Evaluated'}
+              {!isOwnVendor
+                ? 'Own Vendors Only'
+                : !hasActiveEvalSubscription
+                  ? 'Subscription Required'
+                  : 'Not Evaluated'}
             </span>
           )}
         </td>
@@ -2043,19 +2051,21 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             )}
 
             {/* Rate Vendor / AI Rating Button */}
-            {ENABLE_VENDOR_RATING && (
+            {ENABLE_VENDOR_RATING && isOwnVendor && (
               <button
                 type="button"
-                disabled={!canManage}
+                disabled={!canManage || !hasActiveEvalSubscription}
                 onClick={() => {
-                  if (!canManage) return;
+                  if (!canManage || !hasActiveEvalSubscription) return;
                   openRevisionModal(vendor);
                 }}
-                className={`btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs ${!canManage ? 'opacity-50 cursor-not-allowed' : ''}`}
+                className={`btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs ${!canManage || !hasActiveEvalSubscription ? 'opacity-50 cursor-not-allowed' : ''}`}
                 title={
-                  canManage
-                    ? 'Rate supplier manually or request vendor evaluation'
-                    : 'Read-only: you can only revise ratings for vendors owned by your organization'
+                  !hasActiveEvalSubscription
+                    ? 'Subscription required for vendor evaluation'
+                    : canManage
+                      ? 'Rate supplier manually or request vendor evaluation'
+                      : 'Read-only: you can only revise ratings for vendors owned by your organization'
                 }
               >
                 <Star size={11} className="fill-current" /> Revise Rating
@@ -2088,15 +2098,14 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 >
                   <FileCheck size={11} /> View 360° Evaluation <ChevronRight size={11} />
                 </button>
-              ) : isLockedForProcucevV2 ? (
+              ) : showSubscriptionLockedEval ? (
                 <button
+                  type="button"
                   disabled
                   className="btn btn-secondary btn-xs flex items-center gap-1 opacity-50 cursor-not-allowed"
-                  title="Quote submission is required from this Procucev network partner before evaluation can be triggered."
+                  title="Subscription required for vendor evaluation"
                 >
-                  <LoadingValue loading={isRFQListLoading} size={10} label={UI_STRINGS.loadingStates.messages.rfqs}>
-                    <Lock size={10} /> Evaluation Locked (Pending Quote)
-                  </LoadingValue>
+                  <Lock size={10} /> View 360° Evaluation
                 </button>
               ) : null)}
           </div>
@@ -2123,7 +2132,29 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   return (
     <div className="space-y-2.5 animate-fade-in pb-4">
       {/* Top Action Bar */}
-      <div className="flex items-center justify-end gap-2 flex-wrap">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span
+          data-testid="buyer-evaluation-quota-pill"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${
+            !hasActiveEvalSubscription
+              ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+              : remainingEvalCount <= 0
+                ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+          }`}
+          title={
+            !hasActiveEvalSubscription
+              ? 'Subscription required for vendor evaluation'
+              : remainingEvalCount <= 0
+                ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
+                : `${remainingEvalCount} evaluations remaining this month (resets ${evalQuotaResetLabel})`
+          }
+        >
+          {!hasActiveEvalSubscription
+            ? 'Evaluations: Subscription Required'
+            : `Evaluations: ${usedEvalCount} / ${monthlyEvalLimit} this month`}
+        </span>
+        <div className="flex items-center justify-end gap-2 flex-wrap">
         <button
           type="button"
           onClick={() => {
@@ -2147,6 +2178,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             <UploadCloud size={14} /> Upload Vendor
           </button>
         )}
+        </div>
       </div>
 
       {/* Stats Counter Bar */}
@@ -3183,16 +3215,25 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       : UI_STRINGS.vendorStatusControl.markInactiveButton}
                   </button>
                 )}
-                {ENABLE_VENDOR_EVALUATION && (
+                {ENABLE_VENDOR_EVALUATION && isVendorOwnForEvaluation(selectedVendorForCrud) && (
                   <button
                     type="button"
                     onClick={() => handleRequestVendorEvaluation(selectedVendorForCrud)}
-                    disabled={isRequestingEvaluation || isVendorInactive(selectedVendorForCrud)}
+                    disabled={
+                      isRequestingEvaluation ||
+                      isVendorInactive(selectedVendorForCrud) ||
+                      !hasActiveEvalSubscription ||
+                      (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud))
+                    }
                     className="btn btn-secondary btn-sm font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-1.5 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                     title={
-                      isVendorInactive(selectedVendorForCrud)
-                        ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
-                        : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
+                      !hasActiveEvalSubscription
+                        ? 'Subscription required for vendor evaluation'
+                        : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud)
+                          ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
+                          : isVendorInactive(selectedVendorForCrud)
+                            ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
+                            : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
                     }
                   >
                     {isRequestingEvaluation ? (
@@ -3705,16 +3746,25 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300">
                         1. Rate Performance (Manual)
                       </span>
-                      {ENABLE_VENDOR_EVALUATION_REQUEST && (
+                      {ENABLE_VENDOR_EVALUATION_REQUEST && isVendorOwnForEvaluation(vendor) && (
                         <button
                           type="button"
                           onClick={() => handleRequestVendorEvaluation(vendor)}
-                          disabled={isRequestingEvaluation || isVendorInactive(vendor)}
+                          disabled={
+                            isRequestingEvaluation ||
+                            isVendorInactive(vendor) ||
+                            !hasActiveEvalSubscription ||
+                            (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor))
+                          }
                           className="btn btn-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                           title={
-                            isVendorInactive(vendor)
-                              ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
-                              : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
+                            !hasActiveEvalSubscription
+                              ? 'Subscription required for vendor evaluation'
+                              : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)
+                                ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
+                                : isVendorInactive(vendor)
+                                  ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
+                                  : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
                           }
                         >
                           {isRequestingEvaluation ? (

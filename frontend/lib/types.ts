@@ -1221,6 +1221,23 @@ export interface VendorEvaluationRecord {
   run_ids?: string[];
 }
 
+/** Server-enforced monthly vendor evaluation quota & subscription entitlement. */
+export interface BuyerEvaluationQuota {
+  effectiveMode: 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
+  modeLabel?: string;
+  subscriptionActive: boolean;
+  monthlyLimit: number | null;
+  used: number;
+  usedThisPeriod?: number;
+  remaining: number | null;
+  periodKey?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  resetsAt?: string;
+  canEvaluate: boolean;
+  bypass?: boolean;
+}
+
 /** Outcome of asking the server for a vendor evaluation. */
 export interface VendorEvaluationRequestResult {
   success: boolean;
@@ -1230,6 +1247,8 @@ export interface VendorEvaluationRequestResult {
   evaluationExists?: boolean;
   /** The saved evaluation to display in place of a new request. */
   evaluation?: VendorEvaluationRecord;
+  /** Updated monthly quota entitlement returned by the server. */
+  quota?: BuyerEvaluationQuota;
 }
 
 export interface MajorMinorCategory {
@@ -4836,6 +4855,7 @@ export interface BuyerDashboardVendorSummaryResponse {
   networkCategoryCounts: Record<string, number>;
   snapshotCutoffDate: string | null;
   suppliersRfqMetrics?: BuyerDashboardSuppliersRfqMetrics | null;
+  evaluationQuota?: BuyerEvaluationQuota | null;
 }
 
 export interface BuyerDashboardOverviewResponse {

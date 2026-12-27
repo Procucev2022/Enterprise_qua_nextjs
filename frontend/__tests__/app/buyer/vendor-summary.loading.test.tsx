@@ -195,23 +195,24 @@ describe('VendorSummary loading states: RFQ engagement', () => {
     expect(screen.getByText('Buyer Empanelled & Active in 1 RFQ(s)')).toBeInTheDocument();
   });
 
-  it('does not call a Version 2 network partner "awaiting quote" until the RFQs have loaded', () => {
+  it('does not show network partner evaluation lock badges in Mode 2 while RFQs load', () => {
     renderSummary({ currentMode: 'mode_2', buyerVendors: [networkVendor], isLoadingRFQs: true, rfqs: [] });
 
-    // The engagement badge, the AI score cell and the evaluation button each show a spinner.
-    expect(rfqSpinners()).toHaveLength(3);
+    // Only the engagement badge shows a spinner while RFQs load.
+    expect(rfqSpinners()).toHaveLength(1);
     expect(screen.queryByText(QUOTE_PENDING)).not.toBeInTheDocument();
     expect(screen.queryByText(AWAITING_QUOTE)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: EVALUATION_LOCKED })).not.toBeInTheDocument();
   });
 
-  it('shows the network partner as awaiting a quote once the RFQs have loaded without one', () => {
+  it('keeps network partner listed in Mode 2 with Own Vendors Only label once RFQs have loaded', () => {
     renderSummary({ currentMode: 'mode_2', buyerVendors: [networkVendor], rfqs: [] });
 
     expect(rfqSpinners()).toHaveLength(0);
-    expect(screen.getByText(QUOTE_PENDING)).toBeInTheDocument();
-    expect(screen.getByText(AWAITING_QUOTE)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: EVALUATION_LOCKED })).toBeDisabled();
+    expect(screen.getByText('Own Vendors Only')).toBeInTheDocument();
+    expect(screen.queryByText(QUOTE_PENDING)).not.toBeInTheDocument();
+    expect(screen.queryByText(AWAITING_QUOTE)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: EVALUATION_LOCKED })).not.toBeInTheDocument();
   });
 });
 
