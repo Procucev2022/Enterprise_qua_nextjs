@@ -4566,6 +4566,7 @@ class StoreService {
 
     const updatedVendor = await this.updateVendorDurably(vendor.id, () => updates);
 
+    let emailFailed = false;
     if (vendor.email) {
       try {
         // Await delivery so serverless runtimes (Cloudflare Workers) complete the outbound mail request before closing the response.
@@ -4579,6 +4580,7 @@ class StoreService {
           notes,
         });
         if (deliveryResult && deliveryResult.sent === false && deliveryResult.status !== 'skipped') {
+          emailFailed = true;
           logger.warn('Evaluation request email was not dispatched by mail provider', {
             vendorId: vendor.id,
             status: deliveryResult.status,
@@ -4586,8 +4588,19 @@ class StoreService {
           }, 'STORE_SERVICE');
         }
       } catch (emailErr) {
+        emailFailed = true;
         logger.error('Failed to dispatch evaluation request email', emailErr, 'STORE_SERVICE');
       }
+    }
+
+    if (emailFailed) {
+      return {
+        vendorId: vendor.id,
+        vendorName: vendor.name,
+        vendorEmail: vendor.email,
+        evaluationRequested: false,
+        emailFailed: true,
+      };
     }
 
     this.addFeedItem({

@@ -423,15 +423,33 @@ describe('API Route Endpoints', () => {
     });
 
     test('POST /api/vendors/:id/rating-revision revises score & rating', async () => {
-      const res = await request(app).post(`/api/vendors/${testVendorId}/rating-revision`).set(authHeader('buyer')).send({
-        qualityScore: 95,
-        costScore: 90,
-        deliveryScore: 92,
-        remarks: 'Excellent delivery compliance',
+      const subSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+        id: 'buyer-api-test',
+        corporateEmail: 'buyer@procucev.com',
+        organizationName: 'Buyer Org',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
       });
-      expect(res.statusCode).toBe(200);
-      expect(res.body.success).toBe(true);
-      expect(res.body.data.revisionRecord).toHaveProperty('newCompositeScore');
+      const ownVendor = storeService.addVendor({
+        name: 'API Owned Vendor Rating',
+        email: 'api-owned-rating@vendor.test',
+        majorCategory: 'Mechanical',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-api-test',
+      });
+      try {
+        const res = await request(app).post(`/api/vendors/${ownVendor.id}/rating-revision`).set(authHeader('buyer')).send({
+          qualityScore: 95,
+          costScore: 90,
+          deliveryScore: 92,
+          remarks: 'Excellent delivery compliance',
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.data.revisionRecord).toHaveProperty('newCompositeScore');
+      } finally {
+        subSpy.mockRestore();
+      }
     });
 
     test('POST /api/vendors/:id/rating-revision returns 400 if scores missing', async () => {
@@ -440,13 +458,31 @@ describe('API Route Endpoints', () => {
     });
 
     test('POST /api/vendors/:id/request-evaluation sends evaluation request and returns 200', async () => {
-      const res = await request(app).post(`/api/vendors/${testVendorId}/request-evaluation`).set(authHeader('buyer')).send({
-        notes: 'Please submit latest ISO certs and performance scorecard',
+      const subSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+        id: 'buyer-api-test',
+        corporateEmail: 'buyer@procucev.com',
+        organizationName: 'Buyer Org',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
       });
-      expect(res.statusCode).toBe(200);
-      expect(res.body.success).toBe(true);
-      expect(res.body.data).toHaveProperty('evaluationRequested', true);
-      expect(res.body.data).toHaveProperty('vendorEmail');
+      const ownVendor = storeService.addVendor({
+        name: 'API Owned Vendor Eval',
+        email: 'api-owned-eval@vendor.test',
+        majorCategory: 'Mechanical',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-api-test',
+      });
+      try {
+        const res = await request(app).post(`/api/vendors/${ownVendor.id}/request-evaluation`).set(authHeader('buyer')).send({
+          notes: 'Please submit latest ISO certs and performance scorecard',
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.data).toHaveProperty('evaluationRequested', true);
+        expect(res.body.data).toHaveProperty('vendorEmail');
+      } finally {
+        subSpy.mockRestore();
+      }
     });
 
     test('POST /api/vendors/:id/request-evaluation returns 403 for vendor role', async () => {
@@ -460,8 +496,19 @@ describe('API Route Endpoints', () => {
     });
 
     test('POST /api/vendors/:id/request-evaluation returns 404 for invalid vendor', async () => {
-      const res = await request(app).post('/api/vendors/invalid-vendor-999/request-evaluation').set(authHeader('buyer')).send({});
-      expect(res.statusCode).toBe(404);
+      const subSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+        id: 'buyer-api-test',
+        corporateEmail: 'buyer@procucev.com',
+        organizationName: 'Buyer Org',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+      });
+      try {
+        const res = await request(app).post('/api/vendors/invalid-vendor-999/request-evaluation').set(authHeader('buyer')).send({});
+        expect(res.statusCode).toBe(404);
+      } finally {
+        subSpy.mockRestore();
+      }
     });
 
     test('POST /api/vendors/:id/request-evaluation returns 400 when vendor has no email', async () => {
@@ -475,7 +522,7 @@ describe('API Route Endpoints', () => {
       expect(res.body.error).toContain('Vendor does not have a registered email address');
     });
 
-    test('POST /api/vendors/:id/request-evaluation works for buyer without linked buyerAccount and handles errors', async () => {
+    test('POST /api/vendors/:id/request-evaluation blocks buyer without linked buyerAccount with 403 SUBSCRIPTION_REQUIRED and handles errors', async () => {
       const customBuyerHeader = customAuthHeader({
         id: 'buyer-unlinked-id',
         email: 'unlinked-buyer@example.com',
@@ -486,7 +533,8 @@ describe('API Route Endpoints', () => {
         .post(`/api/vendors/${testVendorId}/request-evaluation`)
         .set(customBuyerHeader)
         .send({});
-      expect(res.statusCode).toBe(200);
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe('SUBSCRIPTION_REQUIRED');
 
       // Error handler branch
       const req = { params: { id: testVendorId }, user: { role: 'admin' }, body: {} };

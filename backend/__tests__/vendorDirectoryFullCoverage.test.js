@@ -918,8 +918,14 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       expect(resRange.status).toHaveBeenCalledWith(400);
 
       // Vendor not found in storeService
+      const subSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+        id: 'b-cov',
+        corporateEmail: 'buyer@test.com',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+      });
       const res404 = mockRes();
-      jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null);
+      const getByIdSpy = jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
       jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
       jest.spyOn(storeService, 'reviseVendorRatingDurably').mockResolvedValueOnce(null);
       await vendorController.reviseRating(
@@ -931,6 +937,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
 
       // Success
       const resOk = mockRes();
+      getByIdSpy.mockReturnValue({ id: 'v1', name: 'Vendor 1', source: 'buyer_uploaded', buyerId: 'b-cov' });
       jest.spyOn(storeService, 'reviseVendorRatingDurably').mockResolvedValueOnce({ id: 'v-revised', rating: 4.8 });
       await vendorController.reviseRating(
         { user: { role: 'buyer', email: 'buyer@test.com' }, params: { id: 'v1' }, body: { qualityScore: 95, costScore: 90, deliveryScore: 92 } },
@@ -949,6 +956,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         next
       );
       expect(next).toHaveBeenCalled();
+      subSpy.mockRestore();
     });
 
     test('updateCategories and generateOnboardingEmailPreview validation and success flows', async () => {
@@ -2893,6 +2901,12 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       }));
 
       // Request new evaluation on inactive vendor without existing evaluation -> 400 VENDOR_INACTIVE
+      const subSpyEval = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+        id: 'buyer-status-id',
+        corporateEmail: 'buyer-status@co.test',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+      });
       jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([]);
       const resEvalBlocked = mockRes();
       await vendorController.requestEvaluation(
@@ -2905,7 +2919,6 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         code: 'VENDOR_INACTIVE',
         error: VENDOR_STATUS_MESSAGES.INACTIVE_EVALUATION_BLOCKED,
       }));
-
       // Existing historical evaluation on inactive vendor still resolves read-only
       jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([{ id: 'eval-hist-1', vendorId: seeded.id, overallScore: 91 }]);
       const resEvalHist = mockRes();
@@ -2915,6 +2928,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         jest.fn()
       );
       expect(resEvalHist.status).toHaveBeenCalledWith(200);
+      subSpyEval.mockRestore();
 
       // Reactivate via updateVendorStatus restores previousStatus
       const resEnable = mockRes();
@@ -3024,12 +3038,19 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       await vendorController.requestEvaluation({ params: { id: seeded.id }, user: { role: 'vendor' }, body: {} }, eval403, jest.fn());
       expect(eval403.status).toHaveBeenCalledWith(403);
 
-      const noEmailVendor = { id: 'v-no-email', name: 'No Email Supplier', majorCategory: 'Mechanical', buyerId: 'buyer-status-id' };
+      const subSpyNoEmail = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+        id: 'buyer-status-id',
+        corporateEmail: 'buyer-status@co.test',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+      });
+      const noEmailVendor = { id: 'v-no-email', name: 'No Email Supplier', majorCategory: 'Mechanical', source: 'buyer_uploaded', buyerId: 'buyer-status-id' };
       jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(noEmailVendor);
       jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([]);
       const evalNoEmail = mockRes();
       await vendorController.requestEvaluation({ params: { id: noEmailVendor.id }, user: buyerUser, body: {} }, evalNoEmail, jest.fn());
       expect(evalNoEmail.status).toHaveBeenCalledWith(400);
+      subSpyNoEmail.mockRestore();
 
       // Error forwarding in updateVendorStatus & bulkUpdateVendorStatus
       const nextErr = jest.fn();

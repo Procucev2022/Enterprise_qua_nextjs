@@ -1583,4 +1583,36 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       });
     });
   });
+
+  describe('Buyer subscription & own-vendor locked states', () => {
+    it('renders locked state card on 403 SUBSCRIPTION_REQUIRED without crashing', () => {
+      mockStore({
+        buyerVendors: [],
+        vendorEvaluations: [],
+        evaluationAccessError: {
+          code: 'SUBSCRIPTION_REQUIRED',
+          error: 'Active subscription required to evaluate vendors. Upgrade from Mode 0 (Free Trial) to unlock evaluations.',
+        },
+      });
+      render(<VendorEvaluationSummary onBack={jest.fn()} />);
+      const card = screen.getByTestId('buyer-evaluation-locked-card');
+      expect(card).toHaveTextContent('Subscription Required for Vendor Evaluation');
+      expect(card).toHaveTextContent(/Active subscription required to evaluate vendors/i);
+    });
+
+    it('renders restricted state card on 403 VENDOR_NOT_OWNED', () => {
+      mockStore({
+        buyerVendors: [],
+        vendorEvaluations: [],
+        evaluationAccessError: {
+          code: 'VENDOR_NOT_OWNED',
+          error: 'You can only evaluate vendors belonging to your organization.',
+        },
+      });
+      render(<VendorEvaluationSummary onBack={jest.fn()} />);
+      const card = screen.getByTestId('buyer-evaluation-locked-card');
+      expect(card).toHaveTextContent('Vendor Evaluation Restricted');
+      expect(card).toHaveTextContent(/belonging to your organization/i);
+    });
+  });
 });

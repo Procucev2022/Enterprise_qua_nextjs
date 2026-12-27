@@ -2713,13 +2713,15 @@ describe('storeService comprehensive branch boost tests', () => {
         buyerCompany: 'Durable Buyer',
       });
       expect(warnRes).toBeDefined();
-      expect(warnRes.status).toBe('PREFERRED');
+      expect(warnRes.emailFailed).toBe(true);
+      expect(warnRes.evaluationRequested).toBe(false);
 
       const errRes = await storeService.requestVendorEvaluationDurably('v-eval-durable-err', {
         buyerCompany: 'Durable Buyer',
       });
       expect(errRes).toBeDefined();
-      expect(errRes.status).toBe('PREFERRED');
+      expect(errRes.emailFailed).toBe(true);
+      expect(errRes.evaluationRequested).toBe(false);
     });
 
     test('_sendVendorRatingRevisionEmail handles build error and empty remarks', () => {

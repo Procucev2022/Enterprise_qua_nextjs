@@ -21,6 +21,7 @@ import {
   IngestionSummary,
   ExtractedEntity,
   BuyerAccount,
+  BuyerEvaluationQuota,
   VendorRatingRevisionRecord,
   VendorRatingRevisionEmailPayload,
   UserSession,
@@ -360,6 +361,11 @@ interface AppContextType {
   openStandardEmailModal: (rfq: RFQItem, vendor?: VendorEntry) => void;
 
   // Buyer Vendor Rating Revision Engine
+  evaluationQuota?: BuyerEvaluationQuota | null;
+  setEvaluationQuota?: (quota: BuyerEvaluationQuota | null) => void;
+  refreshEvaluationQuota?: () => Promise<BuyerEvaluationQuota | null>;
+  evaluationAccessError?: { code: string; error: string } | null;
+  setEvaluationAccessError?: (err: { code: string; error: string } | null) => void;
   reviseVendorRating: (
     vendorId: string,
     qualityScore: number,
@@ -839,6 +845,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [deepDiveModalOpen, setDeepDiveModalOpen] = useState<boolean>(false);
 
   const [vendorEvaluations, setVendorEvaluations] = useState<VendorEvaluationRecord[]>(initialEvaluations);
+  const [evaluationQuota, setEvaluationQuota] = useState<BuyerEvaluationQuota | null>(null);
+  const [evaluationAccessError, setEvaluationAccessError] = useState<{ code: string; error: string } | null>(null);
   const [selectedVendorEvaluation, setSelectedVendorEvaluation] = useState<VendorEvaluationRecord | null>(
     initialEvaluations[0] || null
   );
@@ -2151,6 +2159,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const refreshEvaluationQuota = useStableCallback(async (): Promise<BuyerEvaluationQuota | null> => {
+    try {
+      const res = await fetch('/api/evaluations/quota', {
+        cache: 'no-store',
+        headers: authFetchHeaders(),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok && body?.success && body?.data) {
+        setEvaluationQuota(body.data as BuyerEvaluationQuota);
+        return body.data as BuyerEvaluationQuota;
+      }
+    } catch (err) {
+      logger.log('WARN', 'Failed to refresh buyer evaluation quota', { error: err }, 'EVALUATION');
+    }
+    return null;
+  });
+
   const fetchVendorEvaluation = async (vendorIdOrName: string): Promise<VendorEvaluationRecord | null> => {
     if (!vendorIdOrName) return null;
     try {
@@ -2158,8 +2183,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         cache: 'no-store',
         headers: authFetchHeaders(),
       });
-      if (res.ok) {
-        const body = await res.json();
+      const body = await res.json().catch(() => null);
+      if (res.status === 403 && body) {
+        const errCode = typeof body.code === 'string' ? body.code : 'SUBSCRIPTION_REQUIRED';
+        const errMsg = typeof body.error === 'string' ? body.error : 'Access denied.';
+        setEvaluationAccessError({ code: errCode, error: errMsg });
+        if (body.quota) {
+          setEvaluationQuota(body.quota as BuyerEvaluationQuota);
+        }
+        showToast('Evaluation Unavailable', errMsg, 'warning');
+        return null;
+      }
+      if (res.ok && body) {
+        setEvaluationAccessError(null);
+        if (body.quota) {
+          setEvaluationQuota(body.quota as BuyerEvaluationQuota);
+        }
         if (body.success && Array.isArray(body.data) && body.data.length > 0) {
           const sorted = [...body.data].sort((a: VendorEvaluationRecord, b: VendorEvaluationRecord) => {
             const diff = (Date.parse(b.submissionDate || '') || 0) - (Date.parse(a.submissionDate || '') || 0);
@@ -2598,6 +2637,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const data = await res.json().catch(() => null);
+    if (data?.quota) {
+      setEvaluationQuota(data.quota as BuyerEvaluationQuota);
+    }
     if (!res.ok || !data?.success) {
       showToast(
         'Rating Revision Failed',
@@ -2731,6 +2773,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         body: JSON.stringify(requestPayload),
       });
       const data = await res.json().catch(() => null);
+      if (data?.quota) {
+        setEvaluationQuota(data.quota as BuyerEvaluationQuota);
+      }
       if (!res.ok || !data?.success) {
         // The server does not hold this supplier for the signed-in buyer. That needs a different message from a send that failed.
         if (res.status === 404) {
@@ -2743,6 +2788,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           success: false,
           code: typeof data?.code === 'string' ? data.code : undefined,
           message: errMessage,
+          ...(data?.quota ? { quota: data.quota as BuyerEvaluationQuota } : {}),
         };
       }
 
@@ -2763,7 +2809,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           formatString(UI_STRINGS.vendorEvaluationRequest.existingBody, { vendorName: targetVendor.name }),
           'info'
         );
-        return { success: true, message: data.message, evaluationExists: true, evaluation: savedEvaluation };
+        return {
+          success: true,
+          message: data.message,
+          evaluationExists: true,
+          evaluation: savedEvaluation,
+          ...(data.quota ? { quota: data.quota as BuyerEvaluationQuota } : {}),
+        };
       }
 
       // The server's record of the request is the source for the time, the buyer and the status shown on the row.
@@ -4402,6 +4454,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         vendorSelfEvaluationScore,
         setVendorSelfEvaluationScore,
         isVendorEvaluationFeeWaived: vendorSubscription === 'connect' || vendorSubscription === 'select',
+        evaluationQuota,
+        setEvaluationQuota,
+        refreshEvaluationQuota,
+        evaluationAccessError,
+        setEvaluationAccessError,
         reviseVendorRating,
         requestVendorEvaluation,
         selectedRatingRevisionEmail,

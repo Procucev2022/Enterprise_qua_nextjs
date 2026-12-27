@@ -15,6 +15,8 @@ const BUYER_ACCOUNT = {
   organizationName: 'Acme Ltd',
   contactPerson: 'Priya',
   corporateEmail: 'procurement@acme.test',
+  subscriptionPlan: 'version_1',
+  subscriptionStatus: 'active',
 };
 const BUYER = { id: 'user-1', email: 'buyer@acme.test', role: 'buyer', name: 'Priya', orgName: 'Acme Ltd' };
 
@@ -52,6 +54,7 @@ describe('vendor evaluation request: suppliers on the buyer roster', () => {
       status: 'PENDING EVALUATION',
     });
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(pool, 'query').mockResolvedValue({ rows: [{ cnt: 0 }], rowCount: 1 });
     jest.spyOn(domainQueries, 'getVendorByEmailFromDB').mockResolvedValue(null);
   });
 
@@ -89,25 +92,26 @@ describe('vendor evaluation request: suppliers on the buyer roster', () => {
     expect(dispatch).toHaveBeenCalledWith(VENDOR_ID, expect.any(Object), expect.arrayContaining([BUYER_ACCOUNT.corporateEmail]));
   });
 
-  test('still finds a supplier from the sign-in identifiers when no buyer account row exists', async () => {
+  test('blocks request with 403 SUBSCRIPTION_REQUIRED when no buyer account subscription row exists', async () => {
     jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
     jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValue(storedVendor({ buyerId: BUYER.email }));
     const res = mockRes();
 
     await vendorController.requestEvaluation({ params: { id: VENDOR_ID }, body: {}, user: BUYER }, res, jest.fn());
 
-    expect(res.status).toHaveBeenCalledWith(200);
-    // With no account row, the company name falls back to the sign-in organisation name.
-    expect(dispatch).toHaveBeenCalledWith(VENDOR_ID, expect.objectContaining({ buyerCompany: 'Acme Ltd' }), expect.arrayContaining([BUYER.email]));
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'SUBSCRIPTION_REQUIRED' }));
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
-  test('returns 404 and sends nothing for a supplier that belongs to another buyer', async () => {
+  test('returns 403 VENDOR_NOT_OWNED and sends nothing for a supplier that belongs to another buyer', async () => {
     jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValue(storedVendor({ buyerId: 'other-buyer-9' }));
     const res = mockRes();
 
     await vendorController.requestEvaluation({ params: { id: VENDOR_ID }, body: {}, user: BUYER }, res, jest.fn());
 
-    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'VENDOR_NOT_OWNED' }));
     expect(dispatch).not.toHaveBeenCalled();
   });
 

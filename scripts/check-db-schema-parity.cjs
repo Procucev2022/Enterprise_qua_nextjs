@@ -64,6 +64,7 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'user', columns: ['phone_last10'], query: 'admin/buyer search by canonical 10-digit mobile number' },
     { table: 'user', columns: ['lower(email)'], query: 'admin/buyer case-insensitive email prefix lookup' },
     { table: 'organization', columns: ['lower(organization_name)'], query: 'admin/buyer case-insensitive company name prefix lookup' },
+    { table: 'buyer_vendor_evaluation_usage', columns: ['buyer_scope_id', 'period_key'], query: 'monthly buyer evaluation quota count and deduplication by scope and period' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -104,6 +105,7 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'user', columns: ['phone_last10'], query: 'admin/buyer search by canonical 10-digit mobile number' },
     { table: 'user', columns: ['email COLLATE NOCASE'], query: 'admin/buyer case-insensitive email prefix lookup' },
     { table: 'organization', columns: ['organization_name COLLATE NOCASE'], query: 'admin/buyer case-insensitive company name prefix lookup' },
+    { table: 'buyer_vendor_evaluation_usage', columns: ['buyer_scope_id', 'period_key'], query: 'monthly buyer evaluation quota count and deduplication by scope and period' },
   ],
 });
 
