@@ -5028,6 +5028,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
     });
 
     it('renders Mode 3 Procucev Network Evaluation Policy radio ONLY in Mode 3 and submits chosen value', async () => {
+      mockCreateRFQ.mockClear();
       setEnableMode3(true);
       try {
         renderWizard();
