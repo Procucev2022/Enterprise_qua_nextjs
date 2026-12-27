@@ -920,4 +920,23 @@ describe('fromExtractedEntity', () => {
       expect(presetPayload.currencyName).toBeUndefined();
     });
   });
+
+  describe('Mode 3 Procucev Network dispatch/evaluation policy payload', () => {
+    it('defaults mode3ProcucevDispatchPolicy to direct_send_and_evaluate on mode_3 and omits it on modes 0/1/2', () => {
+      const m3Default = toRFQCreatePayload(completeForm({ sourcingMode: 'mode_3' }));
+      expect(m3Default.mode3ProcucevDispatchPolicy).toBe('direct_send_and_evaluate');
+
+      const m3EvalFirst = toRFQCreatePayload(
+        completeForm({ sourcingMode: 'mode_3', mode3ProcucevDispatchPolicy: 'evaluate_and_send' })
+      );
+      expect(m3EvalFirst.mode3ProcucevDispatchPolicy).toBe('evaluate_and_send');
+
+      for (const mode of ['mode_0', 'mode_1', 'mode_2'] as const) {
+        const other = toRFQCreatePayload(
+          completeForm({ sourcingMode: mode, mode3ProcucevDispatchPolicy: 'evaluate_and_send' })
+        );
+        expect(other.mode3ProcucevDispatchPolicy).toBeUndefined();
+      }
+    });
+  });
 });

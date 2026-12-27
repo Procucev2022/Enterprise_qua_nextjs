@@ -4299,6 +4299,18 @@ export function isRfqClosedForCalls(
   return CALL_CLOSED_RFQ_STATUSES.includes(String(rfq.status || '').trim().toLowerCase());
 }
 
+export const MODE3_DISPATCH_POLICY = {
+  DIRECT_SEND_AND_EVALUATE: 'direct_send_and_evaluate',
+  EVALUATE_AND_SEND: 'evaluate_and_send',
+} as const;
+
+export const MODE3_MIN_EVAL_SCORE = 80;
+
+export const MODE3_BLOCK_REASONS = {
+  EVALUATION_REQUIRED: 'evaluation_required',
+  EVALUATION_SCORE_BELOW_THRESHOLD: 'evaluation_score_below_threshold',
+} as const;
+
 /**
  * Safely checks whether an RFQ object or sourcingMode string represents Mode 3.
  */

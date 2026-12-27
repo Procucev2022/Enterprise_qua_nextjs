@@ -13,6 +13,8 @@ export interface RouteDataLoad {
 
 export type SourcingMode = 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
 
+export type Mode3DispatchPolicy = 'direct_send_and_evaluate' | 'evaluate_and_send';
+
 export type VendorSubscriptionPlan = 'premium' | 'connect' | 'select' | 'premium_network' | 'unlimited';
 
 export interface SourcingModeDetail {
@@ -372,6 +374,8 @@ export interface ManualRFQForm {
   sourcingMode: SourcingMode | null;
   /** Vendor notification timing mode for Mode 1/2/3 RFQs. Defaults to `'normal'`. */
   notificationMode?: 'normal' | 'fast';
+  /** Mode 3 Procucev Network dispatch/evaluation policy. Defaults to `'direct_send_and_evaluate'`. */
+  mode3ProcucevDispatchPolicy?: Mode3DispatchPolicy;
 }
 
 /**
@@ -603,6 +607,7 @@ export interface RFQCreatePayload {
   minorCategory?: string;
   sourcingMode: SourcingMode;
   notificationMode?: 'normal' | 'fast';
+  mode3ProcucevDispatchPolicy?: Mode3DispatchPolicy;
   status: string;
   source: RFQSource;
   sourceFileName?: string;
@@ -743,6 +748,7 @@ export interface RFQItem {
   category: string;
   sourcingMode: SourcingMode;
   notificationMode?: 'normal' | 'fast';
+  mode3ProcucevDispatchPolicy?: Mode3DispatchPolicy;
   status: 'Parsing' | 'In Evaluation' | 'AI Recommended' | 'PO Generated' | 'Quotes Pending' | 'Quotes Received' | 'Closed' | 'Expired';
   quotesCount: number;
   targetDeliveryDate: string;
