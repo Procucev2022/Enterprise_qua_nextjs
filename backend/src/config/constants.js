@@ -406,6 +406,22 @@ function parseCanonicalSubscriptionMode(value, source = 'structured') {
  */
 function reconcileBuyerSubscriptionFields(account) {
   if (!account || typeof account !== 'object') return account;
+  const subStatus = String(account.subscriptionStatus || '').trim().toLowerCase();
+  const subExpiryRaw = account.subscriptionExpiry || account.expiresAt;
+  const subExpiryMs = subExpiryRaw ? new Date(subExpiryRaw).getTime() : NaN;
+  const isExpired =
+    subStatus === 'expired' ||
+    subStatus === 'inactive' ||
+    (Number.isFinite(subExpiryMs) && subExpiryMs <= Date.now());
+  if (isExpired) {
+    const resolvedMode = resolveBuyerSourcingMode(account, account.sourcingMode);
+    return {
+      ...account,
+      sourcingMode: resolvedMode,
+      mode: RFQ_MODE_LABELS[resolvedMode] || 'Mode 0',
+      subscriptionMode: resolvedMode,
+    };
+  }
   const plan = String(account.subscriptionPlan || account.plan || '').trim().toLowerCase();
   if (!['version_1', 'version_2', 'version_3', 'v1', 'v2', 'v3'].includes(plan)) {
     return account;

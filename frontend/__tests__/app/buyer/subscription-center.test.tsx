@@ -45,11 +45,12 @@ describe('app/buyer/subscription-center.tsx', () => {
   const originalFetch = global.fetch;
 
   function mockStore(overrides: Record<string, unknown> = {}) {
+    const fallbackPlan = typeof overrides.activeSubscription === 'string' ? overrides.activeSubscription : 'free_trial';
     (useApp as jest.Mock).mockReturnValue({
       activeSubscription: 'free_trial',
       remainingFreeRFQs: 4,
       showToast: mockShowToast,
-      activeBuyerAccount: { id: 'buyer-1', subscriptionPlan: 'free_trial', remainingFreeRFQs: 4 },
+      activeBuyerAccount: { id: 'buyer-1', subscriptionPlan: fallbackPlan, remainingFreeRFQs: 4 },
       refreshActiveBuyerAccount: mockRefreshActiveBuyerAccount,
       createBuyerPaymentLink: mockCreateBuyerPaymentLink,
       checkBuyerPaymentLinkStatus: mockCheckBuyerPaymentLinkStatus,
@@ -600,5 +601,152 @@ describe('app/buyer/subscription-center.tsx', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /6 Months/i }));
     expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Subscribe Now');
+  });
+
+  it('never shows Active Premium Plan or ACTIVE badge for free_trial with legacy mode_2, remainingFreeRFQs=0, or expired paid plans', async () => {
+    mockStore({
+      activeSubscription: 'version_2',
+      remainingFreeRFQs: 5,
+      activeBuyerAccount: {
+        id: 'buyer-legacy-free',
+        subscriptionPlan: 'free_trial',
+        sourcingMode: 'mode_2',
+        subscriptionMode: 'mode_2',
+        remainingFreeRFQs: 5,
+      },
+    });
+    const { unmount } = render(<SubscriptionCenter />);
+    await screen.findByText('₹7,499');
+    expect(screen.queryByText(/Active Premium Plan:/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Remaining: 5 free RFQs')).toBeInTheDocument();
+    expect(screen.getByTestId('subscribe-btn-version_1')).toHaveTextContent('Subscribe Now');
+    expect(screen.getByTestId('subscribe-btn-version_2')).toHaveTextContent('Subscribe Now');
+    expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Subscribe Now');
+    unmount();
+
+    mockStore({
+      activeSubscription: 'free_trial',
+      remainingFreeRFQs: 0,
+      activeBuyerAccount: {
+        id: 'buyer-zero-free',
+        subscriptionPlan: 'free_trial',
+        sourcingMode: 'mode_0',
+        remainingFreeRFQs: 0,
+      },
+    });
+    const { unmount: unmountZero } = render(<SubscriptionCenter />);
+    await screen.findByText('₹7,499');
+    expect(screen.getByText('Remaining: 0 free RFQs')).toBeInTheDocument();
+    expect(screen.queryByText(/Active Premium Plan:/i)).not.toBeInTheDocument();
+    unmountZero();
+
+    mockStore({
+      activeSubscription: 'version_2',
+      remainingFreeRFQs: 2,
+      activeBuyerAccount: {
+        id: 'buyer-expired-gold',
+        subscriptionPlan: 'version_2',
+        subscriptionStatus: 'expired',
+        subscriptionExpiry: '2020-01-01T00:00:00.000Z',
+        sourcingMode: 'mode_2',
+        remainingFreeRFQs: 2,
+      },
+    });
+    render(<SubscriptionCenter />);
+    await screen.findByText('₹7,499');
+    expect(screen.queryByText(/Active Premium Plan:/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('subscribe-btn-version_2')).toHaveTextContent('Subscribe Now');
+  });
+
+  it('shows temporary IST trial banner for active unpaid trials and preserves stored billing cycle and Mode 1->Mode 3 upgrades for active paid buyers', async () => {
+    const futureEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    mockStore({
+      activeSubscription: 'free_trial',
+      remainingFreeRFQs: 5,
+      activeBuyerAccount: {
+        id: 'buyer-trial-only',
+        subscriptionPlan: 'free_trial',
+        sourcingMode: 'mode_2',
+        trialActive: true,
+        trialStartDate: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        trialEndDate: futureEnd,
+        trialMode: 'mode_2',
+        remainingFreeRFQs: 5,
+      },
+    });
+    const { unmount } = render(<SubscriptionCenter />);
+    await screen.findByText('₹7,499');
+    expect(screen.getByTestId('subscription-trial-banner')).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
+    expect(screen.queryByText(/Active Premium Plan:/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('subscribe-btn-version_2')).toHaveTextContent('Subscribe Now');
+    unmount();
+
+    mockStore({
+      activeSubscription: 'version_2',
+      remainingFreeRFQs: 0,
+      activeBuyerAccount: {
+        id: 'buyer-paid-gold-6m',
+        subscriptionPlan: 'version_2',
+        subscriptionStatus: 'active',
+        subscriptionExpiry: futureEnd,
+        billingCycle: '6 Months',
+        remainingFreeRFQs: 0,
+      },
+    });
+    const { unmount: unmountGold } = render(<SubscriptionCenter />);
+    await screen.findByText('₹7,999');
+    expect(screen.getByText(/Active Premium Plan: Gold Plan \(6 Months\)/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /12 Months/i }));
+    expect(screen.getByText(/Active Premium Plan: Gold Plan \(6 Months\)/i)).toBeInTheDocument();
+    unmountGold();
+
+    mockStore({
+      activeSubscription: 'version_1',
+      remainingFreeRFQs: 0,
+      activeBuyerAccount: {
+        id: 'buyer-upgraded-m3',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+        subscriptionExpiry: futureEnd,
+        subscriptionMode: 'mode_3',
+        billingDuration: '12_months',
+        remainingFreeRFQs: 0,
+      },
+    });
+    render(<SubscriptionCenter />);
+    await screen.findByText('₹9,999');
+    expect(screen.getByText(/Active Premium Plan: Diamond Plan \(12 Months\)/i)).toBeInTheDocument();
+  });
+
+  it('keeps exact production D1 free_trial row shapes (5 and 4 credits) on Free Starter Account with Subscribe Now', async () => {
+    for (const sample of [
+      { id: '7489e900-1ff3-4064-91cf-d08618a89846', sourcingMode: 'mode_2', remainingFreeRFQs: 5 },
+      { id: '06a13d14-0950-4609-aca7-607c075d2c55', sourcingMode: 'mode_1', remainingFreeRFQs: 4 },
+    ]) {
+      mockStore({
+        activeSubscription: 'free_trial',
+        remainingFreeRFQs: sample.remainingFreeRFQs,
+        activeBuyerAccount: {
+          id: sample.id,
+          subscriptionPlan: 'free_trial',
+          sourcingMode: sample.sourcingMode,
+          subscriptionMode: null,
+          mode: null,
+          subscriptionStatus: null,
+          subscriptionExpiry: null,
+          billingCycle: null,
+          trialActive: null,
+          remainingFreeRFQs: sample.remainingFreeRFQs,
+        },
+      });
+      const { unmount } = render(<SubscriptionCenter />);
+      await screen.findByText('₹7,499');
+      expect(screen.getByText(`Remaining: ${sample.remainingFreeRFQs} free RFQs`)).toBeInTheDocument();
+      expect(screen.queryByText(/Active Premium Plan:/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('subscribe-btn-version_1')).toHaveTextContent('Subscribe Now');
+      expect(screen.getByTestId('subscribe-btn-version_2')).toHaveTextContent('Subscribe Now');
+      expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Subscribe Now');
+      unmount();
+    }
   });
 });

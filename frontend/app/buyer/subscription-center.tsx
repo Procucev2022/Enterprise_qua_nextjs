@@ -4,7 +4,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
-import { FORM_SCHEMAS, validateFormData } from '@/lib/validationSchemas';
+import { FORM_SCHEMAS, validateFormData, resolveBuyerPlanFromSubscriptionMode } from '@/lib/validationSchemas';
+import { isBuyerTrialActive, formatTrialIstDateTime, RFQ_MODE_LABELS } from '@/lib/constants';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
@@ -55,14 +56,71 @@ export default function SubscriptionCenter() {
   const [billingDuration, setBillingDuration] = useState<BillingDuration>('12_months');
   const hasUserSelectedDurationRef = useRef(false);
 
-  const rawActiveDuration = activeBuyerAccount?.billingDuration;
-  const isPaidActive = Boolean(activeSubscription && activeSubscription !== 'free_trial' && activeSubscription !== 'none');
-  const activeBillingDuration: BillingDuration | null =
-    rawActiveDuration === '6_months' || rawActiveDuration === '12_months'
-      ? rawActiveDuration
-      : isPaidActive
+  const paidPlans = new Set(['version_1', 'version_2', 'version_3', 'unlimited']);
+  const rawAccountPlan = String(activeBuyerAccount?.subscriptionPlan || '').trim().toLowerCase();
+  const subStatus = String(activeBuyerAccount?.subscriptionStatus || '').trim().toLowerCase();
+  const subExpiryRaw = activeBuyerAccount?.subscriptionExpiry || activeBuyerAccount?.expiresAt;
+  const subExpiryMs = subExpiryRaw ? new Date(subExpiryRaw).getTime() : NaN;
+  const isExpired =
+    subStatus === 'expired' ||
+    subStatus === 'inactive' ||
+    (Number.isFinite(subExpiryMs) && subExpiryMs <= Date.now());
+  const isAccountExplicitFree = [
+    'free_trial',
+    'free_tier',
+    'free',
+    'none',
+    'version_0',
+    'v0',
+    'mode_0',
+  ].includes(rawAccountPlan);
+  const hasUnlimited = Boolean(
+    activeBuyerAccount?.unlimitedRfqAccess ||
+    activeBuyerAccount?.unlimitedAccess ||
+    rawAccountPlan === 'unlimited'
+  );
+  const isBasePaid = !isExpired && (
+    hasUnlimited ||
+    (!isAccountExplicitFree && (
+      paidPlans.has(rawAccountPlan) ||
+      (!rawAccountPlan && Boolean(activeSubscription) && paidPlans.has(activeSubscription ?? ''))
+    ))
+  );
+  const upgradedPlan = isBasePaid
+    ? resolveBuyerPlanFromSubscriptionMode(activeBuyerAccount?.subscriptionMode || activeBuyerAccount?.mode)
+    : null;
+  const effectivePaidPlan: string = !isBasePaid
+    ? 'free_trial'
+    : hasUnlimited
+      ? 'unlimited'
+      : upgradedPlan && paidPlans.has(upgradedPlan)
+        ? upgradedPlan
+        : paidPlans.has(rawAccountPlan)
+          ? rawAccountPlan
+          : activeSubscription || 'free_trial';
+  const isPaidActive = Boolean(isBasePaid && paidPlans.has(effectivePaidPlan));
+
+  const accountWithCycle = activeBuyerAccount as (typeof activeBuyerAccount & { billingCycle?: string }) | null;
+  const rawStoredCycle = String(
+    accountWithCycle?.billingDuration ?? accountWithCycle?.billingCycle ?? ''
+  ).trim().toLowerCase();
+  const activeBillingDuration: BillingDuration | null = !isPaidActive
+    ? null
+    : rawStoredCycle === '6_months' || rawStoredCycle === '6 months'
+      ? '6_months'
+      : rawStoredCycle === '12_months' || rawStoredCycle === '12 months'
         ? '12_months'
         : null;
+
+  const hasActiveTrial = !isPaidActive && Boolean(activeBuyerAccount && isBuyerTrialActive(activeBuyerAccount));
+  const trialModeLabel =
+    activeBuyerAccount?.trialMode && RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
+      ? RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
+      : null;
+  const formattedTrialEnd =
+    hasActiveTrial && activeBuyerAccount?.trialEndDate
+      ? formatTrialIstDateTime(activeBuyerAccount.trialEndDate, true)
+      : null;
 
   useEffect(() => {
     if (!hasUserSelectedDurationRef.current && activeBillingDuration) {
@@ -323,7 +381,7 @@ export default function SubscriptionCenter() {
         <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-sm">
           <LoadingState compact message={UI_STRINGS.loadingStates.messages.subscription} />
         </div>
-      ) : activeSubscription === 'free_trial' ? (
+      ) : !isPaidActive ? (
         <div className="p-3.5 sm:p-4 rounded-xl bg-gradient-to-r from-amber-50/80 via-orange-50/60 to-indigo-50/80 dark:from-amber-950/30 dark:via-orange-950/20 dark:to-indigo-950/30 border border-amber-300 dark:border-amber-700/60 text-xs text-amber-900 dark:text-amber-200 space-y-2 shadow-sm">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2 font-black text-xs sm:text-sm">
@@ -331,8 +389,13 @@ export default function SubscriptionCenter() {
               <span>🎁 Free Starter Account</span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
+              {hasActiveTrial && (
+                <span data-testid="subscription-trial-banner" className="px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-amber-600 text-white">
+                  {trialModeLabel ? `Trial (${trialModeLabel})` : 'Trial'} until {formattedTrialEnd || 'expiry'} IST
+                </span>
+              )}
               <span className="px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-mono font-bold bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-100 border border-emerald-300">
-                Remaining: {remainingFreeRFQs} free RFQs
+                Remaining: {typeof remainingFreeRFQs === 'number' ? remainingFreeRFQs : 0} free RFQs
               </span>
             </div>
           </div>
@@ -345,11 +408,11 @@ export default function SubscriptionCenter() {
           <ShieldCheck className="text-emerald-500 shrink-0 mt-0.5" size={16} />
           <div className="space-y-0.5">
             <span className="font-extrabold block text-sm">
-              ✅ Active Premium Plan: {activeSubscription === 'unlimited' ? 'Unlimited Plan' : activeSubscription === 'version_1' ? 'Silver Plan' : activeSubscription === 'version_2' ? 'Gold Plan' : 'Diamond Plan'}
+              ✅ Active Premium Plan: {effectivePaidPlan === 'unlimited' ? 'Unlimited Plan' : effectivePaidPlan === 'version_1' ? 'Silver Plan' : effectivePaidPlan === 'version_2' ? 'Gold Plan' : 'Diamond Plan'}
               {activeBillingDuration ? ` (${activeBillingDuration === '6_months' ? '6 Months' : '12 Months'})` : ''}
             </span>
             <p className="text-xs text-emerald-700/90 dark:text-emerald-300/90">
-              Thank you for subscribing! Your {activeBillingDuration === '6_months' ? '6-month' : '12-month'} subscription is now active (Billing cycle: {activeBillingDuration === '6_months' ? '6 Months' : '12 Months'}, validity: {activeBillingDuration === '6_months' ? '6 Months' : '12 Months'}). All dispatches, follow-up chasers, and evaluation matrices associated with this plan are unlocked.
+              Thank you for subscribing! Your {activeBillingDuration ? (activeBillingDuration === '6_months' ? '6-month ' : '12-month ') : ''}subscription is now active{activeBillingDuration ? ` (Billing cycle: ${activeBillingDuration === '6_months' ? '6 Months' : '12 Months'}, validity: ${activeBillingDuration === '6_months' ? '6 Months' : '12 Months'})` : ''}. All dispatches, follow-up chasers, and evaluation matrices associated with this plan are unlocked.
             </p>
           </div>
         </div>
@@ -421,13 +484,12 @@ export default function SubscriptionCenter() {
       {/* ═══════════════════════════════════════════════════════════════ */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {plans.map((p) => {
-          const isActive = activeSubscription === p.id && activeBillingDuration === billingDuration;
+          const isActive = isPaidActive && effectivePaidPlan === p.id && (activeBillingDuration === null || activeBillingDuration === billingDuration);
           const priceInfo = getBuyerPlanPrice(pricingConfig, p.id, billingDuration);
           const savingPercent = getTwelveMonthSavingPercent(pricingConfig, p.id);
-          const activeRank =
-            !isPlanLoading && activeSubscription
-              ? (BUYER_PLAN_RANK[activeSubscription] ?? 0)
-              : null;
+          const activeRank = !isPlanLoading
+            ? (BUYER_PLAN_RANK[isPaidActive ? effectivePaidPlan : 'free_trial'] ?? 0)
+            : null;
           const planRank = BUYER_PLAN_RANK[p.id] ?? 0;
           const isRec = Boolean(p.isRecommended) && activeRank !== null && activeRank < planRank;
 

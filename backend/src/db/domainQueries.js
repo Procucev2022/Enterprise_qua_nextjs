@@ -4317,7 +4317,7 @@ async function getBuyerAccountByIdFromDB(id, { fresh = false } = {}) {
     [id],
     { d1: true, useCache: !fresh, tag: 'buyer_accounts', ttlMs: 60000 }
   );
-  return result.rows[0] ? parseRaw(result.rows[0].raw) : null;
+  return result.rows[0] ? reconcileBuyerSubscriptionFields(parseRaw(result.rows[0].raw)) : null;
 }
 
 async function getBuyerAccountSnapshotByIdFromDB(id) {
