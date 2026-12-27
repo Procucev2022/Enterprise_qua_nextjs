@@ -1117,6 +1117,25 @@ export interface VendorEvaluationDocument {
   status: 'Verified' | 'Pending Review' | 'Missing';
 }
 
+export type CriterionRemarkStatus = 'NONE' | 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+
+export interface CriterionReviewRecord {
+  id?: number | null;
+  evaluation_id: string;
+  ref_id: string;
+  vendor_remarks: string;
+  remark_status: CriterionRemarkStatus;
+  reviewer_note: string | null;
+  original_ai_raw_score: number | null;
+  original_ai_weighted_score: number | null;
+  manual_override_raw_score: number | null;
+  manual_override_weighted_score: number | null;
+  reviewed_by_user_id: string | null;
+  reviewed_by_role: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+}
+
 export interface QuestionEvaluationItem {
   refId: string;
   pillarId: 'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M6';
@@ -1127,6 +1146,19 @@ export interface QuestionEvaluationItem {
   score: number;
   weightedScore: number;
   remarks: string;
+  vendor_remarks?: string;
+  remark_status?: CriterionRemarkStatus;
+  reviewer_note?: string | null;
+  original_ai_raw_score?: number | null;
+  original_ai_weighted_score?: number | null;
+  manual_override_raw_score?: number | null;
+  manual_override_weighted_score?: number | null;
+  reviewed_by_user_id?: string | null;
+  reviewed_by_role?: string | null;
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
+  document_id?: string | null;
+  storage_available?: boolean;
 }
 
 /** Pillar code on a supplier evaluation: M1 to M6, as on QuestionEvaluationItem.pillarId. */
@@ -1191,6 +1223,8 @@ export interface VendorEvaluationRecord {
   submissionDate: string;
   status: 'PREFERRED ENTERPRISE SUPPLIER' | 'CONDITIONAL / UNDER REVIEW' | 'DISQUALIFIED SUPPLIER';
   overallScore: number; // 0 - 100%
+  original_overall_score?: number | null;
+  criterionReviews?: Record<string, CriterionReviewRecord>;
   moduleScores: {
     commercial: VendorModuleScore; // 25%
     technical: VendorModuleScore; // 15%

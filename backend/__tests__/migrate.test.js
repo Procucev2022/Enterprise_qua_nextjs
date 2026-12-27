@@ -403,6 +403,7 @@ describe('PostgreSQL migration runner', () => {
         '0063_email_ingestion_vendor_tracking',
         '0064_vendor_evaluation_evidence_pipeline',
         '0065_vendor_evaluation_documents',
+        '0066_vendor_evaluation_criterion_reviews',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

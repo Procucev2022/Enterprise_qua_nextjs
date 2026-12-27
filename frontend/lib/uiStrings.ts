@@ -4144,7 +4144,7 @@ export const UI_STRINGS = {
     colAttachment: 'Required Mandatory Attachment',
     colScore: 'Score (1-5)',
     colWeighted: 'Weighted %',
-    colRemarks: 'AI / Auditor Justification Remarks',
+    colRemarks: 'Remarks & Review',
     scoreOutOfFive: '{score} / 5.0',
     weightedPercent: '+{value}%',
     pillarCriteriaName: '{name} ({weight}%)',

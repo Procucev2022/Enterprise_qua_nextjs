@@ -444,6 +444,42 @@ const VALIDATION_SCHEMAS = {
     endDate: { type: 'string', required: false, maxLength: 64 },
     limit: { type: 'string', required: false, maxLength: 16 },
   },
+  evaluationCriterionReview: {
+    action: {
+      type: 'string',
+      required: true,
+      enum: ['APPROVE', 'REJECT', 'UPDATE_SCORE'],
+      message: 'action must be one of: APPROVE, REJECT, UPDATE_SCORE.',
+    },
+    new_raw_score: {
+      type: 'number',
+      required: false,
+      custom: (value, data) => {
+        const hasValue = value !== undefined && value !== null && value !== '';
+        if (data?.action === 'UPDATE_SCORE' && !hasValue) {
+          return 'new_raw_score is required when action is UPDATE_SCORE.';
+        }
+        if (!hasValue) return null;
+        const num = Number(value);
+        if (!Number.isFinite(num) || num < 0 || num > 5) {
+          return 'new_raw_score must be a finite number between 0 and 5.';
+        }
+        return null;
+      },
+    },
+    reviewer_note: {
+      type: 'string',
+      required: false,
+      maxLength: 2000,
+      custom: (value, data) => {
+        const trimmed = typeof value === 'string' ? value.trim() : '';
+        if (data?.action === 'REJECT' && trimmed.length === 0) {
+          return 'reviewer_note is required when rejecting a remark.';
+        }
+        return null;
+      },
+    },
+  },
   clientLogEntry: {
       level: { type: 'string', required: false, enum: ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL', 'AUDIT'] },
     message: {
