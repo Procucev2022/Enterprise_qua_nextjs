@@ -3,6 +3,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import VendorEmailTemplatesPage from '@/app/buyer/vendor-email-templates';
 import { useApp } from '@/lib/store';
 import { fetchDispatchTemplates, saveDispatchTemplate } from '@/lib/buyerProfileClient';
+import { UI_STRINGS } from '@/lib/uiStrings';
+import { LOADING_INDICATOR_TEST_IDS } from '@/lib/constants';
 
 jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
@@ -25,6 +27,8 @@ describe('VendorEmailTemplatesPage', () => {
     (fetchDispatchTemplates as jest.Mock).mockResolvedValue({ success: true, data: {} });
 
     render(<VendorEmailTemplatesPage />);
+
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(UI_STRINGS.loadingStates.fetching);
 
     await waitFor(() => {
       expect(screen.getByText(/Template A . Suppliers With Pre-Purchase Order History/i)).toBeInTheDocument();
@@ -54,6 +58,8 @@ describe('VendorEmailTemplatesPage', () => {
     (fetchDispatchTemplates as jest.Mock).mockResolvedValue({ success: false, error: 'Database unreachable' });
 
     render(<VendorEmailTemplatesPage />);
+
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(UI_STRINGS.loadingStates.fetching);
 
     await waitFor(() => {
       expect(screen.getByText('Database unreachable')).toBeInTheDocument();
@@ -159,6 +165,8 @@ describe('VendorEmailTemplatesPage', () => {
   test('covers fallback error strings when API error is undefined', async () => {
     (fetchDispatchTemplates as jest.Mock).mockResolvedValue({ success: false });
     render(<VendorEmailTemplatesPage />);
+
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(UI_STRINGS.loadingStates.fetching);
 
     await waitFor(() => {
       expect(screen.getByText('Could not load your saved email templates.')).toBeInTheDocument();

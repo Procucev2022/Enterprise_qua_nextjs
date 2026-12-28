@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { fetchRFQById } from '@/lib/rfqClient';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { LoadingState } from '@/app/components/LoadingIndicators';
 import RFQDetails from '@/app/buyer/rfq-details';
 import { RFQDeleteDialog, RFQEditModal } from '@/app/buyer/RFQEditModal';
 import { useApp } from '@/lib/store';
@@ -188,7 +189,7 @@ function RFQDetailsInner({ basePath }: WorkspaceViewProps) {
  */
 export default function RFQDetailsView({ basePath }: WorkspaceViewProps) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState message={DETAILS.loadingTitle} />}>
       <RFQDetailsInner basePath={basePath} />
     </Suspense>
   );

@@ -251,3 +251,19 @@ The production database is **Cloudflare D1** (SQLite). The PostgreSQL pool in `b
 - **Blind Indexing & Searchable Encryption**: Use deterministic HMAC-SHA256 blind indexing (`generateBlindIndex`) for searchable encrypted fields to enable database querying without exposing plaintexts.
 - **Cross-Platform Interoperability**: Maintain cross-platform encryption compatibility between Node.js `crypto` (backend) and Web Crypto API `crypto.subtle` (frontend).
 
+---
+
+## 25. Visual Feedback & Loading States Standard
+- **Three Distinct UI States for Every Fetched Value**: Every screen, card, badge, chart, modal, and table backed by API or async store data **MUST** distinguish between:
+  1. **Loading (no data loaded yet)**: Render an explicit loading/fetching indicator in place of the target data.
+  2. **Loaded & empty**: Render the real zero value (`0`, `₹0`, `0%`) or empty-state message (e.g. "No RFQs") only after the fetch settles.
+  3. **Loaded with data**: Render the real data (and show a subtle background-refresh indicator while re-fetching without wiping visible data).
+- **Never Flash Zeros, Empty States, or Mock Values During Latency**: Do **NOT** initialize numeric metrics, counts, balances, charts, or lists to `0`, empty-state text, or placeholder/mock records while an API request is still in flight or has not yet settled. Track explicit loading flags (e.g., `isLoadingDB`, `isLoadingRFQs`, `isLoadingVendors`, `isLoadingAIFeed`, `isLoadingActiveBuyerAccount`, `isLoadingVendorCredits`, `isLoadingAdminAccounts`, `isLoadingCategoryTaxonomy`, or local `loading`/`isLoading` state initialized to `true` when fetching on mount) and reset them in `finally` blocks.
+- **Reuse Shared Accessible Loading Components (`frontend/app/components/LoadingIndicators.tsx`)**:
+  - `LoadingValue`: Inline spinner replacing a KPI figure, count, amount, or badge until loaded (inherits surrounding text color; provides `role="img"` + `aria-label` + `title`).
+  - `LoadingState`: Block spinner + descriptive message replacing empty-state messages, charts, panels, or card grids while fetching (`role="status"` + `aria-live="polite"`).
+  - `LoadingTableRow`: Full-width table row holding a compact `LoadingState` inside loading `<tbody>` elements.
+  - `SyncingIndicator`: Compact `RefreshCw` spinning badge (`Syncing…`) for background refreshes while keeping previously loaded data visible (preventing layout jumps).
+- **Layout Stability & Progress Feedback**: Reserve container height/alignment so transitions from loading indicator to payload do not trigger abrupt layout shifts, disable duplicate submissions with inline button spinners during async mutations (create/update/delete/upload/export/AI extraction), and centralize all loading copy in `UI_STRINGS.loadingStates` (`frontend/lib/uiStrings.ts`), sizes/test IDs in `LOADING_INDICATOR_SIZES` / `LOADING_INDICATOR_TEST_IDS` (`frontend/lib/constants.ts`), and prop types in `frontend/lib/types.ts`.
+- **Test Coverage for Loading States**: Unit tests for data-fetching components **MUST** cover both the initial loading state (asserting the loading indicator renders and premature zero/empty text does **not** render) and the settled state (empty or populated).
+

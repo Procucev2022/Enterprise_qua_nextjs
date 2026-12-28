@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import CommandCenter from '@/app/buyer/command-center';
 import { useApp } from '@/lib/store';
 import { UI_STRINGS } from '@/lib/uiStrings';
@@ -99,9 +99,12 @@ describe('CommandCenter loading states', () => {
       <CommandCenter onNavigateToWizard={jest.fn()} onNavigateToMatrix={jest.fn()} />
     );
 
-    // Must render loading skeletons on Overview KPI cards instead of flashing 0 before backend settles
+    // Must render loading skeletons on Overview KPI cards and body panels instead of flashing 0 before backend settles
     expect(screen.getAllByLabelText(UI_STRINGS.buyerDashboard.loadingMetricAriaLabel).length).toBeGreaterThanOrEqual(6);
+    expect(screen.getAllByTestId(LOADING_INDICATOR_TEST_IDS.state).length).toBeGreaterThanOrEqual(3);
     expect(screen.queryByText('0 L')).not.toBeInTheDocument();
+    expect(screen.queryByText(UI_STRINGS.buyerDashboard.priceSpread.emptyFiltered)).not.toBeInTheDocument();
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
 
     // User switches dateRange to 30d BEFORE slow 7d request settles
     fireEvent.change(screen.getByLabelText(UI_STRINGS.buyerDashboard.dateRangeAriaLabel), {
@@ -221,9 +224,18 @@ describe('CommandCenter loading states', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: UI_STRINGS.buyerDashboard.tabs.suppliers }));
 
-    // 4 equal 50/50 cards show loading skeletons instead of flashing 0 before 28
+    // 4 equal 50/50 cards show loading skeletons plus 3 top KPI subtitles + 2 invited card subtitles
     expect(screen.getAllByLabelText(UI_STRINGS.buyerDashboard.loadingCountsAriaLabel)).toHaveLength(4);
+    expect(screen.getAllByLabelText(UI_STRINGS.loadingStates.value)).toHaveLength(5);
     expect(screen.queryByText('28')).not.toBeInTheDocument();
+
+    // Open invited breakdown popup while still pending -> must show loading state, not empty text
+    fireEvent.click(screen.getByText(UI_STRINGS.buyerDashboard.suppliersTab.yourVendorsInvitedHeading));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(
+      UI_STRINGS.buyerDashboard.loadingCountsAriaLabel
+    );
+    expect(screen.queryByText(UI_STRINGS.buyerDashboard.suppliersTab.invitedPopupEmpty)).not.toBeInTheDocument();
 
     await act(async () => {
       resolveSummary({
@@ -249,8 +261,35 @@ describe('CommandCenter loading states', () => {
     await waitFor(() => {
       expect(screen.getByText('28')).toBeInTheDocument();
       expect(screen.getByText('85')).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.buyerDashboard.suppliersTab.invitedPopupEmpty)).toBeInTheDocument();
     });
     expect(screen.queryAllByLabelText(UI_STRINGS.buyerDashboard.loadingCountsAriaLabel)).toHaveLength(0);
+    fireEvent.click(screen.getAllByRole('button', { name: UI_STRINGS.buyerDashboard.suppliersTab.closePopup })[0]);
+  });
+
+  it('shows loading panels in quote intelligence, RFQs, and AI activity tabs while pending', () => {
+    (fetchBuyerDashboardOverview as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+    mockStore({ isLoadingRFQs: true, isLoadingAIFeed: true });
+    render(
+      <CommandCenter onNavigateToWizard={jest.fn()} onNavigateToMatrix={jest.fn()} />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: UI_STRINGS.buyerDashboard.tabs.quoteIntelligence }));
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(
+      UI_STRINGS.buyerDashboard.loadingMetricAriaLabel
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: UI_STRINGS.buyerDashboard.tabs.rfqs }));
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(
+      UI_STRINGS.loadingStates.messages.rfqs
+    );
+    expect(screen.queryByText(UI_STRINGS.buyerDashboard.rfqsTab.emptyTitle)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: UI_STRINGS.buyerDashboard.tabs.aiActivity }));
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(
+      UI_STRINGS.loadingStates.messages.outreachFeed
+    );
+    expect(screen.queryByText(UI_STRINGS.buyerDashboard.aiTab.emptyFeed)).not.toBeInTheDocument();
   });
 
   it('reuses warm overview and supplier caches across remounts without flashing loading skeletons and filters inactive tabs lazily', async () => {
