@@ -749,5 +749,170 @@ describe('Buyer Vendor Evaluation Policy & Quota Enforcement', () => {
         buyerEvaluationPolicy.assertBuyerOwnsVendor({ buyerId: 'org-1' }, { id: 'v-net-unowned', source: 'procucev_network' }).ok
       ).toBe(false);
     });
+
+    test('evaluationController.getBuyerEvaluationQuota & getEvaluations vendorId ownership checks', async () => {
+      const evaluationController = require('../src/controllers/evaluationController');
+
+      // 401 when unauthenticated
+      const res401 = createMockRes();
+      await evaluationController.getBuyerEvaluationQuota({ user: null }, res401, jest.fn());
+      expect(res401.statusCode).toBe(401);
+
+      // Admin bypass quota
+      const resAdmin = createMockRes();
+      await evaluationController.getBuyerEvaluationQuota({ user: { role: 'admin', email: 'admin@x.com' } }, resAdmin, jest.fn());
+      expect(resAdmin.statusCode).toBe(200);
+      expect(resAdmin.body.data.bypass).toBe(true);
+
+      // Buyer quota
+      getBuyerSpy.mockResolvedValue(makeBuyerAccount({ id: 'org-q-1', organizationId: 'org-q-1', subscriptionPlan: 'version_1' }));
+      const resBuyer = createMockRes();
+      await evaluationController.getBuyerEvaluationQuota(
+        { user: makeBuyerUser({ orgId: 'org-q-1', organizationId: 'org-q-1' }) },
+        resBuyer,
+        jest.fn()
+      );
+      expect(resBuyer.statusCode).toBe(200);
+      expect(resBuyer.body.data.effectiveMode).toBe('mode_1');
+
+      // Buyer getEvaluations with unowned vendorId -> 403 VENDOR_NOT_OWNED
+      getVendorByIdSpy.mockReturnValue(makeOwnVendor(77, { buyerId: 'other-org', buyerAccountId: 'other-org', organizationId: 'other-org' }));
+      const resUnowned = createMockRes();
+      await evaluationController.getEvaluations(
+        { user: makeBuyerUser({ orgId: 'org-q-1', organizationId: 'org-q-1' }), query: { vendorId: 'v-buyer-own-77' } },
+        resUnowned,
+        jest.fn()
+      );
+      expect(resUnowned.statusCode).toBe(403);
+      expect(resUnowned.body.code).toBe('VENDOR_NOT_OWNED');
+
+      // downloadEvaluationDocument unauthorized role -> 403 & unauthenticated quota error -> next(err)
+      const evaluationEvidenceQueries = require('../src/db/evaluationEvidenceQueries');
+      jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValue({
+        id: 'doc-1',
+        evaluation_id: 'eval-1',
+        vendor_id: 'v-1',
+        storage_key: 'k-1',
+      });
+      const resGuestDoc = createMockRes();
+      await evaluationController.downloadEvaluationDocument(
+        { params: { id: 'eval-1', docId: 'doc-1' }, query: {}, user: { role: 'guest', email: 'g@x.com' } },
+        resGuestDoc,
+        jest.fn()
+      );
+      expect(resGuestDoc.statusCode).toBe(403);
+
+      // downloadEvaluationDocument: vendor mismatch -> 403, missing storage_key -> 404, quota error -> next(err)
+      const storeService = require('../src/services/storeService');
+      jest.spyOn(storeService, 'getVendors').mockReturnValue([{ id: 'v-other', email: 'v@x.com' }]);
+      const resVendorMismatch = createMockRes();
+      await evaluationController.downloadEvaluationDocument(
+        { params: { id: 'eval-1', docId: 'doc-1' }, query: {}, user: { role: 'vendor', email: 'v@x.com' } },
+        resVendorMismatch,
+        jest.fn()
+      );
+      expect(resVendorMismatch.statusCode).toBe(403);
+
+      jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+        id: 'doc-2',
+        evaluation_id: 'eval-1',
+        vendor_id: 'v-1',
+        storage_key: '',
+        storage_provider: 'unavailable',
+      });
+      const resNoFile = createMockRes();
+      await evaluationController.downloadEvaluationDocument(
+        { params: { id: 'eval-1', docId: 'doc-2' }, query: {}, user: { role: 'admin', email: 'a@x.com' } },
+        resNoFile,
+        jest.fn()
+      );
+      expect(resNoFile.statusCode).toBe(404);
+
+      // Buyer without evaluation entitlement -> 403 SUBSCRIPTION_REQUIRED
+      getBuyerSpy.mockResolvedValueOnce(makeBuyerAccount({ id: 'org-free-doc', organizationId: 'org-free-doc', subscriptionPlan: 'free_trial' }));
+      const resFreeBuyerDoc = createMockRes();
+      await evaluationController.downloadEvaluationDocument(
+        { params: { id: 'eval-1', docId: 'doc-1' }, query: {}, user: makeBuyerUser({ orgId: 'org-free-doc', organizationId: 'org-free-doc' }) },
+        resFreeBuyerDoc,
+        jest.fn()
+      );
+      expect(resFreeBuyerDoc.statusCode).toBe(403);
+      expect(resFreeBuyerDoc.body.code).toBe('SUBSCRIPTION_REQUIRED');
+
+      const quotaErrNext = jest.fn();
+      jest.spyOn(buyerEvaluationPolicy, 'resolveBuyerEvaluationEntitlement').mockRejectedValueOnce(new Error('quota boom'));
+      await evaluationController.getBuyerEvaluationQuota(
+        { user: makeBuyerUser({ orgId: 'org-q-1', organizationId: 'org-q-1' }) },
+        createMockRes(),
+        quotaErrNext
+      );
+      expect(quotaErrNext).toHaveBeenCalled();
+
+      // reviewCriterionRemark: UPDATE_SCORE without new_raw_score & out-of-range score -> 400
+      const resNoScore = createMockRes();
+      await evaluationController.reviewCriterionRemark(
+        { params: { id: 'eval-1', refId: 'Q1' }, body: { action: 'UPDATE_SCORE' }, user: { role: 'admin', email: 'a@x.com' } },
+        resNoScore,
+        jest.fn()
+      );
+      expect(resNoScore.statusCode).toBe(400);
+
+      const resBadScore = createMockRes();
+      await evaluationController.reviewCriterionRemark(
+        { params: { id: 'eval-1', refId: 'Q1' }, body: { action: 'UPDATE_SCORE', new_raw_score: 99 }, user: { role: 'admin', email: 'a@x.com' } },
+        resBadScore,
+        jest.fn()
+      );
+      expect(resBadScore.statusCode).toBe(400);
+
+      // reviewCriterionRemark: syncs vendor via domainQueries.getVendorByEmailFromDB when getVendorById returns null (line 1998)
+      const domainQueries = require('../src/db/domainQueries');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(evaluationEvidenceQueries, 'getEvaluationById').mockResolvedValueOnce({
+        id: 'eval-sync-1',
+        vendorId: 'v-sync-1',
+        email: 'sync@v.com',
+        overallScore: 50,
+        status: 'Shortlisted',
+        moduleScores: { commercial: { score: 2, maxScore: 5, weight: 25, weightedScore: 10 } },
+        questionBreakdown: [{ refId: 'M1-Q1', pillarId: 'M1', score: 2, weightedScore: 10 }],
+      });
+      jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValueOnce(null);
+      jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsForEvaluation').mockResolvedValueOnce({});
+      jest.spyOn(evaluationEvidenceQueries, 'upsertCriterionReviewAndAudit').mockResolvedValueOnce({
+        evaluation_id: 'eval-sync-1',
+        ref_id: 'M1-Q1',
+        remark_status: 'APPROVED',
+      });
+      jest.spyOn(domainQueries, 'upsertEvaluationInDB').mockResolvedValueOnce({
+        id: 'eval-sync-1',
+        vendorId: 'v-sync-1',
+        email: 'sync@v.com',
+        overallScore: 50,
+        status: 'Shortlisted',
+      });
+      jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null);
+      jest.spyOn(domainQueries, 'getVendorByEmailFromDB').mockResolvedValueOnce({
+        id: 'v-sync-1',
+        email: 'sync@v.com',
+      });
+      jest.spyOn(domainQueries, 'upsertVendorInDB').mockResolvedValueOnce({ id: 'v-sync-1' });
+      const resSyncReview = createMockRes();
+      await evaluationController.reviewCriterionRemark(
+        { params: { id: 'eval-sync-1', refId: 'M1-Q1' }, body: { action: 'APPROVE', reviewer_note: 'Ok' }, user: { role: 'admin', email: 'a@x.com' } },
+        resSyncReview,
+        jest.fn()
+      );
+      expect(resSyncReview.statusCode).toBe(200);
+
+      // reviewCriterionRemark: REJECT with whitespace-only reviewer_note -> 400 (line 1762)
+      const resBlankReject = createMockRes();
+      await evaluationController.reviewCriterionRemark(
+        { params: { id: 'eval-1', refId: 'Q1' }, body: { action: 'REJECT', reviewer_note: '   ' }, user: { role: 'admin', email: 'a@x.com' } },
+        resBlankReject,
+        jest.fn()
+      );
+      expect(resBlankReject.statusCode).toBe(400);
+    });
   });
 });

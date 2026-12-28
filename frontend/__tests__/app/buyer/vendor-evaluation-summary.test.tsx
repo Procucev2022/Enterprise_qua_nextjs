@@ -2058,4 +2058,110 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       expect(screen.getByTestId('buyer-evaluation-locked-card')).toHaveTextContent(/belonging to your organization/i);
     });
   });
+
+  describe('Buyer view-only document preview modal', () => {
+    it('opens preview modal on View Document, handles error and success blob URLs, and revokes on close', async () => {
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      const origFetch = global.fetch;
+      const createSpy = jest.fn().mockReturnValue('blob:buyer-preview-1');
+      const revokeSpy = jest.fn();
+      Object.defineProperty(URL, 'createObjectURL', { value: createSpy, configurable: true, writable: true });
+      Object.defineProperty(URL, 'revokeObjectURL', { value: revokeSpy, configurable: true, writable: true });
+
+      const evalRecord = {
+        id: 'eval-buyer-doc-1',
+        vendorId: 'v-buyer-doc-1',
+        vendorName: 'Buyer Doc Vendor',
+        contactPerson: 'Buyer Doc',
+        email: 'doc@vendor.com',
+        phone: '9999999999',
+        category: 'Electrical',
+        submissionDate: '2026-12-20T10:00:00Z',
+        overallScore: 84,
+        status: 'QUALIFIED SUPPLIER' as const,
+        systemAction: 'Recorded',
+        moduleScores: {
+          commercial: { score: 4, maxScore: 5, weight: 25, weightedScore: 20, remarks: '' },
+          technical: { score: 4, maxScore: 5, weight: 15, weightedScore: 12, remarks: '' },
+          quality: { score: 4, maxScore: 5, weight: 20, weightedScore: 16, remarks: '' },
+          delivery: { score: 4, maxScore: 5, weight: 20, weightedScore: 16, remarks: '' },
+          financial: { score: 4, maxScore: 5, weight: 10, weightedScore: 8, remarks: '' },
+          governance: { score: 4, maxScore: 5, weight: 10, weightedScore: 8, remarks: '' },
+        },
+        documents: [],
+        questionBreakdown: [
+          {
+            refId: 'Q1',
+            pillarId: 'M3' as const,
+            pillarName: 'Quality & Warranty',
+            criteria: 'ISO 9001 certificate?',
+            score: 5,
+            weightedScore: 10,
+            remarks: 'Valid',
+            attachmentName: 'iso.pdf',
+            attachmentVerified: true,
+          },
+        ],
+        evidenceRun: {
+          id: 'run-buyer-doc-1',
+          criteria_results: [
+            {
+              ref_id: 'Q1',
+              document_id: 'doc-buyer-1',
+              filename: 'iso.pdf',
+              storage_available: true,
+            },
+          ],
+        },
+      };
+
+      mockStore({
+        currentRole: 'buyer',
+        buyerVendors: [{ id: 'v-buyer-doc-1', name: 'Buyer Doc Vendor', email: 'doc@vendor.com', evaluationScore: 84, evaluationStatus: 'QUALIFIED SUPPLIER' }],
+        vendorEvaluations: [evalRecord],
+      });
+
+      global.fetch = jest.fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 403,
+          json: async () => ({ error: 'View only access denied' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? 'application/pdf' : 'inline; filename="iso.pdf"') },
+          blob: async () => new Blob(['pdf'], { type: 'application/pdf' }),
+        }) as unknown as typeof fetch;
+
+      try {
+        render(<VendorEvaluationSummary portalMode="buyer" evaluationRecord={evalRecord as any} />);
+        fireEvent.click(await screen.findByText('Quality & Warranty'));
+        const viewBtn = await screen.findByRole('button', { name: SUMMARY.viewDocumentButton });
+
+        // First click: API error surfaces inside preview modal
+        fireEvent.click(viewBtn);
+        await waitFor(() => {
+          expect(screen.getByTestId('buyer-doc-preview-modal')).toHaveTextContent('View only access denied');
+        });
+        fireEvent.click(screen.getByTestId('buyer-doc-preview-modal-backdrop'));
+
+        // Second click: success loads blob URL into iframe and revokes on close
+        fireEvent.click(viewBtn);
+        await waitFor(() => {
+          expect(screen.getByTestId('buyer-doc-preview-iframe')).toHaveAttribute(
+            'src',
+            'blob:buyer-preview-1#toolbar=0&navpanes=0&scrollbar=1'
+          );
+        });
+        fireEvent.click(screen.getByTestId('buyer-doc-preview-modal-backdrop'));
+        expect(revokeSpy).toHaveBeenCalledWith('blob:buyer-preview-1');
+      } finally {
+        Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectURL, configurable: true, writable: true });
+        Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectURL, configurable: true, writable: true });
+        global.fetch = origFetch;
+      }
+    });
+  });
 });
