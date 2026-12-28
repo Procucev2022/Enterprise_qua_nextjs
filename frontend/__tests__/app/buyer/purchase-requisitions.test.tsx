@@ -6,14 +6,30 @@ import PurchaseRequisitionsPage from '@/app/buyer/purchase-requisitions/page';
 import CreatePrPage from '@/app/buyer/purchase-requisitions/new/page';
 import PrDetailPage from '@/app/buyer/purchase-requisitions/detail/page';
 import ConvertPrPage from '@/app/buyer/purchase-requisitions/convert/page';
+import BuyerIngestionWizardPage from '@/app/buyer/ingestion-wizard/page';
 
 const mockPush = jest.fn();
 let mockQueryId = 'pr-1';
+let mockPrIdParam: string | null = null;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
-  useSearchParams: () => ({ get: (key: string) => (key === 'id' ? mockQueryId : null) }),
+  useSearchParams: () => ({
+    get: (key: string) => {
+      if (key === 'id') return mockQueryId;
+      if (key === 'prId') return mockPrIdParam;
+      return null;
+    },
+  }),
 }));
+
+jest.mock('@/app/buyer/ingestion-wizard', () => function MockIngestionWizard(props: { onComplete?: () => void }) {
+  return (
+    <button type="button" data-testid="mock-ingestion-wizard" onClick={props.onComplete}>
+      Mock IngestionWizard
+    </button>
+  );
+});
 
 jest.mock('@/lib/authClient', () => ({
   authClient: {
@@ -458,5 +474,52 @@ describe('Purchase Requisition Client & Pages', () => {
     } as Response);
     render(<ConvertPrPage />);
     await waitFor(() => expect(screen.getByText('Convert load failed')).toBeInTheDocument());
+  });
+
+  it('routes BuyerIngestionWizardPage to Create PR first and gates RFQ behind Approved PR', async () => {
+    mockPrIdParam = null;
+    render(<BuyerIngestionWizardPage />);
+    expect(screen.getByText(/PR-First Procurement:/i)).toBeInTheDocument();
+    expect(screen.getByText('Create Purchase Requisition')).toBeInTheDocument();
+
+    mockPrIdParam = 'pr-pending';
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ success: true, data: { ...samplePr, status: 'Pending Approval' } }),
+    } as Response);
+    render(<BuyerIngestionWizardPage />);
+    await waitFor(() => expect(screen.getByText(/Approval Required:/i)).toBeInTheDocument());
+
+    mockPrIdParam = 'pr-approved';
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ success: true, data: { ...samplePr, status: 'Approved' } }),
+    } as Response);
+    render(<BuyerIngestionWizardPage />);
+    await waitFor(() => expect(screen.getByTestId('mock-ingestion-wizard')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('mock-ingestion-wizard'));
+    expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
+
+    mockPrIdParam = 'pr-partial';
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ success: true, data: { ...samplePr, status: 'Partially Converted' } }),
+    } as Response);
+    render(<BuyerIngestionWizardPage />);
+    await waitFor(() => expect(screen.getAllByTestId('mock-ingestion-wizard').length).toBeGreaterThan(0));
+
+    mockPrIdParam = 'pr-err';
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: () => Promise.resolve({ success: false, error: 'PR not found' }),
+    } as Response);
+    render(<BuyerIngestionWizardPage />);
+    await waitFor(() => expect(screen.getByText('PR not found')).toBeInTheDocument());
+
+    mockPrIdParam = 'pr-str-err';
+    (global.fetch as jest.Mock).mockRejectedValueOnce('boom');
+    render(<BuyerIngestionWizardPage />);
+    await waitFor(() => expect(screen.getByText('Failed to load PR.')).toBeInTheDocument());
   });
 });

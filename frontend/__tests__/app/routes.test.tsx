@@ -309,13 +309,10 @@ describe('Role screen routes', () => {
       expect(screen.getAllByTestId('command-center').length).toBeGreaterThan(0);
     });
 
-    it('ingestion wizard returns to the dashboard on complete and cancel', () => {
+    it('ingestion wizard enforces PR-first creation when no approved PR is selected', () => {
       render(<BuyerIngestionWizardPage />);
-      clickCallback('ingestion-wizard:onComplete');
-      expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
-
-      clickCallback('ingestion-wizard:onCancel');
-      expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
+      expect(screen.getByText(/PR-First Procurement:/i)).toBeInTheDocument();
+      expect(screen.getByText('Create Purchase Requisition')).toBeInTheDocument();
     });
 
     it('quote matrix returns to the previous page / rfq summary or dashboard', () => {

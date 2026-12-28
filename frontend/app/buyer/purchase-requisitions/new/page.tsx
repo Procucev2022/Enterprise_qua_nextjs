@@ -180,98 +180,80 @@ export default function CreatePrPage() {
       )}
 
       {step === 1 && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          <div className="lg:col-span-2 bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 rounded-xl p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">A. Requisition Information</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">PR Number</label>
-                <input
-                  disabled
-                  value="Auto-generated on save"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-gray-800 text-slate-500"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Department *</label>
-                <input
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Plant / Location *</label>
-                <input
-                  value={plantLocation}
-                  onChange={(e) => setPlantLocation(e.target.value)}
-                  placeholder="e.g. Bengaluru Plant"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Cost Centre *</label>
-                <input
-                  value={costCentre}
-                  onChange={(e) => setCostCentre(e.target.value)}
-                  placeholder="e.g. PROD-BLR-014"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Purchase Category *</label>
-                <input
-                  value={purchaseCategory}
-                  onChange={(e) => setPurchaseCategory(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Required Delivery Date *</label>
-                <input
-                  type="date"
-                  value={requiredDeliveryDate}
-                  onChange={(e) => setRequiredDeliveryDate(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Business Justification *</label>
-                <textarea
-                  rows={3}
-                  value={justification}
-                  onChange={(e) => setJustification(e.target.value)}
-                  placeholder="Explain business purpose, urgency, and consumption context."
-                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
-                />
-              </div>
+        <div className="bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 rounded-xl p-5 space-y-4">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">A. Requisition Information</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">PR Number</label>
+              <input
+                disabled
+                value="Auto-generated on save"
+                className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-gray-800 text-slate-500"
+              />
             </div>
-
-            <div className="flex justify-end pt-3 border-t border-slate-200 dark:border-gray-800">
-              <button
-                type="button"
-                onClick={() => goToStep(2)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
-              >
-                Next: Item Details <ArrowRight size={15} />
-              </button>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Department *</label>
+              <input
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Plant / Location *</label>
+              <input
+                value={plantLocation}
+                onChange={(e) => setPlantLocation(e.target.value)}
+                placeholder="e.g. Bengaluru Plant"
+                className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Cost Centre *</label>
+              <input
+                value={costCentre}
+                onChange={(e) => setCostCentre(e.target.value)}
+                placeholder="e.g. PROD-BLR-014"
+                className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Purchase Category *</label>
+              <input
+                value={purchaseCategory}
+                onChange={(e) => setPurchaseCategory(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Required Delivery Date *</label>
+              <input
+                type="date"
+                value={requiredDeliveryDate}
+                onChange={(e) => setRequiredDeliveryDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-slate-600 dark:text-gray-300 mb-1">Business Justification *</label>
+              <textarea
+                rows={3}
+                value={justification}
+                onChange={(e) => setJustification(e.target.value)}
+                placeholder="Explain business purpose, urgency, and consumption context."
+                className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-950"
+              />
             </div>
           </div>
 
-          <div className="bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 rounded-xl p-5 space-y-3 h-fit">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Requisition Summary</h2>
-            <div className="flex justify-between text-sm py-2 border-b border-slate-100 dark:border-gray-800">
-              <span className="text-slate-500">Line items</span>
-              <b>{items.length}</b>
-            </div>
-            <div className="flex justify-between text-sm py-2 border-b border-slate-100 dark:border-gray-800">
-              <span className="text-slate-500">Estimated total</span>
-              <b>₹{estimatedTotal.toLocaleString('en-IN')}</b>
-            </div>
-            <div className="text-xs py-2 space-y-1">
-              <div className="text-slate-500">Approval route (preview)</div>
-              <div className="font-bold text-blue-700 dark:text-blue-400">{previewApprovalRoute(estimatedTotal)}</div>
-            </div>
+          <div className="flex justify-end pt-3 border-t border-slate-200 dark:border-gray-800">
+            <button
+              type="button"
+              onClick={() => goToStep(2)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
+            >
+              Next: Item Details <ArrowRight size={15} />
+            </button>
           </div>
         </div>
       )}
