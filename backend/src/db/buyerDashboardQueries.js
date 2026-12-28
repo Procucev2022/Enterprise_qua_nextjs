@@ -113,7 +113,7 @@ function uniqueStrings(values, { lower = false, max = 30 } = {}) {
  * Resolves all buyer ownership identifiers (account IDs, org IDs, user IDs, emails, and company names)
  * so vendor and RFQ aggregates count every record belonging to the signed-in buyer.
  */
-async function resolveBuyerScope(user, buyerIdParam = '', { resolveBuyerAccount } = {}) {
+async function resolveBuyerScope(user, buyerIdParam = '', { resolveBuyerAccount, includeAccountsWithoutStorage = false } = {}) {
   const cleanParam = normalizeText(buyerIdParam);
   const isBuyer = user?.role === 'buyer';
 
@@ -135,7 +135,7 @@ async function resolveBuyerScope(user, buyerIdParam = '', { resolveBuyerAccount 
   }
 
   const allOwnAccounts = [];
-  if (isBuyer && user?.email && pool.hasStorage() && typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function') {
+  if (isBuyer && user?.email && (includeAccountsWithoutStorage || pool.hasStorage()) && typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function') {
     try {
       const userOrgId = buyerAccount?.organizationId || user.orgId || user.organizationId || null;
       const userDigits = String(user.mobile || user.phone || '').replace(/\D/g, '').slice(-10);

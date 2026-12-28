@@ -23,12 +23,18 @@ import {
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import ActionCenterSummaryPopupModal from '@/app/category-manager/components/ActionCenterSummaryPopupModal';
-import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
+import {
+  analyzeEvaluationDocuments,
+  fetchEvaluationDocumentBlob,
+  fetchVendorEvaluation360Requests,
+  submitCriterionRemarkReview,
+} from '@/lib/vendorEvaluation360Client';
 import { fetchAllVendors } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
   ActionCenterSummaryPopupColumn,
   BuyerAccount,
+  CriterionReviewRecord,
   QuestionEvaluationItem,
   VendorEntry,
   VendorEvaluation360Record,
@@ -46,14 +52,17 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Eye,
   FileCheck,
   FileText,
   Paperclip,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
   UploadCloud,
+  X,
 } from 'lucide-react';
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
@@ -304,12 +313,33 @@ export default function VendorEvaluationSummary({
     isLoadingDB,
     refreshFromDB,
     fetchVendorEvaluation,
+    currentUserSession,
     evaluationAccessError,
     evaluationQuota,
     currentMode,
   } = useApp();
 
   const isManagementMode = portalMode === 'management';
+  const sessionRole = String(currentUserSession?.role || '').toLowerCase();
+  const canReviewRemarks =
+    isManagementMode && (sessionRole === 'admin' || sessionRole === 'category_manager');
+
+  const [reviewedEvalsById, setReviewedEvalsById] = useState<Record<string, VendorEvaluationRecord>>({});
+  const [reviewModalItem, setReviewModalItem] = useState<{
+    evaluationId: string;
+    vendorId: string;
+    question: QuestionEvaluationItem;
+    maxWeight: number;
+    aiRawScore: number | null;
+    docId: string | null;
+    storageAvailable: boolean;
+  } | null>(null);
+  const [reviewScoreInput, setReviewScoreInput] = useState<string>('');
+  const [reviewNoteInput, setReviewNoteInput] = useState<string>('');
+  const [reviewModalError, setReviewModalError] = useState<string | null>(null);
+  const [reviewSaving, setReviewSaving] = useState<boolean>(false);
+  const [recheckRunning, setRecheckRunning] = useState<boolean>(false);
+  const [recheckMessage, setRecheckMessage] = useState<string | null>(null);
 
   // Management portal state: Action Center 360° KPI counts, popup modal, and remote buyer-uploaded + platform vendors.
   const [eval360Summary, setEval360Summary] = useState<VendorEvaluation360Summary | null>(null);
@@ -621,37 +651,207 @@ export default function VendorEvaluationSummary({
   };
 
   // Resolve the supplier shown on screen
-  const summary: VendorEvaluationSummaryView | null = useMemo(() => {
-    // 1. The record passed in, when it matches the selected supplier or nothing is selected.
-    if (evaluationRecord && (!selectedVendorId || evaluationRecord.vendorId === selectedVendorId)) {
-      return buildSummaryView(
-        evaluationRecord,
-        allOptions.find((c) => c.id === evaluationRecord.vendorId) ?? null
-      );
-    }
+  const activeEvalForSummary = useMemo<VendorEvaluationRecord | null>(() => {
+    const withLocalPatch = (rec: VendorEvaluationRecord | null | undefined): VendorEvaluationRecord | null => {
+      if (!rec) return null;
+      return reviewedEvalsById[rec.id] || rec;
+    };
 
+    if (evaluationRecord && (!selectedVendorId || evaluationRecord.vendorId === selectedVendorId)) {
+      return withLocalPatch(evaluationRecord);
+    }
     if (selectedVendorId) {
       const option = allOptions.find((c) => c.id === selectedVendorId) ?? null;
-      // 2. The stored evaluation for the selected supplier.
       const stored = findEvaluation(effectiveEvaluations, selectedVendorId, option?.name, option?.email);
-      if (stored) return buildSummaryView(stored, option);
-      // 3. A supplier with no evaluation yet. Its own details show, and every score is not evaluated.
-      if (option) return buildSummaryView(null, option);
+      if (stored) return withLocalPatch(stored);
+      if (option) return null;
     }
-
-    // 4. The record passed in, when the selection matches nothing.
-    if (evaluationRecord) return buildSummaryView(evaluationRecord, null);
-
-    // 5. The first supplier in the picker.
+    if (evaluationRecord) return withLocalPatch(evaluationRecord);
     const first = companyOptions[0];
-    if (first) return buildSummaryView(findEvaluation(effectiveEvaluations, first.id, first.name, first.email), first);
-
-    // 6. The first stored evaluation, when no supplier is listed.
+    if (first) return withLocalPatch(findEvaluation(effectiveEvaluations, first.id, first.name, first.email));
     const storedFirst = effectiveEvaluations.find(
       (e) => !isRfqOrPoSummaryEntity({ id: e.vendorId, name: e.vendorName, category: e.category })
     );
-    return storedFirst ? buildSummaryView(storedFirst, null) : null;
-  }, [evaluationRecord, selectedVendorId, effectiveEvaluations, allOptions, companyOptions]);
+    return withLocalPatch(storedFirst || null);
+  }, [evaluationRecord, selectedVendorId, effectiveEvaluations, allOptions, companyOptions, reviewedEvalsById]);
+
+  const summary: VendorEvaluationSummaryView | null = useMemo(() => {
+    if (activeEvalForSummary) {
+      const option =
+        allOptions.find((c) => c.id === activeEvalForSummary.vendorId) ??
+        (selectedVendorId ? allOptions.find((c) => c.id === selectedVendorId) ?? null : null);
+      return buildSummaryView(activeEvalForSummary, option);
+    }
+    if (selectedVendorId) {
+      const option = allOptions.find((c) => c.id === selectedVendorId) ?? null;
+      if (option) return buildSummaryView(null, option);
+    }
+    return null;
+  }, [activeEvalForSummary, selectedVendorId, allOptions]);
+
+  const getPillarMaxWeightPerQ = (pillarId: string): number => {
+    const pillar = VENDOR_EVALUATION_PILLARS.find((p) => p.id === pillarId);
+    return pillar ? Math.round((pillar.weight / 4) * 100) / 100 : 2.5;
+  };
+
+  const openReviewModal = (q: QuestionEvaluationItem, focusReject = false) => {
+    if (!activeEvalForSummary) return;
+    const activeRun = activeEvalForSummary.evidenceRun || activeEvalForSummary.analysisRun;
+    const runEvidence = (activeRun?.criteria_results || activeRun?.evidence || []).find((e) => e.ref_id === q.refId);
+    const storedDoc =
+      (activeRun?.uploaded_documents || []).find(
+        (d) => (q.document_id && (d.doc_id === q.document_id || d.document_id === q.document_id)) || (q.attachmentName && d.filename === q.attachmentName)
+      ) || null;
+    const docId = storedDoc?.doc_id || storedDoc?.document_id || q.document_id || runEvidence?.document_id || null;
+    const storageAvailable = Boolean(storedDoc ? storedDoc.storage_available : q.storage_available);
+    const existingReview = activeEvalForSummary.criterionReviews?.[q.refId];
+    const aiRaw =
+      existingReview?.original_ai_raw_score ??
+      q.original_ai_raw_score ??
+      (runEvidence && typeof runEvidence.raw_score === 'number' ? runEvidence.raw_score : null);
+    const initialScore =
+      existingReview?.manual_override_raw_score ??
+      q.manual_override_raw_score ??
+      aiRaw ??
+      0;
+
+    setReviewModalItem({
+      evaluationId: activeEvalForSummary.id,
+      vendorId: activeEvalForSummary.vendorId,
+      question: q,
+      maxWeight: getPillarMaxWeightPerQ(q.pillarId),
+      aiRawScore: aiRaw,
+      docId,
+      storageAvailable,
+    });
+    setReviewScoreInput(String(initialScore));
+    setReviewNoteInput(existingReview?.reviewer_note ?? q.reviewer_note ?? '');
+    setReviewModalError(focusReject ? 'Please enter a reviewer note before rejecting this remark.' : null);
+    setRecheckMessage(null);
+  };
+
+  const applyReviewUpdateToState = (
+    targetEval: VendorEvaluationRecord,
+    data: NonNullable<Awaited<ReturnType<typeof submitCriterionRemarkReview>>['data']>
+  ) => {
+    const updatedEval: VendorEvaluationRecord = {
+      ...targetEval,
+      overallScore: data.overallScore,
+      original_overall_score: data.original_overall_score,
+      status: data.status,
+      systemAction: data.systemAction,
+      moduleScores: data.moduleScores,
+      questionBreakdown: data.questionBreakdown,
+      criterionReviews: data.criterionReviews,
+    };
+    setReviewedEvalsById((prev) => ({
+      ...prev,
+      [updatedEval.id]: updatedEval,
+    }));
+    if (setActiveEvaluationRecord && evaluationRecord?.id === updatedEval.id) {
+      setActiveEvaluationRecord(updatedEval);
+    }
+  };
+
+  const handleQuickApprove = async (q: QuestionEvaluationItem) => {
+    if (!activeEvalForSummary) return;
+    setReviewSaving(true);
+    const res = await submitCriterionRemarkReview({
+      evaluationId: activeEvalForSummary.id,
+      refId: q.refId,
+      action: 'APPROVE',
+      reviewerNote: q.reviewer_note || undefined,
+    });
+    setReviewSaving(false);
+    if (!res.success || !res.data) {
+      showToast('Review Failed', res.error || 'Could not approve remark.', 'warning');
+      return;
+    }
+    applyReviewUpdateToState(activeEvalForSummary, res.data);
+    showToast('Remark Approved', `${q.refId} marked Approved. Overall score: ${res.data.overallScore}%.`, 'success');
+  };
+
+  const handleSubmitReviewModal = async (action: 'APPROVE' | 'REJECT') => {
+    if (!reviewModalItem || !activeEvalForSummary) return;
+    const trimmedNote = reviewNoteInput.trim();
+    if (action === 'REJECT' && !trimmedNote) {
+      setReviewModalError('Reviewer Note is required when rejecting a remark.');
+      return;
+    }
+    const parsedScore = reviewScoreInput.trim() === '' ? null : Number(reviewScoreInput);
+    if (action === 'APPROVE') {
+      if (parsedScore === null || !Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > 5) {
+        setReviewModalError('Enter a valid score between 0 and 5.');
+        return;
+      }
+    }
+    setReviewSaving(true);
+    setReviewModalError(null);
+    const res = await submitCriterionRemarkReview({
+      evaluationId: reviewModalItem.evaluationId,
+      refId: reviewModalItem.question.refId,
+      action,
+      newRawScore: action === 'APPROVE' ? parsedScore : undefined,
+      reviewerNote: trimmedNote || undefined,
+    });
+    setReviewSaving(false);
+    if (!res.success || !res.data) {
+      setReviewModalError(res.error || 'Could not save review decision.');
+      return;
+    }
+    applyReviewUpdateToState(activeEvalForSummary, res.data);
+    showToast(
+      action === 'APPROVE' ? 'Score Updated & Approved' : 'Remark Rejected',
+      `${reviewModalItem.question.refId} saved. Overall score: ${res.data.overallScore}% (${res.data.status}).`,
+      action === 'APPROVE' ? 'success' : 'info'
+    );
+    setReviewModalItem(null);
+  };
+
+  const handlePreviewModalDoc = async () => {
+    if (!reviewModalItem?.docId || !reviewModalItem.storageAvailable) return;
+    const res = await fetchEvaluationDocumentBlob(reviewModalItem.evaluationId, reviewModalItem.docId, false);
+    if ('error' in res) {
+      setRecheckMessage(res.error);
+      return;
+    }
+    const url = URL.createObjectURL(res.blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
+  const handleRecheckModalDoc = async () => {
+    if (!reviewModalItem?.docId || !reviewModalItem.storageAvailable) return;
+    setRecheckRunning(true);
+    setRecheckMessage(null);
+    try {
+      const fetched = await fetchEvaluationDocumentBlob(reviewModalItem.evaluationId, reviewModalItem.docId, false);
+      if ('error' in fetched) {
+        setRecheckMessage(fetched.error);
+        return;
+      }
+      const file = new File([fetched.blob], fetched.filename || reviewModalItem.question.attachmentName || 'document.pdf', {
+        type: fetched.contentType,
+      });
+      const scanRes = await analyzeEvaluationDocuments({
+        files: [file],
+        vendorId: reviewModalItem.vendorId || undefined,
+        targetRefId: reviewModalItem.question.refId,
+      });
+      if (!scanRes.success || !scanRes.data) {
+        setRecheckMessage(scanRes.error || 'Re-check failed.');
+        return;
+      }
+      const hit = (scanRes.data.criteria_results || []).find((c) => c.ref_id === reviewModalItem.question.refId);
+      if (hit && typeof hit.raw_score === 'number') {
+        setRecheckMessage(`Re-check complete: ${hit.match_status} (${hit.raw_score}/5, ${hit.weighted_score} pts).`);
+      } else {
+        setRecheckMessage(`Re-check complete: ${hit?.match_status || 'NOT_FOUND'} — ${hit?.reasoning || 'No matching evidence.'}`);
+      }
+    } finally {
+      setRecheckRunning(false);
+    }
+  };
 
   const selectedOption = useMemo(
     () => (summary?.vendorId ? allOptions.find((c) => c.id === summary.vendorId) ?? null : null),
@@ -1419,45 +1619,56 @@ export default function VendorEvaluationSummary({
           </div>
         </div>
 
-        <div className="overflow-x-auto w-full max-w-full">
-          <table className="w-full text-left text-xs border-collapse min-w-[620px]">
+        <div className="w-full overflow-hidden">
+          <table className="w-full table-fixed text-left text-xs border-collapse">
+            <colgroup>
+              <col className="w-[7%]" />
+              <col className="w-[18%]" />
+              <col className="w-[18%]" />
+              <col className="w-[9%]" />
+              <col className="w-[9%]" />
+              <col className="w-[39%]" />
+            </colgroup>
             <thead>
               <tr className="border-b border-slate-200 dark:border-gray-800 text-slate-400 dark:text-gray-500 uppercase tracking-wider text-[10px] bg-slate-50/50 dark:bg-gray-950/50">
-                <th className="py-2 px-2.5">{SUMMARY.colRef}</th>
-                <th className="py-2 px-2.5">{SUMMARY.colCriteria}</th>
-                <th className="py-2 px-2.5">{SUMMARY.colAttachment}</th>
-                <th className="py-2 px-2.5 text-center">{SUMMARY.colScore}</th>
-                <th className="py-2 px-2.5 text-right">{SUMMARY.colWeighted}</th>
-                <th className="py-2 px-2.5">{SUMMARY.colRemarks}</th>
+                <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colRef}</th>
+                <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colCriteria}</th>
+                <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colAttachment}</th>
+                <th className="py-2 px-2 text-center overflow-hidden truncate">{SUMMARY.colScore}</th>
+                <th className="py-2 px-2 text-right overflow-hidden truncate">{SUMMARY.colWeighted}</th>
+                <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colRemarks}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-gray-800/80">
               {questions.length > 0
                 ? filteredQuestions.map((q, idx) => {
-                    const score = toScore(q.score);
-                    const weighted = toScore(q.weightedScore);
-                    const remarks = toText(q.remarks);
+                    const reviewRec: CriterionReviewRecord | undefined = activeEvalForSummary?.criterionReviews?.[q.refId];
+                    const score = toScore(reviewRec?.manual_override_raw_score ?? q.manual_override_raw_score ?? q.score);
+                    const weighted = toScore(reviewRec?.manual_override_weighted_score ?? q.manual_override_weighted_score ?? q.weightedScore);
+                    const remarks = toText(reviewRec?.vendor_remarks ?? q.vendor_remarks ?? q.remarks);
+                    const remarkStatus = reviewRec?.remark_status || q.remark_status || (remarks ? 'PENDING_REVIEW' : 'NONE');
+                    const reviewerNote = toText(reviewRec?.reviewer_note ?? q.reviewer_note);
                     return (
-                      <tr key={q.refId ? `${q.refId}-${idx}` : `q-${idx}`} className="hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors">
-                        <td className="py-2 px-2.5">
-                          <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                      <tr key={q.refId ? `${q.refId}-${idx}` : `q-${idx}`} className="hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors align-top">
+                        <td className="py-2 px-2 overflow-hidden">
+                          <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 inline-block whitespace-nowrap">
                             {toText(q.refId) ?? NOT_RECORDED}
                           </span>
                         </td>
-                        <td className="py-2 px-2.5 font-semibold text-slate-800 dark:text-gray-200 max-w-xs">
+                        <td className="py-2 px-2 font-semibold text-slate-800 dark:text-gray-200 break-words overflow-hidden">
                           {toText(q.criteria) ?? NOT_RECORDED}
                         </td>
-                        <td className="py-2 px-2.5">
+                        <td className="py-2 px-2 overflow-hidden">
                           {q.attachmentName ? (
-                            <div className="flex items-center gap-1.5 font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                            <div className="flex items-center gap-1 font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-medium min-w-0">
                               <Paperclip size={12} className="shrink-0" />
-                              <span className="truncate max-w-[160px]" title={q.attachmentName}>{q.attachmentName}</span>
+                              <span className="truncate flex-1 min-w-0" title={q.attachmentName}>{q.attachmentName}</span>
                               {q.attachmentVerified ? (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 whitespace-nowrap">
                                   {SUMMARY.attachmentVerifiedBadge}
                                 </span>
                               ) : (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                                <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0 whitespace-nowrap">
                                   {SUMMARY.attachmentPendingReview}
                                 </span>
                               )}
@@ -1465,36 +1676,91 @@ export default function VendorEvaluationSummary({
                           ) : (
                             <div className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400 font-medium">
                               <Clock size={11} className="shrink-0" />
-                              <span>{SUMMARY.noAttachmentOnRecord}</span>
+                              <span className="truncate">{SUMMARY.noAttachmentOnRecord}</span>
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-2.5 text-center font-bold text-slate-800 dark:text-gray-200 mono">
+                        <td className="py-2 px-2 text-center font-bold text-slate-800 dark:text-gray-200 mono whitespace-nowrap overflow-hidden">
                           {score === null ? NOT_EVALUATED : formatString(SUMMARY.scoreOutOfFive, { score: score.toFixed(1) })}
                         </td>
-                        <td className="py-2 px-2.5 text-right font-bold text-indigo-600 dark:text-indigo-400 mono">
+                        <td className="py-2 px-2 text-right font-bold text-indigo-600 dark:text-indigo-400 mono whitespace-nowrap overflow-hidden">
                           {weighted === null ? NOT_EVALUATED : formatString(SUMMARY.weightedPercent, { value: weighted.toFixed(2) })}
                         </td>
-                        <td className="py-2 px-2.5 text-[11px] text-slate-600 dark:text-gray-300 italic max-w-md">
-                          {remarks === null ? NOT_RECORDED : <>&quot;{remarks}&quot;</>}
+                        <td className="py-2 px-2 text-[11px] text-slate-600 dark:text-gray-300 space-y-1.5 overflow-hidden">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="italic break-words min-w-0 flex-1" title={remarks ?? undefined}>
+                              {remarks === null ? NOT_RECORDED : <>&quot;{remarks}&quot;</>}
+                            </span>
+                            {remarkStatus === 'PENDING_REVIEW' && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0 whitespace-nowrap">
+                                Pending Review
+                              </span>
+                            )}
+                            {remarkStatus === 'APPROVED' && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0 whitespace-nowrap">
+                                Approved
+                              </span>
+                            )}
+                            {remarkStatus === 'REJECTED' && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 border border-rose-300 shrink-0 whitespace-nowrap">
+                                Rejected
+                              </span>
+                            )}
+                          </div>
+                          {reviewerNote && (
+                            <div className="text-[10px] text-slate-500 dark:text-gray-400 break-words">
+                              <strong>Reviewer:</strong> {reviewerNote}
+                            </div>
+                          )}
+                          {canReviewRemarks && activeEvalForSummary && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                disabled={reviewSaving}
+                                onClick={() => void handleQuickApprove(q)}
+                                data-testid={`approve-remark-${q.refId}`}
+                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reviewSaving}
+                                onClick={() => openReviewModal(q, true)}
+                                data-testid={`reject-remark-${q.refId}`}
+                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reviewSaving}
+                                onClick={() => openReviewModal(q, false)}
+                                data-testid={`edit-score-${q.refId}`}
+                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer disabled:opacity-50"
+                              >
+                                Review / Edit Score
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
                   })
                 : visiblePillars.map((pillar) => (
                     <tr key={pillar.pillarId} className="hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors">
-                      <td className="py-2 px-2.5">
+                      <td className="py-2 px-2">
                         <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
                           {pillar.pillarId}
                         </span>
                       </td>
-                      <td className="py-2 px-2.5 font-semibold text-slate-800 dark:text-gray-200 max-w-xs">
+                      <td className="py-2 px-2 font-semibold text-slate-800 dark:text-gray-200 break-words">
                         {formatString(SUMMARY.pillarCriteriaName, { name: pillar.name, weight: pillar.weight })}
                       </td>
-                      <td className="py-2 px-2.5 text-[10px] text-slate-500 dark:text-gray-400">{NOT_RECORDED}</td>
-                      <td className="py-2 px-2.5 text-center text-slate-500 dark:text-gray-400 mono">{NOT_EVALUATED}</td>
-                      <td className="py-2 px-2.5 text-right text-slate-500 dark:text-gray-400 mono">{NOT_EVALUATED}</td>
-                      <td className="py-2 px-2.5 text-[11px] text-slate-600 dark:text-gray-300 italic max-w-md">
+                      <td className="py-2 px-2 text-[10px] text-slate-500 dark:text-gray-400">{NOT_RECORDED}</td>
+                      <td className="py-2 px-2 text-center text-slate-500 dark:text-gray-400 mono">{NOT_EVALUATED}</td>
+                      <td className="py-2 px-2 text-right text-slate-500 dark:text-gray-400 mono">{NOT_EVALUATED}</td>
+                      <td className="py-2 px-2 text-[11px] text-slate-600 dark:text-gray-300 italic break-words">
                         {pillar.remarks === null ? NOT_RECORDED : <>&quot;{pillar.remarks}&quot;</>}
                       </td>
                     </tr>
@@ -1521,6 +1787,164 @@ export default function VendorEvaluationSummary({
           />
         );
       })()}
+
+      {/* Review / Edit Score Modal (Admin & Category Manager only) */}
+      {reviewModalItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Review ${reviewModalItem.question.refId}`}
+          data-testid="criterion-review-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !reviewSaving) setReviewModalItem(null);
+          }}
+        >
+          <div className="bg-white dark:bg-gray-900 rounded-2xl max-w-lg w-full p-5 shadow-2xl border border-slate-200 dark:border-gray-800 space-y-4">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-gray-800">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                  Review Remark &amp; Score — {reviewModalItem.question.refId}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-gray-400">
+                  {reviewModalItem.question.criteria} (Max {reviewModalItem.maxWeight.toFixed(2)}%)
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close review modal"
+                onClick={() => setReviewModalItem(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 text-slate-400 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 text-xs space-y-1">
+              <div className="text-[10px] font-bold uppercase text-slate-500">Vendor Remark</div>
+              <div className="text-slate-800 dark:text-gray-200 italic">
+                {toText(reviewModalItem.question.vendor_remarks ?? reviewModalItem.question.remarks) ?? NOT_RECORDED}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs">
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                <Paperclip size={13} className="text-indigo-500 shrink-0" />
+                <span className="truncate font-mono text-[11px]">
+                  {reviewModalItem.question.attachmentName || 'No file attached'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={!reviewModalItem.storageAvailable}
+                  title={reviewModalItem.storageAvailable ? 'View attached file' : 'No stored file available to re-check'}
+                  onClick={() => void handlePreviewModalDoc()}
+                  className="btn btn-secondary btn-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Eye size={11} /> View
+                </button>
+                <button
+                  type="button"
+                  disabled={!reviewModalItem.storageAvailable || recheckRunning}
+                  title={reviewModalItem.storageAvailable ? 'Re-check stored document against rubric' : 'No stored file available to re-check'}
+                  onClick={() => void handleRecheckModalDoc()}
+                  className="btn btn-secondary btn-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw size={11} className={recheckRunning ? 'animate-spin' : ''} />
+                  {recheckRunning ? 'Checking...' : 'Re-check'}
+                </button>
+              </div>
+            </div>
+            {recheckMessage && (
+              <div className="text-[11px] px-2.5 py-1.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                {recheckMessage}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+                <span className="text-[10px] font-bold uppercase text-slate-500 block">Read-only AI Score</span>
+                <span className="font-mono font-bold text-slate-800 dark:text-gray-200">
+                  {reviewModalItem.aiRawScore !== null ? `${reviewModalItem.aiRawScore} / 5` : 'Not verified'}
+                </span>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="review-score-input" className="text-[10px] font-bold uppercase text-slate-500 block">
+                  New Score (0–5)
+                </label>
+                <input
+                  id="review-score-input"
+                  data-testid="review-score-input"
+                  type="number"
+                  min={0}
+                  max={5}
+                  step={0.5}
+                  value={reviewScoreInput}
+                  onChange={(e) => setReviewScoreInput(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-xs font-mono font-bold"
+                />
+                <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-mono">
+                  Weighted preview:{' '}
+                  {Number.isFinite(Number(reviewScoreInput)) && Number(reviewScoreInput) >= 0 && Number(reviewScoreInput) <= 5
+                    ? `${(Math.round((Number(reviewScoreInput) / 5) * reviewModalItem.maxWeight * 100) / 100).toFixed(2)}%`
+                    : '—'}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="reviewer-note-input" className="text-[10px] font-bold uppercase text-slate-500 block">
+                Reviewer Note (required when rejecting)
+              </label>
+              <textarea
+                id="reviewer-note-input"
+                data-testid="reviewer-note-input"
+                rows={3}
+                value={reviewNoteInput}
+                onChange={(e) => setReviewNoteInput(e.target.value)}
+                placeholder="Explain your approval, score update, or rejection reason..."
+                className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            {reviewModalError && (
+              <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                {reviewModalError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
+              <button
+                type="button"
+                disabled={reviewSaving}
+                onClick={() => setReviewModalItem(null)}
+                className="btn btn-secondary btn-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={reviewSaving}
+                onClick={() => void handleSubmitReviewModal('REJECT')}
+                data-testid="modal-reject-remark-btn"
+                className="btn btn-sm bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                Reject Remark
+              </button>
+              <button
+                type="button"
+                disabled={reviewSaving}
+                onClick={() => void handleSubmitReviewModal('APPROVE')}
+                data-testid="modal-approve-score-btn"
+                className="btn btn-sm bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {reviewSaving ? 'Saving...' : 'Approve & Save Score'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mandatory Compliance Documents Table */}
       <div className="glass-panel p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900 shadow-sm space-y-2 min-w-0 max-w-full overflow-hidden">

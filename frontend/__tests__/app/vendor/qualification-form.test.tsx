@@ -1788,4 +1788,276 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       global.fetch = origFetch;
     }
   });
+
+  it('shows 10-second floating note for single and multiple <95% matches, persists amber ring, and renders reviewer outcome', async () => {
+    const origFetch = global.fetch;
+    jest.useFakeTimers();
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/api/evaluations?limit=')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'eval_reviewed_1',
+                overallScore: 6.25,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '2026-12-27T08:00:00Z',
+                documents: [],
+                questionBreakdown: [
+                  {
+                    refId: 'M1-Q1',
+                    pillarId: 'M1',
+                    pillarName: 'Commercial Terms (25%)',
+                    criteria: 'Commercial Payment Terms',
+                    attachmentName: '',
+                    attachmentVerified: false,
+                    score: 5,
+                    weightedScore: 6.25,
+                    remarks: 'Signed CFO Net 60 addendum',
+                    vendor_remarks: 'Signed CFO Net 60 addendum',
+                    remark_status: 'APPROVED',
+                    reviewer_note: 'Verified signed Net 60 PDF',
+                  },
+                ],
+                criterionReviews: {
+                  'M1-Q1': {
+                    evaluation_id: 'eval_reviewed_1',
+                    ref_id: 'M1-Q1',
+                    vendor_remarks: 'Signed CFO Net 60 addendum',
+                    remark_status: 'APPROVED',
+                    reviewer_note: 'Verified signed Net 60 PDF',
+                    original_ai_raw_score: 4,
+                    original_ai_weighted_score: 5,
+                    manual_override_raw_score: 5,
+                    manual_override_weighted_score: 6.25,
+                    reviewed_by_user_id: 'cm1',
+                    reviewed_by_role: 'category_manager',
+                    reviewed_by_name: 'Priya CM',
+                    reviewed_at: '2026-12-27T09:00:00Z',
+                  },
+                },
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      if (target.includes('/api/evaluations/analyze-documents')) {
+        const body = init?.body as FormData;
+        const targetRef = body?.get?.('target_ref_id');
+        if (targetRef === 'M1-Q2') {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_low_single',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'MATCHED',
+                verified_overall_score: 5,
+                indicator_score_found_only: 80,
+                evidence_coverage_pct: 4.17,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 0,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: false,
+                criteria_results: [
+                  { ref_id: 'M1-Q2', module: 'M1', raw_score: 4, weighted_score: 5, max_weight: 6.25, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', is_contradiction: false, reasoning: '80% match' },
+                ],
+                uploaded_documents: [],
+              },
+            }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_low_multi',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              verified_overall_score: 8.75,
+              indicator_score_found_only: 70,
+              evidence_coverage_pct: 8.33,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: false,
+              criteria_results: [
+                { ref_id: 'M1-Q3', module: 'M1', raw_score: 3, weighted_score: 3.75, max_weight: 6.25, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', is_contradiction: false, reasoning: '60% match' },
+                { ref_id: 'M1-Q4', module: 'M1', raw_score: 4, weighted_score: 5, max_weight: 6.25, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', is_contradiction: false, reasoning: '80% match' },
+              ],
+              uploaded_documents: [],
+            },
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      await act(async () => {
+        renderWithProvider(<QualificationFormWithSession />);
+      });
+      await waitForFormLoaded();
+
+      // Admin/CM reviewer decision renders on M1-Q1 row & inside detailed report modal
+      expect(screen.getByTestId('vendor-review-badge-M1-Q1')).toHaveTextContent('Approved');
+      fireEvent.click(screen.getByRole('button', { name: /View Detailed Report/i }));
+      expect(screen.getByTestId('detailed-report-reviews')).toHaveTextContent('Verified signed Net 60 PDF');
+      fireEvent.click(screen.getByRole('button', { name: /Close Report/i }));
+
+      // Single-row <95% match triggers 10-second floating note with exact copy
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      await act(async () => {
+        fireEvent.change(fileInputs[2], { target: { files: [new File(['%PDF'], 'm1q2.pdf', { type: 'application/pdf' })] } });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('low-match-10s-note')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('low-match-10s-note')).toHaveTextContent('Want to reach a 100% score?');
+      expect(screen.getByTestId('low-match-10s-note')).toHaveTextContent(
+        'Your document for M1-Q2 was verified at 80% Match (below 95%). Add all supporting details and justification in the Remarks column — our Category Manager or Admin will review it and can update your score up to 100%.'
+      );
+      expect(screen.getByTestId('low-match-progress-bar')).toBeInTheDocument();
+
+      // Auto-dismisses cleanly after 10,000 ms
+      await act(async () => {
+        jest.advanceTimersByTime(10_000);
+      });
+      expect(screen.queryByTestId('low-match-10s-note')).not.toBeInTheDocument();
+
+      // Multiple <95% matches in one top batch consolidate into ONE note
+      await act(async () => {
+        fireEvent.change(fileInputs[0], { target: { files: [new File(['%PDF'], 'multi.pdf', { type: 'application/pdf' })] } });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('low-match-10s-note')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('low-match-10s-note')).toHaveTextContent(
+        'Your documents for M1-Q3, M1-Q4 matched below 95%. Add all supporting details and justification in the Remarks column so our Category Manager or Admin can review and update your score up to 100%.'
+      );
+
+      // Manual close button dismisses early
+      fireEvent.click(screen.getByRole('button', { name: 'Close note' }));
+      expect(screen.queryByTestId('low-match-10s-note')).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+      global.fetch = origFetch;
+    }
+  });
+
+  it('derives rejected reviewer decision from questionBreakdown when criterionReviews map is absent and replaces active 10s timer', async () => {
+    const origFetch = global.fetch;
+    jest.useFakeTimers();
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/api/evaluations?limit=')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'eval_rejected_fallback',
+                overallScore: 0,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '2026-12-27T08:00:00Z',
+                documents: [],
+                questionBreakdown: [
+                  {
+                    refId: 'M1-Q1',
+                    pillarId: 'M1',
+                    pillarName: 'Commercial Terms (25%)',
+                    criteria: 'Commercial Payment Terms',
+                    attachmentName: '',
+                    attachmentVerified: false,
+                    score: 0,
+                    weightedScore: 0,
+                    remarks: 'Verbal claim',
+                    remark_status: 'REJECTED',
+                    reviewer_note: 'Need signed PDF',
+                  },
+                ],
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      if (target.includes('/api/evaluations/analyze-documents')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_replace_timer',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              verified_overall_score: 5,
+              indicator_score_found_only: 80,
+              evidence_coverage_pct: 4.17,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: false,
+              criteria_results: [
+                { ref_id: 'M1-Q2', module: 'M1', raw_score: 4, weighted_score: 5, max_weight: 6.25, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', is_contradiction: false, reasoning: '80% match' },
+                { ref_id: 'M1-Q3', module: 'M1', raw_score: 5, weighted_score: 6.25, max_weight: 6.25, match_status: 'VERIFIED_MATCH', confidence: 'HIGH', is_contradiction: false, reasoning: '100% match' },
+                { ref_id: 'M1-Q4', module: 'M1', raw_score: null, weighted_score: 0, max_weight: 6.25, match_status: 'NOT_FOUND', confidence: 'LOW', is_contradiction: false, reasoning: 'No proof' },
+              ],
+              uploaded_documents: [],
+            },
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      const { unmount } = renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      expect(screen.getByTestId('vendor-review-badge-M1-Q1')).toHaveTextContent('Rejected');
+      fireEvent.click(screen.getByRole('button', { name: /View Detailed Report/i }));
+      expect(screen.getByTestId('detailed-report-reviews')).toHaveTextContent('Need signed PDF');
+      fireEvent.click(screen.getByRole('button', { name: /Close Report/i }));
+
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      await act(async () => {
+        fireEvent.change(fileInputs[0], { target: { files: [new File(['%PDF'], 'first.pdf', { type: 'application/pdf' })] } });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('low-match-10s-note')).toBeInTheDocument();
+      });
+      // Second scan replaces active timer cleanly
+      await act(async () => {
+        fireEvent.change(fileInputs[0], { target: { files: [new File(['%PDF'], 'second.pdf', { type: 'application/pdf' })] } });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('low-match-10s-note')).toBeInTheDocument();
+      });
+      // Unmount cleans up pending 10s timer safely
+      unmount();
+    } finally {
+      jest.useRealTimers();
+      global.fetch = origFetch;
+    }
+  });
 });

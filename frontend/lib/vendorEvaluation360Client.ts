@@ -3,10 +3,13 @@ import { logger } from './logger';
 import { exportReportToCsv } from './reportsClient';
 import { UI_STRINGS, formatString } from './uiStrings';
 import type {
+  CriterionReviewRecord,
+  QuestionEvaluationItem,
   VendorEvaluation360Document,
   VendorEvaluation360FilterParams,
   VendorEvaluation360Record,
   VendorEvaluation360Summary,
+  VendorEvaluationRecord,
 } from './types';
 
 const LOG_CATEGORY = 'VENDOR_EVALUATION_360_CLIENT';
@@ -239,6 +242,74 @@ export async function submitEvidenceOverride(params: {
     return {
       success: false,
       error: err instanceof Error ? err.message : 'Network error saving evidence override.',
+    };
+  }
+}
+
+export interface CriterionRemarkReviewPayload {
+  evaluationId: string;
+  refId: string;
+  action: 'APPROVE' | 'REJECT' | 'UPDATE_SCORE';
+  newRawScore?: number | null;
+  reviewerNote?: string;
+}
+
+export interface CriterionRemarkReviewResult {
+  success: boolean;
+  data?: {
+    evaluation_id: string;
+    ref_id: string;
+    overallScore: number;
+    original_overall_score: number | null;
+    status: VendorEvaluationRecord['status'];
+    systemAction: string;
+    moduleScores: VendorEvaluationRecord['moduleScores'];
+    criterionReview: CriterionReviewRecord;
+    questionItem: QuestionEvaluationItem | null;
+    questionBreakdown: QuestionEvaluationItem[];
+    criterionReviews: Record<string, CriterionReviewRecord>;
+  };
+  error?: string;
+}
+
+export async function submitCriterionRemarkReview(
+  params: CriterionRemarkReviewPayload
+): Promise<CriterionRemarkReviewResult> {
+  try {
+    const body: {
+      action: 'APPROVE' | 'REJECT' | 'UPDATE_SCORE';
+      new_raw_score?: number;
+      reviewer_note?: string;
+    } = { action: params.action };
+    if (params.newRawScore !== undefined && params.newRawScore !== null) {
+      body.new_raw_score = params.newRawScore;
+    }
+    if (params.reviewerNote !== undefined) {
+      body.reviewer_note = params.reviewerNote;
+    }
+
+    const res = await fetch(
+      `/api/evaluations/${encodeURIComponent(params.evaluationId)}/criteria/${encodeURIComponent(params.refId)}/review`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(body),
+      }
+    );
+    const json = await res.json().catch(
+      (): { success?: boolean; data?: CriterionRemarkReviewResult['data']; error?: string } => ({})
+    );
+    if (!res.ok || !json.success || !json.data) {
+      return {
+        success: false,
+        error: json.error || `Failed to save review decision (HTTP ${res.status}).`,
+      };
+    }
+    return { success: true, data: json.data };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Network error saving criterion review.',
     };
   }
 }
