@@ -389,7 +389,7 @@ async function parsePdfDocument({ documentId, filename, mimeType, buffer, author
       truncationReason = extractResult.truncationReason;
     }
   } catch (err) {
-    if (err?.code === 'ETIMEDOUT' && getRemainingBudgetMs(deadlineAt, PDF_PARSE_TIMEOUT_MS) <= 0) {
+    if (err?.code === 'ETIMEDOUT' && getRemainingBudgetMs(deadlineAt, PDF_PARSE_TIMEOUT_MS) <= 5) {
       return [
         normalizeChunk({
           document_id: documentId,
