@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useApp, clearSessionCache } from '@/lib/store';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { ROLE_PROFILE_ROUTES, LOGIN_ROUTE, RFQ_MODES, RFQ_MODE_LABELS, registerOutsideClickClose, isBuyerTrialActive, getRemainingTrialDays, formatTrialIstDateTime } from '@/lib/constants';
+import { ROLE_PROFILE_ROUTES, LOGIN_ROUTE, RFQ_MODES, RFQ_MODE_LABELS, registerOutsideClickClose, getBuyerTrialDisplayInfo } from '@/lib/constants';
 import { resolveBuyerPlanFromSubscriptionMode } from '@/lib/validationSchemas';
 import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -357,10 +357,6 @@ export default function Header() {
                   );
                 }
 
-                const trialActive = isBuyerTrialActive(activeBuyerAccount);
-                const trialEndRaw = activeBuyerAccount?.trialEndDate;
-                const trialDaysLeft = trialActive ? getRemainingTrialDays(trialEndRaw) : 0;
-
                 const paidPlans = new Set(['version_1', 'version_2', 'version_3', 'unlimited']);
                 const accountPlan = String(activeBuyerAccount?.subscriptionPlan || '').trim().toLowerCase();
                 const isExplicitFreePlan = ['free_trial', 'free_tier', 'free', 'none', 'version_0', 'v0', 'mode_0'].includes(accountPlan);
@@ -393,25 +389,15 @@ export default function Header() {
                   : 'free_trial';
                 const hasActivePaidPlan = isBasePaid && paidPlans.has(effectivePlan);
 
-                const trialModeLabel =
-                  activeBuyerAccount?.trialMode && RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
-                    ? RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
-                    : null;
-                const formattedTrialEnd = trialActive && trialEndRaw
-                  ? formatTrialIstDateTime(trialEndRaw, true) ||
-                    new Date(trialEndRaw).toLocaleString('en-IN', {
-                      timeZone: 'Asia/Kolkata',
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      hour12: true,
-                    })
-                  : null;
-                const trialBadgeText = formattedTrialEnd
-                  ? `${trialModeLabel ? `Trial (${trialModeLabel})` : 'Trial'} until ${formattedTrialEnd} IST`
-                  : null;
+                const trialInfo = getBuyerTrialDisplayInfo(
+                  activeBuyerAccount
+                    ? {
+                        ...activeBuyerAccount,
+                        subscriptionPlan: hasActivePaidPlan ? effectivePlan : 'free_trial',
+                        subscriptionStatus: hasActivePaidPlan ? 'active' : activeBuyerAccount.subscriptionStatus,
+                      }
+                    : null
+                );
 
                 const creditCount =
                   typeof remainingFreeRFQs === 'number' && Number.isFinite(remainingFreeRFQs)
@@ -444,14 +430,15 @@ export default function Header() {
                           {freeCreditLabel}
                         </span>
                       </div>
-                      {trialBadgeText && (
+                      {trialInfo && (
                         <div
                           data-testid="header-trial-period-badge"
-                          className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 shadow-xs"
-                          title={trialDaysLeft > 0 ? `${trialBadgeText} (${trialDaysLeft}d left)` : trialBadgeText}
+                          className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 shadow-xs whitespace-nowrap"
+                          title={trialInfo.tooltip}
+                          aria-label={trialInfo.tooltip}
                         >
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-600 text-white shadow-xs">
-                            {trialBadgeText}
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-600 text-white shadow-xs whitespace-nowrap">
+                            {trialInfo.label}
                           </span>
                         </div>
                       )}
@@ -471,14 +458,15 @@ export default function Header() {
                         {activePlanBadgeLabel}
                       </span>
                     </div>
-                    {trialBadgeText && (
+                    {trialInfo && (
                       <div
                         data-testid="header-trial-period-badge"
-                        className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 shadow-xs"
-                        title={trialDaysLeft > 0 ? `${trialBadgeText} (${trialDaysLeft}d left)` : trialBadgeText}
+                        className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 shadow-xs whitespace-nowrap"
+                        title={trialInfo.tooltip}
+                        aria-label={trialInfo.tooltip}
                       >
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-600 text-white shadow-xs">
-                          {trialBadgeText}
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-600 text-white shadow-xs whitespace-nowrap">
+                          {trialInfo.label}
                         </span>
                       </div>
                     )}

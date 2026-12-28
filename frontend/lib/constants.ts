@@ -366,6 +366,22 @@ export type TrialAccountLike = {
   trial_tier?: string;
   trialModes?: string[];
   trial_modes?: string[];
+  subscriptionPlan?: string | null;
+  subscriptionStatus?: string | null;
+  subscriptionExpiry?: string | null;
+  expiresAt?: string | null;
+};
+
+export type BuyerTrialDisplayInfo = {
+  modes: SourcingMode[];
+  modesLabel: string;
+  daysRemaining: number;
+  daysLabel: string;
+  label: string;
+  tooltip: string;
+  startIst: string | null;
+  endIst: string | null;
+  endMs: number;
 };
 
 export function normalizeTrialBoundaryToIso(rawVal?: string | null, isEnd = false): string | null {
@@ -397,13 +413,15 @@ export function formatTrialIstDateTime(rawVal?: string | null, isEnd = true): st
   });
 }
 
-export function getActiveBuyerTrialModes(account?: TrialAccountLike | null): SourcingMode[] {
+export function getActiveBuyerTrialModes(
+  account?: TrialAccountLike | null,
+  nowMs: number = Date.now()
+): SourcingMode[] {
   if (!account) return [];
   const rawActive = account.trialActive ?? account.trial_active;
   if (rawActive !== true && rawActive !== 1 && rawActive !== '1' && rawActive !== 'true') {
     return [];
   }
-  const nowMs = Date.now();
   const startRaw = account.trialStartDate || account.trial_start_date;
   if (startRaw) {
     const startIso = normalizeTrialBoundaryToIso(startRaw, false);
@@ -454,6 +472,85 @@ export function getRemainingTrialDays(trialEndDate?: string | null): number {
   const diffMs = end - Date.now();
   if (diffMs <= 0) return 0;
   return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+}
+
+const DISPLAYABLE_TRIAL_MODES: SourcingMode[] = [
+  RFQ_MODES.MODE_1,
+  RFQ_MODES.MODE_2,
+  RFQ_MODES.MODE_3,
+];
+
+/**
+ * Resolves concise buyer trial badge copy and IST tooltip from active trial state,
+ * excluding Mode 0 (always free) and modes already covered by an active unexpired paid plan.
+ */
+export function getBuyerTrialDisplayInfo(
+  account?: TrialAccountLike | null,
+  nowMs: number = Date.now()
+): BuyerTrialDisplayInfo | null {
+  if (!account) return null;
+  const activeModes = getActiveBuyerTrialModes(account, nowMs);
+  const paidTrialModes = DISPLAYABLE_TRIAL_MODES.filter((mode) => activeModes.includes(mode));
+  if (paidTrialModes.length === 0) return null;
+
+  const planKey = String(account.subscriptionPlan || '').trim().toLowerCase();
+  const statusKey = String(account.subscriptionStatus || '').trim().toLowerCase();
+  const expiryRaw = account.subscriptionExpiry || account.expiresAt;
+  const expiryMs = expiryRaw ? Date.parse(String(expiryRaw)) : NaN;
+  const isPaidPlanExpired =
+    statusKey === 'expired' ||
+    statusKey === 'inactive' ||
+    (Number.isFinite(expiryMs) && expiryMs <= nowMs);
+  const isPaidPlanActive =
+    !isPaidPlanExpired &&
+    ['version_1', 'version_2', 'version_3', 'unlimited'].includes(planKey);
+  const coveredModes = isPaidPlanActive ? SUBSCRIPTION_MODE_ENTITLEMENTS[planKey] || [] : [];
+  const uncoveredModes = paidTrialModes.filter((mode) => !coveredModes.includes(mode));
+  if (uncoveredModes.length === 0) return null;
+
+  const endRaw = account.trialEndDate || account.trial_end_date;
+  const endIso = normalizeTrialBoundaryToIso(endRaw, true);
+  if (!endIso) return null;
+  const endMs = Date.parse(endIso);
+  if (!Number.isFinite(endMs) || endMs <= nowMs) return null;
+
+  const remainingMs = endMs - nowMs;
+  const daysRemaining = Math.max(1, Math.ceil(remainingMs / 86_400_000));
+  const daysLabel = daysRemaining === 1 ? '1 day left' : `${daysRemaining} days left`;
+  const modesLabel =
+    uncoveredModes.length === 1
+      ? RFQ_MODE_LABELS[uncoveredModes[0]]
+      : `Mode ${uncoveredModes.map((mode) => RFQ_MODE_LABELS[mode].replace(/^Mode\s+/i, '')).join(', ')}`;
+  const label = `Trial Period: ${modesLabel} · ${daysLabel}`;
+
+  const startRaw = account.trialStartDate || account.trial_start_date;
+  const startIst = startRaw ? formatTrialIstDateTime(startRaw, false) : null;
+  const endIst = formatTrialIstDateTime(endRaw, true);
+  const hoursRemaining = remainingMs < 86_400_000 ? Math.max(1, Math.ceil(remainingMs / 3_600_000)) : null;
+  const hoursText =
+    hoursRemaining !== null
+      ? ` (${hoursRemaining === 1 ? '1 hour left' : `${hoursRemaining} hours left`})`
+      : '';
+  const windowText = startIst && endIst
+    ? `${startIst} IST – ${endIst} IST`
+    : endIst
+      ? `ends ${endIst} IST`
+      : '';
+  const tooltip = windowText
+    ? `Trial Period: ${modesLabel}${hoursText} · ${windowText}`
+    : `Trial Period: ${modesLabel}${hoursText}`;
+
+  return {
+    modes: uncoveredModes,
+    modesLabel,
+    daysRemaining,
+    daysLabel,
+    label,
+    tooltip,
+    startIst,
+    endIst,
+    endMs,
+  };
 }
 
 /**

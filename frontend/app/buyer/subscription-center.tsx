@@ -5,7 +5,7 @@ import { useApp } from '@/lib/store';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { FORM_SCHEMAS, validateFormData, resolveBuyerPlanFromSubscriptionMode } from '@/lib/validationSchemas';
-import { isBuyerTrialActive, formatTrialIstDateTime, RFQ_MODE_LABELS } from '@/lib/constants';
+import { getBuyerTrialDisplayInfo } from '@/lib/constants';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
@@ -112,15 +112,7 @@ export default function SubscriptionCenter() {
         ? '12_months'
         : null;
 
-  const hasActiveTrial = !isPaidActive && Boolean(activeBuyerAccount && isBuyerTrialActive(activeBuyerAccount));
-  const trialModeLabel =
-    activeBuyerAccount?.trialMode && RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
-      ? RFQ_MODE_LABELS[activeBuyerAccount.trialMode as keyof typeof RFQ_MODE_LABELS]
-      : null;
-  const formattedTrialEnd =
-    hasActiveTrial && activeBuyerAccount?.trialEndDate
-      ? formatTrialIstDateTime(activeBuyerAccount.trialEndDate, true)
-      : null;
+  const trialInfo = !isPaidActive ? getBuyerTrialDisplayInfo(activeBuyerAccount) : null;
 
   useEffect(() => {
     if (!hasUserSelectedDurationRef.current && activeBillingDuration) {
@@ -389,9 +381,14 @@ export default function SubscriptionCenter() {
               <span>🎁 Free Starter Account</span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {hasActiveTrial && (
-                <span data-testid="subscription-trial-banner" className="px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-amber-600 text-white">
-                  {trialModeLabel ? `Trial (${trialModeLabel})` : 'Trial'} until {formattedTrialEnd || 'expiry'} IST
+              {trialInfo && (
+                <span
+                  data-testid="subscription-trial-banner"
+                  title={trialInfo.tooltip}
+                  aria-label={trialInfo.tooltip}
+                  className="px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-amber-600 text-white whitespace-nowrap"
+                >
+                  {trialInfo.label}
                 </span>
               )}
               <span className="px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-mono font-bold bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-100 border border-emerald-300">

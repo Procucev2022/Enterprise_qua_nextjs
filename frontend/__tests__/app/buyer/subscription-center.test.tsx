@@ -676,7 +676,8 @@ describe('app/buyer/subscription-center.tsx', () => {
     });
     const { unmount } = render(<SubscriptionCenter />);
     await screen.findByText('₹7,499');
-    expect(screen.getByTestId('subscription-trial-banner')).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
+    expect(screen.getByTestId('subscription-trial-banner')).toHaveTextContent('Trial Period: Mode 2 · 1 day left');
+    expect(screen.getByTestId('subscription-trial-banner')).toHaveAttribute('title', expect.stringContaining('IST'));
     expect(screen.queryByText(/Active Premium Plan:/i)).not.toBeInTheDocument();
     expect(screen.getByTestId('subscribe-btn-version_2')).toHaveTextContent('Subscribe Now');
     unmount();
