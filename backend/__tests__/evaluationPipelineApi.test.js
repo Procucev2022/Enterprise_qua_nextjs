@@ -1243,5 +1243,31 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     const mode0Res = await request(buyerApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf');
     expect(mode0Res.status).toBe(403);
     expect(mode0Res.body.code).toBe('SUBSCRIPTION_REQUIRED');
+
+    // 5. Buyer when doc.vendor_id is null -> 403 VENDOR_NOT_OWNED
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockResolvedValueOnce({
+      doc_id: 'doc_no_vendor',
+      evaluation_id: 'eval_own_1',
+      vendor_id: null,
+      filename: 'orphan.pdf',
+      mime_type: 'application/pdf',
+      storage_key: 'doc_no_vendor',
+      storage_provider: 'r2',
+    });
+    const noVendorRes = await request(buyerApp).get('/api/evaluations/eval_own_1/documents/doc_no_vendor');
+    expect(noVendorRes.status).toBe(403);
+    expect(noVendorRes.body.code).toBe('VENDOR_NOT_OWNED');
+
+    // 6. Buyer when getVendorById returns null -> DB fallback finds owned vendor -> 200 inline
+    jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(ownVendor);
+    const fallbackRes = await request(buyerApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf');
+    expect(fallbackRes.status).toBe(200);
+    expect(fallbackRes.headers['content-disposition']).toMatch(/^inline;/);
+
+    // 7. Unknown role -> 403 unauthorized
+    const guestApp = createTestApp({ role: 'guest', email: 'guest@test.com' });
+    const guestRes = await request(guestApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf');
+    expect(guestRes.status).toBe(403);
   });
 });
