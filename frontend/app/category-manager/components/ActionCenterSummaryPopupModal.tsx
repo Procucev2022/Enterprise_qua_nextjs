@@ -10,10 +10,10 @@ import {
   ArrowUp,
   ArrowDown,
   Layers,
-  RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import type { ActionCenterSummaryPopupModalProps, ActionCenterSummaryPopupColumn } from '@/lib/types';
 
 export default function ActionCenterSummaryPopupModal<T extends object = Record<string, unknown>>({
@@ -159,8 +159,10 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
                 >
                   {title}
                 </h3>
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
-                  {formatString(strings.totalRecordsBadge, { count: String(totalCount ?? filteredRecords.length) })}
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                  <LoadingValue loading={isLoading} label={strings.loadingRecords} size={11}>
+                    {formatString(strings.totalRecordsBadge, { count: String(totalCount ?? filteredRecords.length) })}
+                  </LoadingValue>
                 </span>
               </div>
               {subtitle && (
@@ -214,10 +216,7 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
         {/* Scrollable Data Table */}
         <div ref={tableScrollRef} className="flex-1 overflow-auto scroll-smooth">
           {isLoading ? (
-            <div className="flex flex-col items-center justify-center py-12 space-y-2.5 text-slate-500">
-              <RefreshCw className="w-5 h-5 animate-spin text-indigo-600" />
-              <span className="text-xs font-medium">{strings.loadingRecords}</span>
-            </div>
+            <LoadingState message={strings.loadingRecords} className="py-12" />
           ) : error ? (
             <div className="flex flex-col items-center justify-center py-12 space-y-2 text-rose-600 dark:text-rose-400 px-4 text-center" role="alert">
               <AlertTriangle className="w-6 h-6" />
@@ -297,19 +296,21 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
         {/* Footer with Pagination and Close */}
         <div className="px-4 py-2.5 sm:px-5 sm:py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 flex flex-col sm:flex-row items-center justify-between gap-2 shrink-0">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {totalItems > 0 ? (
-              formatString(strings.showingRecords, {
-                from: String(startIndex + 1),
-                to: String(endIndex),
-                total: String(totalItems),
-              })
-            ) : (
-              formatString(strings.showingRecords, {
-                from: '0',
-                to: '0',
-                total: '0',
-              })
-            )}
+            <LoadingValue loading={isLoading} label={strings.loadingRecords} size={11}>
+              {totalItems > 0 ? (
+                formatString(strings.showingRecords, {
+                  from: String(startIndex + 1),
+                  to: String(endIndex),
+                  total: String(totalItems),
+                })
+              ) : (
+                formatString(strings.showingRecords, {
+                  from: '0',
+                  to: '0',
+                  total: '0',
+                })
+              )}
+            </LoadingValue>
           </div>
 
           <div className="flex items-center gap-2">

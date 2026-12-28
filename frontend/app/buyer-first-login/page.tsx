@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import PasswordInput from '@/app/components/PasswordInput';
 import PincodeNotice from '@/app/components/PincodeNotice';
+import { LoadingState } from '@/app/components/LoadingIndicators';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { PASSWORD_MIN_LENGTH, PLACEHOLDER_MOBILE_NUMBER, ROLE_LANDING_ROUTE } from '@/lib/constants';
@@ -703,7 +704,7 @@ function BuyerFirstLoginContent() {
 
 export default function BuyerFirstLoginPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState message={UI_STRINGS.loadingStates.fetching} />}>
       <BuyerFirstLoginContent />
     </Suspense>
   );

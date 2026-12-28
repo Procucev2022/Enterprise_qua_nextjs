@@ -22,3 +22,9 @@
 - **Streamlined Frontend Data Fetching**:
   - Share in-flight loaders via `dedupeRequest` (`frontend/lib/store.tsx`), route-scope `ensureRouteData` for every role, reuse cached route collections for `ROUTE_DATA_FRESH_MS` unless a collection-mutating write settles (exempt UI/read-only non-GET endpoints in `API_MUTATION_TRACKING_EXEMPT_PATHS`), debounce server-backed search inputs (>= 350 ms with `AbortController`), gate fetches during first-login onboarding, and poll via `startVisibleInterval` with tab-resume cooldown.
 - **Schema Migrations & Parity**: Ship numbered `.d1.sql` + `.pg.sql` migration pairs, register hot-path indexes in `scripts/check-db-schema-parity.cjs`, drop strictly redundant indexes after verifying query plans, and run `npm run check:db-schema-parity` and `npm run test:db-schema-parity`.
+
+## Visual Feedback & Loading States
+- **Source of Truth**: Follow `AGENTS.md` section 25. Every API- or store-backed UI element must distinguish (1) loading before first payload, (2) loaded and empty, and (3) loaded with data.
+- **No Zero/Empty/Mock Flashes**: Never render `0`, currency zeros, `0%`, empty-state messages, or mock placeholders while data is being fetched. Wire explicit loading flags (store `isLoading*` flags or local `loading` state initialized to `true` for mount fetches, cleared in `finally`).
+- **Shared Components**: Use `LoadingValue` (inline counts/KPIs/badges), `LoadingState` (lists/charts/panels), `LoadingTableRow` (tables), and `SyncingIndicator` (background refreshes preserving visible data) from `frontend/app/components/LoadingIndicators.tsx`, with strings from `UI_STRINGS.loadingStates` (`frontend/lib/uiStrings.ts`) and constants from `frontend/lib/constants.ts`.
+- **Verification**: Add inline spinners on async mutation buttons to prevent double submits and layout jumps, and assert both loading (no premature zeros/empty copy) and settled states in unit tests.

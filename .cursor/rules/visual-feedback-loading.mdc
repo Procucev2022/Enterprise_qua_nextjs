@@ -1,0 +1,13 @@
+---
+description: Visual feedback, loading spinners, fetching indicators, and sync states for all async UI components
+globs: frontend/app/**/*.tsx, frontend/lib/**/*.ts, frontend/lib/**/*.tsx
+alwaysApply: true
+---
+
+# Cursor Rule: Visual Feedback & Loading States
+
+Follow `AGENTS.md` section 25 whenever rendering API- or store-backed data:
+- Distinguish loading (no data yet), loaded-and-empty, and loaded-with-data states.
+- Never render `0`, currency zeros, `0%`, empty-state copy, or mock placeholders while fetching.
+- Reuse `LoadingValue`, `LoadingState`, `LoadingTableRow`, and `SyncingIndicator` from `frontend/app/components/LoadingIndicators.tsx` with copy from `UI_STRINGS.loadingStates` (`frontend/lib/uiStrings.ts`) and constants from `frontend/lib/constants.ts`.
+- Keep previously loaded data visible behind `SyncingIndicator` during background refreshes, show inline spinners on async action buttons, clear loading flags in `finally`, and test both loading and settled states.

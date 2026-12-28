@@ -23,6 +23,7 @@ import {
 } from '@/lib/validationSchemas';
 import PasswordInput from '@/app/components/PasswordInput';
 import PincodeNotice from '@/app/components/PincodeNotice';
+import { LoadingState } from '@/app/components/LoadingIndicators';
 import type { OtpDeliveryReport, UserSession } from '@/lib/types';
 import {
   Building2,
@@ -1491,7 +1492,7 @@ function LoginPageContent() {
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState message={UI_STRINGS.loadingStates.fetching} />}>
       <LoginPageContent />
     </Suspense>
   );

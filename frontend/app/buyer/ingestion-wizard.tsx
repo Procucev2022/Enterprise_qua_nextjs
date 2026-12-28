@@ -1449,9 +1449,10 @@ export default function IngestionWizard({
                 type="button"
                 onClick={loadMoreAllVendors}
                 disabled={allVendorsLoadingMore}
-                className={`w-full text-[11px] font-semibold ${text} py-2 rounded-lg border ${btnBorder} disabled:opacity-50`}
+                className={`w-full inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold ${text} py-2 rounded-lg border ${btnBorder} disabled:opacity-50`}
               >
-                {allVendorsLoadingMore ? 'Loading…' : 'Load more suppliers'}
+                {allVendorsLoadingMore && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+                <span>{allVendorsLoadingMore ? UI_STRINGS.loadingStates.value : 'Load more suppliers'}</span>
               </button>
             )}
           </>

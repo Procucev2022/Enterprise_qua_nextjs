@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { fetchRFQById } from '@/lib/rfqClient';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { LoadingState } from '@/app/components/LoadingIndicators';
 import { useApp } from '@/lib/store';
 import RFQDetails from '@/app/buyer/rfq-details';
 import { authClient } from '@/lib/authClient';
@@ -282,7 +283,7 @@ export default function VendorRFQDetailsPage() {
   // useSearchParams suspends during prerender, so the boundary is required for
   // `next build` to statically render this route.
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState message={DETAILS.loadingTitle} />}>
       <VendorRFQDetailsView />
     </Suspense>
   );

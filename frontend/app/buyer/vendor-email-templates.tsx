@@ -9,6 +9,8 @@ import {
   type DispatchTemplateType,
 } from '@/lib/buyerProfileClient';
 import { Mail, Save, Loader2, AlertCircle, RotateCcw } from 'lucide-react';
+import { LoadingState } from '@/app/components/LoadingIndicators';
+import { UI_STRINGS } from '@/lib/uiStrings';
 
 const DEFAULT_TEMPLATE_A: DispatchTemplate = {
   subject: '{Buyer} has mapped your supply categories — {Category}',
@@ -170,8 +172,8 @@ export default function VendorEmailTemplatesPage() {
       </div>
 
       {loading ? (
-        <div className="p-8 text-center glass-panel rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
-          <Loader2 size={24} className="mx-auto animate-spin text-indigo-500" />
+        <div className="glass-panel rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+          <LoadingState message={UI_STRINGS.loadingStates.fetching} />
         </div>
       ) : loadError ? (
         <div className="p-6 text-center glass-panel rounded-xl space-y-2 border border-amber-300 dark:border-amber-700/50 bg-amber-50/50 dark:bg-amber-950/20">

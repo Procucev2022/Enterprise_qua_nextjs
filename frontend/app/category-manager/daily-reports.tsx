@@ -23,7 +23,7 @@ import {
   exportReportToCsv,
 } from '@/lib/reportsClient';
 import { UI_STRINGS } from '@/lib/uiStrings';
-import { LoadingValue } from '@/app/components/LoadingIndicators';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 
 // Shown in place of any cell the report does not contain. Report values are
 // never filled in from a default.
@@ -486,10 +486,7 @@ export default function DailyDownloadableReports({ initialCategory = 'seller' }:
           {/* Table Container */}
           <div className="overflow-x-auto min-h-[300px]">
             {loading ? (
-              <div className="flex flex-col items-center justify-center py-20 text-slate-500">
-                <RefreshCw className="w-8 h-8 animate-spin text-indigo-600 mb-2" />
-                <p className="text-xs sm:text-sm">Fetching and preparing report dataset...</p>
-              </div>
+              <LoadingState message="Fetching and preparing report dataset..." className="py-20" />
             ) : paginatedRows.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-slate-500">
                 <Filter className="w-8 h-8 text-slate-300 dark:text-slate-700 mb-2" />

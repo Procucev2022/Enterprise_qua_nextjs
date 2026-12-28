@@ -4,6 +4,8 @@ import React, { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import SharedBidComparisonMatrix from '@/app/components/SharedBidComparisonMatrix';
 import { QuoteMatrixErrorBoundary } from '@/app/components/QuoteMatrixErrorBoundary';
+import { LoadingState } from '@/app/components/LoadingIndicators';
+import { UI_STRINGS } from '@/lib/uiStrings';
 
 function BuyerQuoteMatrixView() {
   const router = useRouter();
@@ -37,7 +39,7 @@ function BuyerQuoteMatrixView() {
 
 export default function BuyerQuoteMatrixPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState message={UI_STRINGS.screens.quoteMatrix.loadingTitle} />}>
       <BuyerQuoteMatrixView />
     </Suspense>
   );

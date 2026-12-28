@@ -2,6 +2,8 @@
 
 import { Suspense, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { LoadingState } from '@/app/components/LoadingIndicators';
+import { UI_STRINGS } from '@/lib/uiStrings';
 
 function LoginBuyerRfqsRedirect() {
   const router = useRouter();
@@ -21,7 +23,7 @@ function LoginBuyerRfqsRedirect() {
 
 export default function LoginBuyerRfqsPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState message={UI_STRINGS.loadingStates.fetching} />}>
       <LoginBuyerRfqsRedirect />
     </Suspense>
   );
