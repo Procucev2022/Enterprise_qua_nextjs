@@ -53,7 +53,7 @@ export default function VendorBillingHistory() {
     refreshVendorCredits,
     isLoadingVendors,
   } = useApp();
-  
+
   // Tab state: default to 'invoices' unless URL explicitly specifies 'credits'
   const [activeTab, setActiveTab] = useState<'credits' | 'invoices'>(() => {
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'credits') {
@@ -232,7 +232,7 @@ export default function VendorBillingHistory() {
     return creditTransactions.filter((tx) => {
       const searchTarget = `${tx.transactionId || ''} ${tx.relatedRfqId || ''} ${tx.description || ''} ${tx.transactionType || ''}`.toLowerCase();
       const matchSearch = !q || searchTarget.includes(q);
-      
+
       let matchType = true;
       if (creditTypeFilter === 'deductions') {
         matchType = Number(tx.creditsConsumed || 0) > 0;
@@ -339,24 +339,22 @@ export default function VendorBillingHistory() {
         <button
           type="button"
           onClick={() => handleTabChange('credits')}
-          className={`flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-xl transition-all ${
-            activeTab === 'credits'
+          className={`flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-xl transition-all ${activeTab === 'credits'
               ? 'bg-emerald-600 text-white shadow-xs'
               : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800'
-          }`}
+            }`}
         >
           <Coins size={14} />
           <span>RFQ Credit Usage History</span>
           <span
-            className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              activeTab === 'credits'
+            className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${activeTab === 'credits'
                 ? 'bg-emerald-800 text-white'
                 : liveRemaining === null
-                ? 'bg-slate-200 text-slate-700 dark:bg-gray-700 dark:text-gray-300'
-                : !isExhausted
-                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-            }`}
+                  ? 'bg-slate-200 text-slate-700 dark:bg-gray-700 dark:text-gray-300'
+                  : !isExhausted
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                    : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+              }`}
           >
             <LoadingValue
               loading={isCreditSummaryLoading}
@@ -371,19 +369,17 @@ export default function VendorBillingHistory() {
         <button
           type="button"
           onClick={() => handleTabChange('invoices')}
-          className={`flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-xl transition-all ${
-            activeTab === 'invoices'
+          className={`flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-xl transition-all ${activeTab === 'invoices'
               ? 'bg-emerald-600 text-white shadow-xs'
               : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800'
-          }`}
+            }`}
         >
           <Receipt size={14} />
           <span>Subscription Invoices</span>
           {links.length > 0 && (
             <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                activeTab === 'invoices' ? 'bg-emerald-800 text-white' : 'bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300'
-              }`}
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${activeTab === 'invoices' ? 'bg-emerald-800 text-white' : 'bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300'
+                }`}
             >
               {links.length}
             </span>
@@ -416,7 +412,7 @@ export default function VendorBillingHistory() {
                   size={LOADING_INDICATOR_SIZES.syncing}
                   label={UI_STRINGS.loadingStates.messages.credits}
                 >
-                  {liveRemaining === null ? 'Loading…' : !isExhausted ? 'Active balance' : 'Credits exhausted'}
+                  {liveRemaining === null ? UI_STRINGS.dataLoad.emptyCell : !isExhausted ? 'Active balance' : 'Credits exhausted'}
                 </LoadingValue>
               </span>
             </div>
@@ -721,27 +717,27 @@ export default function VendorBillingHistory() {
                               const isFailed = rawStatus === 'failed';
                               const isPaid = link.activated || rawStatus === 'paid';
                               const isUnpaidPending = !link.activated && (rawStatus === 'active' || rawStatus === 'created' || rawStatus === 'pending' || !rawStatus);
-                              
+
                               const label = isPaid
                                 ? 'Active'
                                 : isCancelled
-                                ? 'Cancelled'
-                                : isExpired
-                                ? 'Failed'
-                                : isFailed
-                                ? 'Failed'
-                                : isUnpaidPending
-                                ? 'Pending / Unpaid'
-                                : link.status || 'Pending / Unpaid';
-                              
+                                  ? 'Cancelled'
+                                  : isExpired
+                                    ? 'Failed'
+                                    : isFailed
+                                      ? 'Failed'
+                                      : isUnpaidPending
+                                        ? 'Pending / Unpaid'
+                                        : link.status || 'Pending / Unpaid';
+
                               const badgeCls = isPaid
                                 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800'
                                 : isCancelled
-                                ? 'bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-300 dark:border-gray-700'
-                                : isExpired || isFailed
-                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800'
-                                : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 border border-amber-300 dark:border-amber-800';
-                              
+                                  ? 'bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-300 dark:border-gray-700'
+                                  : isExpired || isFailed
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800'
+                                    : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 border border-amber-300 dark:border-amber-800';
+
                               return (
                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`}>
                                   {label}

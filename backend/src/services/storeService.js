@@ -67,6 +67,10 @@ const {
   VENDOR_INVITE_ORIGINS,
   VENDOR_CM_ONBOARDING_NOTIFICATION,
   isVendorInactive,
+  isMode3SourcingMode,
+  normalizeMode3DispatchPolicy,
+  evaluateMode3ProcucevVendorPolicy,
+  MODE3_MIN_EVAL_SCORE,
   STORE_HYDRATION_READ_LIMITS,
   DEFAULT_CURRENCY,
   normalizeCurrencyCode,
@@ -4566,6 +4570,7 @@ class StoreService {
 
     const updatedVendor = await this.updateVendorDurably(vendor.id, () => updates);
 
+    let emailFailed = false;
     if (vendor.email) {
       try {
         // Await delivery so serverless runtimes (Cloudflare Workers) complete the outbound mail request before closing the response.
@@ -4579,6 +4584,7 @@ class StoreService {
           notes,
         });
         if (deliveryResult && deliveryResult.sent === false && deliveryResult.status !== 'skipped') {
+          emailFailed = true;
           logger.warn('Evaluation request email was not dispatched by mail provider', {
             vendorId: vendor.id,
             status: deliveryResult.status,
@@ -4586,8 +4592,19 @@ class StoreService {
           }, 'STORE_SERVICE');
         }
       } catch (emailErr) {
+        emailFailed = true;
         logger.error('Failed to dispatch evaluation request email', emailErr, 'STORE_SERVICE');
       }
+    }
+
+    if (emailFailed) {
+      return {
+        vendorId: vendor.id,
+        vendorName: vendor.name,
+        vendorEmail: vendor.email,
+        evaluationRequested: false,
+        emailFailed: true,
+      };
     }
 
     this.addFeedItem({
@@ -5322,6 +5339,15 @@ class StoreService {
         return !isV0Mode && String(rfqData.notificationMode || '').trim().toLowerCase() === 'fast'
           ? 'fast'
           : 'normal';
+      })(),
+      ...(() => {
+        const mode = rfqData.source === 'email_gateway'
+          ? (resolvedBuyer ? resolveBuyerSourcingMode(resolvedBuyer) : (rfqData.sourcingMode || 'mode_0'))
+          : (rfqData.sourcingMode || (resolvedBuyer && resolvedBuyer.subscriptionPlan && resolvedBuyer.subscriptionPlan !== 'free_trial' ? resolveBuyerSourcingMode(resolvedBuyer) : 'mode_0'));
+        if (!isMode3SourcingMode(mode)) return {};
+        return {
+          mode3ProcucevDispatchPolicy: normalizeMode3DispatchPolicy(rfqData.mode3ProcucevDispatchPolicy),
+        };
       })(),
       quotesCount: rfqData.quotes ? rfqData.quotes.length : 0,
       chasingActive: rfqData.chasingActive !== undefined ? rfqData.chasingActive : true,
@@ -6312,6 +6338,7 @@ class StoreService {
     for (const vendor of Array.isArray(vendors) ? vendors : []) {
       const resolved = vendor && vendor.id ? this.getVendorById(vendor.id, 'all') : null;
       if (isVendorInactive(resolved || vendor)) continue;
+      if (!this.evaluateMode3VendorAccess(rfq, resolved || vendor).shouldDispatchInvite) continue;
       const recipientEmail = resolveVendorEmail(vendor);
       if (!recipientEmail || !EMAIL_REGEX.test(recipientEmail)) continue;
 
@@ -9086,6 +9113,75 @@ class StoreService {
   }
 
   /**
+   * Resolves the latest evaluation score & status for a vendor from in-memory evaluations
+   * (or optionally D1 when storage is configured and async lookup is requested).
+   */
+  resolveMode3VendorEvaluation(vendor, evalRows = null) {
+    if (!vendor || typeof vendor !== 'object') return { score: null, status: null };
+    const vid = String(vendor.id || '').trim().toLowerCase();
+    const list = Array.isArray(evalRows)
+      ? evalRows
+      : (Array.isArray(this.evaluations) ? this.evaluations : []);
+    if (vid) {
+      const match = list.find((ev) => ev && String(ev.vendorId || '').trim().toLowerCase() === vid);
+      if (match) {
+        return {
+          score: match.overallScore,
+          status: match.status || null,
+        };
+      }
+    }
+    return {
+      score: vendor.evaluationScore,
+      status: vendor.evaluationStatus || null,
+    };
+  }
+
+  /**
+   * Synchronous single-helper wrapper for Mode 3 Procucev Network access gating.
+   */
+  evaluateMode3VendorAccess(rfq, vendor, { evalRows = null } = {}) {
+    const resolvedVendor = vendor && vendor.id ? (this.getVendorById(vendor.id, 'all') || vendor) : vendor;
+    const isProcucevNetwork = Boolean(resolvedVendor && this.isProcucevVendor(resolvedVendor));
+    const { score, status } = this.resolveMode3VendorEvaluation(resolvedVendor, evalRows);
+    return evaluateMode3ProcucevVendorPolicy({
+      rfq,
+      vendor: resolvedVendor,
+      evaluationScore: score,
+      evaluationStatus: status,
+      isProcucevNetwork,
+    });
+  }
+
+  /**
+   * Async variant for write/quote boundaries (portal + email) that checks D1 `evaluations`
+   * directly when storage is configured so fresh evaluations on other isolates take effect immediately.
+   */
+  async evaluateMode3VendorAccessAsync(rfq, vendor) {
+    const resolvedVendor = vendor && vendor.id ? (this.getVendorById(vendor.id, 'all') || vendor) : vendor;
+    const isProcucevNetwork = Boolean(resolvedVendor && this.isProcucevVendor(resolvedVendor));
+    let evalRows = null;
+    if (
+      isMode3SourcingMode(rfq) &&
+      isProcucevNetwork &&
+      typeof rfq?.mode3ProcucevDispatchPolicy === 'string' &&
+      pool.hasStorage() &&
+      resolvedVendor?.id &&
+      typeof domainQueries.getEvaluationsForVendorFromDB === 'function'
+    ) {
+      try {
+        evalRows = await domainQueries.getEvaluationsForVendorFromDB(resolvedVendor.id, 1);
+      } catch (err) {
+        logger.warn('Mode 3 evaluation lookup failed; falling back to vendor snapshot', {
+          vendorId: resolvedVendor.id,
+          error: err?.message,
+        }, 'STORE_SERVICE');
+      }
+    }
+    return this.evaluateMode3VendorAccess(rfq, resolvedVendor, { evalRows });
+  }
+
+  /**
    * Dynamically retrieves the count of Procucev verified / network vendors associated
    * with the given RFQ and its sourcing mode.
    * @param {Object} rfq
@@ -11258,8 +11354,9 @@ class StoreService {
 
     for (const vendor of recipients) {
       if (vendor.email && !allEmails.has(vendor.email.toLowerCase())) {
-        allEmails.add(vendor.email.toLowerCase());
         const resolvedVendor = (vendor.id ? this.getVendorById(vendor.id, 'all') : null) || vendor;
+        if (!this.evaluateMode3VendorAccess(rfq, resolvedVendor).shouldDispatchInvite) continue;
+        allEmails.add(vendor.email.toLowerCase());
         const creditInfo = this.checkVendorQuotationEligibility(resolvedVendor);
         const isBuyerUploaded = this.isBuyerUploaded(resolvedVendor);
         const routing = typeof mailerService.resolveVendorInviteRouting === 'function'
@@ -11302,6 +11399,7 @@ class StoreService {
       if (vendor.email && !allEmails.has(vendor.email.toLowerCase())) {
         const resolvedVendor = this.getVendorById(vendor.id || vendor.email, 'all') || vendor;
         if (isVendorInactive(resolvedVendor)) continue;
+        if (!this.evaluateMode3VendorAccess(rfq, resolvedVendor).shouldDispatchInvite) continue;
         allEmails.add(vendor.email.toLowerCase());
         const creditInfo = this.checkVendorQuotationEligibility(resolvedVendor);
         const isBuyerUploaded = this.isBuyerUploaded(resolvedVendor);

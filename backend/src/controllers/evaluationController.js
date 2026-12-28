@@ -19,6 +19,31 @@ const {
   scoreEvaluationRun,
 } = require('../services/vendorEvaluationPipeline');
 const { getRubric, getThresholdConfig, resolveQualificationStatus } = require('../config/evaluationRubricRegistry');
+const buyerEvaluationPolicy = require('../services/buyerEvaluationPolicy');
+const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
+
+async function resolveBuyerEvalContext(user) {
+  const buyerAccount = await storeService.getBuyerAccountByEmail(user.email, { user });
+  const resolvedOrgId = user.orgId || buyerAccount?.organizationId || buyerAccount?.id || null;
+  const buyerScope = buyerScopeIdsFor(user, buyerAccount, resolvedOrgId);
+  const buyerId = buyerAccount ? buyerAccount.id : user.email;
+  const scopeSet = new Set(
+    [...buyerScope, buyerId, resolvedOrgId]
+      .filter(Boolean)
+      .map((id) => String(id).trim().toLowerCase())
+  );
+  const buyerCompany = buyerAccount?.organizationName || user.orgName || 'Buyer';
+  return {
+    buyerAccount,
+    resolvedOrgId,
+    buyerScope,
+    buyerId,
+    buyerCompany,
+    scopeSet,
+    uEmail: String(user.email || '').toLowerCase(),
+    orgName: buyerCompany.trim().toLowerCase(),
+  };
+}
 
 function normalizeText(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -664,6 +689,36 @@ async function getEvaluations(req, res, next) {
     const parsedLimit = req.query && req.query.limit ? Number(req.query.limit) : null;
     const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
 
+    let buyerContext = null;
+    let buyerEntitlement = null;
+    if (req.user && req.user.role === 'buyer') {
+      buyerContext = await resolveBuyerEvalContext(req.user);
+      buyerEntitlement = await buyerEvaluationPolicy.resolveBuyerEvaluationEntitlement(buyerContext);
+      if (!buyerEntitlement.canEvaluate) {
+        return res.status(403).json({
+          success: false,
+          code: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.code,
+          error: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.error,
+          quota: buyerEntitlement,
+        });
+      }
+      if (queryValidation.sanitizedData.vendorId) {
+        const requestedVendorId = queryValidation.sanitizedData.vendorId;
+        const candidateVendor =
+          storeService.getVendorById(requestedVendorId, 'all') ||
+          (typeof storeService.getVendorByIdWithDBFallback === 'function'
+            ? await storeService.getVendorByIdWithDBFallback(requestedVendorId, 'all', { fresh: true })
+            : null);
+        if (candidateVendor && !buyerEvaluationPolicy.assertBuyerOwnsVendor(buyerContext, candidateVendor).ok) {
+          return res.status(403).json({
+            success: false,
+            code: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED.code,
+            error: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED.error,
+          });
+        }
+      }
+    }
+
     // Read storage directly whenever configured so every worker isolate returns
     // consistent evaluations across all browsers and PCs.
     let evals;
@@ -689,6 +744,26 @@ async function getEvaluations(req, res, next) {
       evals = await domainQueries.getEvaluationsFromDB(limit);
     } else {
       evals = storeService.getEvaluations(limit);
+    }
+
+    if (req.user && req.user.role === 'buyer' && buyerContext) {
+      evals = (evals || []).filter((ev) => {
+        if (!ev) return false;
+        const vid = ev.vendorId ? String(ev.vendorId).trim() : '';
+        const vRec = vid ? storeService.getVendorById(vid, 'all') : null;
+        if (vRec) {
+          return buyerEvaluationPolicy.assertBuyerOwnsVendor(buyerContext, vRec).ok;
+        }
+        return buyerEvaluationPolicy.assertBuyerOwnsVendor(buyerContext, {
+          id: vid,
+          buyerId: ev.buyerId,
+          buyerAccountId: ev.buyerAccountId,
+          organizationId: ev.organizationId,
+          buyerEmail: ev.buyerEmail,
+          addedByBuyerCompany: ev.buyerCompany || ev.buyerCompanyName,
+          source: ev.source,
+        }).ok;
+      });
     }
     const sortedEvals = [...(evals || [])].filter(Boolean).sort(compareEvaluationsNewestFirst);
 
@@ -741,7 +816,12 @@ async function getEvaluations(req, res, next) {
       };
     });
 
-    return res.json({ success: true, source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory', data: enrichedEvals });
+    return res.json({
+      success: true,
+      source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
+      data: enrichedEvals,
+      ...(buyerEntitlement ? { quota: buyerEntitlement } : {}),
+    });
   } catch (err) {
     logger.error('Error fetching vendor evaluations', err, 'EVALUATION_CONTROLLER');
     return next(err);
@@ -1927,8 +2007,37 @@ async function reviewCriterionRemark(req, res, next) {
   }
 }
 
+async function getBuyerEvaluationQuota(req, res, next) {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    if (req.user.role === 'buyer') {
+      const buyerContext = await resolveBuyerEvalContext(req.user);
+      const entitlement = await buyerEvaluationPolicy.resolveBuyerEvaluationEntitlement(buyerContext);
+      return res.json({ success: true, data: entitlement });
+    }
+    return res.json({
+      success: true,
+      data: {
+        effectiveMode: 'mode_3',
+        subscriptionActive: true,
+        monthlyLimit: null,
+        used: 0,
+        remaining: null,
+        canEvaluate: true,
+        bypass: true,
+      },
+    });
+  } catch (err) {
+    logger.error('Error resolving buyer evaluation quota', err, 'EVALUATION_CONTROLLER');
+    return next(err);
+  }
+}
+
 module.exports = {
   getEvaluations,
+  getBuyerEvaluationQuota,
   getEvaluationRequests,
   createEvaluation,
   analyzeDocuments,

@@ -55,6 +55,9 @@ const {
   resolveAttachmentContentType,
   isProcucevCorporateEmail,
   isMode3SourcingMode,
+  normalizeMode3DispatchPolicy,
+  MODE3_BLOCK_REASONS,
+  MODE3_MIN_EVAL_SCORE,
   canAccessUnmaskedVendorContacts,
   MASKED_CONFIDENTIAL_VENDOR_PREFIX,
   VENDOR_RFQ_HIDDEN_FIELDS,
@@ -214,8 +217,6 @@ async function resolveRfqReadScope(req) {
  */
 function canVendorViewRfq(vendor, rfq) {
   if (!vendor || !rfq) return false;
-  if (storeService.vendorCoversRFQ(vendor, rfq)) return true;
-
   // Vendors who have submitted a quote on this RFQ can always view it
   const vId = vendor.id ? String(vendor.id).toLowerCase() : null;
   const vEmail = vendor.email ? String(vendor.email).toLowerCase() : null;
@@ -227,6 +228,17 @@ function canVendorViewRfq(vendor, rfq) {
   })) {
     return true;
   }
+
+  // Mode 3 Procucev Network dispatch/evaluation visibility gate
+  if (
+    isMode3SourcingMode(rfq) &&
+    typeof storeService.evaluateMode3VendorAccess === 'function' &&
+    !storeService.evaluateMode3VendorAccess(rfq, vendor).canViewRfq
+  ) {
+    return false;
+  }
+
+  if (storeService.vendorCoversRFQ(vendor, rfq)) return true;
 
   // Vendors with database-configured unlimited download/quote access can view any non-private RFQ
   if (hasUnlimitedDownloadAccess(vendor) || hasUnlimitedQuoteAccess(vendor)) {
@@ -2253,6 +2265,11 @@ async function createRFQ(req, res, next) {
     const isBuyerRole = !req.user?.role || req.user.role === 'buyer';
     const rawNotifMode = String(body.notificationMode || '').trim().toLowerCase();
     body.notificationMode = !isMode0 && isBuyerRole && rawNotifMode === 'fast' ? 'fast' : 'normal';
+    if (isMode3SourcingMode(effectiveMode)) {
+      body.mode3ProcucevDispatchPolicy = normalizeMode3DispatchPolicy(body.mode3ProcucevDispatchPolicy);
+    } else {
+      delete body.mode3ProcucevDispatchPolicy;
+    }
 
     // Server-side re-validation of the buyer's subscription entitlement —
     // mirrors the vendor download-quota check below (generateEmailPreview).
@@ -3413,6 +3430,24 @@ async function addQuote(req, res, next) {
         closed: true,
         error: 'This RFQ is closed and no longer accepts quotations.',
       });
+    }
+
+    if (typeof storeService.evaluateMode3VendorAccessAsync === 'function') {
+      const mode3Access = await storeService.evaluateMode3VendorAccessAsync(targetRfq, vendorRecord);
+      if (!mode3Access.canSubmitQuote) {
+        const isEvalRequired = mode3Access.blockReason === MODE3_BLOCK_REASONS.EVALUATION_REQUIRED;
+        return res.status(403).json({
+          success: false,
+          blockReason: mode3Access.blockReason,
+          evaluationRequired: isEvalRequired,
+          evaluationScoreBelowThreshold: !isEvalRequired,
+          evaluationScore: mode3Access.score,
+          minimumScore: MODE3_MIN_EVAL_SCORE,
+          error: isEvalRequired
+            ? `Complete your 360° supplier evaluation (score above ${MODE3_MIN_EVAL_SCORE}%) before submitting a quotation for this enquiry.`
+            : `Your evaluation score (${mode3Access.score}%) must be above ${MODE3_MIN_EVAL_SCORE}% to submit a quotation for this enquiry.`,
+        });
+      }
     }
 
     const isPublic = storeService.isPublicRfq(targetRfq);

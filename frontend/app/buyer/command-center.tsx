@@ -417,11 +417,13 @@ export default function CommandCenter({
             </LoadingValue>
           </div>
           <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
-            {formatString(strings.kpis.activeRfqsSubTemplate, {
-              awaiting: snapshot.awaitingCount,
-              quoted: snapshot.quotedCount,
-              ready: snapshot.readyCount,
-            })}
+            <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+              {formatString(strings.kpis.activeRfqsSubTemplate, {
+                awaiting: snapshot.awaitingCount,
+                quoted: snapshot.quotedCount,
+                ready: snapshot.readyCount,
+              })}
+            </LoadingValue>
           </span>
         </div>
 
@@ -437,9 +439,11 @@ export default function CommandCenter({
             </LoadingValue>
           </div>
           <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mt-1.5">
-            {formatString(strings.kpis.responseRateDeltaTemplate, {
-              pts: snapshot.responseRateDeltaPts,
-            })}
+            <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+              {formatString(strings.kpis.responseRateDeltaTemplate, {
+                pts: snapshot.responseRateDeltaPts,
+              })}
+            </LoadingValue>
           </span>
         </div>
 
@@ -469,9 +473,11 @@ export default function CommandCenter({
             </LoadingValue>
           </div>
           <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mt-1.5">
-            {formatString(strings.kpis.timeToFirstQuoteSubTemplate, {
-              hours: snapshot.timeToFirstQuoteFasterHours,
-            })}
+            <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+              {formatString(strings.kpis.timeToFirstQuoteSubTemplate, {
+                hours: snapshot.timeToFirstQuoteFasterHours,
+              })}
+            </LoadingValue>
           </span>
         </div>
 
@@ -523,48 +529,56 @@ export default function CommandCenter({
                     {strings.funnel.title}
                   </h2>
                   <span className="text-[11px] text-slate-500 dark:text-gray-400">
-                    {formatString(strings.funnel.metaTemplate, {
-                      range: activeRangeLabel,
-                      count: snapshot.funnelCreatedTotal,
-                    })}
+                    <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                      {formatString(strings.funnel.metaTemplate, {
+                        range: activeRangeLabel,
+                        count: snapshot.funnelCreatedTotal,
+                      })}
+                    </LoadingValue>
                   </span>
                 </div>
 
-                <div className="space-y-3">
-                  {snapshot.funnelStages.map((stage) => {
-                    const widthPct = Math.max(
-                      4,
-                      Math.min(100, Math.round((stage.count / maxFunnelCount) * 100))
-                    );
-                    return (
-                      <div
-                        key={stage.id}
-                        className="grid grid-cols-[140px_1fr_36px] sm:grid-cols-[160px_1fr_42px] items-center gap-3"
-                      >
-                        <span className="text-xs text-slate-600 dark:text-gray-300 truncate">
-                          {stage.label}
-                        </span>
-                        <div className="h-4 w-full rounded bg-slate-100 dark:bg-gray-800 overflow-hidden">
-                          <div
-                            className={`h-full rounded ${stage.barClassName} transition-all`}
-                            style={{ width: `${widthPct}%` }}
-                          />
+                {isOverviewPending ? (
+                  <LoadingState compact message={strings.loadingMetricAriaLabel} />
+                ) : (
+                  <div className="space-y-3">
+                    {snapshot.funnelStages.map((stage) => {
+                      const widthPct = Math.max(
+                        4,
+                        Math.min(100, Math.round((stage.count / maxFunnelCount) * 100))
+                      );
+                      return (
+                        <div
+                          key={stage.id}
+                          className="grid grid-cols-[140px_1fr_36px] sm:grid-cols-[160px_1fr_42px] items-center gap-3"
+                        >
+                          <span className="text-xs text-slate-600 dark:text-gray-300 truncate">
+                            {stage.label}
+                          </span>
+                          <div className="h-4 w-full rounded bg-slate-100 dark:bg-gray-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded ${stage.barClassName} transition-all`}
+                              style={{ width: `${widthPct}%` }}
+                            />
+                          </div>
+                          <span className="text-xs font-semibold text-slate-800 dark:text-gray-200 text-right tabular-nums">
+                            {stage.count}
+                          </span>
                         </div>
-                        <span className="text-xs font-semibold text-slate-800 dark:text-gray-200 text-right tabular-nums">
-                          {stage.count}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="mt-4 rounded-lg bg-slate-50 dark:bg-gray-800/70 px-3 py-2 text-[11px] text-slate-600 dark:text-gray-300">
-                {formatString(strings.funnel.biggestDropTemplate, {
-                  stage: snapshot.biggestDropLabel,
-                  percent: snapshot.biggestDropPercent,
-                  noResponse: snapshot.noResponseYetCount,
-                })}
+                <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                  {formatString(strings.funnel.biggestDropTemplate, {
+                    stage: snapshot.biggestDropLabel,
+                    percent: snapshot.biggestDropPercent,
+                    noResponse: snapshot.noResponseYetCount,
+                  })}
+                </LoadingValue>
               </div>
             </section>
 
@@ -579,39 +593,45 @@ export default function CommandCenter({
                   onClick={() => setActiveTab('rfqs')}
                   className="text-xs font-semibold text-[#155EEF] dark:text-blue-400 hover:underline"
                 >
-                  {formatString(strings.actionQueue.seeAllTemplate, {
-                    count: snapshot.needsActionCount,
-                  })}
+                  <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                    {formatString(strings.actionQueue.seeAllTemplate, {
+                      count: snapshot.needsActionCount,
+                    })}
+                  </LoadingValue>
                 </button>
               </div>
 
-              <div className="space-y-2.5">
-                {snapshot.actionQueue.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.targetTab)}
-                    className="w-full text-left rounded-lg border border-slate-200 dark:border-gray-800 hover:border-slate-300 dark:hover:border-gray-700 bg-slate-50/40 dark:bg-gray-800/30 px-3 py-2.5 flex items-center gap-3 transition-colors"
-                  >
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wide border shrink-0 ${
-                        BUYER_DASHBOARD_ACTION_BADGE_CLASSES[item.badge]
-                      }`}
+              {isOverviewPending ? (
+                <LoadingState compact message={strings.loadingMetricAriaLabel} />
+              ) : (
+                <div className="space-y-2.5">
+                  {snapshot.actionQueue.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.targetTab)}
+                      className="w-full text-left rounded-lg border border-slate-200 dark:border-gray-800 hover:border-slate-300 dark:hover:border-gray-700 bg-slate-50/40 dark:bg-gray-800/30 px-3 py-2.5 flex items-center gap-3 transition-colors"
                     >
-                      {item.badge}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                        {item.title}
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wide border shrink-0 ${
+                          BUYER_DASHBOARD_ACTION_BADGE_CLASSES[item.badge]
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-gray-400 truncate">
+                          {item.subtitle}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-gray-400 truncate">
-                        {item.subtitle}
-                      </div>
-                    </div>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  </button>
-                ))}
-              </div>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </section>
           </div>
 
@@ -624,19 +644,23 @@ export default function CommandCenter({
                   {strings.priceSpread.title}
                 </h2>
                 <span className="text-[11px] text-slate-500 dark:text-gray-400">
-                  {strings.priceSpread.metaPrefix}{' '}
-                  <strong className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                    {formatString(strings.priceSpread.metaValueTemplate, {
-                      lakhs: snapshot.totalSpreadLakhs,
+                  <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                    {strings.priceSpread.metaPrefix}{' '}
+                    <strong className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                      {formatString(strings.priceSpread.metaValueTemplate, {
+                        lakhs: snapshot.totalSpreadLakhs,
+                      })}
+                    </strong>{' '}
+                    {formatString(strings.priceSpread.metaSuffixTemplate, {
+                      count: snapshot.spreadAcrossRfqsCount,
                     })}
-                  </strong>{' '}
-                  {formatString(strings.priceSpread.metaSuffixTemplate, {
-                    count: snapshot.spreadAcrossRfqsCount,
-                  })}
+                  </LoadingValue>
                 </span>
               </div>
 
-              {snapshot.priceSpreadRows.length === 0 ? (
+              {isOverviewPending ? (
+                <LoadingState compact message={strings.loadingMetricAriaLabel} />
+              ) : snapshot.priceSpreadRows.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-gray-400 py-6 text-center">
                   {strings.priceSpread.emptyFiltered}
                 </p>
@@ -695,7 +719,9 @@ export default function CommandCenter({
                       {strings.vendorComparison.yourVendorsLabel}
                     </div>
                     <div className="text-xl font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {snapshot.vendorComparison.yourVendorsResponseRate}%
+                      <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={16}>
+                        {snapshot.vendorComparison.yourVendorsResponseRate}%
+                      </LoadingValue>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-gray-400">
                       {strings.vendorComparison.responseRateSub}
@@ -707,7 +733,9 @@ export default function CommandCenter({
                       {strings.vendorComparison.procucevNetworkLabel}
                     </div>
                     <div className="text-xl font-bold text-emerald-800 dark:text-emerald-300 mt-0.5 tabular-nums">
-                      {snapshot.vendorComparison.procucevNetworkResponseRate}%
+                      <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={16}>
+                        {snapshot.vendorComparison.procucevNetworkResponseRate}%
+                      </LoadingValue>
                     </div>
                     <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
                       {strings.vendorComparison.responseRateSub}
@@ -721,10 +749,12 @@ export default function CommandCenter({
                       {strings.vendorComparison.quotesReceivedLabel}
                     </span>
                     <span className="font-semibold text-slate-800 dark:text-gray-200 tabular-nums">
-                      {formatString(strings.vendorComparison.quotesReceivedValueTemplate, {
-                        own: snapshot.vendorComparison.quotesReceivedOwn,
-                        network: snapshot.vendorComparison.quotesReceivedNetwork,
-                      })}
+                      <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                        {formatString(strings.vendorComparison.quotesReceivedValueTemplate, {
+                          own: snapshot.vendorComparison.quotesReceivedOwn,
+                          network: snapshot.vendorComparison.quotesReceivedNetwork,
+                        })}
+                      </LoadingValue>
                     </span>
                   </div>
                   <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-gray-800">
@@ -732,10 +762,12 @@ export default function CommandCenter({
                       {strings.vendorComparison.timesL1Label}
                     </span>
                     <span className="font-semibold text-slate-800 dark:text-gray-200 tabular-nums">
-                      {formatString(strings.vendorComparison.timesL1ValueTemplate, {
-                        own: snapshot.vendorComparison.timesL1Own,
-                        network: snapshot.vendorComparison.timesL1Network,
-                      })}
+                      <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                        {formatString(strings.vendorComparison.timesL1ValueTemplate, {
+                          own: snapshot.vendorComparison.timesL1Own,
+                          network: snapshot.vendorComparison.timesL1Network,
+                        })}
+                      </LoadingValue>
                     </span>
                   </div>
                   <div className="flex items-center justify-between py-1">
@@ -743,16 +775,20 @@ export default function CommandCenter({
                       {strings.vendorComparison.newVendorsLabel}
                     </span>
                     <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {snapshot.vendorComparison.newVendorsDiscovered}
+                      <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                        {snapshot.vendorComparison.newVendorsDiscovered}
+                      </LoadingValue>
                     </span>
                   </div>
                 </div>
               </div>
 
               <div className="mt-4 rounded-lg bg-slate-50 dark:bg-gray-800/70 px-3 py-2 text-[11px] text-slate-600 dark:text-gray-300">
-                {formatString(strings.vendorComparison.calloutTemplate, {
-                  percent: snapshot.vendorComparison.networkLowestSharePercent,
-                })}
+                <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                  {formatString(strings.vendorComparison.calloutTemplate, {
+                    percent: snapshot.vendorComparison.networkLowestSharePercent,
+                  })}
+                </LoadingValue>
               </div>
             </section>
           </div>
@@ -765,36 +801,40 @@ export default function CommandCenter({
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-4">
                   {strings.categories.title}
                 </h2>
-                <div className="space-y-3">
-                  {snapshot.categories.map((cat) => {
-                    const widthPct = Math.max(
-                      8,
-                      Math.min(100, Math.round((cat.count / maxCategoryCount) * 100))
-                    );
-                    return (
-                      <div
-                        key={cat.id}
-                        className="grid grid-cols-[150px_1fr_76px] sm:grid-cols-[180px_1fr_84px] items-center gap-3"
-                      >
-                        <span className="text-xs text-slate-700 dark:text-gray-300 truncate">
-                          {cat.name}
-                        </span>
-                        <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-gray-800 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-[#1E40AF] dark:bg-blue-500"
-                            style={{ width: `${widthPct}%` }}
-                          />
+                {isOverviewPending ? (
+                  <LoadingState compact message={strings.loadingMetricAriaLabel} />
+                ) : (
+                  <div className="space-y-3">
+                    {snapshot.categories.map((cat) => {
+                      const widthPct = Math.max(
+                        8,
+                        Math.min(100, Math.round((cat.count / maxCategoryCount) * 100))
+                      );
+                      return (
+                        <div
+                          key={cat.id}
+                          className="grid grid-cols-[150px_1fr_76px] sm:grid-cols-[180px_1fr_84px] items-center gap-3"
+                        >
+                          <span className="text-xs text-slate-700 dark:text-gray-300 truncate">
+                            {cat.name}
+                          </span>
+                          <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-gray-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#1E40AF] dark:bg-blue-500"
+                              style={{ width: `${widthPct}%` }}
+                            />
+                          </div>
+                          <span className="text-xs font-medium text-slate-700 dark:text-gray-300 text-right tabular-nums whitespace-nowrap">
+                            {formatString(strings.categories.rowValueTemplate, {
+                              count: cat.count,
+                              lakhs: cat.quotedValueLakhs,
+                            })}
+                          </span>
                         </div>
-                        <span className="text-xs font-medium text-slate-700 dark:text-gray-300 text-right tabular-nums whitespace-nowrap">
-                          {formatString(strings.categories.rowValueTemplate, {
-                            count: cat.count,
-                            lakhs: cat.quotedValueLakhs,
-                          })}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <p className="text-[11px] text-slate-400 dark:text-gray-500 mt-4">
@@ -816,7 +856,11 @@ export default function CommandCenter({
                         BUYER_DASHBOARD_AGING_TILE_CLASSES[bucket.tone]
                       }`}
                     >
-                      <div className="text-lg font-bold tabular-nums">{bucket.count}</div>
+                      <div className="text-lg font-bold tabular-nums">
+                        <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={14}>
+                          {bucket.count}
+                        </LoadingValue>
+                      </div>
                       <div className="text-[11px] opacity-85">{bucket.label}</div>
                     </div>
                   ))}
@@ -829,7 +873,9 @@ export default function CommandCenter({
                     {strings.aging.deadlinesNext48h}
                   </span>
                   <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
-                    {snapshot.deadlinesNext48h}
+                    <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                      {snapshot.deadlinesNext48h}
+                    </LoadingValue>
                   </span>
                 </div>
                 <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-gray-800">
@@ -837,7 +883,9 @@ export default function CommandCenter({
                     {strings.aging.singleSourceRfqs}
                   </span>
                   <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
-                    {snapshot.singleSourceRfqs}
+                    <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                      {snapshot.singleSourceRfqs}
+                    </LoadingValue>
                   </span>
                 </div>
                 <div className="flex items-center justify-between py-1">
@@ -845,9 +893,11 @@ export default function CommandCenter({
                     {strings.aging.sameVendorL1}
                   </span>
                   <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
-                    {formatString(strings.aging.vendorsCountTemplate, {
-                      count: snapshot.sameVendorL1Count,
-                    })}
+                    <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                      {formatString(strings.aging.vendorsCountTemplate, {
+                        count: snapshot.sameVendorL1Count,
+                      })}
+                    </LoadingValue>
                   </span>
                 </div>
               </div>
@@ -865,15 +915,17 @@ export default function CommandCenter({
                 {strings.priceSpread.title}
               </h2>
               <p className="text-xs text-slate-500 dark:text-gray-400">
-                {strings.priceSpread.metaPrefix}{' '}
-                <strong className="text-emerald-700 dark:text-emerald-400">
-                  {formatString(strings.priceSpread.metaValueTemplate, {
-                    lakhs: snapshot.totalSpreadLakhs,
+                <LoadingValue loading={isOverviewPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                  {strings.priceSpread.metaPrefix}{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {formatString(strings.priceSpread.metaValueTemplate, {
+                      lakhs: snapshot.totalSpreadLakhs,
+                    })}
+                  </strong>{' '}
+                  {formatString(strings.priceSpread.metaSuffixTemplate, {
+                    count: snapshot.spreadAcrossRfqsCount,
                   })}
-                </strong>{' '}
-                {formatString(strings.priceSpread.metaSuffixTemplate, {
-                  count: snapshot.spreadAcrossRfqsCount,
-                })}
+                </LoadingValue>
               </p>
             </div>
             <button
@@ -885,39 +937,43 @@ export default function CommandCenter({
             </button>
           </div>
 
-          <div className="w-full overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-gray-400">
-                  <th className="pb-2 pr-3">{strings.priceSpread.columns.rfq}</th>
-                  <th className="pb-2 px-2 whitespace-nowrap">{strings.priceSpread.columns.createdDate}</th>
-                  <th className="pb-2 px-2 text-center">{strings.priceSpread.columns.quotes}</th>
-                  <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-xs">
-                {snapshot.priceSpreadRows.map((row) => (
-                  <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-gray-800/40">
-                    <td className="py-3 pr-3">
-                      <div className="font-semibold text-slate-900 dark:text-white">
-                        {row.rfqTitle}
-                      </div>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {row.rfqNumber}
-                      </div>
-                    </td>
-                    <td className="py-3 px-2 text-slate-600 dark:text-gray-300 whitespace-nowrap tabular-nums">
-                      {row.createdDate}
-                    </td>
-                    <td className="py-3 px-2 text-center tabular-nums">{row.quotesCount}</td>
-                    <td className="py-3 pl-2 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {formatInrAmount(row.l1Quote)}
-                    </td>
+          {isOverviewPending ? (
+            <LoadingState compact message={strings.loadingMetricAriaLabel} />
+          ) : (
+            <div className="w-full overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                    <th className="pb-2 pr-3">{strings.priceSpread.columns.rfq}</th>
+                    <th className="pb-2 px-2 whitespace-nowrap">{strings.priceSpread.columns.createdDate}</th>
+                    <th className="pb-2 px-2 text-center">{strings.priceSpread.columns.quotes}</th>
+                    <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-xs">
+                  {snapshot.priceSpreadRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-gray-800/40">
+                      <td className="py-3 pr-3">
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          {row.rfqTitle}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          {row.rfqNumber}
+                        </div>
+                      </td>
+                      <td className="py-3 px-2 text-slate-600 dark:text-gray-300 whitespace-nowrap tabular-nums">
+                        {row.createdDate}
+                      </td>
+                      <td className="py-3 px-2 text-center tabular-nums">{row.quotesCount}</td>
+                      <td className="py-3 pl-2 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        {formatInrAmount(row.l1Quote)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       )}
 
@@ -960,9 +1016,11 @@ export default function CommandCenter({
                 {strings.suppliersTab.yourVendorsInvitedHeading}
               </div>
               <div className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                {formatString(strings.suppliersTab.invitedAcrossTemplate, {
-                  rfqs: suppliersMetrics.activeRfqsCount,
-                })}
+                <LoadingValue loading={isSuppliersPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                  {formatString(strings.suppliersTab.invitedAcrossTemplate, {
+                    rfqs: suppliersMetrics.activeRfqsCount,
+                  })}
+                </LoadingValue>
               </div>
               <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
                 <LoadingValue loading={isSuppliersPending} label={strings.loadingCountsAriaLabel} size={24}>
@@ -983,9 +1041,11 @@ export default function CommandCenter({
                 {strings.suppliersTab.procucevVendorsInvitedHeading}
               </div>
               <div className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                {formatString(strings.suppliersTab.invitedAcrossTemplate, {
-                  rfqs: suppliersMetrics.activeRfqsCount,
-                })}
+                <LoadingValue loading={isSuppliersPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                  {formatString(strings.suppliersTab.invitedAcrossTemplate, {
+                    rfqs: suppliersMetrics.activeRfqsCount,
+                  })}
+                </LoadingValue>
               </div>
               <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
                 <LoadingValue loading={isSuppliersPending} label={strings.loadingCountsAriaLabel} size={24}>
@@ -1088,9 +1148,11 @@ export default function CommandCenter({
                       {strings.suppliersTab.invitedPopupTitle}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                      {formatString(strings.suppliersTab.invitedPopupSubtitleTemplate, {
-                        rfqs: suppliersMetrics.activeRfqsCount,
-                      })}
+                      <LoadingValue loading={isSuppliersPending} label={UI_STRINGS.loadingStates.value} size={11}>
+                        {formatString(strings.suppliersTab.invitedPopupSubtitleTemplate, {
+                          rfqs: suppliersMetrics.activeRfqsCount,
+                        })}
+                      </LoadingValue>
                     </p>
                   </div>
                   <button
@@ -1103,7 +1165,9 @@ export default function CommandCenter({
                   </button>
                 </div>
 
-                {suppliersMetrics.rfqInvitedBreakdown.length === 0 ? (
+                {isSuppliersPending ? (
+                  <LoadingState compact message={strings.loadingCountsAriaLabel} />
+                ) : suppliersMetrics.rfqInvitedBreakdown.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-gray-400 py-4 text-center">
                     {strings.suppliersTab.invitedPopupEmpty}
                   </p>
@@ -1248,7 +1312,9 @@ export default function CommandCenter({
             </div>
           </div>
 
-          {filteredRfqs.length === 0 ? (
+          {isLoadingRFQs && filteredRfqs.length === 0 ? (
+            <LoadingState compact message={UI_STRINGS.loadingStates.messages.rfqs} />
+          ) : filteredRfqs.length === 0 ? (
             <div className="py-10 text-center space-y-1">
               <p className="text-sm font-semibold text-slate-700 dark:text-gray-200">
                 {strings.rfqsTab.emptyTitle}
@@ -1350,7 +1416,9 @@ export default function CommandCenter({
             </div>
           </div>
 
-          {filteredFeed.length === 0 ? (
+          {isLoadingAIFeed && filteredFeed.length === 0 ? (
+            <LoadingState compact message={UI_STRINGS.loadingStates.messages.outreachFeed} />
+          ) : filteredFeed.length === 0 ? (
             <p className="text-xs text-slate-500 dark:text-gray-400 py-8 text-center">
               {strings.aiTab.emptyFeed}
             </p>

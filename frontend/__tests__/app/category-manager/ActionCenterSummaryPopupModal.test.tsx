@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import ActionCenterSummaryPopupModal from '@/app/category-manager/components/ActionCenterSummaryPopupModal';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { LOADING_INDICATOR_TEST_IDS } from '@/lib/constants';
 import type { ActionCenterSummaryPopupColumn } from '@/lib/types';
 
 interface TestItem extends Record<string, unknown> {
@@ -302,7 +303,12 @@ describe('ActionCenterSummaryPopupModal', () => {
       />
     );
 
-    expect(screen.getByText(UI_STRINGS.actionCenter.summaryModal.loadingRecords)).toBeInTheDocument();
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(
+      UI_STRINGS.actionCenter.summaryModal.loadingRecords
+    );
+    expect(screen.getAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(2);
+    expect(screen.queryByText(/Showing 0 to 0 of 0 records/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 Total Records/i)).not.toBeInTheDocument();
 
     rerender(
       <ActionCenterSummaryPopupModal<TestItem>

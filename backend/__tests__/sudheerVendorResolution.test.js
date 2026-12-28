@@ -17,6 +17,8 @@ describe('Sudheer Vendor Rating Revision and Evaluation Resolution', () => {
     organizationName: 'Procucev',
     organizationId: 'c627c89f-9784-4ccc-b8cd-bc965fcdc9f6',
     contactPerson: 'Sudheer Kangala',
+    subscriptionPlan: 'version_1',
+    subscriptionStatus: 'active',
   };
 
   const vendorId = 'v-hist-1794906984019-5-b7yn';
@@ -310,12 +312,11 @@ describe('Sudheer Vendor Rating Revision and Evaluation Resolution', () => {
 
     await vendorController.reviseRating(req, res, next);
 
+    expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({
-        success: true,
-        data: expect.objectContaining({
-          updatedVendor: expect.objectContaining({ rating: 3.9 }),
-        }),
+        success: false,
+        code: 'VENDOR_NOT_OWNED',
       })
     );
   });

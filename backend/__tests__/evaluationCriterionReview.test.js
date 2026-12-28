@@ -28,15 +28,15 @@ function createControllerApp(user) {
   return app;
 }
 
-describe('0066 criterion reviews migration & dual-DB helpers', () => {
+describe('0067 criterion reviews migration & dual-DB helpers', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test('0066 D1 migration creates tables and indexes used by query plans', () => {
+  test('0067 D1 migration creates tables and indexes used by query plans', () => {
     const db = new DatabaseSync(':memory:');
     const sql = fs.readFileSync(
-      path.resolve(__dirname, '../src/db/migrations/0066_vendor_evaluation_criterion_reviews.d1.sql'),
+      path.resolve(__dirname, '../src/db/migrations/0067_vendor_evaluation_criterion_reviews.d1.sql'),
       'utf8'
     );
     db.exec(sql);

@@ -367,10 +367,10 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     expect(within(modal).getByText(/Suggested from PO Master Data:/i)).toBeInTheDocument();
     fireEvent.click(within(modal).getByTestId('close-vendor-category-modal'));
 
-    // 5. Storage / custom event listener triggers loadUploadHistory refresh and View 360 Evaluation stays hidden by default
+    // 5. Storage / custom event listener triggers loadUploadHistory refresh and View 360 Evaluation is visible by default
     fireEvent(window, new Event('vendor_upload_history_updated'));
     rerender(<VendorSummary onViewEvaluation={jest.fn()} onNavigateToWizard={jest.fn()} />);
-    expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /View 360° Evaluation/i }).length).toBeGreaterThan(0);
   });
 
   it('renders unified Internal Vendor badge across manual and uploaded buyer sources, +N category count pill, and View Profile Row 4 Revise Rating triggers', () => {

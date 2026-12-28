@@ -84,3 +84,9 @@
 - Centralize all user-facing literal strings, screen titles, headings, action button labels, badge texts, modal descriptions, and notification messages in `frontend/lib/uiStrings.ts` and reference them via `UI_STRINGS`.
 - Prohibit hardcoded strings and use template placeholders with `formatString(template, values)` interpolation.
 - Enforce test assertions against `UI_STRINGS` constants instead of brittle hardcoded text.
+
+22. Visual Feedback & Loading States Standard
+- Follow `AGENTS.md` section 25. Every API- or store-backed KPI, count, badge, chart, list, table, and modal must distinguish (1) loading before first payload, (2) loaded and empty, and (3) loaded with data.
+- Never display `0`, currency zeros, `0%`, empty-state copy, or mock placeholders during active data retrieval. Track explicit loading flags (initialized `true` for mount fetches, cleared in `finally`).
+- Reuse `LoadingValue`, `LoadingState`, `LoadingTableRow`, and `SyncingIndicator` from `frontend/app/components/LoadingIndicators.tsx`, sourcing text from `UI_STRINGS.loadingStates` (`frontend/lib/uiStrings.ts`) and constants from `LOADING_INDICATOR_SIZES` / `LOADING_INDICATOR_TEST_IDS` (`frontend/lib/constants.ts`).
+- Keep existing data visible behind `SyncingIndicator` during background refreshes, show inline spinners on async mutation buttons, and cover loading + settled states in unit tests.

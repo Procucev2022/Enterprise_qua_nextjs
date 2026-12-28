@@ -155,3 +155,11 @@
 - Provide searchable encryption through HMAC-SHA256 deterministic blind indexing.
 - Ensure cross-platform compatibility between Node.js `crypto` and Web Crypto API `crypto.subtle`.
 
+---
+
+## 22. Visual Feedback & Loading States Standard
+- **Three Distinct UI States**: Distinguish (1) loading with no data yet, (2) loaded and empty, and (3) loaded with data on every API- or store-backed KPI, count, badge, chart, list, table, and modal.
+- **No Premature Zeros, Empty States, or Mock Values**: Never show `0`, `₹0`, `0%`, "No items", or mock placeholders while a fetch is in flight or before its first load settles. Initialize fetch-on-mount loading flags to `true`, track per-collection store flags (`isLoadingRFQs`, `isLoadingVendors`, `isLoadingAIFeed`, `isLoadingActiveBuyerAccount`, `isLoadingVendorCredits`, `isLoadingAdminAccounts`, `isLoadingCategoryTaxonomy`, `isLoadingDB`), and clear them in `finally`.
+- **Shared Loading Primitives**: Reuse `LoadingValue`, `LoadingState`, `LoadingTableRow`, and `SyncingIndicator` from `frontend/app/components/LoadingIndicators.tsx`, sourcing copy from `UI_STRINGS.loadingStates` (`frontend/lib/uiStrings.ts`) and constants from `LOADING_INDICATOR_SIZES` / `LOADING_INDICATOR_TEST_IDS` (`frontend/lib/constants.ts`).
+- **Smooth Transitions & Mutation Progress**: Keep previously loaded data visible behind `SyncingIndicator` during background refreshes to prevent layout jumps, show inline spinners on async mutation buttons, and test both loading (indicator visible, no premature zero/empty text) and settled states in unit tests.
+

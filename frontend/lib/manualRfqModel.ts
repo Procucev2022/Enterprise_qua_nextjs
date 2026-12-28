@@ -36,6 +36,7 @@ import {
 import { UI_STRINGS, formatString } from './uiStrings';
 import {
   DEFAULT_CURRENCY,
+  MODE3_DISPATCH_POLICY,
   isPresetCurrencyCode,
   isValidCustomCurrencyCode,
   normalizeCurrencyCode,
@@ -607,6 +608,14 @@ export function toRFQCreatePayload(
       form.sourcingMode === 'mode_1' || form.sourcingMode === 'mode_2' || form.sourcingMode === 'mode_3'
         ? (form.notificationMode === 'fast' ? 'fast' : 'normal')
         : 'normal',
+    ...(form.sourcingMode === 'mode_3'
+      ? {
+          mode3ProcucevDispatchPolicy:
+            form.mode3ProcucevDispatchPolicy === MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND
+              ? MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND
+              : MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE,
+        }
+      : {}),
     status: MANUAL.defaultStatus,
     source: source || 'manual_entry',
     // Zero rather than null: the column is NOT NULL, and zero is rendered as

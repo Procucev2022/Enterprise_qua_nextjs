@@ -155,12 +155,18 @@ describe('vendorController.requestEvaluation saved-evaluation check', () => {
     name: 'Buyer Guard',
     orgName: 'Guard Org',
   };
-  const vendor = { id: 'v-guard', name: 'Guard Supplier', email: 'guard-supplier@example.test' };
+  const vendor = { id: 'v-guard', name: 'Guard Supplier', email: 'guard-supplier@example.test', source: 'buyer_uploaded', buyerId: 'buyer-acc-guard' };
   let spies;
 
   beforeEach(() => {
     spies = {
-      account: jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null),
+      account: jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+        id: 'buyer-acc-guard',
+        organizationName: 'Guard Org',
+        corporateEmail: buyerUser.email,
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+      }),
       vendor: jest.spyOn(storeService, 'getVendorById').mockReturnValue(vendor),
       saved: jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValue([]),
       dispatch: jest.spyOn(storeService, 'requestVendorEvaluationDurably').mockResolvedValue({
@@ -188,12 +194,12 @@ describe('vendorController.requestEvaluation saved-evaluation check', () => {
     expect(spies.dispatch).not.toHaveBeenCalled();
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
       success: true,
       evaluationExists: true,
       message: formatMessage(VENDOR_EVALUATION_REQUEST.EXISTING_EVALUATION_MESSAGE, { vendorName: vendor.name }),
       data: { evaluation: saved },
-    });
+    }));
   });
 
   test('rejects an over-long note before any lookup or dispatch', async () => {
@@ -237,7 +243,7 @@ describe('vendorController.requestEvaluation saved-evaluation check', () => {
   });
 
   test('refuses to send when the vendor has no email and no saved evaluation exists', async () => {
-    spies.vendor.mockReturnValueOnce({ id: 'v-no-mail', name: 'No Mail Supplier', email: '' });
+    spies.vendor.mockReturnValueOnce({ id: 'v-no-mail', name: 'No Mail Supplier', email: '', source: 'buyer_uploaded', buyerId: 'buyer-acc-guard' });
     const res = mockRes();
 
     await vendorController.requestEvaluation(buildReq({}, { id: 'v-no-mail' }), res, jest.fn());
@@ -318,10 +324,18 @@ describe('saved evaluation routes', () => {
   beforeEach(() => {
     originalPool = pool.pool;
     pool.pool = null;
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+      id: 'buyer-route-acc',
+      organizationName: 'Route Buyer Org',
+      corporateEmail: 'buyer@procucev.com',
+      subscriptionPlan: 'version_1',
+      subscriptionStatus: 'active',
+    });
     vendor = storeService.addVendor({
       name: 'Route Saved Supplier',
       email: 'route-saved-supplier@example.test',
       source: 'buyer_manual',
+      buyerId: 'buyer-route-acc',
     });
     savedEvaluation = {
       id: 'eval-route-saved',

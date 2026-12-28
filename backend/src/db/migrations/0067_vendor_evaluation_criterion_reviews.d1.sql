@@ -1,6 +1,6 @@
--- 0066_vendor_evaluation_criterion_reviews.d1.sql
+-- 0067_vendor_evaluation_criterion_reviews.d1.sql
 --
--- Forward migration (leaves 0064 and 0065 untouched).
+-- Forward migration (leaves 0064, 0065, and 0066 untouched).
 -- Stores per-criterion vendor remarks review decisions, manual score overrides,
 -- and an immutable review audit trail for Admin / Category Manager approvals,
 -- rejections, and score updates without mutating AI evidence citations.

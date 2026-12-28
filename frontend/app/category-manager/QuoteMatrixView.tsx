@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import SharedBidComparisonMatrix from '@/app/components/SharedBidComparisonMatrix';
 import { QuoteMatrixErrorBoundary } from '@/app/components/QuoteMatrixErrorBoundary';
 import { useWorkspaceBasePath } from '@/lib/useWorkspaceBasePath';
+import { LoadingState } from '@/app/components/LoadingIndicators';
+import { UI_STRINGS } from '@/lib/uiStrings';
 import type { WorkspaceViewProps } from '@/lib/types';
 
 function QuoteMatrixInner({ basePath }: WorkspaceViewProps) {
@@ -35,7 +37,7 @@ function QuoteMatrixInner({ basePath }: WorkspaceViewProps) {
  */
 export default function QuoteMatrixView({ basePath }: WorkspaceViewProps) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<LoadingState message={UI_STRINGS.screens.quoteMatrix.loadingTitle} />}>
       <QuoteMatrixInner basePath={basePath} />
     </Suspense>
   );

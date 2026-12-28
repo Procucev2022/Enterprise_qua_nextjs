@@ -19,6 +19,7 @@ const { generateReceiptPdf } = require('../services/invoiceService');
 const { normalizePhone } = require('../db/identityQueries');
 const { logger } = require('../services/loggerService');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
+const buyerEvaluationPolicy = require('../services/buyerEvaluationPolicy');
 const {
   EMAIL_REGEX,
   PAN_REGEX,
@@ -2286,6 +2287,20 @@ async function bulkDeleteVendors(req, res, next) {
 }
 
 
+async function releaseBuyerEvaluationSlotSafely(entitlement, vendorId, reservedByThisCall) {
+  if (!reservedByThisCall || !entitlement) return;
+  try {
+    await buyerEvaluationPolicy.releaseBuyerEvaluationSlot({
+      buyerScopeId: entitlement.buyerScopeId,
+      vendorId,
+      periodKey: entitlement.periodKey,
+      reservedByThisCall: true,
+    });
+  } catch (err) {
+    logger.warn('Failed to release buyer evaluation quota slot', { error: err?.message, vendorId }, 'VENDOR_CONTROLLER');
+  }
+}
+
 async function reviseRating(req, res, next) {
   try {
     const { id } = req.params;
@@ -2318,58 +2333,135 @@ async function reviseRating(req, res, next) {
     let buyerCompany = 'Buyer';
     let buyerAccount = null;
     let resolvedOrgId = null;
+    let buyerContext = null;
+    let entitlement = null;
+    let slotReservation = null;
     if (req.user.role === 'buyer') {
-      buyerAccount = await resolveBuyerAccountForUser(req.user);
-      resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
-      buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
-      if (buyerAccount) {
-        buyerId = buyerAccount.id;
-      } else {
-        // Fallback: try to find by sub or email directly
-        buyerId = req.user.sub || req.user.email;
+      buyerContext = await buildBuyerOwnershipContext(req.user);
+      buyerAccount = buyerContext.buyerAccount;
+      resolvedOrgId = buyerContext.resolvedOrgId;
+      buyerScope = buyerContext.buyerScope;
+      buyerId = buyerContext.buyerId;
+      buyerCompany = buyerContext.buyerCompany;
+
+      entitlement = await buyerEvaluationPolicy.resolveBuyerEvaluationEntitlement(buyerContext);
+      if (!entitlement.canEvaluate) {
+        return res.status(403).json({
+          success: false,
+          code: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.code,
+          error: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.error,
+          quota: entitlement,
+        });
       }
-      buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
       logger.info(`Resolved buyer scope for rating revision`, { email: req.user.email, buyerId, buyerAccountExists: !!buyerAccount }, 'VENDOR_CONTROLLER');
     }
     logger.info(`Revising rating for vendor ${id}`, { id, ratingFields: Object.keys(ratingData || {}), buyerId }, 'VENDOR_CONTROLLER');
     const scopedArg = buyerScope && buyerScope.length > 0 ? buyerScope : buyerId;
-    let result = await storeService.reviseVendorRatingDurably(id, ratingData, scopedArg);
-    if (!result && req.user.role === 'buyer') {
-      const candidateAll =
-        storeService.getVendorById(id, 'all') ||
+
+    let targetVendorForPolicy = null;
+    if (req.user.role === 'buyer') {
+      targetVendorForPolicy =
+        storeService.getVendorById(id, scopedArg) ||
         (typeof storeService.getVendorByIdWithDBFallback === 'function'
           ? await storeService.getVendorByIdWithDBFallback(id, 'all')
-          : null);
-      if (candidateAll) {
-        if (!(await assertVendorOwnership(req, res, candidateAll))) return;
+          : storeService.getVendorById(id, 'all'));
+      if (targetVendorForPolicy) {
+        const ownership = buyerEvaluationPolicy.assertBuyerOwnsVendor(buyerContext, targetVendorForPolicy);
+        if (!ownership.ok) {
+          return res.status(ownership.status).json({
+            success: false,
+            code: ownership.code,
+            error: ownership.error,
+          });
+        }
+        slotReservation = await buyerEvaluationPolicy.reserveBuyerEvaluationSlot({
+          buyerScopeId: entitlement.buyerScopeId,
+          vendorId: targetVendorForPolicy.id || id,
+          entitlement,
+          actionType: 'revise_rating',
+        });
+        if (!slotReservation.reserved) {
+          return res.status(slotReservation.errorPayload.status).json({
+            success: false,
+            code: slotReservation.errorPayload.code,
+            error: slotReservation.errorPayload.error,
+            quota: slotReservation.quota,
+          });
+        }
+      }
+    }
+
+    let result;
+    try {
+      result = await storeService.reviseVendorRatingDurably(id, ratingData, scopedArg);
+      if (!result && req.user.role === 'buyer' && targetVendorForPolicy) {
+        if (!(await assertVendorOwnership(req, res, targetVendorForPolicy))) {
+          await buyerEvaluationPolicy.releaseBuyerEvaluationSlot({
+            buyerScopeId: entitlement.buyerScopeId,
+            vendorId: targetVendorForPolicy.id || id,
+            periodKey: entitlement.periodKey,
+            reservedByThisCall: slotReservation?.reservedByThisCall,
+          });
+          return;
+        }
         result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
       }
-    }
-    if (!result && req.user.role === 'buyer') {
-      const resolved = await resolveFallbackVendorRecord({
-        id,
-        user: req.user,
-        buyerAccount,
-        buyerScope: buyerScope && buyerScope.length > 0 ? buyerScope : (buyerId ? [buyerId] : ['all']),
-        resolvedOrgId,
-        buyerCompany,
-        bodyData: ratingData,
-        updates: { rating: Number(ratingData.qualityScore) },
-        requireEmail: false,
-        allowUnassignedCategory: true,
-        allowForeign: true,
-      });
-      if (resolved.vendor) {
-        result =
-          (await storeService.reviseVendorRatingDurably(resolved.vendor.id, ratingData, scopedArg)) ||
-          (await storeService.reviseVendorRatingDurably(resolved.vendor.id, ratingData, 'all'));
+      if (!result && req.user.role === 'buyer') {
+        const resolved = await resolveFallbackVendorRecord({
+          id,
+          user: req.user,
+          buyerAccount,
+          buyerScope: buyerScope && buyerScope.length > 0 ? buyerScope : (buyerId ? [buyerId] : ['all']),
+          resolvedOrgId,
+          buyerCompany,
+          bodyData: ratingData,
+          updates: { rating: Number(ratingData.qualityScore) },
+          requireEmail: false,
+          allowUnassignedCategory: true,
+          allowForeign: true,
+        });
+        if (resolved.vendor) {
+          const ownership = buyerEvaluationPolicy.assertBuyerOwnsVendor(buyerContext, resolved.vendor);
+          if (!ownership.ok) {
+            return res.status(ownership.status).json({
+              success: false,
+              code: ownership.code,
+              error: ownership.error,
+            });
+          }
+          slotReservation = await buyerEvaluationPolicy.reserveBuyerEvaluationSlot({
+            buyerScopeId: entitlement.buyerScopeId,
+            vendorId: resolved.vendor.id || id,
+            entitlement,
+            actionType: 'revise_rating',
+          });
+          if (!slotReservation.reserved) {
+            return res.status(slotReservation.errorPayload.status).json({
+              success: false,
+              code: slotReservation.errorPayload.code,
+              error: slotReservation.errorPayload.error,
+              quota: slotReservation.quota,
+            });
+          }
+          result =
+            (await storeService.reviseVendorRatingDurably(resolved.vendor.id, ratingData, scopedArg)) ||
+            (await storeService.reviseVendorRatingDurably(resolved.vendor.id, ratingData, 'all'));
+        }
       }
+    } catch (reviseErr) {
+      await releaseBuyerEvaluationSlotSafely(entitlement, targetVendorForPolicy?.id || id, slotReservation?.reservedByThisCall);
+      throw reviseErr;
     }
     if (!result) {
+      await releaseBuyerEvaluationSlotSafely(entitlement, targetVendorForPolicy?.id || id, slotReservation?.reservedByThisCall);
       logger.warn(`Vendor not found for rating revision: ${id}`, { id }, 'VENDOR_CONTROLLER');
       return res.status(404).json({ success: false, error: `Vendor with ID ${id} not found.` });
     }
-    res.json({ success: true, data: result });
+    res.json({
+      success: true,
+      data: result,
+      ...(slotReservation?.quota ? { quota: slotReservation.quota } : entitlement ? { quota: entitlement } : {}),
+    });
   } catch (err) {
     logger.error(`Error revising rating for vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
     next(err);
@@ -2782,12 +2874,26 @@ async function requestEvaluation(req, res, next) {
 
     // A buyer may request an evaluation only from a supplier on that buyer's roster. The roster and this check read the
     // same buyer identifiers, and a supplier that is stored in vendor_master_records or storage is resolved cleanly.
-    const buyerAccount = req.user.role === 'buyer' ? await resolveBuyerAccountForUser(req.user) : null;
-    const resolvedOrgId = req.user.role === 'buyer' ? await resolveBuyerOrgIdForScope(req.user, buyerAccount) : null;
-    const buyerScope = req.user.role === 'buyer' ? buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId) : 'all';
-    const buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
+    const buyerContext = req.user.role === 'buyer' ? await buildBuyerOwnershipContext(req.user) : null;
+    const buyerAccount = buyerContext ? buyerContext.buyerAccount : null;
+    const resolvedOrgId = buyerContext ? buyerContext.resolvedOrgId : null;
+    const buyerScope = buyerContext ? buyerContext.buyerScope : 'all';
+    const buyerCompany = buyerContext ? buyerContext.buyerCompany : 'Buyer';
     const buyerName = buyerAccount?.contactPerson || req.user.name || '';
     const buyerEmail = req.user.email || '';
+
+    let entitlement = null;
+    if (req.user.role === 'buyer') {
+      entitlement = await buyerEvaluationPolicy.resolveBuyerEvaluationEntitlement(buyerContext);
+      if (!entitlement.canEvaluate) {
+        return res.status(403).json({
+          success: false,
+          code: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.code,
+          error: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.error,
+          quota: entitlement,
+        });
+      }
+    }
 
     const { vendor, missingEmail, missingCategory } = await resolveVendorForEvaluationRequest({
       id,
@@ -2798,6 +2904,26 @@ async function requestEvaluation(req, res, next) {
       buyerCompany,
       bodyData: bodyValidation.sanitizedData,
     });
+
+    if (req.user.role === 'buyer') {
+      const vendorToCheck =
+        vendor ||
+        storeService.getVendorById(id, 'all') ||
+        (typeof storeService.getVendorByIdWithDBFallback === 'function'
+          ? await storeService.getVendorByIdWithDBFallback(id, 'all', { fresh: true })
+          : null);
+      if (vendorToCheck) {
+        const ownership = buyerEvaluationPolicy.assertBuyerOwnsVendor(buyerContext, vendorToCheck);
+        if (!ownership.ok) {
+          return res.status(ownership.status).json({
+            success: false,
+            code: ownership.code,
+            error: ownership.error,
+          });
+        }
+      }
+    }
+
     if (missingEmail) {
       logger.warn(`Cannot request evaluation: Vendor ${id} has no email`, { id }, 'VENDOR_CONTROLLER');
       return res.status(400).json({ success: false, error: 'Vendor does not have a registered email address to receive an evaluation request.' });
@@ -2825,6 +2951,7 @@ async function requestEvaluation(req, res, next) {
         evaluationExists: true,
         message: formatMessage(VENDOR_EVALUATION_REQUEST.EXISTING_EVALUATION_MESSAGE, { vendorName: vendor.name }),
         data: { evaluation: savedEvaluation },
+        ...(entitlement ? { quota: entitlement } : {}),
       });
     }
 
@@ -2842,31 +2969,66 @@ async function requestEvaluation(req, res, next) {
       return res.status(400).json({ success: false, error: 'Vendor does not have a registered email address to receive an evaluation request.' });
     }
 
+    let slotReservation = null;
+    if (req.user.role === 'buyer') {
+      slotReservation = await buyerEvaluationPolicy.reserveBuyerEvaluationSlot({
+        buyerScopeId: entitlement.buyerScopeId,
+        vendorId: vendor.id,
+        entitlement,
+        actionType: 'request_evaluation',
+      });
+      if (!slotReservation.reserved) {
+        return res.status(slotReservation.errorPayload.status).json({
+          success: false,
+          code: slotReservation.errorPayload.code,
+          error: slotReservation.errorPayload.error,
+          quota: slotReservation.quota,
+        });
+      }
+    }
+
     logger.info(`Sending evaluation request for vendor ${vendor.name} (${vendor.id}) by ${buyerCompany}`, { vendorId: vendor.id, buyerCompany }, 'VENDOR_CONTROLLER');
 
     const requesterBuyerId = buyerAccount?.id || resolvedOrgId || req.user.sub || req.user.id || null;
-    let result = await storeService.requestVendorEvaluationDurably(vendor.id, {
-      buyerId: requesterBuyerId,
-      buyerCompany,
-      buyerName,
-      buyerEmail,
-      notes: bodyValidation.sanitizedData.notes || '',
-    }, buyerScope);
-
-    if (!result) {
+    let result = null;
+    try {
       result = await storeService.requestVendorEvaluationDurably(vendor.id, {
         buyerId: requesterBuyerId,
         buyerCompany,
         buyerName,
         buyerEmail,
         notes: bodyValidation.sanitizedData.notes || '',
-      }, 'all');
+      }, buyerScope);
+
+      if (!result) {
+        result = await storeService.requestVendorEvaluationDurably(vendor.id, {
+          buyerId: requesterBuyerId,
+          buyerCompany,
+          buyerName,
+          buyerEmail,
+          notes: bodyValidation.sanitizedData.notes || '',
+        }, 'all');
+      }
+    } catch (dispatchErr) {
+      await releaseBuyerEvaluationSlotSafely(entitlement, vendor.id, slotReservation?.reservedByThisCall);
+      throw dispatchErr;
+    }
+
+    if (!result || result.emailFailed) {
+      await releaseBuyerEvaluationSlotSafely(entitlement, vendor.id, slotReservation?.reservedByThisCall);
+      return res.status(502).json({
+        success: false,
+        code: 'EVALUATION_EMAIL_FAILED',
+        error: 'Failed to dispatch evaluation request email to the vendor. Please try again.',
+        ...(entitlement ? { quota: entitlement } : {}),
+      });
     }
 
     return res.status(200).json({
       success: true,
       message: `Evaluation request sent to ${vendor.name}. The vendor has been notified to submit their performance evaluation details.`,
       data: result,
+      ...(slotReservation?.quota ? { quota: slotReservation.quota } : {}),
     });
   } catch (err) {
     logger.error(`Error requesting evaluation for vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
@@ -4033,6 +4195,16 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
       role: user && user.role,
     }, 'VENDOR_CONTROLLER');
 
+    let evaluationQuota = null;
+    if (user && user.role === 'buyer') {
+      try {
+        const buyerContext = await buildBuyerOwnershipContext(user);
+        evaluationQuota = await buyerEvaluationPolicy.resolveBuyerEvaluationEntitlement(buyerContext);
+      } catch (quotaErr) {
+        logger.warn('Failed to resolve buyer evaluation quota for dashboard summary', { error: quotaErr?.message }, 'VENDOR_CONTROLLER');
+      }
+    }
+
     res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
     res.setHeader('Vary', 'Authorization');
     return res.json({
@@ -4043,6 +4215,7 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
       networkCategoryCounts,
       snapshotCutoffDate,
       suppliersRfqMetrics,
+      ...(evaluationQuota ? { evaluationQuota } : {}),
     });
   } catch (err) {
     logger.error('Error fetching buyer dashboard vendor summary', err, 'VENDOR_CONTROLLER');

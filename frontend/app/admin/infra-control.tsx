@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   Filter,
+  Loader2,
   Lock,
   Plus,
   RotateCcw,
@@ -53,6 +54,7 @@ import { formatString, UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
 import ColumnSettingsPopup, { type ColumnDef } from '@/app/category-manager/components/ColumnSettingsPopup';
 import ExcelCellPopover from '@/app/components/ExcelCellPopover';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 
 type DatabaseState = 'checking' | 'connected' | 'connectionError' | 'notConfigured' | 'unavailable';
 type ColumnKey = AdminAccountSortField | 'actions';
@@ -207,6 +209,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
     loadMoreAdminAccounts,
     applyAdminAccountMutation,
     rfqs,
+    isLoadingRFQs,
     showToast,
   } = useApp();
 
@@ -573,6 +576,8 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
 
   const dbState = getDatabaseState(dbStatus, Boolean(statusError));
   const dbStateLabel = getDatabaseStateLabel(dbState, dbStatus?.latencyMs);
+  const isCountsLoading = isLoadingAdminAccounts && !adminAccountsCounts;
+  const isRfqsCountLoading = !adminAccountsCounts && Boolean(isLoadingRFQs);
 
   const renderSortIcon = (field: AdminAccountSortField) => {
     if (sortField !== field) {
@@ -667,7 +672,11 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
               className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-purple-950/40 hover:border-purple-300 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
               data-testid={`switch-role-btn-${account.id}`}
             >
-              <ArrowLeftRight size={12} className="text-purple-600 dark:text-purple-400 shrink-0" />
+              {isBusy ? (
+                <Loader2 size={12} className="animate-spin text-purple-600 dark:text-purple-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <ArrowLeftRight size={12} className="text-purple-600 dark:text-purple-400 shrink-0" aria-hidden="true" />
+              )}
               <span>
                 {isBusy ? STRINGS.switchingRoleLabel : ROLE_BADGE_META[account.role].switchLabel}
               </span>
@@ -747,15 +756,21 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
           <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-600 dark:text-slate-300">
             <span className="tabular-nums" data-testid="telemetry-buyers-count">
               {STRINGS.countersBuyers}{' '}
-              <strong className="text-slate-900 dark:text-white">{liveCounts.buyersCount}</strong>
+              <strong className="text-slate-900 dark:text-white">
+                <LoadingValue loading={isCountsLoading} size={12}>{liveCounts.buyersCount}</LoadingValue>
+              </strong>
             </span>
             <span className="tabular-nums" data-testid="telemetry-vendors-count">
               {STRINGS.countersVendors}{' '}
-              <strong className="text-slate-900 dark:text-white">{liveCounts.vendorsCount}</strong>
+              <strong className="text-slate-900 dark:text-white">
+                <LoadingValue loading={isCountsLoading} size={12}>{liveCounts.vendorsCount}</LoadingValue>
+              </strong>
             </span>
             <span className="tabular-nums" data-testid="telemetry-rfqs-count">
               {STRINGS.countersRfqs}{' '}
-              <strong className="text-slate-900 dark:text-white">{liveCounts.rfqsCount}</strong>
+              <strong className="text-slate-900 dark:text-white">
+                <LoadingValue loading={isRfqsCountLoading} size={12}>{liveCounts.rfqsCount}</LoadingValue>
+              </strong>
             </span>
           </div>
         </div>
@@ -802,9 +817,9 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
             <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
               {(
                 [
-                  { key: 'all' as AdminAccountRoleFilter, label: formatString(STRINGS.tabAllAccounts, { count: liveCounts.allAccountsCount }) },
-                  { key: 'buyer' as AdminAccountRoleFilter, label: formatString(STRINGS.tabBuyers, { count: liveCounts.buyersCount }) },
-                  { key: 'vendor' as AdminAccountRoleFilter, label: formatString(STRINGS.tabVendors, { count: liveCounts.vendorsCount }) },
+                  { key: 'all' as AdminAccountRoleFilter, template: STRINGS.tabAllAccounts, count: liveCounts.allAccountsCount },
+                  { key: 'buyer' as AdminAccountRoleFilter, template: STRINGS.tabBuyers, count: liveCounts.buyersCount },
+                  { key: 'vendor' as AdminAccountRoleFilter, template: STRINGS.tabVendors, count: liveCounts.vendorsCount },
                 ]
               ).map((tab) => (
                 <button
@@ -818,7 +833,9 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
                   }`}
                   data-testid={`role-tab-${tab.key}`}
                 >
-                  {tab.label}
+                  {tab.template.replace('({count})', '')}(
+                  <LoadingValue loading={isCountsLoading} size={11}>{tab.count}</LoadingValue>
+                  )
                 </button>
               ))}
             </div>
@@ -900,9 +917,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
               </button>
             </div>
           ) : isLoadingAdminAccounts && adminAccounts.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center p-10 text-xs text-slate-500">
-              {STRINGS.loadingAccounts}
-            </div>
+            <LoadingState message={STRINGS.loadingAccounts} className="flex-1 p-10" />
           ) : (
             <table className={`w-full table-fixed text-left text-xs border-collapse ${visibleColumns.some((c) => c.key === 'password') ? 'min-w-[1180px]' : 'min-w-[1040px]'}`}>
               <thead className="bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 font-semibold select-none">
@@ -1066,12 +1081,15 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
                 type="button"
                 disabled={isLoadingAdminAccounts}
                 onClick={() => void loadMoreAdminAccounts({ role: roleFilter, search: searchQuery, sortBy: sortField, sortOrder })}
-                className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
               >
-                {formatString(STRINGS.loadMoreAccounts, {
-                  shown: adminAccounts.length,
-                  total: adminAccountsTotalMatching,
-                })}
+                {isLoadingAdminAccounts && <Loader2 size={12} className="animate-spin shrink-0" aria-hidden="true" />}
+                <span>
+                  {formatString(STRINGS.loadMoreAccounts, {
+                    shown: adminAccounts.length,
+                    total: adminAccountsTotalMatching,
+                  })}
+                </span>
               </button>
             </div>
           )}
@@ -1262,10 +1280,11 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
                 <button
                   type="submit"
                   disabled={isCreating}
-                  className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold shadow-xs disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold shadow-xs disabled:opacity-50 cursor-pointer"
                   data-testid="create-account-submit-btn"
                 >
-                  {isCreating ? STRINGS.creatingSubmitButton : STRINGS.createSubmitButton}
+                  {isCreating && <Loader2 size={13} className="animate-spin shrink-0" aria-hidden="true" />}
+                  <span>{isCreating ? STRINGS.creatingSubmitButton : STRINGS.createSubmitButton}</span>
                 </button>
               </div>
             </form>
@@ -1305,10 +1324,11 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
                 type="button"
                 disabled={isDeleting}
                 onClick={() => void handleConfirmDelete()}
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                 data-testid="confirm-delete-account-btn"
               >
-                {isDeleting ? STRINGS.deletingConfirmButton : STRINGS.deleteConfirmButton}
+                {isDeleting && <Loader2 size={13} className="animate-spin shrink-0" aria-hidden="true" />}
+                <span>{isDeleting ? STRINGS.deletingConfirmButton : STRINGS.deleteConfirmButton}</span>
               </button>
             </div>
           </div>

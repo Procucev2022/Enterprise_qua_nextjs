@@ -2416,7 +2416,11 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      expect(screen.getByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })).toBeDisabled();
+      // Network vendor in Mode 2 is listed in the directory, with evaluation buttons and pending-quote lock badge hidden
+      expect(screen.getByText('Locked Network Vendor')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Revise Rating/i })).not.toBeInTheDocument();
     });
 
     it('offers no trigger action for a quoting network vendor, so no evaluation is faked', () => {
@@ -4311,7 +4315,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      expect(screen.getByText('Locked (Buyer Roster Only)')).toBeInTheDocument();
+      expect(screen.getByText('Not Evaluated')).toBeInTheDocument();
     });
 
     it('renders computed score from vendor.score when rating is undefined on evaluated vendor (line 942)', () => {
@@ -6262,10 +6266,11 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const viewEvalBtns = screen.getAllByRole('button', { name: /View 360° Evaluation/i });
       expect(viewEvalBtns).toHaveLength(2);
 
-      // Network vendor without submitted quote stays locked
+      // Network vendor is listed for Mode 2 sourcing/quoting, but evaluation actions & pending-quote lock are hidden
+      expect(screen.getByText('Network Partner Corp')).toBeInTheDocument();
       expect(
-        screen.getByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })
-      ).toBeDisabled();
+        screen.queryByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })
+      ).not.toBeInTheDocument();
 
       // Clicking View 360° on the evaluated internal vendor opens its record
       fireEvent.click(viewEvalBtns[0]);
@@ -6279,10 +6284,18 @@ describe('app/buyer/vendor-summary.tsx', () => {
         'info'
       );
 
-      // Mode 0 (Free Trial) also renders View 360° Evaluation for internal vendors
+      // Mode 0 (Free Trial) locks View 360° Evaluation for internal vendors and displays Subscription Required pill
       (useApp as jest.Mock).mockReturnValue({
         vendorEvaluations: [evalRecord],
         currentMode: 'mode_0',
+        evaluationQuota: {
+          effectiveMode: 'mode_0',
+          subscriptionActive: false,
+          monthlyLimit: 0,
+          used: 0,
+          remaining: 0,
+          canEvaluate: false,
+        },
         rfqs: [],
         showToast: mockShowToast,
         buyerVendors: [internalVendorEvaluated],
@@ -6307,7 +6320,78 @@ describe('app/buyer/vendor-summary.tsx', () => {
           onNavigateToWizard={mockOnNavigateToWizard}
         />
       );
-      expect(screen.getByRole('button', { name: /View 360° Evaluation/i })).toBeInTheDocument();
+      expect(screen.getByTestId('buyer-evaluation-quota-pill')).toHaveTextContent('Evaluations: Subscription Required');
+      expect(screen.getByRole('button', { name: /View 360° Evaluation/i })).toBeDisabled();
+    });
+
+    it('renders live monthly quota pill (X / 10, X / 25, X / 50) and disables new requests at limit while keeping evaluated own vendors viewable', () => {
+      const evaluatedOwn = {
+        id: 'v-own-eval-1',
+        name: 'Evaluated Own Co',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-current',
+        evaluated: true,
+        status: 'ACTIVE',
+      };
+      const unevaluatedOwn = {
+        id: 'v-own-new-2',
+        name: 'New Own Co',
+        source: 'buyer_manual',
+        buyerId: 'buyer-current',
+        evaluated: false,
+        status: 'ACTIVE',
+      };
+      const evalRecord = {
+        id: 'eval-own-1',
+        vendorId: 'v-own-eval-1',
+        vendorName: 'Evaluated Own Co',
+        overallScore: 89,
+      };
+
+      (useApp as jest.Mock).mockReturnValue({
+        vendorEvaluations: [evalRecord],
+        currentMode: 'mode_1',
+        evaluationQuota: {
+          effectiveMode: 'mode_1',
+          subscriptionActive: true,
+          monthlyLimit: 10,
+          used: 10,
+          remaining: 0,
+          resetsAt: '2027-01-01T00:00:00.000Z',
+          canEvaluate: true,
+        },
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [evaluatedOwn, unevaluatedOwn],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: { id: 'buyer-current', organizationName: 'Current Corp' },
+      });
+
+      render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+
+      expect(screen.getByTestId('buyer-evaluation-quota-pill')).toHaveTextContent('Evaluations: 10 / 10 this month');
+      const viewBtns = screen.getAllByRole('button', { name: /View 360° Evaluation/i });
+      expect(viewBtns[0]).not.toBeDisabled();
+
+      // Open Profile modal for unevaluated own vendor at quota limit: Request Vendor Evaluation is disabled with reset tooltip
+      const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
+      fireEvent.click(profileBtns[1]);
+      const reqBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
+      expect(reqBtn).toBeDisabled();
+      expect(reqBtn.getAttribute('title')).toMatch(/Monthly limit reached \(10\/10\)/i);
+      expect(screen.getByRole('button', { name: /Edit Profile/i })).toBeInTheDocument();
     });
 
     it('uses shared backend vendor summary counts when directory is unfiltered and reverts when filtered', async () => {

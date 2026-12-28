@@ -19,6 +19,8 @@ import {
   formatFileSize,
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
+  MODE3_DISPATCH_POLICY,
+  MODE3_MIN_EVAL_SCORE,
   entitledSourcingModes,
   isBuyerTrialActive,
   isVendorActive,
@@ -1449,9 +1451,10 @@ export default function IngestionWizard({
                 type="button"
                 onClick={loadMoreAllVendors}
                 disabled={allVendorsLoadingMore}
-                className={`w-full text-[11px] font-semibold ${text} py-2 rounded-lg border ${btnBorder} disabled:opacity-50`}
+                className={`w-full inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold ${text} py-2 rounded-lg border ${btnBorder} disabled:opacity-50`}
               >
-                {allVendorsLoadingMore ? 'Loading…' : 'Load more suppliers'}
+                {allVendorsLoadingMore && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+                <span>{allVendorsLoadingMore ? UI_STRINGS.loadingStates.value : 'Load more suppliers'}</span>
               </button>
             )}
           </>
@@ -3895,6 +3898,63 @@ export default function IngestionWizard({
                     <p>
                       The RFQ will be routed to your private approved roster. Suppliers will undergo double-blind qualification evaluation while your corporate identity remains 100% confidential.
                     </p>
+                  </div>
+
+                  {/* Mode 3 Procucev Network Dispatch / Evaluation Policy */}
+                  <div
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-white dark:bg-gray-900/80 shadow-2xs"
+                    data-testid="mode3-dispatch-policy-section"
+                  >
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 shrink-0">
+                      <ShieldCheck size={14} className="text-indigo-600 dark:text-indigo-400" />
+                      Procucev Network Evaluation Policy
+                    </span>
+                    <div
+                      className="flex flex-wrap items-center gap-2"
+                      role="radiogroup"
+                      aria-label="Procucev Network Evaluation Policy"
+                    >
+                      <label
+                        data-testid="mode3-policy-direct"
+                        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 cursor-pointer transition-colors ${
+                          form.mode3ProcucevDispatchPolicy !== MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND
+                            ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
+                            : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="mode3-procucev-dispatch-policy"
+                          value={MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE}
+                          checked={form.mode3ProcucevDispatchPolicy !== MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND}
+                          onChange={() =>
+                            patchForm('mode3ProcucevDispatchPolicy', MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE)
+                          }
+                          className="h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="text-xs font-semibold">Direct Send &amp; Evaluate</span>
+                      </label>
+                      <label
+                        data-testid="mode3-policy-evaluate-first"
+                        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 cursor-pointer transition-colors ${
+                          form.mode3ProcucevDispatchPolicy === MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND
+                            ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
+                            : 'border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="mode3-procucev-dispatch-policy"
+                          value={MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND}
+                          checked={form.mode3ProcucevDispatchPolicy === MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND}
+                          onChange={() =>
+                            patchForm('mode3ProcucevDispatchPolicy', MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND)
+                          }
+                          className="h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="text-xs font-semibold">Evaluate &amp; Send (Score &gt; {MODE3_MIN_EVAL_SCORE}%)</span>
+                      </label>
+                    </div>
                   </div>
 
                   {/* Buyer Approved Roster */}

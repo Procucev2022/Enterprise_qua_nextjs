@@ -13,6 +13,8 @@ export interface RouteDataLoad {
 
 export type SourcingMode = 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
 
+export type Mode3DispatchPolicy = 'direct_send_and_evaluate' | 'evaluate_and_send';
+
 export type VendorSubscriptionPlan = 'premium' | 'connect' | 'select' | 'premium_network' | 'unlimited';
 
 export interface SourcingModeDetail {
@@ -372,6 +374,8 @@ export interface ManualRFQForm {
   sourcingMode: SourcingMode | null;
   /** Vendor notification timing mode for Mode 1/2/3 RFQs. Defaults to `'normal'`. */
   notificationMode?: 'normal' | 'fast';
+  /** Mode 3 Procucev Network dispatch/evaluation policy. Defaults to `'direct_send_and_evaluate'`. */
+  mode3ProcucevDispatchPolicy?: Mode3DispatchPolicy;
 }
 
 /**
@@ -603,6 +607,7 @@ export interface RFQCreatePayload {
   minorCategory?: string;
   sourcingMode: SourcingMode;
   notificationMode?: 'normal' | 'fast';
+  mode3ProcucevDispatchPolicy?: Mode3DispatchPolicy;
   status: string;
   source: RFQSource;
   sourceFileName?: string;
@@ -743,6 +748,7 @@ export interface RFQItem {
   category: string;
   sourcingMode: SourcingMode;
   notificationMode?: 'normal' | 'fast';
+  mode3ProcucevDispatchPolicy?: Mode3DispatchPolicy;
   status: 'Parsing' | 'In Evaluation' | 'AI Recommended' | 'PO Generated' | 'Quotes Pending' | 'Quotes Received' | 'Closed' | 'Expired';
   quotesCount: number;
   targetDeliveryDate: string;
@@ -1255,6 +1261,23 @@ export interface VendorEvaluationRecord {
   run_ids?: string[];
 }
 
+/** Server-enforced monthly vendor evaluation quota & subscription entitlement. */
+export interface BuyerEvaluationQuota {
+  effectiveMode: 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
+  modeLabel?: string;
+  subscriptionActive: boolean;
+  monthlyLimit: number | null;
+  used: number;
+  usedThisPeriod?: number;
+  remaining: number | null;
+  periodKey?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  resetsAt?: string;
+  canEvaluate: boolean;
+  bypass?: boolean;
+}
+
 /** Outcome of asking the server for a vendor evaluation. */
 export interface VendorEvaluationRequestResult {
   success: boolean;
@@ -1264,6 +1287,8 @@ export interface VendorEvaluationRequestResult {
   evaluationExists?: boolean;
   /** The saved evaluation to display in place of a new request. */
   evaluation?: VendorEvaluationRecord;
+  /** Updated monthly quota entitlement returned by the server. */
+  quota?: BuyerEvaluationQuota;
 }
 
 export interface MajorMinorCategory {
@@ -4870,6 +4895,7 @@ export interface BuyerDashboardVendorSummaryResponse {
   networkCategoryCounts: Record<string, number>;
   snapshotCutoffDate: string | null;
   suppliersRfqMetrics?: BuyerDashboardSuppliersRfqMetrics | null;
+  evaluationQuota?: BuyerEvaluationQuota | null;
 }
 
 export interface BuyerDashboardOverviewResponse {

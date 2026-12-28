@@ -185,7 +185,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     setupStore();
   });
 
-  it('renders header, sample pill, filters, tabs, KPI strip, analytical rows, and bottom AI strip', () => {
+  it('renders header, sample pill, filters, tabs, KPI strip, analytical rows, and bottom AI strip', async () => {
     render(
       <CommandCenter
         onNavigateToWizard={mockNavigateToWizard}
@@ -205,7 +205,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(screen.getByText(strings.kpis.avgCycleTime)).toBeInTheDocument();
     expect(screen.getByText(strings.kpis.needsMyAction)).toBeInTheDocument();
     expect((screen.getByLabelText(strings.dateRangeAriaLabel) as HTMLSelectElement).value).toBe('7d');
-    expect(screen.getByText('Multiple quotes received')).toBeInTheDocument();
+    expect(await screen.findByText('Multiple quotes received')).toBeInTheDocument();
     expect(screen.getByText('STEP IN')).toBeInTheDocument();
     expect(screen.getByText('FOLLOWUP')).toBeInTheDocument();
     expect(screen.queryByText(strings.priceSpread.columns.highest)).not.toBeInTheDocument();
@@ -233,7 +233,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(mockNavigateToWizard).toHaveBeenCalledTimes(1);
   });
 
-  it('updates analytics when date range and category filters change', () => {
+  it('updates analytics when date range and category filters change', async () => {
     render(
       <CommandCenter
         onNavigateToWizard={mockNavigateToWizard}
@@ -244,7 +244,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     const dateSelect = screen.getByLabelText(strings.dateRangeAriaLabel);
     fireEvent.change(dateSelect, { target: { value: '7d' } });
     expect(
-      screen.getByText(
+      await screen.findByText(
         formatString(strings.funnel.metaTemplate, {
           range: 'Last 7 days',
           count: mockRfqs.length,
@@ -387,7 +387,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(screen.queryByText('Call Connected with Rajesh')).not.toBeInTheDocument();
   });
 
-  it('opens action queue targets and deep dive modal when deepDiveModalOpen is true', () => {
+  it('opens action queue targets and deep dive modal when deepDiveModalOpen is true', async () => {
     setupStore({
       deepDiveModalOpen: true,
       selectedRFQForDeepDive: mockRfqs[0],
@@ -404,9 +404,9 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     fireEvent.click(screen.getByText(strings.kpis.viewActionQueue));
     expect(screen.getByPlaceholderText(strings.rfqsTab.searchPlaceholder)).toBeInTheDocument();
 
-    // Switch back to overview and click an action item
+    // Switch back to overview and click an action item once overview settles
     fireEvent.click(screen.getByRole('tab', { name: strings.tabs.overview }));
-    fireEvent.click(screen.getByText('COMPARE'));
+    fireEvent.click(await screen.findByText('COMPARE'));
     expect(screen.getByRole('tab', { name: strings.tabs.quoteIntelligence })).toHaveAttribute(
       'aria-selected',
       'true'
@@ -613,7 +613,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(emptyLiveSnap.activeRfqs).toBe(0);
   });
 
-  it('handles empty price spread filter, See all action link, empty AI feed, and sealed quotes', () => {
+  it('handles empty price spread filter, See all action link, empty AI feed, and sealed quotes', async () => {
     setupStore({
       aiFeed: [],
       rfqs: [
@@ -633,14 +633,14 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
       />
     );
 
-    expect(screen.getByText(strings.priceSpread.columns.createdDate)).toBeInTheDocument();
+    expect(await screen.findByText(strings.priceSpread.columns.createdDate)).toBeInTheDocument();
 
     const categorySelect = screen.getByLabelText(strings.categoryFilterAriaLabel);
     fireEvent.change(categorySelect, { target: { value: 'MRO & consumables' } });
-    expect(screen.getByText(strings.priceSpread.emptyFiltered)).toBeInTheDocument();
+    expect(await screen.findByText(strings.priceSpread.emptyFiltered)).toBeInTheDocument();
 
     fireEvent.change(categorySelect, { target: { value: 'All categories' } });
-    fireEvent.click(screen.getByText(/See all/i));
+    fireEvent.click(await screen.findByText(/See all/i));
     expect(screen.getByRole('tab', { name: strings.tabs.rfqs })).toHaveAttribute(
       'aria-selected',
       'true'

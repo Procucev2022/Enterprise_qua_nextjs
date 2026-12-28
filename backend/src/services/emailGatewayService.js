@@ -63,6 +63,8 @@ const {
   EXCLUDED_NOTIFICATION_RECIPIENTS,
   RFQ_MODES,
   RFQ_MODE_MAP,
+  MODE3_BLOCK_REASONS,
+  MODE3_MIN_EVAL_SCORE,
   VENDOR_ASSIGNMENT_LIMITS,
   EMAIL_REGEX,
   BUYER_FREE_TRIAL_RFQ_CREDITS,
@@ -4025,6 +4027,40 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
       String(targetRfq.sourcingMode || '').toLowerCase() === 'v0' ||
       String(targetRfq.sourcingMode || '').toLowerCase() === 'version_0')
   );
+
+  // Validate Mode 3 Procucev Network evaluation gate before persisting an emailed quote.
+  // Double-blind: never include buyer identity in audit logs/details/return payload.
+  if (typeof storeService.evaluateMode3VendorAccessAsync === 'function') {
+    const mode3Access = await storeService.evaluateMode3VendorAccessAsync(targetRfq, vendorRecord);
+    if (!mode3Access.canSubmitQuote) {
+      const isEvalRequired = mode3Access.blockReason === MODE3_BLOCK_REASONS.EVALUATION_REQUIRED;
+      const reasonMsg = isEvalRequired
+        ? `Evaluation required (score > ${MODE3_MIN_EVAL_SCORE}%) before submitting a quote for ${targetRfq.rfqNumber}`
+        : `Evaluation score (${mode3Access.score}%) is not above ${MODE3_MIN_EVAL_SCORE}% threshold for ${targetRfq.rfqNumber}`;
+      logger.warn(`Vendor email quote blocked by Mode 3 evaluation policy: ${reasonMsg}`, {
+        rfqNumber: targetRfq.rfqNumber,
+        vendorId: vendorRecord.id,
+        blockReason: mode3Access.blockReason,
+        evaluationScore: mode3Access.score,
+      }, 'EMAIL_GATEWAY');
+      storeService.addAuditLog({
+        userEmail: message.fromAddress || SYSTEM_ACTOR_EMAIL,
+        action: `Quotation email from ${vendorRecord.name} for ${targetRfq.rfqNumber} blocked: ${mode3Access.blockReason}`,
+        rfqNumber: targetRfq.rfqNumber,
+      });
+      return {
+        status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
+        blockReason: mode3Access.blockReason,
+        evaluationScore: mode3Access.score,
+        minimumScore: MODE3_MIN_EVAL_SCORE,
+        detail: reasonMsg,
+        message,
+        rfq: targetRfq,
+        vendorId: vendorRecord.id,
+        actualVendorEmail,
+      };
+    }
+  }
 
   // Zero outbound vendor quote acknowledgement emails or outbox rows on email quote flow.
   let quoteSubmission;

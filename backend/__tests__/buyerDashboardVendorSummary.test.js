@@ -202,6 +202,10 @@ describe('GET /api/vendors/buyer-dashboard-summary', () => {
         yourVendorsInvited: 1,
         procucevVendorsInvited: 1,
       }),
+      evaluationQuota: expect.objectContaining({
+        effectiveMode: 'mode_0',
+        canEvaluate: false,
+      }),
     });
 
     const originalGetRFQs = storeService.getRFQs;

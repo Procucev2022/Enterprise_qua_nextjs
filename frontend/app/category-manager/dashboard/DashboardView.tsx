@@ -859,10 +859,7 @@ export default function DashboardView() {
             {/* Modal Table Container */}
             <div className="flex-1 overflow-auto p-4">
               {isLoadingRecords ? (
-                <div className="flex flex-col items-center justify-center py-16 space-y-3">
-                  <RefreshCw className="w-6 h-6 text-slate-400 animate-spin" />
-                  <span className="text-xs text-slate-500 font-medium">Loading records...</span>
-                </div>
+                <LoadingState message={UI_STRINGS.actionCenter.summaryModal.loadingRecords} className="py-16" />
               ) : recordsError ? (
                 <div className="flex flex-col items-center justify-center py-16 text-rose-500 space-y-2" data-testid="records-error-message">
                   <AlertTriangle className="w-8 h-8 text-rose-500 stroke-[1.5]" />

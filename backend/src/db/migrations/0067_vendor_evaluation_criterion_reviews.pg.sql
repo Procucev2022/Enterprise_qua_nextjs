@@ -1,7 +1,7 @@
--- 0066_vendor_evaluation_criterion_reviews.pg.sql
+-- 0067_vendor_evaluation_criterion_reviews.pg.sql
 --
--- PostgreSQL counterpart of 0066_vendor_evaluation_criterion_reviews.d1.sql.
--- Forward migration (leaves 0064 and 0065 untouched).
+-- PostgreSQL counterpart of 0067_vendor_evaluation_criterion_reviews.d1.sql.
+-- Forward migration (leaves 0064, 0065, and 0066 untouched).
 -- Stores per-criterion vendor remarks review decisions, manual score overrides,
 -- and an immutable review audit trail for Admin / Category Manager workflows.
 

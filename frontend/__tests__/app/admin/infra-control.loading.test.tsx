@@ -1,9 +1,9 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import InfraControl from '@/app/admin/infra-control';
 import { AppProvider } from '@/lib/store';
 import { logger } from '@/lib/logger';
-import { ADMIN_ACCOUNTS_ENDPOINT, DB_STATUS_ENDPOINT } from '@/lib/constants';
+import { ADMIN_ACCOUNTS_ENDPOINT, DB_STATUS_ENDPOINT, LOADING_INDICATOR_TEST_IDS } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 
 global.fetch = jest.fn();
@@ -96,8 +96,15 @@ describe('InfraControl loading states', () => {
     renderInfra();
 
     expect(screen.getByTestId('db-engine-value')).toHaveTextContent(strings.databaseChecking);
-    expect(screen.getByText(strings.loadingAccounts)).toBeInTheDocument();
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(strings.loadingAccounts);
     expect(screen.queryByText(strings.emptyAccountsTitle)).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('telemetry-buyers-count')).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
+    expect(within(screen.getByTestId('telemetry-vendors-count')).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
+    expect(within(screen.getByTestId('telemetry-rfqs-count')).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
+    expect(within(screen.getByTestId('role-tab-all')).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
+    expect(within(screen.getByTestId('role-tab-buyer')).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
+    expect(within(screen.getByTestId('role-tab-vendor')).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
+    expect(screen.queryByText('All Accounts (0)')).not.toBeInTheDocument();
 
     await act(async () => {
       status.resolve(jsonResponse(CONNECTED_STATUS));
@@ -107,6 +114,10 @@ describe('InfraControl loading states', () => {
     expect(await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }))).toBeInTheDocument();
     expect(screen.getByText('Apex Steel Works')).toBeInTheDocument();
     expect(screen.queryByText(strings.loadingAccounts)).not.toBeInTheDocument();
+    expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 1');
+    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 0');
+    expect(screen.getByTestId('telemetry-rfqs-count')).toHaveTextContent('RFQs: 4');
+    expect(screen.getByTestId('role-tab-all')).toHaveTextContent('All Accounts (1)');
   });
 
   it('shows unconfigured and empty account states when no database or accounts exist', async () => {

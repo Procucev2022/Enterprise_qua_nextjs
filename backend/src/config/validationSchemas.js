@@ -959,6 +959,11 @@ const VALIDATION_SCHEMAS = {
     sharedBuyerEmails: { type: 'array', required: false },
     assignedVendors: { type: 'array', required: false },
     notificationMode: { type: 'string', required: false, enum: ['normal', 'fast'] },
+    mode3ProcucevDispatchPolicy: {
+      type: 'string',
+      required: false,
+      enum: ['direct_send_and_evaluate', 'evaluate_and_send'],
+    },
   },
 
   // Edit of an existing RFQ (PUT /api/rfqs/:id).

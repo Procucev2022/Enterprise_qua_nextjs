@@ -535,6 +535,12 @@ describe('Controllers Comprehensive Catch Blocks & Missing Branches', () => {
     await vendorController.deleteVendor({ params: { id: 'v-002' }, user: adminUser }, res, next);
     expect(next).toHaveBeenCalled();
 
+    const subSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+      id: 'buyer-catch',
+      corporateEmail: buyerUser.email,
+      subscriptionPlan: 'version_1',
+      subscriptionStatus: 'active',
+    });
     const notFoundRating = mockRes();
     jest.spyOn(storeService, 'reviseVendorRatingDurably').mockResolvedValueOnce(null);
     await vendorController.reviseRating(
@@ -543,6 +549,7 @@ describe('Controllers Comprehensive Catch Blocks & Missing Branches', () => {
       next
     );
     expect(notFoundRating.status).toHaveBeenCalledWith(404);
+    subSpy.mockRestore();
 
     jest.spyOn(storeService, 'reviseVendorRatingDurably').mockImplementationOnce(() => {
       throw new Error('Rating error');

@@ -218,7 +218,8 @@ describe('Frontend Time-Based Trial Period', () => {
 
       render(<Header />);
 
-      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent(/Trial until .* IST/);
+      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent('Trial Period: Mode 1, 2, 3 · 7 days left');
+      expect(screen.getByTestId('header-trial-period-badge')).toHaveAttribute('title', expect.stringContaining('IST'));
       expect(screen.getByTestId('header-free-credits-badge')).toHaveTextContent('Free RFQ Credits: 0');
     });
 
@@ -240,7 +241,7 @@ describe('Frontend Time-Based Trial Period', () => {
 
       render(<Header />);
 
-      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
+      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent('Trial Period: Mode 2 · 6 days left');
     });
 
     test('renders Trial until <IST> on final day', () => {
@@ -260,7 +261,8 @@ describe('Frontend Time-Based Trial Period', () => {
 
       render(<Header />);
 
-      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent(/Trial until .* IST/);
+      expect(screen.getByTestId('header-trial-period-badge')).toHaveTextContent('Trial Period: Mode 1, 2, 3 · 1 day left');
+      expect(screen.getByTestId('header-trial-period-badge').getAttribute('title')).toMatch(/10 hours left.*IST/);
     });
 
     test('reverts to normal credits badge after trial expires', () => {
