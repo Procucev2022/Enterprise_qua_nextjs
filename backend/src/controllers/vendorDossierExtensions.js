@@ -145,9 +145,11 @@ async function getCreditHistory(req, res, next) {
       transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
     }
 
-    const { reconcileVendorCreditLedger, formatCreditHistoryEntries } = require('../services/vendorCreditLedgerService');
-    const ledger = reconcileVendorCreditLedger(transactions);
-    const hasLedgerRows = Array.isArray(transactions) && transactions.length > 0;
+    const {
+      reconcileVendorCreditLedger,
+      ensureInitialAllocationIfMissing,
+      formatCreditHistoryEntries,
+    } = require('../services/vendorCreditLedgerService');
     const isUnlimited = Boolean(
       creditInfo.hasUnlimitedDownloads ||
       String(creditInfo.subscriptionPlan || vendor.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
@@ -158,6 +160,15 @@ async function getCreditHistory(req, res, next) {
       vendor.subscriptionPlan === 'connect' ||
       vendor.subscriptionPlan === 'select'
     );
+    transactions = await ensureInitialAllocationIfMissing(
+      vendor.id,
+      transactions,
+      VENDOR_FREE_CREDITS_LIMIT,
+      domainQueries,
+      { isSubscribed, isUnlimited }
+    );
+    const ledger = reconcileVendorCreditLedger(transactions);
+    const hasLedgerRows = Array.isArray(transactions) && transactions.length > 0;
     const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
     const totalCreditsAllocated = hasLedgerRows
       ? ledger.totalCreditsAllocated

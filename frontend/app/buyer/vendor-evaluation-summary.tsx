@@ -1698,6 +1698,7 @@ export default function VendorEvaluationSummary({
                 <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colRef}</th>
                 <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colCriteria}</th>
                 <th className="py-2 px-2 overflow-hidden truncate">{isManagementMode ? SUMMARY.colAttachment : SUMMARY.colDocumentBuyer}</th>
+                <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colAttachment}</th>
                 <th className="py-2 px-2 text-center overflow-hidden truncate">{SUMMARY.colScore}</th>
                 <th className="py-2 px-2 text-right overflow-hidden truncate">{SUMMARY.colWeighted}</th>
                 <th className="py-2 px-2 overflow-hidden truncate">{SUMMARY.colRemarks}</th>
@@ -1772,6 +1773,26 @@ export default function VendorEvaluationSummary({
                               </button>
                             );
                           })()}
+                          {q.attachmentName ? (
+                            <div className="flex items-center gap-1 font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-medium min-w-0">
+                              <Paperclip size={12} className="shrink-0" />
+                              <span className="truncate flex-1 min-w-0" title={q.attachmentName}>{q.attachmentName}</span>
+                              {q.attachmentVerified ? (
+                                <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 whitespace-nowrap">
+                                  {SUMMARY.attachmentVerifiedBadge}
+                                </span>
+                              ) : (
+                                <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0 whitespace-nowrap">
+                                  {SUMMARY.attachmentPendingReview}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400 font-medium">
+                              <Clock size={11} className="shrink-0" />
+                              <span className="truncate">{SUMMARY.noAttachmentOnRecord}</span>
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-2 text-center font-bold text-slate-800 dark:text-gray-200 mono whitespace-nowrap overflow-hidden">
                           {score === null ? NOT_EVALUATED : formatString(SUMMARY.scoreOutOfFive, { score: score.toFixed(1) })}

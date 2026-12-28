@@ -247,18 +247,41 @@ async function recordVendorQuoteCreditInPostgres(options) {
     );
     if (!savedVendorResult.rows?.[0]) throw new Error('Vendor quote credit update returned no persisted row.');
     const savedVendor = parseVendorRaw(savedVendorResult.rows[0].raw);
-    const ledgerResult = await client.query(
-      `INSERT INTO vendor_credit_transactions
-        (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
-       VALUES (
-         $1, $2, $3, 'RFQ_QUOTE', $4,
-         GREATEST(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $2), 0) + $4),
-         $5, now()
-       )
-       ON CONFLICT (idempotency_key) DO NOTHING
-       RETURNING *`,
-      [transactionId, vendorId, rfqId, -creditCharged, idempotencyKey]
+    const shouldSeedInitial = Boolean(
+      creditCharged && state.planQuota === undefined && !state.isNonCapped && Number(vendorRow.ledger_count || 0) === 0
     );
+    const initialAlloc = Math.max(0, Number(VENDOR_FREE_CREDITS_LIMIT));
+    const ledgerResult = shouldSeedInitial && initialAlloc > 0
+      ? await client.query(
+          `WITH seed_init AS (
+             INSERT INTO vendor_credit_transactions
+               (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+             VALUES ($6, $2, NULL, 'INITIAL_ALLOCATION', $7, $7, $6, now() - interval '1 second')
+             ON CONFLICT (idempotency_key) DO NOTHING
+           )
+           INSERT INTO vendor_credit_transactions
+             (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+           VALUES (
+             $1, $2, $3, 'RFQ_QUOTE', $4,
+             GREATEST(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $2), 0) + $4),
+             $5, now()
+           )
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING *`,
+          [transactionId, vendorId, rfqId, -creditCharged, idempotencyKey, `init-${vendorId}`, initialAlloc]
+        )
+      : await client.query(
+          `INSERT INTO vendor_credit_transactions
+            (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+           VALUES (
+             $1, $2, $3, 'RFQ_QUOTE', $4,
+             GREATEST(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $2), 0) + $4),
+             $5, now()
+           )
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING *`,
+          [transactionId, vendorId, rfqId, -creditCharged, idempotencyKey]
+        );
     if (!ledgerResult.rows?.[0]) throw new Error('Vendor quote credit ledger was not recorded with the balance update.');
     return { vendor: savedVendor, transaction: ledgerResult.rows[0], alreadyQuoted: false, creditCharged };
   });
@@ -382,6 +405,23 @@ function makeD1VendorQuoteCreditStatements(options) {
       },
       { text: 'SELECT raw FROM vendors WHERE id = $1 LIMIT 1', params },
       { text: 'SELECT * FROM vendor_credit_transactions WHERE idempotency_key = $5 LIMIT 1', params },
+      {
+        text: `INSERT INTO vendor_credit_transactions
+          (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+         SELECT 'init-' || $1, $1, NULL, 'INITIAL_ALLOCATION',
+           COALESCE(CAST(json_extract(raw, '$.freeCreditsAllocated') AS INTEGER), ${VENDOR_FREE_CREDITS_LIMIT}),
+           COALESCE(CAST(json_extract(raw, '$.freeCreditsAllocated') AS INTEGER), ${VENDOR_FREE_CREDITS_LIMIT}),
+           'init-' || $1,
+           strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 second')
+         FROM vendors
+         WHERE id = $1
+           AND ${D1_CHARGE} = 1
+           AND NOT ${D1_NON_CAPPED}
+           AND NOT EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $1 AND transaction_type = 'INITIAL_ALLOCATION')
+           AND EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE idempotency_key = $5)
+         ON CONFLICT (idempotency_key) DO NOTHING`,
+        params,
+      },
     ],
   };
 }

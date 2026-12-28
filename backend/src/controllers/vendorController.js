@@ -81,6 +81,7 @@ async function buildBuyerOwnershipContext(user) {
     try {
       const canonicalScope = await buyerDashboardQueries.resolveBuyerScope(user, '', {
         resolveBuyerAccount: async () => buyerAccount,
+        includeAccountsWithoutStorage: true,
       });
       if (Array.isArray(canonicalScope?.ownerIds)) {
         canonicalOwnerIds = canonicalScope.ownerIds;
