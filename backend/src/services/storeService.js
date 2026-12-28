@@ -6257,6 +6257,7 @@ class StoreService {
       if (idx === -1) return null;
       const previous = this.rfqs[idx];
       const resolvedUpdates = resolveUpdates(previous);
+      if (resolvedUpdates === null) return previous;
       const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
       const quotes = Array.isArray(resolvedUpdates.quotes) ? evaluateQuotes(resolvedUpdates.quotes) : previousQuotes;
       const updated = applyUpdatedRfqCurrencyFields(
@@ -6289,6 +6290,7 @@ class StoreService {
       for (let attempt = 0; attempt < RFQ_STATE_WRITE_RETRIES; attempt += 1) {
         previous = snapshot.rfq;
         appliedUpdates = resolveUpdates(previous);
+        if (appliedUpdates === null) return normalizeRFQForRead(previous);
         const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
         const quotes = Array.isArray(appliedUpdates.quotes) ? evaluateQuotes(appliedUpdates.quotes) : previousQuotes;
         const candidate = applyUpdatedRfqCurrencyFields(

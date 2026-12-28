@@ -698,5 +698,173 @@ describe('Mode 3 Procucev Network dispatch/evaluation policy', () => {
       expect(inviteSpy).toHaveBeenCalledTimes(1);
       expect(chaserSpy).toHaveBeenCalledTimes(1);
     });
+
+    test('coverage: exercises remaining branches across mailerService, rfqController, storeService, and rfqChaserScheduler', async () => {
+      // mailerService Mode 3 builder fallbacks & teaser send path
+      const evalEmpty = mailerService.buildMode3EvalRequestEmail();
+      expect(evalEmpty.html).toContain('Hello,');
+      const evalNoRecip = mailerService.buildMode3EvalRequestEmail({ to: 'a@net.test', vendorName: 'VendorX' });
+      expect(evalNoRecip.html).toContain('VendorX');
+      const rejWithRecip = mailerService.buildMode3GenericRejectionEmail({ to: 'a@net.test', recipientName: 'Alice' });
+      expect(rejWithRecip.html).toContain('Alice');
+      expect(rejWithRecip.html).not.toContain('regarding enquiry');
+      const teaserEmpty = mailerService.buildMode3TeaserInviteEmail('a@net.test');
+      expect(teaserEmpty.text).toContain('Dear Partner');
+      const teaserRecip = mailerService.buildMode3TeaserInviteEmail('a@net.test', { recipientName: 'Bob', rfq: { rfqNumber: 'RFQ-T2' } });
+      expect(teaserRecip.text).toContain('Dear Bob');
+      const origEnv = process.env.NODE_ENV;
+      try {
+        process.env.NODE_ENV = 'test';
+        const teaserSend = await mailerService.sendRfqInviteEmail('a@net.test', { mode3TeaserOnly: true, rfq: { rfqNumber: 'RFQ-T3' } });
+        expect(teaserSend.sent).toBe(false);
+      } finally {
+        process.env.NODE_ENV = origEnv;
+      }
+
+      // rfqController downloadRFQ & generateEmailPreview Mode 3 403 branches + respondToVendorUnlockFailure + applyVendorBuyerPrivacy
+      const makeRes = () => {
+        const res = { statusCode: 200, body: null };
+        res.status = (code) => { res.statusCode = code; return res; };
+        res.json = (payload) => { res.body = payload; return res; };
+        return res;
+      };
+      const m3Rfq = {
+        id: 'rfq-m3-cov',
+        rfqNumber: 'RFQ-M3-COV',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE,
+        status: 'Quotes Pending',
+        quotes: [],
+        assignedVendors: [],
+      };
+      const unevalNet = { id: 'vd-cov-u', name: 'Cov U', email: 'covu@net.test', source: 'procucev_network' };
+      const lowNet = { id: 'vd-cov-l', name: 'Cov L', email: 'covl@net.test', source: 'procucev_network', evaluationScore: 70 };
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(null);
+      const dl404 = makeRes();
+      await rfqController.downloadRFQ({ params: { id: 'missing' }, user: { role: 'vendor', email: 'covu@net.test' } }, dl404, jest.fn());
+      expect(dl404.statusCode).toBe(404);
+
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(m3Rfq);
+      jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValue(unevalNet);
+      const dl403 = makeRes();
+      await rfqController.downloadRFQ({ params: { id: 'rfq-m3-cov' }, user: { role: 'vendor', email: 'covu@net.test' } }, dl403, jest.fn());
+      expect(dl403.statusCode).toBe(403);
+      expect(dl403.body.evaluationRequired).toBe(true);
+      expect(dl403.body.creditCharged).toBe(0);
+
+      jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValue(lowNet);
+      const dl403Low = makeRes();
+      await rfqController.downloadRFQ({ params: { id: 'rfq-m3-cov' }, user: { role: 'vendor', email: 'covl@net.test' } }, dl403Low, jest.fn());
+      expect(dl403Low.statusCode).toBe(403);
+      expect(dl403Low.body.evaluationScoreBelowThreshold).toBe(true);
+
+      const prev403 = makeRes();
+      await rfqController.generateEmailPreview({ params: { id: 'rfq-m3-cov' }, query: {}, user: { role: 'vendor', email: 'covl@net.test' } }, prev403, jest.fn());
+      expect(prev403.statusCode).toBe(403);
+
+      jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValue(unevalNet);
+      const prev403Eval = makeRes();
+      await rfqController.generateEmailPreview({ params: { id: 'rfq-m3-cov' }, query: {}, user: { role: 'vendor', email: 'covu@net.test' } }, prev403Eval, jest.fn());
+      expect(prev403Eval.statusCode).toBe(403);
+      expect(prev403Eval.body.evaluationRequired).toBe(true);
+
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(null);
+      const prev404 = makeRes();
+      await rfqController.generateEmailPreview({ params: { id: 'missing' }, query: {}, user: { role: 'vendor', email: 'covu@net.test' } }, prev404, jest.fn());
+      expect(prev404.statusCode).toBe(404);
+
+      const sanitized = rfqController.applyVendorBuyerPrivacy(m3Rfq, unevalNet);
+      expect(sanitized.mode3EvaluationRequired).toBe(true);
+      expect(sanitized.canDownloadRfq).toBe(false);
+
+      // storeService releaseMode3VendorInvitesIfEligible edge branches (missing vendor, private, DB error fallback, non-matching policy, already-claimed)
+      expect((await storeService.releaseMode3VendorInvitesIfEligible(null)).releasedCount).toBe(0);
+      expect((await storeService.releaseMode3VendorInvitesIfEligible('missing-v')).releasedCount).toBe(0);
+      expect(storeService.isRfqDeadlinePassedOrClosed(null)).toBe(true);
+      expect(storeService.isRfqDeadlinePassedOrClosed({ status: 'Quotes Pending', targetDeliveryDate: 'invalid-date' })).toBe(false);
+      expect(storeService.resolveMode3VendorEvaluation(null).score).toBeNull();
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ ...lowNet, id: 'vd-cov-db' });
+      jest.spyOn(domainQueries, 'getRFQsFromDB').mockRejectedValueOnce(new Error('DB transient'));
+      const origRfqs = storeService.rfqs;
+      try {
+        storeService.rfqs = [
+          { ...m3Rfq, id: 'rfq-m3-skip-1', mode3ProcucevDispatchPolicy: 'invalid' },
+          { ...m3Rfq, id: 'rfq-m3-skip-2', assignedVendors: [{ id: 'other' }] },
+          { ...m3Rfq, id: 'rfq-m3-skip-3', mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND, assignedVendors: [{ id: 'vd-cov-db' }] },
+          { ...m3Rfq, id: 'rfq-m3-skip-4', mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND, mode3InviteDispatchedVendorIds: ['vd-cov-db'], assignedVendors: [{ id: 'vd-cov-db' }] },
+        ];
+        jest.spyOn(domainQueries, 'getEvaluationsForVendorFromDB').mockResolvedValue([
+          { id: 'ev-low', vendorId: 'vd-cov-db', overallScore: 70, status: 'Disqualified', updatedAt: '2026-12-28T10:00:00Z' },
+        ]);
+        const skipRes = await storeService.releaseMode3VendorInvitesIfEligible('vd-cov-db');
+        expect(skipRes.releasedCount).toBe(0);
+        expect(skipRes.skippedCount).toBeGreaterThanOrEqual(2);
+      } finally {
+        storeService.rfqs = origRfqs;
+      }
+
+      // storeService unlockRFQForVendor low score branch
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(lowNet);
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(m3Rfq);
+      const lowUnlock = await storeService.unlockRFQForVendor('vd-cov-l', 'rfq-m3-cov');
+      expect(lowUnlock.statusCode).toBe(403);
+      expect(lowUnlock.evaluationScoreBelowThreshold).toBe(true);
+
+      // storeService emailRFQToMatchedVendors eval-request path for assignedVendors + mailer failure
+      jest.spyOn(mailerService, 'sendMode3EvalRequestEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(storeService, 'selectVendorsForRFQEmail').mockReturnValue([]);
+      const efAssignedRfq = {
+        id: 'rfq-ef-asg',
+        rfqNumber: 'RFQ-EF-ASG',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND,
+        assignedVendors: [{ ...unevalNet, id: 'vd-ef-asg', email: 'efasg@net.test' }],
+      };
+      expect(storeService.emailRFQToMatchedVendors(efAssignedRfq)).toBe(0);
+
+      // rfqChaserScheduler Mode 3 paused branches under non-test NODE_ENV
+      const savedNodeEnv = process.env.NODE_ENV;
+      const savedSms = process.env.CHASER_SMS_ENABLED;
+      const savedWa = process.env.CHASER_WHATSAPP_ENABLED;
+      try {
+        process.env.NODE_ENV = 'production';
+        process.env.CHASER_SMS_ENABLED = 'true';
+        process.env.CHASER_WHATSAPP_ENABLED = 'true';
+        const efRfq = { ...m3Rfq, mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND, quotes: [] };
+        const netVendor = { ...unevalNet, phone: '9876543210' };
+        const waRes = await rfqChaserScheduler._dispatchWhatsApp(efRfq, netVendor);
+        expect(waRes.reason).toBe('mode3_evaluation_pending');
+        const smsRes = await rfqChaserScheduler._dispatchSms(efRfq, netVendor);
+        expect(smsRes.reason).toBe('mode3_evaluation_pending');
+        const mailRes = await rfqChaserScheduler._dispatchReminderEmail(efRfq, netVendor);
+        expect(mailRes.reason).toBe('mode3_evaluation_pending');
+        const obdVoiceService = require('../src/services/obdVoiceService');
+        const obdCallRules = require('../src/services/obdCallRules');
+        jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
+        const origAutoCallsEnv = process.env.OBD_AUTO_REMINDER_CALLS;
+        process.env.OBD_AUTO_REMINDER_CALLS = 'true';
+        jest.spyOn(obdCallRules, 'getRules').mockReturnValue({ rules: [], error: null });
+        jest.spyOn(obdCallRules, 'getCallHours').mockReturnValue({ window: {}, error: null });
+        try {
+          const callRes = await rfqChaserScheduler._prepareCall(efRfq, netVendor);
+          expect(callRes.result.reason).toBe('mode3_evaluation_pending');
+        } finally {
+          if (origAutoCallsEnv === undefined) delete process.env.OBD_AUTO_REMINDER_CALLS; else process.env.OBD_AUTO_REMINDER_CALLS = origAutoCallsEnv;
+        }
+        // Cover _isMode3FollowUpPaused / _isMode3FollowUpPausedSync error catch paths
+        jest.spyOn(storeService, 'evaluateMode3VendorAccessAsync').mockRejectedValueOnce(new Error('boom'));
+        const errWaRes = await rfqChaserScheduler._dispatchWhatsApp(efRfq, { ...netVendor, phone: null });
+        expect(errWaRes.skipped).toBe(true);
+        jest.spyOn(storeService, 'evaluateMode3VendorAccess').mockImplementationOnce(() => { throw new Error('sync boom'); });
+        expect(() => rfqChaserScheduler.scheduleVendorChaser(efRfq, netVendor)).not.toThrow();
+      } finally {
+        process.env.NODE_ENV = savedNodeEnv;
+        if (savedSms === undefined) delete process.env.CHASER_SMS_ENABLED; else process.env.CHASER_SMS_ENABLED = savedSms;
+        if (savedWa === undefined) delete process.env.CHASER_WHATSAPP_ENABLED; else process.env.CHASER_WHATSAPP_ENABLED = savedWa;
+      }
+    });
   });
 });
