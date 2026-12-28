@@ -76,27 +76,23 @@ async function buildBuyerOwnershipContext(user) {
   const resolvedOrgId = await resolveBuyerOrgIdForScope(user, buyerAccount);
   const buyerScope = buyerScopeIdsFor(user, buyerAccount, resolvedOrgId);
   const buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
-  const userPhoneDigits = String(user.mobile || user.phone || '').replace(/\D/g, '').slice(-10);
-  const userOrgId = resolvedOrgId || user.orgId;
-  let allOwnAccountIds = [];
-  if (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function' && user.email) {
+  let canonicalOwnerIds = [];
+  if (typeof buyerDashboardQueries.resolveBuyerScope === 'function') {
     try {
-      const ownAccounts = await domainQueries.getBuyerAccountsByEmailFromDB(user.email);
-      const matchingAccounts = ownAccounts.filter(Boolean).filter((acc) => {
-        if (buyerAccount && acc.id === buyerAccount.id) return true;
-        if (userOrgId && acc.organizationId && acc.organizationId !== userOrgId) return false;
-        const accDigits = String(acc.mobileNumber || '').replace(/\D/g, '').slice(-10);
-        return !(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+      const canonicalScope = await buyerDashboardQueries.resolveBuyerScope(user, '', {
+        resolveBuyerAccount: async () => buyerAccount,
       });
-      allOwnAccountIds = matchingAccounts.flatMap((acc) => [acc.id, acc.organizationId]);
+      if (Array.isArray(canonicalScope?.ownerIds)) {
+        canonicalOwnerIds = canonicalScope.ownerIds;
+      }
     } catch (err) {
-      logger.warn('Failed to load all buyer accounts for ownership scope; continuing with the single resolved account', {
+      logger.warn('Failed to resolve canonical buyer scope for ownership context; continuing with resolved account', {
         error: err,
       }, 'VENDOR_CONTROLLER');
     }
   }
   const scopeSet = new Set(
-    [...buyerScope, ...allOwnAccountIds]
+    [...buyerScope, ...canonicalOwnerIds]
       .map((id) => String(id || '').trim().toLowerCase())
       .filter(Boolean)
   );
