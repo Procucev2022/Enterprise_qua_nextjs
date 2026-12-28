@@ -1322,6 +1322,12 @@ export default function OpportunityFeed({
     const buyerCompanyLogo = canViewBuyer ? ((rfqRecord as any)?.buyerLogo ?? null) : null;
     // For public RFQs, require download. For direct RFQs, download is not required.
     // isDownloaded should only be true if: (1) it's direct (no download needed), (2) it's already unlocked, or (3) already submitted
+    const mode3EvalRequired = Boolean(
+      opp.mode3EvaluationRequired === true ||
+      opp.canDownloadRfq === false ||
+      rfqRecord?.mode3EvaluationRequired === true ||
+      rfqRecord?.canDownloadRfq === false
+    );
     const isDownloaded = isDirectClient || isUnlockedInStore || isUnlockedLocally || isSubmitted;
     // requiresDownload gate: Public RFQs and Mode 2 Procucev network RFQs need download; direct buyer RFQs don't require it
     const requiresDownload = (isPublicMode || (isMode2 && !isDirect)) && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
@@ -1477,6 +1483,17 @@ export default function OpportunityFeed({
                 label={UI_STRINGS.loadingStates.messages.subscription}
                 className="px-2.5 text-slate-400"
               />
+            ) : mode3EvalRequired ? (
+              <button
+                type="button"
+                data-testid={`complete-eval-first-${opp.rfqNumber}`}
+                onClick={() => router.push('/vendor/qualification-form')}
+                className="btn btn-primary btn-xs font-bold inline-flex items-center justify-center px-2.5 py-1 text-[11px] rounded-lg shadow-2xs bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                title="1. Complete Evaluation -> 2. Download RFQ/BOQ -> 3. Submit Quote"
+                aria-label="Complete Evaluation First"
+              >
+                <span>Complete Evaluation First</span>
+              </button>
             ) : isLocked ? (
               <button
                 onClick={openUpgradeModal}
@@ -1504,24 +1521,26 @@ export default function OpportunityFeed({
                 <span>Submit Quote</span>
               </button>
             )}
-            <button
-              type="button"
-              disabled={opp.status === 'Closed' || opp.status === 'Expired'}
-              onClick={() => handleDownloadRfq(opp)}
-              className={`btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 rounded-lg shadow-2xs ${
-                opp.status === 'Closed' || opp.status === 'Expired'
-                  ? 'opacity-40 cursor-not-allowed'
-                  : 'hover:bg-slate-100 cursor-pointer'
-              }`}
-              title={
-                opp.status === 'Closed' || opp.status === 'Expired'
-                  ? 'Closed RFQs cannot be downloaded'
-                  : 'Download RFQ Technical BOQ Spreadsheet on Email'
-              }
-              aria-label="Download RFQ"
-            >
-              <Download size={13} />
-            </button>
+            {!mode3EvalRequired && (
+              <button
+                type="button"
+                disabled={opp.status === 'Closed' || opp.status === 'Expired'}
+                onClick={() => handleDownloadRfq(opp)}
+                className={`btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 rounded-lg shadow-2xs ${
+                  opp.status === 'Closed' || opp.status === 'Expired'
+                    ? 'opacity-40 cursor-not-allowed'
+                    : 'hover:bg-slate-100 cursor-pointer'
+                }`}
+                title={
+                  opp.status === 'Closed' || opp.status === 'Expired'
+                    ? 'Closed RFQs cannot be downloaded'
+                    : 'Download RFQ Technical BOQ Spreadsheet on Email'
+                }
+                aria-label="Download RFQ"
+              >
+                <Download size={13} />
+              </button>
+            )}
             <button
               onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
               className="btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 hover:bg-slate-100 rounded-lg shadow-2xs cursor-pointer"

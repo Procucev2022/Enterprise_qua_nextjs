@@ -2010,6 +2010,9 @@ async function reviewCriterionRemark(req, res, next) {
           const idx = storeService.vendors.findIndex((v) => v && v.id === syncedVendor.id);
           if (idx >= 0) storeService.vendors[idx] = syncedVendor;
         }
+        if (typeof storeService.releaseMode3VendorInvitesIfEligible === 'function') {
+          await storeService.releaseMode3VendorInvitesIfEligible(syncedVendor.id, { trigger: 'admin_cm_override' });
+        }
       }
     } catch (syncErr) {
       logger.warn('Failed to sync reviewed evaluation score to vendor record', {

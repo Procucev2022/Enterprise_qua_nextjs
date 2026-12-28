@@ -70,6 +70,8 @@ const {
   isMode3SourcingMode,
   normalizeMode3DispatchPolicy,
   evaluateMode3ProcucevVendorPolicy,
+  MODE3_DISPATCH_POLICY,
+  MODE3_BLOCK_REASONS,
   MODE3_MIN_EVAL_SCORE,
   STORE_HYDRATION_READ_LIMITS,
   DEFAULT_CURRENCY,
@@ -3494,6 +3496,30 @@ class StoreService {
       };
     }
 
+    if (
+      isMode3SourcingMode(rfq) &&
+      typeof this.evaluateMode3VendorAccessAsync === 'function'
+    ) {
+      const mode3Access = await this.evaluateMode3VendorAccessAsync(rfq, vendor);
+      if (!mode3Access.canDownloadRfq) {
+        const isEvalRequired = mode3Access.blockReason === MODE3_BLOCK_REASONS.EVALUATION_REQUIRED;
+        return {
+          success: false,
+          statusCode: 403,
+          unauthorized: true,
+          blockReason: mode3Access.blockReason,
+          evaluationRequired: isEvalRequired,
+          evaluationScoreBelowThreshold: !isEvalRequired,
+          evaluationScore: mode3Access.score,
+          minimumScore: MODE3_MIN_EVAL_SCORE,
+          creditCharged: 0,
+          error: isEvalRequired
+            ? `Complete your 360° supplier evaluation (score above ${MODE3_MIN_EVAL_SCORE}%) before downloading this RFQ.`
+            : 'This RFQ is not available for download based on your current supplier evaluation.',
+        };
+      }
+    }
+
     const creditInfo = this.getVendorRfqCredits(vendor.id);
 
     if (isAlreadyUnlocked) {
@@ -6338,7 +6364,8 @@ class StoreService {
     for (const vendor of Array.isArray(vendors) ? vendors : []) {
       const resolved = vendor && vendor.id ? this.getVendorById(vendor.id, 'all') : null;
       if (isVendorInactive(resolved || vendor)) continue;
-      if (!this.evaluateMode3VendorAccess(rfq, resolved || vendor).shouldDispatchInvite) continue;
+      const mode3Access = this.evaluateMode3VendorAccess(rfq, resolved || vendor);
+      if (!mode3Access.shouldDispatchInvite) continue;
       const recipientEmail = resolveVendorEmail(vendor);
       if (!recipientEmail || !EMAIL_REGEX.test(recipientEmail)) continue;
 
@@ -6400,6 +6427,7 @@ class StoreService {
           ? { addedByBuyerCompany: resolvedVendor.addedByBuyerCompany || vendor.addedByBuyerCompany }
           : {}),
         isBuyerUploaded,
+        ...(mode3Access.shouldSendTeaserInvite ? { mode3TeaserOnly: true } : {}),
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
         inviteChannel: routing.channel,
@@ -6422,6 +6450,7 @@ class StoreService {
         senderMailbox: routing.replyTo || null,
         replyToQuoteAllowed: routing.replyToQuoteAllowed,
         isBuyerUploaded,
+        ...(mode3Access.shouldSendTeaserInvite ? { mode3TeaserOnly: true } : {}),
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
         freeCreditsRemaining: creditInfo.freeCreditsRemaining,
@@ -9113,27 +9142,53 @@ class StoreService {
   }
 
   /**
-   * Resolves the latest evaluation score & status for a vendor from in-memory evaluations
-   * (or optionally D1 when storage is configured and async lookup is requested).
+   * Resolves the latest completed (or newest pending-review/incomplete) evaluation
+   * for a vendor across the platform (not buyer-scoped, not highest historical score).
    */
   resolveMode3VendorEvaluation(vendor, evalRows = null) {
-    if (!vendor || typeof vendor !== 'object') return { score: null, status: null };
+    if (!vendor || typeof vendor !== 'object') {
+      return { score: null, status: null, evaluationCompleted: undefined, manualReviewRequired: false, pendingReview: false };
+    }
     const vid = String(vendor.id || '').trim().toLowerCase();
     const list = Array.isArray(evalRows)
       ? evalRows
       : (Array.isArray(this.evaluations) ? this.evaluations : []);
     if (vid) {
-      const match = list.find((ev) => ev && String(ev.vendorId || '').trim().toLowerCase() === vid);
-      if (match) {
+      const matches = list
+        .filter((ev) => ev && String(ev.vendorId || '').trim().toLowerCase() === vid)
+        .sort((a, b) => {
+          const tsA = Date.parse(a.updatedAt || a.updated_at || a.submissionDate || a.createdAt || a.created_at || 0) || 0;
+          const tsB = Date.parse(b.updatedAt || b.updated_at || b.submissionDate || b.createdAt || b.created_at || 0) || 0;
+          if (tsB !== tsA) return tsB - tsA;
+          return String(b.id || '').localeCompare(String(a.id || ''));
+        });
+      if (matches.length > 0) {
+        const match = matches[0];
+        const hasPendingRemark = Array.isArray(match.questionBreakdown) &&
+          match.questionBreakdown.some((q) => q && String(q.remark_status || '').trim().toUpperCase() === 'PENDING_REVIEW');
+        const pendingReview = Boolean(
+          match.pendingReview === true ||
+          match.manual_review_required === true ||
+          match.manualReviewRequired === true ||
+          hasPendingRemark ||
+          String(match.status || '').trim().toLowerCase() === 'pending_review' ||
+          String(match.status || '').trim().toLowerCase() === 'pending review'
+        );
         return {
           score: match.overallScore,
           status: match.status || null,
+          evaluationCompleted: match.evaluationCompleted,
+          manualReviewRequired: Boolean(match.manual_review_required || match.manualReviewRequired),
+          pendingReview,
         };
       }
     }
     return {
       score: vendor.evaluationScore,
       status: vendor.evaluationStatus || null,
+      evaluationCompleted: vendor.evaluationCompleted,
+      manualReviewRequired: Boolean(vendor.manual_review_required || vendor.manualReviewRequired),
+      pendingReview: Boolean(vendor.pendingReview),
     };
   }
 
@@ -9143,14 +9198,189 @@ class StoreService {
   evaluateMode3VendorAccess(rfq, vendor, { evalRows = null } = {}) {
     const resolvedVendor = vendor && vendor.id ? (this.getVendorById(vendor.id, 'all') || vendor) : vendor;
     const isProcucevNetwork = Boolean(resolvedVendor && this.isProcucevVendor(resolvedVendor));
-    const { score, status } = this.resolveMode3VendorEvaluation(resolvedVendor, evalRows);
+    const { score, status, evaluationCompleted, manualReviewRequired, pendingReview } = this.resolveMode3VendorEvaluation(resolvedVendor, evalRows);
     return evaluateMode3ProcucevVendorPolicy({
       rfq,
       vendor: resolvedVendor,
       evaluationScore: score,
       evaluationStatus: status,
+      evaluationCompleted,
+      manualReviewRequired,
+      pendingReview,
       isProcucevNetwork,
     });
+  }
+
+  /**
+   * True when an RFQ is closed/cancelled/awarded/expired or its target/closing deadline has passed in IST (9A).
+   */
+  isRfqDeadlinePassedOrClosed(rfq, nowMs = Date.now()) {
+    if (!rfq || typeof rfq !== 'object') return true;
+    const status = String(rfq.status || '').trim().toLowerCase();
+    if (['closed', 'expired', 'cancelled', 'canceled', 'awarded', 'po generated'].includes(status) || rfq.poFinalised === true) {
+      return true;
+    }
+    const deadlineRaw = rfq.deadline || rfq.closingDate || rfq.targetDeliveryDate || null;
+    if (deadlineRaw) {
+      const trimmed = String(deadlineRaw).trim();
+      // Date-only YYYY-MM-DD closes at IST end-of-day (23:59:59.999+05:30), not UTC midnight/end-of-day.
+      const parsed = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+        ? Date.parse(`${trimmed}T23:59:59.999+05:30`)
+        : Date.parse(trimmed);
+      if (Number.isFinite(parsed) && parsed < nowMs) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Single idempotent deferred-release helper (3A / 4A / 9A / 10A).
+   * Called whenever a vendor evaluation completes or an Admin/CM overrides a score.
+   * Queries D1/PG directly when storage is configured so cold Worker isolates see all open Mode 3 RFQs,
+   * and claims each (rfq, vendor) release atomically via updateRFQDurably (no lost updates under concurrency).
+   * - evaluate_and_send: sends deferred RFQ invite email ONCE + resumes the 4 follow-up cadences.
+   * - direct_send_and_evaluate: sends full (non-teaser) RFQ invite email + resumes the 4 follow-up cadences ONCE.
+   * Saving 85 -> 90 is a no-op (0 duplicate invites / chasers).
+   */
+  async releaseMode3VendorInvitesIfEligible(vendorId, { trigger = 'evaluation_update' } = {}) {
+    if (!vendorId) return { releasedCount: 0, skippedCount: 0 };
+    const normVendorId = String(vendorId).trim().toLowerCase();
+    const vendor = this.getVendorById(vendorId, 'all') ||
+      (pool.hasStorage() && typeof this.getVendorByIdWithDBFallback === 'function'
+        ? await this.getVendorByIdWithDBFallback(vendorId, 'all').catch(() => null)
+        : null);
+    if (!vendor || !this.isProcucevVendor(vendor) || isVendorInactive(vendor)) {
+      return { releasedCount: 0, skippedCount: 0 };
+    }
+
+    let rfqList = Array.isArray(this.rfqs) ? this.rfqs : [];
+    if (pool.hasStorage() && typeof domainQueries.getRFQsFromDB === 'function') {
+      try {
+        const dbRfqs = await domainQueries.getRFQsFromDB(null, 500);
+        if (Array.isArray(dbRfqs) && dbRfqs.length > 0) rfqList = dbRfqs;
+      } catch (err) {
+        logger.warn('Mode 3 deferred release DB lookup failed; falling back to in-memory rfqs', {
+          vendorId: vendor.id,
+          error: err?.message,
+        }, 'STORE_SERVICE');
+      }
+    }
+
+    let releasedCount = 0;
+    let skippedCount = 0;
+
+    for (const rfq of rfqList) {
+      if (!isMode3SourcingMode(rfq)) continue;
+      const policy = String(rfq?.mode3ProcucevDispatchPolicy || '').trim().toLowerCase();
+      if (
+        policy !== MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND &&
+        policy !== MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE
+      ) {
+        continue;
+      }
+
+      const assigned = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
+      const assignedMatch = assigned.find((entry) =>
+        entry && (
+          String(entry.id || entry.vendorId || '').trim().toLowerCase() === normVendorId ||
+          (vendor.email && String(entry.email || entry.corporateEmail || '').trim().toLowerCase() === String(vendor.email).trim().toLowerCase())
+        )
+      );
+      if (!assignedMatch) continue;
+
+      if (this.isRfqDeadlinePassedOrClosed(rfq)) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const dispatchedSet = Array.isArray(rfq.mode3InviteDispatchedVendorIds)
+        ? rfq.mode3InviteDispatchedVendorIds.map((x) => String(x || '').trim().toLowerCase())
+        : [];
+      if (dispatchedSet.includes(normVendorId) || Boolean(assignedMatch.mode3InviteDispatchedAt)) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const access = await this.evaluateMode3VendorAccessAsync(rfq, vendor);
+      if (!access.passedThreshold) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const dispatchedAt = new Date().toISOString();
+      let claimed = false;
+      if (pool.hasStorage() && typeof this.updateRFQDurably === 'function') {
+        await this.updateRFQDurably(rfq.id, (current) => {
+          const curDispatched = Array.isArray(current.mode3InviteDispatchedVendorIds) ? current.mode3InviteDispatchedVendorIds : [];
+          const curAssigned = Array.isArray(current.assignedVendors) ? [...current.assignedVendors] : [];
+          const matchIdx = curAssigned.findIndex((entry) =>
+            entry && (
+              String(entry.id || entry.vendorId || '').trim().toLowerCase() === normVendorId ||
+              (vendor.email && String(entry.email || entry.corporateEmail || '').trim().toLowerCase() === String(vendor.email).trim().toLowerCase())
+            )
+          );
+          if (
+            curDispatched.some((x) => String(x || '').trim().toLowerCase() === normVendorId) ||
+            (matchIdx >= 0 && curAssigned[matchIdx]?.mode3InviteDispatchedAt)
+          ) {
+            return null;
+          }
+          claimed = true;
+          if (matchIdx >= 0) {
+            curAssigned[matchIdx] = { ...curAssigned[matchIdx], mode3InviteDispatchedAt: dispatchedAt };
+          }
+          return {
+            mode3InviteDispatchedVendorIds: Array.from(new Set([...curDispatched, vendor.id])),
+            assignedVendors: curAssigned,
+          };
+        }).catch((err) => {
+          logger.warn('Failed to atomically claim Mode 3 deferred invite marker', { rfqId: rfq.id, vendorId: vendor.id, error: err?.message }, 'STORE_SERVICE');
+          claimed = false;
+        });
+      } else {
+        claimed = true;
+        rfq.mode3InviteDispatchedVendorIds = Array.from(new Set([...(Array.isArray(rfq.mode3InviteDispatchedVendorIds) ? rfq.mode3InviteDispatchedVendorIds : []), vendor.id]));
+        assignedMatch.mode3InviteDispatchedAt = dispatchedAt;
+      }
+
+      if (!claimed) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const recipientEmail = resolveVendorEmail(vendor);
+      if (recipientEmail && EMAIL_REGEX.test(recipientEmail)) {
+        const creditInfo = this.checkVendorQuotationEligibility(vendor);
+        await mailerService.sendRfqInviteEmail(recipientEmail, {
+          rfq,
+          recipientName: vendor.contactPerson || vendor.name,
+          freeCreditsRemaining: creditInfo.freeCreditsRemaining,
+          isSubscribed: creditInfo.isSubscribed,
+          vendor,
+          isBuyerUploaded: false,
+        }).catch((err) => {
+          logger.warn('Deferred Mode 3 RFQ invite email failed', { rfqId: rfq.id, vendorId: vendor.id, error: err?.message }, 'STORE_SERVICE');
+        });
+      }
+
+      if (rfqChaserScheduler && typeof rfqChaserScheduler.scheduleRFQChasers === 'function') {
+        rfqChaserScheduler.scheduleRFQChasers(
+          rfq,
+          [vendor],
+          (v) => this.checkVendorQuotationEligibility(v)
+        );
+      }
+
+      releasedCount += 1;
+      logger.info('Released deferred Mode 3 invite & resumed chasers', {
+        rfqId: rfq.id,
+        rfqNumber: rfq.rfqNumber,
+        vendorId: vendor.id,
+        policy,
+        trigger,
+      }, 'STORE_SERVICE');
+    }
+
+    return { releasedCount, skippedCount };
   }
 
   /**
@@ -9170,7 +9400,7 @@ class StoreService {
       typeof domainQueries.getEvaluationsForVendorFromDB === 'function'
     ) {
       try {
-        evalRows = await domainQueries.getEvaluationsForVendorFromDB(resolvedVendor.id, 1);
+        evalRows = await domainQueries.getEvaluationsForVendorFromDB(resolvedVendor.id, 20);
       } catch (err) {
         logger.warn('Mode 3 evaluation lookup failed; falling back to vendor snapshot', {
           vendorId: resolvedVendor.id,
@@ -11355,7 +11585,26 @@ class StoreService {
     for (const vendor of recipients) {
       if (vendor.email && !allEmails.has(vendor.email.toLowerCase())) {
         const resolvedVendor = (vendor.id ? this.getVendorById(vendor.id, 'all') : null) || vendor;
-        if (!this.evaluateMode3VendorAccess(rfq, resolvedVendor).shouldDispatchInvite) continue;
+        const mode3Access = this.evaluateMode3VendorAccess(rfq, resolvedVendor);
+        if (!mode3Access.shouldDispatchInvite) {
+          if (mode3Access.shouldSendEvalRequestEmail && typeof mailerService.sendMode3EvalRequestEmail === 'function') {
+            const evalSentSet = Array.isArray(rfq.mode3EvalRequestSentVendorIds) ? rfq.mode3EvalRequestSentVendorIds : [];
+            const vKey = String(resolvedVendor.id || vendor.id || vendor.email).trim().toLowerCase();
+            if (!evalSentSet.includes(vKey)) {
+              rfq.mode3EvalRequestSentVendorIds = [...evalSentSet, vKey];
+              this._background(
+                mailerService.sendMode3EvalRequestEmail({
+                  to: vendor.email,
+                  recipientName: vendor.contactPerson || vendor.name,
+                  vendorName: vendor.name,
+                }),
+                'Failed to send Mode 3 double-blind evaluation request email',
+                { deliveryChannel: 'email', operation: 'mode3-eval-request', rfqId: rfq.id, vendorId: resolvedVendor.id }
+              );
+            }
+          }
+          continue;
+        }
         allEmails.add(vendor.email.toLowerCase());
         const creditInfo = this.checkVendorQuotationEligibility(resolvedVendor);
         const isBuyerUploaded = this.isBuyerUploaded(resolvedVendor);
@@ -11381,6 +11630,7 @@ class StoreService {
             inviteChannel: routing.channel,
             inviteOrigin: routing.origin,
             replyToQuoteAllowed: routing.replyToQuoteAllowed,
+            ...(mode3Access.shouldSendTeaserInvite ? { mode3TeaserOnly: true } : {}),
             messageId: inviteRecord?.inviteMessageId,
           }),
           'Failed to email RFQ invite to matched vendor',
@@ -11399,7 +11649,26 @@ class StoreService {
       if (vendor.email && !allEmails.has(vendor.email.toLowerCase())) {
         const resolvedVendor = this.getVendorById(vendor.id || vendor.email, 'all') || vendor;
         if (isVendorInactive(resolvedVendor)) continue;
-        if (!this.evaluateMode3VendorAccess(rfq, resolvedVendor).shouldDispatchInvite) continue;
+        const mode3Access = this.evaluateMode3VendorAccess(rfq, resolvedVendor);
+        if (!mode3Access.shouldDispatchInvite) {
+          if (mode3Access.shouldSendEvalRequestEmail && typeof mailerService.sendMode3EvalRequestEmail === 'function') {
+            const evalSentSet = Array.isArray(rfq.mode3EvalRequestSentVendorIds) ? rfq.mode3EvalRequestSentVendorIds : [];
+            const vKey = String(resolvedVendor.id || vendor.id || vendor.email).trim().toLowerCase();
+            if (!evalSentSet.includes(vKey)) {
+              rfq.mode3EvalRequestSentVendorIds = [...evalSentSet, vKey];
+              this._background(
+                mailerService.sendMode3EvalRequestEmail({
+                  to: vendor.email,
+                  recipientName: vendor.contactPerson || vendor.name,
+                  vendorName: vendor.name,
+                }),
+                'Failed to send Mode 3 double-blind evaluation request email',
+                { deliveryChannel: 'email', operation: 'mode3-eval-request', rfqId: rfq.id, vendorId: resolvedVendor.id }
+              );
+            }
+          }
+          continue;
+        }
         allEmails.add(vendor.email.toLowerCase());
         const creditInfo = this.checkVendorQuotationEligibility(resolvedVendor);
         const isBuyerUploaded = this.isBuyerUploaded(resolvedVendor);
@@ -11432,6 +11701,7 @@ class StoreService {
             inviteChannel: routing.channel,
             inviteOrigin: routing.origin,
             replyToQuoteAllowed: routing.replyToQuoteAllowed,
+            ...(mode3Access.shouldSendTeaserInvite ? { mode3TeaserOnly: true } : {}),
             messageId: inviteRecord?.inviteMessageId,
           }),
           'Failed to email RFQ invite to assigned vendor',
@@ -12011,6 +12281,9 @@ class StoreService {
         }
         const vIdx = this.vendors.findIndex((v) => v && v.id === updatedVendor.id);
         if (vIdx >= 0) this.vendors[vIdx] = updatedVendor;
+      }
+      if (savedEvaluation.vendorId && typeof this.releaseMode3VendorInvitesIfEligible === 'function') {
+        await this.releaseMode3VendorInvitesIfEligible(savedEvaluation.vendorId, { trigger: 'evaluation_created' });
       }
     } catch (syncErr) {
       logger.warn('Failed to sync evaluation score to vendor record', { error: syncErr.message, vendorId: savedEvaluation.vendorId }, 'STORE_SERVICE');

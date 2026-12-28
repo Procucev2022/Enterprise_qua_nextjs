@@ -65,6 +65,7 @@ const {
   RFQ_MODE_MAP,
   MODE3_BLOCK_REASONS,
   MODE3_MIN_EVAL_SCORE,
+  MODE3_DOUBLE_BLIND_COPY,
   VENDOR_ASSIGNMENT_LIMITS,
   EMAIL_REGEX,
   BUYER_FREE_TRIAL_RFQ_CREDITS,
@@ -4029,25 +4030,35 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   );
 
   // Validate Mode 3 Procucev Network evaluation gate before persisting an emailed quote.
-  // Double-blind: never include buyer identity in audit logs/details/return payload.
+  // Double-blind: never include buyer identity or numeric threshold in vendor-facing reply or audit logs.
   if (typeof storeService.evaluateMode3VendorAccessAsync === 'function') {
     const mode3Access = await storeService.evaluateMode3VendorAccessAsync(targetRfq, vendorRecord);
     if (!mode3Access.canSubmitQuote) {
-      const isEvalRequired = mode3Access.blockReason === MODE3_BLOCK_REASONS.EVALUATION_REQUIRED;
-      const reasonMsg = isEvalRequired
-        ? `Evaluation required (score > ${MODE3_MIN_EVAL_SCORE}%) before submitting a quote for ${targetRfq.rfqNumber}`
-        : `Evaluation score (${mode3Access.score}%) is not above ${MODE3_MIN_EVAL_SCORE}% threshold for ${targetRfq.rfqNumber}`;
-      logger.warn(`Vendor email quote blocked by Mode 3 evaluation policy: ${reasonMsg}`, {
+      const reasonMsg = MODE3_DOUBLE_BLIND_COPY.GENERIC_REJECTION_DETAIL;
+      logger.warn(`Vendor email quote blocked by Mode 3 evaluation policy`, {
         rfqNumber: targetRfq.rfqNumber,
         vendorId: vendorRecord.id,
         blockReason: mode3Access.blockReason,
         evaluationScore: mode3Access.score,
       }, 'EMAIL_GATEWAY');
       storeService.addAuditLog({
-        userEmail: message.fromAddress || SYSTEM_ACTOR_EMAIL,
-        action: `Quotation email from ${vendorRecord.name} for ${targetRfq.rfqNumber} blocked: ${mode3Access.blockReason}`,
+        userEmail: SYSTEM_ACTOR_EMAIL,
+        action: `Quotation email for ${targetRfq.rfqNumber} blocked by Mode 3 evaluation policy (${mode3Access.blockReason})`,
         rfqNumber: targetRfq.rfqNumber,
       });
+      if (typeof mailerService.sendMode3GenericRejectionEmail === 'function' && message.fromAddress) {
+        await mailerService.sendMode3GenericRejectionEmail({
+          to: message.fromAddress,
+          recipientName: vendorRecord.contactPerson || vendorRecord.name || null,
+          rfqNumber: targetRfq.rfqNumber,
+        }).catch((mailErr) => {
+          logger.warn('Failed to send Mode 3 generic rejection reply email', {
+            rfqNumber: targetRfq.rfqNumber,
+            vendorId: vendorRecord.id,
+            error: mailErr?.message,
+          }, 'EMAIL_GATEWAY');
+        });
+      }
       return {
         status: INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
         blockReason: mode3Access.blockReason,

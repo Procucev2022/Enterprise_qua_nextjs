@@ -3773,5 +3773,41 @@ describe('Modals.tsx', () => {
       render(<RFQFollowUpDeepDiveModal isOpen rfq={maskedMode1Rfq} onClose={jest.fn()} />);
       expect(screen.getByTestId('vendor-type-v-m1-masked')).toHaveTextContent('Procucev Vendors');
     });
+
+    it('shows Awaiting Evaluation bid status for Evaluate & Send Mode 3 Procucev vendors pending evaluation', () => {
+      const m3EvalFirstRfq = {
+        id: 'rfq-m3-awaiting',
+        rfqNumber: 'RFQ-M3-AWAIT',
+        title: 'Mode 3 Awaiting Eval',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: 'evaluate_and_send',
+        createdAt: '2026-12-27T10:00:00Z',
+        assignedVendors: [],
+        quotes: [],
+        followUpData: {
+          rfqNumber: 'RFQ-M3-AWAIT',
+          totalInvited: 1,
+          respondedCount: 0,
+          callStats: { total: 1, connected: 0 },
+          whatsappStats: { total: 1, delivered: 0, read: 0, replied: 0 },
+          smsStats: { total: 1, delivered: 0, clicked: 0 },
+          emailStats: { total: 1, delivered: 0, opened: 0 },
+          vendors: [
+            {
+              vendorId: 'v-m3-await',
+              vendorName: 'Procucev Verified Vendor #1',
+              isProcucevNetwork: true,
+              evaluationGateStatus: 'Awaiting Evaluation',
+              sms: { status: 'pending', lastAttempt: '' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+            },
+          ],
+        },
+      } as unknown as RFQItem;
+
+      render(<RFQFollowUpDeepDiveModal isOpen rfq={m3EvalFirstRfq} onClose={jest.fn()} />);
+      expect(screen.getByTestId('followup-bid-status-v-m3-await')).toHaveTextContent('Awaiting Evaluation');
+    });
   });
 });

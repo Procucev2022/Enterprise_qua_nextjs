@@ -14,6 +14,7 @@ const rfqController = require('../src/controllers/rfqController');
 const emailGatewayService = require('../src/services/emailGatewayService');
 const geminiService = require('../src/services/geminiService');
 const mailerService = require('../src/services/mailerService');
+const rfqChaserScheduler = require('../src/services/rfqChaserScheduler');
 const { INGESTION_OUTCOME } = require('../src/db/emailGatewayQueries');
 
 describe('Mode 3 Procucev Network dispatch/evaluation policy', () => {
@@ -241,7 +242,7 @@ describe('Mode 3 Procucev Network dispatch/evaluation policy', () => {
       };
       const vendor = { id: 'net-db-1', name: 'DB Net Vendor', source: 'procucev_network' };
       const okAccess = await storeService.evaluateMode3VendorAccessAsync(rfq, vendor);
-      expect(dbSpy).toHaveBeenCalledWith('net-db-1', 1);
+      expect(dbSpy).toHaveBeenCalledWith('net-db-1', 20);
       expect(okAccess.canSubmitQuote).toBe(true);
       expect(okAccess.score).toBe(88);
 
@@ -414,7 +415,288 @@ describe('Mode 3 Procucev Network dispatch/evaluation policy', () => {
       expect(lowOut.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
       expect(lowOut.blockReason).toBe(MODE3_BLOCK_REASONS.EVALUATION_SCORE_BELOW_THRESHOLD);
       expect(lowOut.detail).not.toContain('Hidden Buyer Ltd');
+      expect(lowOut.detail).not.toContain('80');
       expect(submitSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('1A-10A spec gap closure tests', () => {
+    test('1A & 2A: incomplete/pending eval with score>80 stays blocked; latest completed overrides earlier score', () => {
+      const evalFirstRfq = {
+        id: 'rfq-1a2a',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND,
+      };
+      // Incomplete evaluation even with score 95 stays blocked
+      expect(
+        evaluateMode3ProcucevVendorPolicy({
+          rfq: evalFirstRfq,
+          evaluationScore: 95,
+          evaluationCompleted: false,
+          isProcucevNetwork: true,
+        })
+      ).toMatchObject({ passedThreshold: false, canViewRfq: false, canDownloadRfq: false, followUpPaused: true });
+
+      // Pending review (< 95% match awaiting Admin/CM) stays blocked
+      expect(
+        evaluateMode3ProcucevVendorPolicy({
+          rfq: evalFirstRfq,
+          evaluationScore: 92,
+          manualReviewRequired: true,
+          isProcucevNetwork: true,
+        })
+      ).toMatchObject({ passedThreshold: false, pendingReview: true, canViewRfq: false, followUpPaused: true });
+
+      // Latest completed 75 overrides earlier 90 -> blocked
+      const vendor = { id: 'vd-latest-1', source: 'procucev_network' };
+      const res90to75 = storeService.evaluateMode3VendorAccess(evalFirstRfq, vendor, {
+        evalRows: [
+          { id: 'ev-1', vendorId: 'vd-latest-1', overallScore: 90, status: 'Approved', updatedAt: '2026-12-01T10:00:00Z' },
+          { id: 'ev-2', vendorId: 'vd-latest-1', overallScore: 75, status: 'Disqualified', updatedAt: '2026-12-10T10:00:00Z' },
+        ],
+      });
+      expect(res90to75.passedThreshold).toBe(false);
+      expect(res90to75.score).toBe(75);
+
+      // Latest completed 85 overrides earlier 70 -> unlocked
+      const res70to85 = storeService.evaluateMode3VendorAccess(evalFirstRfq, vendor, {
+        evalRows: [
+          { id: 'ev-1', vendorId: 'vd-latest-1', overallScore: 70, status: 'Disqualified', updatedAt: '2026-12-01T10:00:00Z' },
+          { id: 'ev-2', vendorId: 'vd-latest-1', overallScore: 85, status: 'Approved', updatedAt: '2026-12-10T10:00:00Z' },
+        ],
+      });
+      expect(res70to85.passedThreshold).toBe(true);
+      expect(res70to85.score).toBe(85);
+    });
+
+    test('3A & 9A: deferred release sends invite ONCE (85->90 no duplicate) and skips past-deadline RFQs', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      const inviteSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: true });
+      const chaserSpy = jest.spyOn(rfqChaserScheduler, 'scheduleRFQChasers').mockImplementation(() => {});
+      const vendor = { id: 'vd-rel-1', name: 'Rel Vendor', email: 'rel@net.test', source: 'procucev_network', status: 'ACTIVE', evaluationScore: 85 };
+      const openRfq = {
+        id: 'rfq-rel-open',
+        rfqNumber: 'RFQ-REL-OPEN',
+        title: 'Open Eval First',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND,
+        status: 'Quotes Pending',
+        targetDeliveryDate: '2099-06-01',
+        assignedVendors: [{ id: 'vd-rel-1', email: 'rel@net.test' }],
+      };
+      const expiredRfq = {
+        ...openRfq,
+        id: 'rfq-rel-exp',
+        rfqNumber: 'RFQ-REL-EXP',
+        targetDeliveryDate: '2020-01-01',
+        assignedVendors: [{ id: 'vd-rel-1', email: 'rel@net.test' }],
+      };
+      const origVendors = storeService.vendors;
+      const origRfqs = storeService.rfqs;
+      try {
+        storeService.vendors = [vendor, ...origVendors];
+        storeService.rfqs = [openRfq, expiredRfq, ...origRfqs];
+
+        const first = await storeService.releaseMode3VendorInvitesIfEligible('vd-rel-1', { trigger: 'admin_cm_override' });
+        expect(first.releasedCount).toBe(1);
+        expect(inviteSpy).toHaveBeenCalledTimes(1);
+        expect(inviteSpy.mock.calls[0][1].rfq.id).toBe('rfq-rel-open');
+        expect(chaserSpy).toHaveBeenCalledTimes(1);
+
+        // Subsequent score edit 85 -> 90 sends 0 duplicate invites
+        vendor.evaluationScore = 90;
+        const second = await storeService.releaseMode3VendorInvitesIfEligible('vd-rel-1', { trigger: 'admin_cm_override' });
+        expect(second.releasedCount).toBe(0);
+        expect(inviteSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        storeService.vendors = origVendors;
+        storeService.rfqs = origRfqs;
+      }
+    });
+
+    test('4A & 5A: double-blind eval-request, teaser email (no BOQ), and generic rejection reply (no 80/buyer)', () => {
+      const evalEmail = mailerService.buildMode3EvalRequestEmail({
+        to: 'net@vendor.test',
+        recipientName: 'Net Partner',
+      });
+      expect(evalEmail.html).toContain('/vendor/qualification-form');
+      expect(evalEmail.html).not.toContain('RFQ-');
+      expect(evalEmail.html).not.toContain('Secret Buyer');
+
+      const teaserEmail = mailerService.buildMode3TeaserInviteEmail('net@vendor.test', {
+        rfq: { rfqNumber: 'RFQ-TEASE-1', buyerCompany: 'Secret Buyer', extractedEntities: [{ itemName: 'Secret Pump', quantity: 5 }] },
+        vendor: { id: 'vd-t', source: 'procucev_network' },
+      });
+      expect(teaserEmail.html).toContain('No BOQ attachment');
+      expect(teaserEmail.html).not.toContain('Secret Pump');
+      expect(teaserEmail.html).not.toContain('Secret Buyer');
+
+      const rejEmail = mailerService.buildMode3GenericRejectionEmail({
+        to: 'net@vendor.test',
+        rfqNumber: 'RFQ-REJ-1',
+      });
+      expect(rejEmail.html).not.toContain('80');
+      expect(rejEmail.html).not.toContain('Secret Buyer');
+    });
+
+    test('4A, 5A & 7A: emailRFQToMatchedVendors sends eval-request (eval_first) & teaser (direct); unlockRFQForVendor returns 403 w/ 0 credits', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      const evalReqSpy = jest.spyOn(mailerService, 'sendMode3EvalRequestEmail').mockResolvedValue({ sent: true });
+      const inviteSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: true });
+      const unevalNet = { id: 'vd-e-0', name: 'Uneval', email: 'e0@net.test', source: 'procucev_network', status: 'ACTIVE', freeQuotationCredits: 5 };
+      jest.spyOn(storeService, 'selectVendorsForRFQEmail').mockReturnValue([unevalNet]);
+
+      const evalFirstRfq = {
+        id: 'rfq-ef-4a',
+        rfqNumber: 'RFQ-EF-4A',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND,
+        assignedVendors: [],
+      };
+      storeService.emailRFQToMatchedVendors(evalFirstRfq);
+      expect(evalReqSpy).toHaveBeenCalledTimes(1);
+      expect(inviteSpy).not.toHaveBeenCalled();
+
+      // Re-running does not send duplicate eval-request email
+      storeService.emailRFQToMatchedVendors(evalFirstRfq);
+      expect(evalReqSpy).toHaveBeenCalledTimes(1);
+
+      // Direct Send & Evaluate sets mode3TeaserOnly: true
+      const directRfq = {
+        id: 'rfq-ds-5a',
+        rfqNumber: 'RFQ-DS-5A',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE,
+        assignedVendors: [],
+      };
+      storeService.emailRFQToMatchedVendors(directRfq);
+      expect(inviteSpy).toHaveBeenCalledTimes(1);
+      expect(inviteSpy.mock.calls[0][1].mode3TeaserOnly).toBe(true);
+
+      // 7A: unlockRFQForVendor returns 403 with creditCharged: 0 before score > 80
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(unevalNet);
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(directRfq);
+      const unlockRes = await storeService.unlockRFQForVendor('vd-e-0', 'rfq-ds-5a');
+      expect(unlockRes.success).toBe(false);
+      expect(unlockRes.statusCode).toBe(403);
+      expect(unlockRes.creditCharged).toBe(0);
+      expect(unlockRes.blockReason).toBe(MODE3_BLOCK_REASONS.EVALUATION_REQUIRED);
+    });
+
+    test('8A: emailGatewayService sends generic X-Procucev-System rejection email without leaking 80 or buyer name', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      const rejMailSpy = jest.spyOn(mailerService, 'sendMode3GenericRejectionEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({ unitPrice: 100, totalPrice: 100 });
+      const rfq = {
+        id: 'rfq-8a-mail',
+        rfqNumber: 'RFQ-8A',
+        buyerCompany: 'Hidden Corp 8A',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE,
+        extractedEntities: [{ itemName: 'Valve', quantity: 1, unit: 'Nos' }],
+        quotes: [],
+      };
+      const out = await emailGatewayService.processVendorQuoteMessage(
+        { fromAddress: 'fail@net.test', subject: 'Quote RFQ-8A', bodyText: '100', messageId: '<8a@net.test>' },
+        rfq,
+        { id: 'vd-8a', name: 'Fail Net', email: 'fail@net.test', source: 'procucev_network', evaluationScore: 72, freeQuotationCredits: 5, quotedRfqIds: [] }
+      );
+      expect(out.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
+      expect(out.detail).not.toContain('80');
+      expect(out.detail).not.toContain('Hidden Corp 8A');
+      expect(rejMailSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('10A: follow-up scheduler skips unevaluated/<=80 Procucev vendors in both modes', () => {
+      const rfq = {
+        id: 'rfq-10a',
+        rfqNumber: 'RFQ-10A',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE,
+      };
+      const unevalNet = { id: 'vd-10a-u', name: 'Uneval', email: 'u@net.test', phone: '9876543210', source: 'procucev_network' };
+      const lowNet = { id: 'vd-10a-l', name: 'Low', email: 'l@net.test', phone: '9876543211', source: 'procucev_network', evaluationScore: 80 };
+      const evalAccessU = storeService.evaluateMode3VendorAccess(rfq, unevalNet);
+      const evalAccessL = storeService.evaluateMode3VendorAccess(rfq, lowNet);
+      expect(evalAccessU.followUpPaused).toBe(true);
+      expect(evalAccessL.followUpPaused).toBe(true);
+      expect(() => rfqChaserScheduler.scheduleVendorChaser(rfq, unevalNet)).not.toThrow();
+      expect(() => rfqChaserScheduler.scheduleRFQChasers(rfq, [unevalNet, lowNet])).not.toThrow();
+
+      // Buyer-facing followUpData shows Awaiting Evaluation in evaluate_and_send
+      const efRfq = {
+        id: 'rfq-10a-ef',
+        rfqNumber: 'RFQ-10A-EF',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND,
+        createdAt: '2026-12-27T10:00:00Z',
+        followUpData: {
+          rfqNumber: 'RFQ-10A-EF',
+          vendors: [{ vendorId: 'vd-10a-u', vendorName: 'Uneval', source: 'procucev_network' }],
+        },
+        quotes: [],
+      };
+      const dbMap = new Map([['vd-10a-u', unevalNet]]);
+      const redacted = rfqController.applyBuyerVendorContactVisibility(efRfq, { role: 'buyer', email: 'b@corp.test' }, dbMap);
+      expect(redacted.followUpData.vendors[0].evaluationGateStatus).toBe('Awaiting Evaluation');
+
+      // Legacy mode_3 RFQ without mode3ProcucevDispatchPolicy bypasses ALL new gates
+      const legacyRfq = { ...efRfq, id: 'rfq-legacy', rfqNumber: 'RFQ-LEGACY', mode3ProcucevDispatchPolicy: undefined };
+      expect(storeService.evaluateMode3VendorAccess(legacyRfq, unevalNet)).toMatchObject({
+        scoped: false,
+        canDownloadRfq: true,
+        followUpPaused: false,
+        awaitingEvaluationLabel: null,
+      });
+      const legacyRedacted = rfqController.applyBuyerVendorContactVisibility(legacyRfq, { role: 'buyer', email: 'b@corp.test' }, dbMap);
+      expect(legacyRedacted.followUpData.vendors[0].evaluationGateStatus).toBeUndefined();
+    });
+
+    test('2A, 3A & 9A: IST end-of-day deadline, direct_send_and_evaluate deferred chaser resumption, and DB-backed atomic claim', async () => {
+      // IST end-of-day boundary for 2026-12-28 is 2026-12-28T18:29:59.999Z
+      expect(storeService.isRfqDeadlinePassedOrClosed({ status: 'Quotes Pending', targetDeliveryDate: '2026-12-28' }, Date.parse('2026-12-28T18:00:00.000Z'))).toBe(false);
+      expect(storeService.isRfqDeadlinePassedOrClosed({ status: 'Quotes Pending', targetDeliveryDate: '2026-12-28' }, Date.parse('2026-12-28T19:00:00.000Z'))).toBe(true);
+      expect(storeService.isRfqDeadlinePassedOrClosed({ status: 'Cancelled', targetDeliveryDate: '2099-01-01' })).toBe(true);
+      expect(storeService.isRfqDeadlinePassedOrClosed({ status: 'Awarded', targetDeliveryDate: '2099-01-01' })).toBe(true);
+
+      // Direct Send & Evaluate resumes paused chasers and sends full invite once vendor reaches > 80
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const vendor = { id: 'vd-ds-res', name: 'DS Res', email: 'dsres@net.test', source: 'procucev_network', status: 'ACTIVE', evaluationScore: 86 };
+      const dsRfq = {
+        id: 'rfq-ds-res',
+        rfqNumber: 'RFQ-DS-RES',
+        sourcingMode: 'mode_3',
+        mode3ProcucevDispatchPolicy: MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE,
+        status: 'Quotes Pending',
+        targetDeliveryDate: '2099-06-01',
+        assignedVendors: [{ id: 'vd-ds-res', email: 'dsres@net.test' }],
+      };
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(vendor);
+      const dbRfqsSpy = jest.spyOn(domainQueries, 'getRFQsFromDB').mockResolvedValue([dsRfq]);
+      jest.spyOn(domainQueries, 'getEvaluationsForVendorFromDB').mockResolvedValue([
+        { id: 'ev-ds-1', vendorId: 'vd-ds-res', overallScore: 86, status: 'Approved', updatedAt: '2026-12-28T10:00:00Z' },
+      ]);
+      const claimSpy = jest.spyOn(storeService, 'updateRFQDurably').mockImplementation(async (_id, updater) => {
+        const patch = updater(dsRfq);
+        if (patch) Object.assign(dsRfq, patch);
+        return dsRfq;
+      });
+      const inviteSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: true });
+      const chaserSpy = jest.spyOn(rfqChaserScheduler, 'scheduleRFQChasers').mockImplementation(() => {});
+
+      const first = await storeService.releaseMode3VendorInvitesIfEligible('vd-ds-res', { trigger: 'admin_cm_override' });
+      expect(dbRfqsSpy).toHaveBeenCalledWith(null, 500);
+      expect(claimSpy).toHaveBeenCalledTimes(1);
+      expect(first.releasedCount).toBe(1);
+      expect(inviteSpy).toHaveBeenCalledTimes(1);
+      expect(inviteSpy.mock.calls[0][1].mode3TeaserOnly).toBeUndefined();
+      expect(chaserSpy).toHaveBeenCalledTimes(1);
+
+      // Re-run (e.g., 86 -> 92 or concurrent race) sends 0 duplicate invites/chasers
+      const second = await storeService.releaseMode3VendorInvitesIfEligible('vd-ds-res', { trigger: 'admin_cm_override' });
+      expect(second.releasedCount).toBe(0);
+      expect(inviteSpy).toHaveBeenCalledTimes(1);
+      expect(chaserSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

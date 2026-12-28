@@ -832,6 +832,7 @@ async function dispatchEvent(job, options = {}) {
         freeCreditsRemaining: target.freeCreditsRemaining,
         isSubscribed: target.isSubscribed,
         isBuyerUploaded: target.isBuyerUploaded,
+        ...(target.mode3TeaserOnly === true ? { mode3TeaserOnly: true } : {}),
         ...(typeof target.isCmAssigned === 'boolean' ? { isCmAssigned: target.isCmAssigned } : {}),
         ...(typeof target.isCmCreated === 'boolean' ? { isCmCreated: target.isCmCreated } : {}),
         ...(inviteChannel ? { inviteChannel, mailboxChannel: inviteChannel } : {}),

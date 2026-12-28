@@ -221,6 +221,7 @@ export interface VendorFollowUpRecord {
   /** Undefined when the server holds no outreach record for the vendor. It is never a substitute zero. */
   attemptsCount?: number;
   bidStatus: 'Submitted' | 'Quote Submitted' | 'Not Quoted' | 'In Progress' | 'Pending' | 'Declined';
+  evaluationGateStatus?: string;
 }
 
 export interface RFQFollowUpBreakdown {
@@ -749,6 +750,8 @@ export interface RFQItem {
   sourcingMode: SourcingMode;
   notificationMode?: 'normal' | 'fast';
   mode3ProcucevDispatchPolicy?: Mode3DispatchPolicy;
+  mode3EvaluationRequired?: boolean;
+  canDownloadRfq?: boolean;
   status: 'Parsing' | 'In Evaluation' | 'AI Recommended' | 'PO Generated' | 'Quotes Pending' | 'Quotes Received' | 'Closed' | 'Expired';
   quotesCount: number;
   targetDeliveryDate: string;
@@ -1035,6 +1038,8 @@ export interface VendorOpportunity {
   assignedVendors?: RFQAssignedVendor[];
   /** Copied from the RFQ (RFQItem.viewerAssignment). */
   viewerAssignment?: VendorRfqViewerAssignment;
+  mode3EvaluationRequired?: boolean;
+  canDownloadRfq?: boolean;
   createdAt?: string;
 }
 

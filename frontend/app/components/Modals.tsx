@@ -1937,13 +1937,20 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                     )}
                     <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
                       <span
+                        data-testid={`followup-bid-status-${row.vendor.vendorId}`}
                         className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${
                           row.isQuoted
                             ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                            : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                            : row.vendor.evaluationGateStatus === 'Awaiting Evaluation'
+                              ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                              : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                         }`}
                       >
-                        {row.isQuoted ? UI_STRINGS.modals.followUp.quoteSubmitted : UI_STRINGS.modals.followUp.notQuoted}
+                        {row.isQuoted
+                          ? UI_STRINGS.modals.followUp.quoteSubmitted
+                          : row.vendor.evaluationGateStatus === 'Awaiting Evaluation'
+                            ? 'Awaiting Evaluation'
+                            : UI_STRINGS.modals.followUp.notQuoted}
                       </span>
                     </td>
                     <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
