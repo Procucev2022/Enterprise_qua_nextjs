@@ -36,6 +36,10 @@ import {
   BUYER_SUBSCRIPTION_TO_SOURCING_MODE,
   resolveBuyerSourcingMode,
   entitledSourcingModes,
+  getSourcingModeAccessStatus,
+  formatSourcingModeAccessNote,
+  resolveActivePaidBuyerPlan,
+  isBuyerAccountSubscriptionExpired,
   normalizeTrialBoundaryToIso,
   normalizePoDate,
   EXTENSION_HOURS_PER_DAY,
@@ -446,6 +450,105 @@ describe('entitledSourcingModes', () => {
     expect(normalizeTrialBoundaryToIso('2026-12-24T14:30', false)).toBe('2026-12-24T09:00:00.000Z');
     expect(normalizeTrialBoundaryToIso('2026-12-24', false)).toBe('2026-12-23T18:30:00.000Z');
     expect(normalizeTrialBoundaryToIso('2026-12-24', true)).toBe('2026-12-24T18:29:59.999Z');
+  });
+
+  it('unlocks all modes for free_trial/unpaid/expired buyers with remainingFreeRFQs > 0 without altering display mode', () => {
+    const future = new Date(Date.now() + 86400000).toISOString();
+    expect(entitledSourcingModes('free_trial', 5)).toEqual(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
+    expect(resolveBuyerSourcingMode({ subscriptionPlan: 'free_trial', remainingFreeRFQs: 5 })).toBe('mode_0');
+    expect(entitledSourcingModes('free_trial', 0)).toEqual(['mode_0']);
+
+    // Expired paid plan behaves as free_trial for creation credits
+    expect(
+      entitledSourcingModes('version_1', 5, false, {
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'expired',
+        remainingFreeRFQs: 5,
+      })
+    ).toEqual(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
+    expect(
+      entitledSourcingModes(null, 5, false, {
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'expired',
+        remainingFreeRFQs: 5,
+      })
+    ).toEqual(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
+    expect(
+      entitledSourcingModes(null, 0, false, {
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'expired',
+        remainingFreeRFQs: 0,
+      })
+    ).toEqual(['mode_0']);
+
+    // Leftover free credits on an active paid plan do NOT unlock higher modes
+    expect(
+      entitledSourcingModes('version_1', 5, false, {
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+        remainingFreeRFQs: 5,
+      })
+    ).toEqual(['mode_0', 'mode_1']);
+
+    // Mode access status & subtle notes
+    const creditNote = formatSourcingModeAccessNote(
+      getSourcingModeAccessStatus('mode_2', {
+        subscriptionPlan: 'free_trial',
+        remainingFreeRFQs: 5,
+        account: { subscriptionPlan: 'free_trial', remainingFreeRFQs: 5 },
+      })
+    );
+    expect(creditNote).toBe('Uses 1 free credit (5 left)');
+
+    const trialStatus = getSourcingModeAccessStatus('mode_2', {
+      subscriptionPlan: 'free_trial',
+      remainingFreeRFQs: 5,
+      account: { subscriptionPlan: 'free_trial', remainingFreeRFQs: 5, trialActive: true, trialMode: 'mode_2', trialEndDate: future },
+    });
+    expect(trialStatus.reason).toBe('trial');
+    expect(formatSourcingModeAccessNote(trialStatus)).toMatch(/^Free during trial/);
+    expect(
+      formatSourcingModeAccessNote(
+        getSourcingModeAccessStatus('mode_0', { subscriptionPlan: 'free_trial', remainingFreeRFQs: 0 })
+      )
+    ).toBeNull();
+    expect(
+      getSourcingModeAccessStatus('mode_3', {
+        subscriptionPlan: 'version_1',
+        remainingFreeRFQs: 5,
+        account: { subscriptionPlan: 'version_1', subscriptionStatus: 'active', remainingFreeRFQs: 5 },
+      })
+    ).toMatchObject({ isEntitled: false, reason: 'locked' });
+    expect(
+      getSourcingModeAccessStatus('mode_2', {
+        subscriptionPlan: 'free_trial',
+        remainingFreeRFQs: 0,
+        account: { subscriptionPlan: 'free_trial', remainingFreeRFQs: 0 },
+      })
+    ).toMatchObject({ isEntitled: false, reason: 'locked' });
+    expect(
+      isBuyerAccountSubscriptionExpired({ subscriptionExpiry: new Date(Date.now() - 60_000).toISOString() })
+    ).toBe(true);
+    expect(resolveActivePaidBuyerPlan({ subscriptionPlan: 'version_2', subscriptionStatus: 'active' })).toBe('version_2');
+    expect(resolveActivePaidBuyerPlan({ subscriptionPlan: 'version_3', subscriptionStatus: 'active' })).toBe('version_3');
+    expect(resolveActivePaidBuyerPlan({ subscriptionPlan: 'unlimited', subscriptionStatus: 'active' })).toBe('unlimited');
+    expect(
+      getSourcingModeAccessStatus('mode_1', {
+        subscriptionPlan: 'version_1',
+        remainingFreeRFQs: 5,
+        account: { subscriptionPlan: 'version_1', subscriptionStatus: 'active', remainingFreeRFQs: 5 },
+      })
+    ).toMatchObject({ isEntitled: true, reason: 'paid_plan' });
+    expect(
+      getSourcingModeAccessStatus('mode_2', {
+        subscriptionPlan: 'free_trial',
+        remainingFreeRFQs: 0,
+        unlimitedRfqAccess: true,
+      })
+    ).toMatchObject({ isEntitled: true, reason: 'paid_plan' });
+    expect(
+      formatSourcingModeAccessNote({ isEntitled: true, reason: 'trial', endIst: null, remainingCredits: null })
+    ).toBe('Free during trial');
   });
 });
 
