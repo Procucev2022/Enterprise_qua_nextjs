@@ -913,6 +913,39 @@ describe('Indian address location extraction helpers', () => {
       { source: 'vendor_master_ingestion', organizationId: 'org-abc' },
       { id: 'ba-123', organizationId: 'org-abc' }
     )).toBe(true);
+    expect(canBuyerManageVendor(
+      {
+        source: 'historical_purchase_dump',
+        buyerId: 'user-veerababuv2002-001',
+        buyerEmail: 'veerababuv2002@gmail.com',
+        addedByBuyerCompany: 'Veera solutions pvt ltd',
+      },
+      {
+        id: '9c255580-f0ae-43db-9bd5-f9f78fbab9c8',
+        corporateEmail: 'veerababuv2002@gmail.com',
+        organizationName: 'Veera solutions pvt ltd',
+        organizationId: 'a4749f35-84ba-4699-b618-a84b19fd97d9',
+      }
+    )).toBe(false);
+    expect(canBuyerManageVendor(
+      {
+        source: 'historical_purchase_dump',
+        buyerId: '9c255580-f0ae-43db-9bd5-f9f78fbab9c8',
+        organizationId: 'a4749f35-84ba-4699-b618-a84b19fd97d9',
+        buyerEmail: 'veerababuv2002@gmail.com',
+        addedByBuyerCompany: 'Veera solutions pvt ltd',
+      },
+      {
+        id: '96cf8f9b-f1bc-4a4d-9829-0efa014d9a1b',
+        corporateEmail: 'veerababuv2002@gmail.com',
+        organizationName: 'Veera&Chandan Solutions',
+        organizationId: 'cee15d12-dc9e-415a-b399-3af3be284658',
+      }
+    )).toBe(false);
+    expect(canBuyerManageVendor(
+      { source: 'buyer_uploaded', addedByBuyerCompany: 'Veera solutions pvt ltd' },
+      { organizationName: 'Veera' }
+    )).toBe(false);
 
     localStorage.setItem(
       VENDOR_UPLOAD_HISTORY_STORAGE_KEY,

@@ -275,4 +275,41 @@ describe('vendorCreditLedgerService', () => {
     );
     expect(res404Pay.status).toHaveBeenCalledWith(404);
   });
+
+  test('reconcileCreditsSnapshotWithLedger backfills missing INITIAL_ALLOCATION (+5) after first RFQ unlock', async () => {
+    const {
+      reconcileCreditsSnapshotWithLedger,
+      ensureInitialAllocationIfMissing,
+    } = require('../src/services/vendorCreditLedgerService');
+
+    const mockDomainQueries = {
+      getVendorCreditTransactionsFromDB: jest.fn().mockResolvedValue([
+        { id: 'tx-1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-1', amount: -1, created_at: '2026-12-28T06:00:00Z' },
+      ]),
+      recordCreditTransactionInDB: jest.fn().mockRejectedValueOnce(new Error('db write err')),
+    };
+
+    const result = await reconcileCreditsSnapshotWithLedger(
+      'v-new-1',
+      { freeCreditsAllocated: 5, freeCreditsRemaining: 4, isSubscribed: false },
+      { pool: { hasStorage: () => true }, domainQueries: mockDomainQueries, logger: { warn: jest.fn() } }
+    );
+
+    expect(mockDomainQueries.recordCreditTransactionInDB).toHaveBeenCalledWith(
+      expect.objectContaining({
+        vendorId: 'v-new-1',
+        transactionType: 'INITIAL_ALLOCATION',
+        amount: 5,
+      })
+    );
+    expect(result.freeCreditsAllocated).toBe(5);
+    expect(result.freeCreditsUsed).toBe(1);
+    expect(result.freeCreditsRemaining).toBe(4);
+
+    // Unlimited, empty, already-initialized, or 0-allocated skips backfill
+    expect(await ensureInitialAllocationIfMissing('', [])).toEqual([]);
+    expect(await ensureInitialAllocationIfMissing('v-init', [{ transactionType: 'INITIAL_ALLOCATION', amount: 5 }], 5)).toHaveLength(1);
+    expect(await ensureInitialAllocationIfMissing('v-u', [{ amount: -1 }], 5, null, { isUnlimited: true })).toHaveLength(1);
+    expect(await ensureInitialAllocationIfMissing('v-0', [{ amount: -1 }], 0, null, { isSubscribed: false })).toHaveLength(1);
+  });
 });

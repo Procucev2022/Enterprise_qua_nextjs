@@ -6,7 +6,7 @@ import VendorEvaluationSummary, {
   isRfqOrPoSummary,
 } from '@/app/buyer/vendor-evaluation-summary';
 import { useApp } from '@/lib/store';
-import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
+import { fetchEvaluationDocumentBlob, fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
 import { fetchAllVendors } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
@@ -27,9 +27,13 @@ jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
 }));
 
-jest.mock('@/lib/vendorEvaluation360Client', () => ({
-  fetchVendorEvaluation360Requests: jest.fn(),
-}));
+jest.mock('@/lib/vendorEvaluation360Client', () => {
+  const actual = jest.requireActual('@/lib/vendorEvaluation360Client');
+  return {
+    ...actual,
+    fetchVendorEvaluation360Requests: jest.fn(),
+  };
+});
 
 jest.mock('@/lib/rfqClient', () => ({
   fetchAllVendors: jest.fn(),
@@ -315,9 +319,14 @@ describe('buyer evaluation summary: criteria matrix', () => {
     expect(screen.getByText('Machining precision DIN standard')).toBeInTheDocument();
   });
 
-  it('shows the attachment state, score and remarks of each criterion', () => {
+  it('shows the attachment state, score and remarks of each criterion on management view', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord()} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord()} />);
 
     expect(screen.getByText('terms.pdf')).toBeInTheDocument();
     expect(screen.getAllByText(SUMMARY.attachmentVerifiedBadge).length).toBeGreaterThanOrEqual(1);
@@ -1582,6 +1591,424 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
         expect(screen.getAllByTestId('eval-kpi-total').length).toBeGreaterThan(0);
       });
     });
+
+    it('renders REMARKS & REVIEW controls only for admin/category_manager and updates scores on approve/reject', async () => {
+      const evalRec = {
+        id: 'ev-review-ui-1',
+        vendorId: 'v-rev-1',
+        vendorName: 'Veera Solutions Pvt LTD',
+        contactPerson: 'Veera',
+        email: 'sales@veera.com',
+        phone: '9999999999',
+        category: 'Electrical',
+        submissionDate: '2026-12-27T10:00:00Z',
+        status: 'DISQUALIFIED SUPPLIER' as const,
+        overallScore: 5,
+        systemAction: 'Recorded',
+        moduleScores: {
+          commercial: { score: 1, maxScore: 5, weight: 25, weightedScore: 5, remarks: '' },
+          technical: { score: 0, maxScore: 5, weight: 15, weightedScore: 0, remarks: '' },
+          quality: { score: 0, maxScore: 5, weight: 20, weightedScore: 0, remarks: '' },
+          delivery: { score: 0, maxScore: 5, weight: 20, weightedScore: 0, remarks: '' },
+          financial: { score: 0, maxScore: 5, weight: 10, weightedScore: 0, remarks: '' },
+          governance: { score: 0, maxScore: 5, weight: 10, weightedScore: 0, remarks: '' },
+        },
+        documents: [],
+        questionBreakdown: [
+          {
+            refId: 'M1-Q1',
+            pillarId: 'M1' as const,
+            pillarName: 'Commercial Terms',
+            criteria: 'Commercial Payment Terms',
+            attachmentName: 'payment.pdf',
+            attachmentVerified: false,
+            score: 4,
+            weightedScore: 5,
+            remarks: 'Signed Net 60 addendum attached',
+            vendor_remarks: 'Signed Net 60 addendum attached',
+            remark_status: 'PENDING_REVIEW' as const,
+            storage_available: false,
+          },
+        ],
+      };
+
+      // Buyer role must NOT see review buttons
+      mockStore({
+        buyerVendors: [{ id: 'v-rev-1', name: 'Veera Solutions Pvt LTD', status: 'Active', source: 'buyer_uploaded' } as any],
+        vendorEvaluations: [evalRec],
+        currentUserSession: { role: 'buyer', email: 'buyer@test.com', name: 'Buyer' },
+      });
+      const { unmount } = render(<VendorEvaluationSummary portalMode="management" evaluationRecord={evalRec} />);
+      expect(screen.queryByTestId('approve-remark-M1-Q1')).not.toBeInTheDocument();
+      unmount();
+
+      // Category Manager sees Approve, Reject, and Review / Edit Score
+      mockStore({
+        buyerVendors: [{ id: 'v-rev-1', name: 'Veera Solutions Pvt LTD', status: 'Active', source: 'buyer_uploaded' } as any],
+        vendorEvaluations: [evalRec],
+        currentUserSession: { role: 'category_manager', email: 'cm@procucev.com', name: 'CM' },
+      });
+      const origFetch = global.fetch;
+      global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+        if (String(url).includes('/criteria/M1-Q1/review')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                evaluation_id: 'ev-review-ui-1',
+                ref_id: 'M1-Q1',
+                overallScore: 6.25,
+                original_overall_score: 5,
+                status: 'DISQUALIFIED SUPPLIER',
+                systemAction: 'Updated',
+                moduleScores: {
+                  ...evalRec.moduleScores,
+                  commercial: { score: 1.25, maxScore: 5, weight: 25, weightedScore: 6.25, remarks: '' },
+                },
+                criterionReview: {
+                  evaluation_id: 'ev-review-ui-1',
+                  ref_id: 'M1-Q1',
+                  vendor_remarks: 'Signed Net 60 addendum attached',
+                  remark_status: 'APPROVED',
+                  reviewer_note: 'Approved after review',
+                  original_ai_raw_score: 4,
+                  original_ai_weighted_score: 5,
+                  manual_override_raw_score: 5,
+                  manual_override_weighted_score: 6.25,
+                  reviewed_by_user_id: 'cm1',
+                  reviewed_by_role: 'category_manager',
+                  reviewed_by_name: 'CM',
+                  reviewed_at: '2026-12-27T11:00:00Z',
+                },
+                questionItem: null,
+                questionBreakdown: [
+                  {
+                    ...evalRec.questionBreakdown[0],
+                    score: 5,
+                    weightedScore: 6.25,
+                    remark_status: 'APPROVED',
+                    reviewer_note: 'Approved after review',
+                    manual_override_raw_score: 5,
+                    manual_override_weighted_score: 6.25,
+                  },
+                ],
+                criterionReviews: {
+                  'M1-Q1': {
+                    evaluation_id: 'ev-review-ui-1',
+                    ref_id: 'M1-Q1',
+                    vendor_remarks: 'Signed Net 60 addendum attached',
+                    remark_status: 'APPROVED',
+                    reviewer_note: 'Approved after review',
+                    original_ai_raw_score: 4,
+                    original_ai_weighted_score: 5,
+                    manual_override_raw_score: 5,
+                    manual_override_weighted_score: 6.25,
+                    reviewed_by_user_id: 'cm1',
+                    reviewed_by_role: 'category_manager',
+                    reviewed_by_name: 'CM',
+                    reviewed_at: '2026-12-27T11:00:00Z',
+                  },
+                },
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      try {
+        render(<VendorEvaluationSummary portalMode="management" evaluationRecord={evalRec} />);
+        expect(screen.getByTestId('approve-remark-M1-Q1')).toBeInTheDocument();
+
+        // Open Review / Edit Score modal
+        fireEvent.click(screen.getByTestId('edit-score-M1-Q1'));
+        expect(screen.getByTestId('criterion-review-modal')).toBeInTheDocument();
+        // Re-check disabled with tooltip when no stored file exists
+        const recheckBtn = screen.getByRole('button', { name: /Re-check/i });
+        expect(recheckBtn).toBeDisabled();
+        expect(recheckBtn).toHaveAttribute('title', 'No stored file available to re-check');
+
+        // Reject without note shows inline validation error
+        fireEvent.click(screen.getByTestId('modal-reject-remark-btn'));
+        expect(screen.getByText(/Reviewer Note is required/i)).toBeInTheDocument();
+
+        // Approve & Save Score updates row, weighted %, subtotal, and top score immediately
+        fireEvent.change(screen.getByTestId('review-score-input'), { target: { value: '5' } });
+        fireEvent.change(screen.getByTestId('reviewer-note-input'), { target: { value: 'Approved after review' } });
+        fireEvent.click(screen.getByTestId('modal-approve-score-btn'));
+
+        await waitFor(() => {
+          expect(screen.queryByTestId('criterion-review-modal')).not.toBeInTheDocument();
+        });
+        expect(screen.getAllByText('6.25%').length).toBeGreaterThan(0);
+        expect(screen.getByText('Approved')).toBeInTheDocument();
+
+        // Quick Approve button + invalid score validation + Reject flow + backdrop/close
+        fireEvent.click(screen.getByTestId('approve-remark-M1-Q1'));
+        await waitFor(() => {
+          expect(screen.getByTestId('reject-remark-M1-Q1')).not.toBeDisabled();
+        });
+
+        fireEvent.click(screen.getByTestId('reject-remark-M1-Q1'));
+        expect(screen.getByTestId('criterion-review-modal')).toBeInTheDocument();
+        fireEvent.change(screen.getByTestId('review-score-input'), { target: { value: '9' } });
+        fireEvent.click(screen.getByTestId('modal-approve-score-btn'));
+        expect(screen.getByText(/Enter a valid score between 0 and 5/i)).toBeInTheDocument();
+
+        fireEvent.change(screen.getByTestId('reviewer-note-input'), { target: { value: 'Insufficient proof' } });
+        fireEvent.click(screen.getByTestId('modal-reject-remark-btn'));
+        await waitFor(() => {
+          expect(screen.queryByTestId('criterion-review-modal')).not.toBeInTheDocument();
+        });
+
+        // Close button and backdrop click
+        fireEvent.click(screen.getByTestId('edit-score-M1-Q1'));
+        fireEvent.click(screen.getByRole('button', { name: 'Close review modal' }));
+        expect(screen.queryByTestId('criterion-review-modal')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('edit-score-M1-Q1'));
+        fireEvent.click(screen.getByTestId('criterion-review-modal'));
+        expect(screen.queryByTestId('criterion-review-modal')).not.toBeInTheDocument();
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('supports View & Re-check for stored R2 files and handles review/recheck errors cleanly', async () => {
+      const origFetch = global.fetch;
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      const origOpen = window.open;
+      Object.defineProperty(URL, 'createObjectURL', { value: jest.fn(() => 'blob:mock-doc'), configurable: true, writable: true });
+      Object.defineProperty(URL, 'revokeObjectURL', { value: jest.fn(), configurable: true, writable: true });
+      window.open = jest.fn();
+
+      const evalWithDoc = {
+        id: 'ev-doc-recheck-1',
+        vendorId: 'v-doc-1',
+        vendorName: 'Doc Vendor Pvt LTD',
+        contactPerson: 'Doc',
+        email: 'doc@vendor.com',
+        phone: '9999999999',
+        category: 'Mechanical',
+        submissionDate: '2026-12-27T10:00:00Z',
+        status: 'DISQUALIFIED SUPPLIER' as const,
+        overallScore: 5,
+        systemAction: 'Recorded',
+        moduleScores: {
+          commercial: { score: 1, maxScore: 5, weight: 25, weightedScore: 5, remarks: '' },
+          technical: { score: 0, maxScore: 5, weight: 15, weightedScore: 0, remarks: '' },
+          quality: { score: 0, maxScore: 5, weight: 20, weightedScore: 0, remarks: '' },
+          delivery: { score: 0, maxScore: 5, weight: 20, weightedScore: 0, remarks: '' },
+          financial: { score: 0, maxScore: 5, weight: 10, weightedScore: 0, remarks: '' },
+          governance: { score: 0, maxScore: 5, weight: 10, weightedScore: 0, remarks: '' },
+        },
+        documents: [],
+        evidenceRun: {
+          run_id: 'run_doc_1',
+          rubric_version: 'v1.0',
+          prompt_version: 'v2.0',
+          model_id: 'mock',
+          threshold_config_version: 'v1.0',
+          identity_status: 'MATCHED' as const,
+          verified_overall_score: 5,
+          indicator_score_found_only: 80,
+          evidence_coverage_pct: 4.17,
+          status: 'DISQUALIFIED SUPPLIER',
+          contradiction_count: 0,
+          conflict_count: 0,
+          security_flags: [],
+          manual_review_required: false,
+          criteria_results: [
+            {
+              ref_id: 'M1-Q1',
+              module: 'M1',
+              raw_score: 4,
+              weighted_score: 5,
+              max_weight: 6.25,
+              selected_option: 'Net 30',
+              extracted_value: 'Net 30',
+              match_status: 'VERIFIED_MATCH' as const,
+              confidence: 'HIGH' as const,
+              doc_authority: null,
+              document_id: 'doc_r2_1',
+              filename: 'net30.pdf',
+              unit_type: 'page',
+              unit_ref: '1',
+              evidence_quote: 'Net 30',
+              quote_verified: true,
+              expiry_date: null,
+              conflict_notes: null,
+              reasoning: 'Matched Net 30',
+              self_claimed_score: 4,
+              is_contradiction: false,
+            },
+          ],
+          uploaded_documents: [
+            {
+              doc_id: 'doc_r2_1',
+              filename: 'net30.pdf',
+              mime_type: 'application/pdf',
+              size_bytes: 512,
+              storage_provider: 'r2',
+              storage_available: true,
+            },
+          ],
+        },
+        questionBreakdown: [
+          {
+            refId: 'M1-Q1',
+            pillarId: 'M1' as const,
+            pillarName: 'Commercial Terms',
+            criteria: 'Commercial Payment Terms',
+            attachmentName: 'net30.pdf',
+            attachmentVerified: true,
+            score: 4,
+            weightedScore: 5,
+            remarks: 'Signed addendum',
+            document_id: 'doc_r2_1',
+            storage_available: true,
+            remark_status: 'REJECTED' as const,
+            reviewer_note: 'Old rejection',
+          },
+        ],
+      };
+
+      const setActiveMock = jest.fn();
+      mockStore({
+        buyerVendors: [{ id: 'v-doc-1', name: 'Doc Vendor Pvt LTD', status: 'Active', source: 'buyer_uploaded' } as any],
+        vendorEvaluations: [evalWithDoc],
+        currentUserSession: { role: 'admin', email: 'admin@procucev.com', name: 'Admin' },
+        setActiveEvaluationRecord: setActiveMock,
+      });
+
+      global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+        const s = String(url);
+        if (s.includes('/documents/doc_r2_1')) {
+          return {
+            ok: true,
+            headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/pdf' : 'inline; filename="net30.pdf"') },
+            blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+          } as unknown as Response;
+        }
+        if (s.includes('/analyze-documents')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_recheck_1',
+                criteria_results: [
+                  { ref_id: 'M1-Q1', module: 'M1', raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', reasoning: 'Net 60 found' },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (s.includes('/criteria/M1-Q1/review')) {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => ({ error: 'Review save failed' }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      try {
+        render(<VendorEvaluationSummary portalMode="management" evaluationRecord={evalWithDoc} />);
+        expect(screen.getByText('Rejected')).toBeInTheDocument();
+        expect(screen.getByText(/Old rejection/)).toBeInTheDocument();
+
+        // Quick approve failure surfaces toast without crashing
+        fireEvent.click(screen.getByTestId('approve-remark-M1-Q1'));
+        await waitFor(() => {
+          expect(screen.getByTestId('edit-score-M1-Q1')).not.toBeDisabled();
+        });
+
+        fireEvent.click(screen.getByTestId('edit-score-M1-Q1'));
+        const modal = screen.getByTestId('criterion-review-modal');
+        const viewBtn = within(modal).getByRole('button', { name: /^View$/i });
+        const recheckBtn = within(modal).getByRole('button', { name: /Re-check/i });
+        expect(viewBtn).not.toBeDisabled();
+        expect(recheckBtn).not.toBeDisabled();
+
+        fireEvent.click(viewBtn);
+        await waitFor(() => {
+          expect(window.open).toHaveBeenCalledWith('blob:mock-doc', '_blank', 'noopener,noreferrer');
+        });
+
+        fireEvent.click(recheckBtn);
+        await waitFor(() => {
+          expect(screen.getByText(/Re-check complete: VERIFIED_MATCH/i)).toBeInTheDocument();
+        });
+
+        // Re-check returning NOT_FOUND
+        (global.fetch as jest.Mock)
+          .mockResolvedValueOnce({
+            ok: true,
+            headers: { get: () => 'application/pdf' },
+            blob: async () => new Blob(['%PDF'], { type: 'application/pdf' }),
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ success: true, data: { run_id: 'r2', criteria_results: [] } }),
+          });
+        fireEvent.click(recheckBtn);
+        await waitFor(() => {
+          expect(screen.getByText(/Re-check complete: NOT_FOUND/i)).toBeInTheDocument();
+        });
+
+        // Re-check failing analyze-documents
+        (global.fetch as jest.Mock)
+          .mockResolvedValueOnce({
+            ok: true,
+            headers: { get: () => 'application/pdf' },
+            blob: async () => new Blob(['%PDF'], { type: 'application/pdf' }),
+          })
+          .mockResolvedValueOnce({
+            ok: false,
+            status: 500,
+            json: async () => ({ error: 'Scan error' }),
+          });
+        fireEvent.click(recheckBtn);
+        await waitFor(() => {
+          expect(screen.getByText('Scan error')).toBeInTheDocument();
+        });
+
+        // Re-check & View blob fetch errors
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+          ok: false,
+          status: 404,
+          json: async () => ({ error: 'Blob missing' }),
+        });
+        fireEvent.click(viewBtn);
+        await waitFor(() => {
+          expect(screen.getByText('Blob missing')).toBeInTheDocument();
+        });
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+          ok: false,
+          status: 404,
+          json: async () => ({ error: 'Blob missing 2' }),
+        });
+        fireEvent.click(recheckBtn);
+        await waitFor(() => {
+          expect(screen.getByText('Blob missing 2')).toBeInTheDocument();
+        });
+
+        // Modal submit API error surfaces inline
+        fireEvent.change(screen.getByTestId('review-score-input'), { target: { value: '5' } });
+        fireEvent.click(screen.getByTestId('modal-approve-score-btn'));
+        await waitFor(() => {
+          expect(screen.getByText('Review save failed')).toBeInTheDocument();
+        });
+      } finally {
+        Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectURL, configurable: true, writable: true });
+        Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectURL, configurable: true, writable: true });
+        window.open = origOpen;
+        global.fetch = origFetch;
+      }
+    });
   });
 
   describe('Buyer subscription & own-vendor locked states', () => {
@@ -1613,6 +2040,141 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       const card = screen.getByTestId('buyer-evaluation-locked-card');
       expect(card).toHaveTextContent('Vendor Evaluation Restricted');
       expect(card).toHaveTextContent(/belonging to your organization/i);
+    });
+
+    it('renders locked state fallback copy for mode_0 and VENDOR_NOT_OWNED without explicit error text', () => {
+      mockStore({
+        buyerVendors: [],
+        vendorEvaluations: [],
+        currentMode: 'mode_0',
+        evaluationQuota: null,
+        evaluationAccessError: null,
+      });
+      const { unmount } = render(<VendorEvaluationSummary />);
+      expect(screen.getByTestId('buyer-evaluation-locked-card')).toHaveTextContent(/Upgrade from Mode 0/i);
+      unmount();
+
+      mockStore({
+        buyerVendors: [],
+        vendorEvaluations: [],
+        evaluationAccessError: { code: 'VENDOR_NOT_OWNED' },
+      });
+      render(<VendorEvaluationSummary />);
+      expect(screen.getByTestId('buyer-evaluation-locked-card')).toHaveTextContent(/belonging to your organization/i);
+    });
+  });
+
+  describe('Buyer view-only matrix & inline document preview', () => {
+    it('omits REQUIRED MANDATORY ATTACHMENT wording on buyer view and opens view-only preview modal without Download', async () => {
+      const clientMod = require('@/lib/vendorEvaluation360Client');
+      const blobMock = jest.spyOn(clientMod, 'fetchEvaluationDocumentBlob').mockResolvedValue({
+        blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+        filename: 'iso9001.pdf',
+        contentType: 'application/pdf',
+      });
+      const createUrlSpy = jest.fn().mockReturnValue('blob:buyer-matrix-doc');
+      const revokeUrlSpy = jest.fn();
+      Object.defineProperty(URL, 'createObjectURL', { writable: true, value: createUrlSpy });
+      Object.defineProperty(URL, 'revokeObjectURL', { writable: true, value: revokeUrlSpy });
+
+      const evalWithEvidence = buildRecord({
+        id: 'eval-buyer-view-1',
+        vendorId: 'v-buyer-view-1',
+        vendorName: 'Buyer View Vendor',
+        questionBreakdown: [
+          {
+            pillarId: 'M1',
+            pillarName: 'Quality & Governance',
+            refId: 'M1-Q1',
+            criteria: 'ISO 9001 Certification',
+            score: 5,
+            weightedScore: 10,
+            attachmentName: 'iso9001.pdf',
+            attachmentVerified: true,
+            remarks: 'Valid certificate',
+          },
+        ],
+        evidenceRun: {
+          run_id: 'run-buyer-1',
+          evaluation_id: 'eval-buyer-view-1',
+          identity_status: 'MATCHED',
+          verified_overall_score: 85,
+          indicator_score_found_only: 85,
+          evidence_coverage_pct: 100,
+          contradiction_count: 0,
+          conflict_count: 0,
+          security_flags: [],
+          has_ocr_required: false,
+          manual_review_required: false,
+          status: 'VERIFIED',
+          uploaded_documents: [
+            { doc_id: 'doc-iso-1', filename: 'iso9001.pdf', mime_type: 'application/pdf', size_bytes: 1200, storage_available: true },
+          ],
+          criteria_results: [
+            {
+              ref_id: 'M1-Q1',
+              parameter: 'ISO 9001 Certification',
+              raw_score: 5,
+              weighted_score: 10,
+              max_weight: 10,
+              self_claimed_score: 5,
+              match_status: 'VERIFIED_MATCH',
+              is_contradiction: false,
+              document_id: 'doc-iso-1',
+              filename: 'iso9001.pdf',
+              storage_available: true,
+            },
+          ],
+        } as any,
+      });
+
+      mockStore({
+        buyerVendors: [buildVendor({ id: 'v-buyer-view-1', name: 'Buyer View Vendor', source: 'buyer_uploaded' })],
+        vendorEvaluations: [evalWithEvidence],
+      });
+
+      render(<VendorEvaluationSummary evaluationRecord={evalWithEvidence} />);
+      expect(screen.queryByText(/Required Mandatory Attachment/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/mandatory verified attachments/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Download/i })).not.toBeInTheDocument();
+      expect(screen.getByText('Individual question scores and AI auditor justification remarks.')).toBeInTheDocument();
+
+      const viewBtns = screen.getAllByRole('button', { name: /^View$/i });
+      fireEvent.click(viewBtns[0]);
+      await waitFor(() => {
+        expect(blobMock).toHaveBeenCalledWith('eval-buyer-view-1', 'doc-iso-1', false);
+        expect(screen.getByTestId('buyer-doc-preview-iframe')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+      expect(revokeUrlSpy).toHaveBeenCalledWith('blob:buyer-matrix-doc');
+      blobMock.mockRestore();
+    });
+
+    it('preserves REQUIRED MANDATORY ATTACHMENT column and Download on management (Admin/CM) view', async () => {
+      const evalMgmt = buildRecord({
+        id: 'eval-mgmt-view-1',
+        vendorId: 'v-mgmt-view-1',
+        vendorName: 'Mgmt View Vendor',
+        questionBreakdown: [
+          {
+            pillarId: 'M1',
+            pillarName: 'Quality & Governance',
+            refId: 'M1-Q1',
+            criteria: 'ISO 9001 Certification',
+            score: 5,
+            weightedScore: 10,
+            attachmentName: 'iso9001.pdf',
+            attachmentVerified: true,
+            remarks: 'Valid certificate',
+          },
+        ],
+      });
+      mockStore({
+        buyerVendors: [buildVendor({ id: 'v-mgmt-view-1', name: 'Mgmt View Vendor', source: 'buyer_uploaded' })],
+        vendorEvaluations: [evalMgmt],
+      });
+      render(<VendorEvaluationSummary portalMode="management" evaluationRecord={evalMgmt} />);
+      expect(screen.getByText(/Required Mandatory Attachment/i)).toBeInTheDocument();
     });
   });
 });

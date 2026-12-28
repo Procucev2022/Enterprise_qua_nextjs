@@ -4,6 +4,7 @@ import {
   exportVendorEvaluation360Csv,
   fetchEvaluationDocumentBlob,
   fetchVendorEvaluation360Requests,
+  submitCriterionRemarkReview,
   submitEvidenceOverride,
 } from '@/lib/vendorEvaluation360Client';
 import { authClient } from '@/lib/authClient';
@@ -373,5 +374,64 @@ describe('vendorEvaluation360Client', () => {
 
     (global.fetch as jest.Mock).mockRejectedValueOnce('unknown');
     expect(await fetchEvaluationDocumentBlob('eval_1', 'unk', false)).toEqual({ error: 'Network error loading evaluation file.' });
+  });
+
+  it('submits criterion remark reviews and handles HTTP/network errors', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: { evaluation_id: 'eval_1', ref_id: 'M1-Q1', overallScore: 6.25 } }),
+    });
+    const ok = await submitCriterionRemarkReview({
+      evaluationId: 'eval_1',
+      refId: 'M1-Q1',
+      action: 'APPROVE',
+      newRawScore: 5,
+      reviewerNote: 'Verified addendum',
+    });
+    expect(ok.success).toBe(true);
+    expect(ok.data?.overallScore).toBe(6.25);
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'Forbidden' }),
+    });
+    const denied = await submitCriterionRemarkReview({
+      evaluationId: 'eval_1',
+      refId: 'M1-Q1',
+      action: 'REJECT',
+      reviewerNote: 'No proof',
+    });
+    expect(denied.success).toBe(false);
+    expect(denied.error).toBe('Forbidden');
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => { throw new Error('bad json'); },
+    });
+    const fallback = await submitCriterionRemarkReview({
+      evaluationId: 'eval_1',
+      refId: 'M1-Q1',
+      action: 'APPROVE',
+    });
+    expect(fallback.success).toBe(false);
+    expect(fallback.error).toContain('HTTP 500');
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Network down'));
+    const netErr = await submitCriterionRemarkReview({
+      evaluationId: 'eval_1',
+      refId: 'M1-Q1',
+      action: 'APPROVE',
+    });
+    expect(netErr.error).toBe('Network down');
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce('raw');
+    const unkErr = await submitCriterionRemarkReview({
+      evaluationId: 'eval_1',
+      refId: 'M1-Q1',
+      action: 'APPROVE',
+    });
+    expect(unkErr.error).toContain('Network error saving criterion review');
   });
 });
