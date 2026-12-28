@@ -779,7 +779,7 @@ describeIfSqlite('D1 SQLite real schema EXPLAIN QUERY PLAN & truth verification'
           ...(i <= 25 ? { buyerId: 'buyer-acct-71' } : {}),
           ...(i > 25 && i <= 50 ? { buyerAccountId: 'buyer-acct-71' } : {}),
           ...(i > 50 && i <= 60 ? { buyerEmail: 'sudheer@procucev.com' } : {}),
-          ...(i > 60 ? { addedByBuyerCompany: 'Procucev Tech' } : {}),
+          ...(i > 60 ? { addedByBuyerCompany: 'Procucev Tech', organizationId: 'org-71' } : {}),
         };
         insertVendor.run(
           `bv-${i}`,
@@ -898,6 +898,241 @@ describeIfSqlite('D1 SQLite real schema EXPLAIN QUERY PLAN & truth verification'
         expect(joinedPlan).not.toMatch(/\bSCAN rfqs\b/i);
         expect(joinedPlan).toMatch(/USING.*INDEX/i);
       }
+    } finally {
+      delete globalThis.__CF_ENV__;
+      d1Bridge.getD1Binding();
+      db.close();
+    }
+  });
+
+  test('D1 SQLite: deduplicates duplicate unpromoted vendor_master_records by email and isolates colliding company name signups', async () => {
+    const { getCanonicalBuyerUploadedVendorsPageFromDB } = require('../src/db/buyerDashboardQueries');
+    const { listUploadHistory } = require('../src/db/vendorUploadHistoryQueries');
+    const db = createD1SqliteDatabase();
+    const statements = installD1Binding(db);
+
+    try {
+      const now = '2026-11-14 13:36:11';
+      db.prepare(`INSERT INTO organization (uuid, organization_name, email, created_ts, last_modified_ts) VALUES (?, ?, ?, ?, ?)`).run(
+        'org-sudheer', 'Procucev', 'sudheer.kangala@procucev.com', now, now
+      );
+      db.prepare(`INSERT INTO organization (uuid, organization_name, email, created_ts, last_modified_ts) VALUES (?, ?, ?, ?, ?)`).run(
+        'org-murali-isolated', 'procucev', 'muralinaga826@gmail.com', '2026-12-28T05:42:05.885Z', '2026-12-28T05:42:05.885Z'
+      );
+      db.prepare(
+        `INSERT INTO vendor_ingestion_sessions
+           (id, organization_id, created_by_email, status, vendor_master_file_name, vendor_master_row_count, po_file_name, po_row_count, matched_vendor_count, unmatched_vendor_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run('vis-procucev-1', 'org-sudheer', 'sudheer.kangala@procucev.com', 'AI_COMPLETED', 'Vendor List - Copy.csv', 30, 'PO tested data.csv', 17, 9, 21, now, now);
+
+      // 1 promoted vendor in `vendors` (should be excluded from unpromoted master query)
+      db.prepare(`INSERT INTO vendors (id, email, status, source, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+        'v-promoted-1', 'promoted@procucev.com', 'ACTIVE', 'vendor_master_ingestion', now, now,
+        JSON.stringify({ id: 'v-promoted-1', name: 'Promoted Co', email: 'promoted@procucev.com', buyerId: 'ba-sudheer', buyerAccountId: 'ba-sudheer', organizationId: 'org-sudheer' })
+      );
+      // 1 promoted row + 9 duplicate email pairs (18 rows) in vendor_master_records
+      db.prepare(
+        `INSERT INTO vendor_master_records (id, session_id, organization_id, vendor_code, company_name, email, source_row_number, created_at, updated_at, raw)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run('vmr-prom', 'vis-procucev-1', 'org-sudheer', '1', 'Promoted Co', 'promoted@procucev.com', 1, now, now, JSON.stringify({}));
+
+      const names = ['yyy', 'zzz', 'abc', 'cde', 'efg', 'hij', 'klm', 'nop', 'qrs'];
+      names.forEach((n, idx) => {
+        db.prepare(
+          `INSERT INTO vendor_master_records (id, session_id, organization_id, vendor_code, company_name, email, source_row_number, created_at, updated_at, raw)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(`vmr-${n}-a`, 'vis-procucev-1', 'org-sudheer', String(idx + 4), n, `${n}@procucev.com`, idx * 2 + 2, now, now, JSON.stringify({}));
+        db.prepare(
+          `INSERT INTO vendor_master_records (id, session_id, organization_id, vendor_code, company_name, email, source_row_number, created_at, updated_at, raw)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(`vmr-${n}-b`, 'vis-procucev-1', 'org-sudheer', `${n}@procucev.com`, n, `${n}@procucev.com`, idx * 2 + 3, now, now, JSON.stringify({}));
+      });
+
+      // Sudheer sees 1 promoted + 9 deduplicated unpromoted = 10 total (not 19!)
+      const sudheerScope = {
+        isGlobal: false,
+        ownerIds: ['ba-sudheer', 'org-sudheer', 'sudheer.kangala@procucev.com'],
+        rfqBuyerIds: ['ba-sudheer', 'org-sudheer'],
+        orgIds: ['org-sudheer'],
+        orgNames: ['procucev'],
+        scopeKey: 'ba-sudheer|org-sudheer|procucev',
+      };
+      const sudheerPage = await getCanonicalBuyerUploadedVendorsPageFromDB(sudheerScope, { limit: 50, offset: 0 });
+      expect(sudheerPage.total).toBe(10);
+      expect(sudheerPage.rows).toHaveLength(10);
+
+      const sudheerHistory = await listUploadHistory({
+        ownerKeys: ['ba-sudheer', 'sudheer.kangala@procucev.com'],
+        buyerIds: ['ba-sudheer'],
+        orgIds: ['org-sudheer'],
+      });
+      expect(sudheerHistory.map((h) => h.fileName)).toEqual(['Vendor List - Copy.csv', 'PO tested data.csv']);
+
+      // Isolated new signup entering "Procucev" gets 0 vendors & 0 upload history rows
+      const isolatedScope = {
+        isGlobal: false,
+        ownerIds: ['user-murali', 'org-murali-isolated', 'muralinaga826@gmail.com'],
+        rfqBuyerIds: ['user-murali', 'org-murali-isolated'],
+        orgIds: ['org-murali-isolated'],
+        orgNames: ['procucev'],
+        scopeKey: 'user-murali|org-murali-isolated|procucev',
+      };
+      const isolatedPage = await getCanonicalBuyerUploadedVendorsPageFromDB(isolatedScope, { limit: 50, offset: 0 });
+      expect(isolatedPage.total).toBe(0);
+      expect(isolatedPage.rows).toHaveLength(0);
+
+      const isolatedHistory = await listUploadHistory({
+        ownerKeys: ['user-murali', 'muralinaga826@gmail.com'],
+        buyerIds: ['user-murali'],
+        orgIds: ['org-murali-isolated'],
+      });
+      expect(isolatedHistory).toEqual([]);
+
+      for (const stmt of statements) {
+        const joinedPlan = stmt.plan.join(' | ');
+        expect(joinedPlan).not.toMatch(/\bSCAN vendors\b/i);
+      }
+    } finally {
+      delete globalThis.__CF_ENV__;
+      d1Bridge.getD1Binding();
+      db.close();
+    }
+  });
+
+  test('E2E D1 + PG parity: brand-new buyers registering via authService.registerUser with "Procucev" or "v0 deep coverage buyer" get isolated orgs, 0 vendors, and 0 upload history', async () => {
+    const authService = require('../src/services/authService');
+    const vendorController = require('../src/controllers/vendorController');
+    const vendorUploadHistoryController = require('../src/controllers/vendorUploadHistoryController');
+    const { buildBuyerVendorsFilterParts, buildUnpromotedMasterVendorsFilterParts } = require('../src/db/buyerDashboardQueries');
+    const db = createD1SqliteDatabase();
+    installD1Binding(db);
+
+    try {
+      const now = '2026-11-14 13:36:11';
+      const roleBuyerUuid = db.prepare(`SELECT uuid FROM role WHERE role_name = 'ClientInitiator' LIMIT 1`).get()?.uuid || 'role-buyer';
+      const orgTypeBuyerUuid = db.prepare(`SELECT uuid FROM org_types WHERE type_name = 'CLIENT' LIMIT 1`).get()?.uuid || 'orgtype-buyer';
+      const statusActiveUuid = db.prepare(`SELECT uuid FROM master_status WHERE status = 'ACTIVE' LIMIT 1`).get()?.uuid || 'status-active';
+      expect(roleBuyerUuid).toBeTruthy();
+      expect(orgTypeBuyerUuid).toBeTruthy();
+      expect(statusActiveUuid).toBeTruthy();
+
+      // Seed existing "Procucev" org + Sudheer buyer + vendors + duplicated unpromoted master records + upload session
+      db.prepare(`INSERT INTO organization (uuid, organization_name, email, org_type_uuid, created_ts, last_modified_ts) VALUES (?, ?, ?, ?, ?, ?)`).run(
+        'org-sudheer-e2e', 'Procucev', 'sudheer.kangala@procucev.com', orgTypeBuyerUuid, now, now
+      );
+      db.prepare(`INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw) VALUES (?, ?, 'ACTIVE', 1, ?, ?, ?)`).run(
+        'ba-sudheer-e2e', 'sudheer.kangala@procucev.com', now, now,
+        JSON.stringify({ id: 'ba-sudheer-e2e', corporateEmail: 'sudheer.kangala@procucev.com', organizationId: 'org-sudheer-e2e', organizationName: 'Procucev' })
+      );
+      db.prepare(`INSERT INTO vendors (id, email, status, source, created_at, updated_at, raw) VALUES (?, ?, 'ACTIVE', 'buyer_manual', ?, ?, ?)`).run(
+        'v-sudheer-own', 'own@procucev.com', now, now,
+        JSON.stringify({ id: 'v-sudheer-own', name: 'Own Co', email: 'own@procucev.com', buyerId: 'ba-sudheer-e2e', buyerAccountId: 'ba-sudheer-e2e', organizationId: 'org-sudheer-e2e', source: 'buyer_manual' })
+      );
+      // Legacy unowned "v0 deep coverage buyer" rows (buyerId=NULL, buyerAccountId=NULL, organizationId=NULL)
+      db.prepare(`INSERT INTO vendors (id, email, status, source, created_at, updated_at, raw) VALUES (?, ?, 'ACTIVE', 'buyer_uploaded', ?, ?, ?)`).run(
+        'v-legacy-null-org', 'legacy@v0.test', now, now,
+        JSON.stringify({ id: 'v-legacy-null-org', name: 'Legacy Unowned Co', email: 'legacy@v0.test', addedByBuyerCompany: 'v0 deep coverage buyer', source: 'buyer_uploaded' })
+      );
+      db.prepare(
+        `INSERT INTO vendor_ingestion_sessions
+           (id, organization_id, created_by_email, status, vendor_master_file_name, vendor_master_row_count, po_file_name, po_row_count, matched_vendor_count, unmatched_vendor_count, created_at, updated_at)
+         VALUES (?, ?, ?, 'AI_COMPLETED', ?, 30, ?, 17, 9, 21, ?, ?)`
+      ).run('vis-e2e-1', 'org-sudheer-e2e', 'sudheer.kangala@procucev.com', 'Vendor List - Copy.csv', 'PO tested data.csv', now, now);
+
+      const names = ['yyy', 'zzz', 'abc', 'cde', 'efg', 'hij', 'klm', 'nop', 'qrs'];
+      names.forEach((n, idx) => {
+        db.prepare(`INSERT INTO vendor_master_records (id, session_id, organization_id, vendor_code, company_name, email, source_row_number, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          `vmr-e2e-${n}-1`, 'vis-e2e-1', 'org-sudheer-e2e', String(idx + 4), n, `${n}@procucev.com`, idx * 2 + 1, now, now, '{}'
+        );
+        db.prepare(`INSERT INTO vendor_master_records (id, session_id, organization_id, vendor_code, company_name, email, source_row_number, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          `vmr-e2e-${n}-2`, 'vis-e2e-1', 'org-sudheer-e2e', `${n}@procucev.com`, n, `${n}@procucev.com`, idx * 2 + 2, now, now, '{}'
+        );
+      });
+
+      // Register two brand-new buyers via authService.registerUser using colliding company names
+      const regProcucev = await authService.registerUser({
+        name: 'New Procucev Signup',
+        email: 'newbuyer.procucev@gmail.com',
+        password: 'Password@123',
+        mobile: '9876500001',
+        role: 'buyer',
+        orgName: 'Procucev',
+      }, '127.0.0.1');
+      const regLegacy = await authService.registerUser({
+        name: 'New V0 Signup',
+        email: 'newbuyer.v0@gmail.com',
+        password: 'Password@123',
+        mobile: '9876500002',
+        role: 'buyer',
+        orgName: 'v0 deep coverage buyer',
+      }, '127.0.0.1');
+
+      expect(regProcucev.success).toBe(true);
+      expect(regLegacy.success).toBe(true);
+      expect(regProcucev.user.orgId).not.toBe('org-sudheer-e2e');
+      expect(regLegacy.user.orgId).not.toBe('org-sudheer-e2e');
+      expect(regProcucev.user.orgId).not.toBe(regLegacy.user.orgId);
+
+      // Original Sudheer org remains untouched
+      const sudheerOrg = db.prepare(`SELECT email FROM organization WHERE uuid = 'org-sudheer-e2e'`).get();
+      expect(sudheerOrg.email).toBe('sudheer.kangala@procucev.com');
+
+      const runController = async (handler, req) => {
+        const res = {
+          statusCode: 200,
+          headers: {},
+          body: null,
+          set(k, v) { this.headers[k] = v; },
+          status(code) { this.statusCode = code; return this; },
+          json(payload) { this.body = payload; return this; },
+        };
+        await handler(req, res, (err) => { if (err) throw err; });
+        return res;
+      };
+
+      // Both new buyers see 0 vendors and 0 upload history entries
+      for (const newUser of [regProcucev.user, regLegacy.user]) {
+        const vendorRes = await runController(vendorController.getVendors, {
+          user: { sub: newUser.id, id: newUser.id, email: newUser.email, role: 'buyer', orgId: newUser.orgId, orgName: newUser.orgName },
+          query: { page: '1', pageSize: '50', buyerUploadedOnly: 'true' },
+        });
+        expect(vendorRes.body.success).toBe(true);
+        expect(vendorRes.body.data).toEqual([]);
+        expect(vendorRes.body.counts.total).toBe(0);
+
+        const histRes = await runController(vendorUploadHistoryController.getUploadHistory, {
+          user: { sub: newUser.id, id: newUser.id, email: newUser.email, role: 'buyer', orgId: newUser.orgId, orgName: newUser.orgName },
+          query: {},
+        });
+        expect(histRes.body.success).toBe(true);
+        expect(histRes.body.data).toEqual([]);
+      }
+
+      // Existing Sudheer buyer still sees 1 own + 9 deduplicated master = 10 vendors and both CSV uploads
+      const sudheerVendorRes = await runController(vendorController.getVendors, {
+        user: { sub: 'ba-sudheer-e2e', id: 'ba-sudheer-e2e', email: 'sudheer.kangala@procucev.com', role: 'buyer', orgId: 'org-sudheer-e2e', orgName: 'Procucev' },
+        query: { page: '1', pageSize: '50', buyerUploadedOnly: 'true' },
+      });
+      expect(sudheerVendorRes.body.counts.total).toBe(10);
+      expect(sudheerVendorRes.body.data).toHaveLength(10);
+
+      const sudheerHistRes = await runController(vendorUploadHistoryController.getUploadHistory, {
+        user: { sub: 'ba-sudheer-e2e', id: 'ba-sudheer-e2e', email: 'sudheer.kangala@procucev.com', role: 'buyer', orgId: 'org-sudheer-e2e', orgName: 'Procucev' },
+        query: {},
+      });
+      expect(sudheerHistRes.body.data.map((b) => b.fileName)).toEqual(['Vendor List - Copy.csv', 'PO tested data.csv']);
+
+      // PG SQL parity check: addedByBuyerCompany requires organizationId IN (...) and never allows NULL organizationId
+      const pgParts = buildBuyerVendorsFilterParts({
+        isGlobal: false,
+        ownerIds: [regProcucev.user.id],
+        orgIds: [regProcucev.user.orgId],
+        orgNames: ['procucev'],
+      });
+      expect(pgParts.pgWhere).toContain("raw->>'organizationId' IN");
+      expect(pgParts.pgWhere).not.toContain("raw->>'organizationId' IS NULL");
+      const pgMasterParts = buildUnpromotedMasterVendorsFilterParts([regProcucev.user.orgId]);
+      expect(pgMasterParts.pgWhere).toContain('NULLS LAST');
     } finally {
       delete globalThis.__CF_ENV__;
       d1Bridge.getD1Binding();

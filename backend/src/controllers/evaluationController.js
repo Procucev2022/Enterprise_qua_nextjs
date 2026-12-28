@@ -1544,9 +1544,61 @@ async function downloadEvaluationDocument(req, res, next) {
       return res.status(404).json({ success: false, error: 'Evaluation document not found for this evaluation.' });
     }
 
-    // Authorization: Admin & Category Manager allowed; Vendors ONLY for their own vendor_id
+    // Authorization: Admin & Category Manager allowed; Vendors for their own vendor_id;
+    // Buyers ONLY for inline view (never download) with active paid subscription + own vendor.
     const role = String(req.user?.role || '').toLowerCase();
-    if (role !== 'admin' && role !== 'category_manager') {
+    const wantsDownload =
+      ['1', 'true', 'yes'].includes(String(req.query?.download || '').trim().toLowerCase()) ||
+      String(req.query?.disposition || '').trim().toLowerCase() === 'attachment';
+
+    if (role === 'buyer') {
+      if (wantsDownload) {
+        return res.status(403).json({
+          success: false,
+          code: 'DOWNLOAD_FORBIDDEN',
+          error: 'Buyers can view evaluation documents only and cannot download them.',
+        });
+      }
+      let buyerContext = {
+        buyerAccount: null,
+        resolvedOrgId: req.user?.orgId || null,
+        buyerScope: [],
+        buyerId: req.user?.email || '',
+        buyerCompany: 'Buyer',
+        scopeSet: new Set(),
+        uEmail: String(req.user?.email || '').toLowerCase(),
+        orgName: '',
+      };
+      let buyerEntitlement = { canEvaluate: false };
+      try {
+        buyerContext = await resolveBuyerEvalContext(req.user);
+        buyerEntitlement = await buyerEvaluationPolicy.resolveBuyerEvaluationEntitlement(buyerContext);
+      } catch (ctxErr) {
+        logger.warn('Failed to resolve buyer entitlement for document view; denying access', { error: ctxErr?.message }, 'EVALUATION_CONTROLLER');
+      }
+      if (!buyerEntitlement.canEvaluate) {
+        return res.status(403).json({
+          success: false,
+          code: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.code,
+          error: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.SUBSCRIPTION_REQUIRED.error,
+          quota: buyerEntitlement,
+        });
+      }
+      const candidateVendor = doc.vendor_id
+        ? (storeService.getVendorById(doc.vendor_id, 'all') ||
+          (typeof storeService.getVendorByIdWithDBFallback === 'function'
+            ? await storeService.getVendorByIdWithDBFallback(doc.vendor_id, 'all', { fresh: true })
+            : null) ||
+          { id: doc.vendor_id })
+        : null;
+      if (!candidateVendor || !buyerEvaluationPolicy.assertBuyerOwnsVendor(buyerContext, candidateVendor).ok) {
+        return res.status(403).json({
+          success: false,
+          code: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED.code,
+          error: buyerEvaluationPolicy.BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED.error,
+        });
+      }
+    } else if (role !== 'admin' && role !== 'category_manager') {
       if (role !== 'vendor') {
         return res.status(403).json({ success: false, error: 'You are not authorized to access this evaluation document.' });
       }
@@ -1569,8 +1621,7 @@ async function downloadEvaluationDocument(req, res, next) {
     }
 
     const mimeType = String(doc.mime_type || loaded.meta?.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
-    const wantsDownload = String(req.query?.download || '') === '1' || String(req.query?.download || '') === 'true';
-    const allowInline = !wantsDownload && INLINE_SAFE_MIME_TYPES.has(mimeType);
+    const allowInline = role === 'buyer' || (!wantsDownload && INLINE_SAFE_MIME_TYPES.has(mimeType));
     const disposition = allowInline ? 'inline' : 'attachment';
     const safeName = String(doc.filename || loaded.meta?.fileName || 'document').replace(/[\r\n"]/g, '_');
 

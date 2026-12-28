@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 import * as evalClient from '@/lib/vendorEvaluation360Client';
 import type { EvaluationAnalysisRun } from '@/lib/evaluationRubric';
@@ -400,5 +400,81 @@ describe('EvaluationEvidencePanel', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /View All Checks/i })[1]);
     expect(screen.getByText('M6-Q1')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Override Score/i }));
+  });
+
+  it('hides Download buttons and opens inline preview modal (with PDF #toolbar=0&navpanes=0 and unsupported fallback) when allowDownload=false', async () => {
+    const createUrlSpy = jest.fn().mockReturnValue('blob:mock-buyer-doc');
+    const revokeUrlSpy = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', { writable: true, value: createUrlSpy });
+    Object.defineProperty(URL, 'revokeObjectURL', { writable: true, value: revokeUrlSpy });
+
+    (evalClient.fetchEvaluationDocumentBlob as jest.Mock)
+      .mockResolvedValueOnce({
+        blob: new Blob(['%PDF'], { type: 'application/pdf' }),
+        filename: 'iso_cert.pdf',
+        contentType: 'application/pdf',
+      })
+      .mockResolvedValueOnce({
+        blob: new Blob(['sheet'], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+        filename: 'audit.xlsx',
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+
+    render(<EvaluationEvidencePanel evaluationId="eval_buyer" run={BASE_RUN} allowOverride={false} allowDownload={false} />);
+    expect(screen.queryByRole('button', { name: /Download/i })).not.toBeInTheDocument();
+
+    // Expand checks so both uploadedDocs and criteria evidence View buttons exist
+    fireEvent.click(screen.getByRole('button', { name: /View All Checks/i }));
+    expect(screen.queryByRole('button', { name: /Download/i })).not.toBeInTheDocument();
+
+    // Click View on PDF -> opens preview modal with #toolbar=0&navpanes=0, no <a download>
+    const viewButtons = screen.getAllByRole('button', { name: /^View$/i });
+    fireEvent.click(viewButtons[0]);
+    await waitFor(() => {
+      const iframe = screen.getByTestId('buyer-doc-preview-iframe') as HTMLIFrameElement;
+      expect(iframe.src).toContain('blob:mock-buyer-doc#toolbar=0&navpanes=0');
+    });
+    expect(document.querySelector('a[download]')).toBeNull();
+    expect(within(screen.getByTestId('buyer-doc-preview-modal')).queryByRole('button', { name: /Download/i })).not.toBeInTheDocument();
+
+    // Close revokes blob URL
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+    expect(revokeUrlSpy).toHaveBeenCalledWith('blob:mock-buyer-doc');
+
+    // Non-previewable file shows read-only message without downloading
+    fireEvent.click(viewButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByTestId('buyer-doc-preview-unsupported')).toHaveTextContent(
+        /Inline preview is not available for this file type\. Downloads are disabled for buyer accounts\./i
+      );
+    });
+    // Clicking inside modal dialog does not close it
+    fireEvent.click(screen.getByTestId('buyer-doc-preview-modal'));
+    expect(screen.getByTestId('buyer-doc-preview-modal')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+    // Image preview renders with draggable=false and blocks right-click contextMenu; error state renders readable alert
+    (evalClient.fetchEvaluationDocumentBlob as jest.Mock)
+      .mockResolvedValueOnce({
+        blob: new Blob(['img'], { type: 'image/png' }),
+        filename: 'stamp.png',
+        contentType: 'image/png',
+      })
+      .mockResolvedValueOnce({
+        error: 'Buyers can view evaluation documents only and cannot download them.',
+      });
+
+    fireEvent.click(viewButtons[0]);
+    await waitFor(() => {
+      const img = screen.getByTestId('buyer-doc-preview-image') as HTMLImageElement;
+      expect(img).toHaveAttribute('draggable', 'false');
+      fireEvent.contextMenu(img);
+    });
+    fireEvent.click(screen.getByTestId('buyer-doc-preview-modal-backdrop'));
+
+    fireEvent.click(viewButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Buyers can view evaluation documents only/i);
+    });
   });
 });

@@ -450,22 +450,27 @@ function buildBuyerVendorsFilterParts(scope, rawFilters = {}) {
     );
   }
 
-  if (scope.orgNames.length > 0) {
+  if (scope.orgNames.length > 0 && scope.orgIds.length > 0) {
     const d1Placeholders = appendSequentialPlaceholders(d1Params, scope.orgNames);
+    const d1OrgPlaceholders = appendSequentialPlaceholders(d1Params, scope.orgIds);
     d1Branches.push(
       `SELECT rowid FROM vendors
-         WHERE json_extract(raw, '$.addedByBuyerCompany') IS NOT NULL
+         WHERE json_valid(raw)
+           AND json_extract(raw, '$.addedByBuyerCompany') IS NOT NULL
            AND lower(json_extract(raw, '$.addedByBuyerCompany')) IN (${d1Placeholders})
            AND json_extract(raw, '$.buyerId') IS NULL
-           AND json_extract(raw, '$.buyerAccountId') IS NULL`
+           AND json_extract(raw, '$.buyerAccountId') IS NULL
+           AND json_extract(raw, '$.organizationId') IN (${d1OrgPlaceholders})`
     );
 
     const pgPlaceholders = appendSequentialPlaceholders(pgParams, scope.orgNames);
+    const pgOrgPlaceholders = appendSequentialPlaceholders(pgParams, scope.orgIds);
     pgClauses.push(
       `(raw->>'addedByBuyerCompany' IS NOT NULL
         AND lower(raw->>'addedByBuyerCompany') IN (${pgPlaceholders})
         AND raw->>'buyerId' IS NULL
-        AND raw->>'buyerAccountId' IS NULL)`
+        AND raw->>'buyerAccountId' IS NULL
+        AND raw->>'organizationId' IN (${pgOrgPlaceholders}))`
     );
   }
 
@@ -483,6 +488,7 @@ function buildBuyerVendorsFilterParts(scope, rawFilters = {}) {
   });
 
   const d1Where = `WHERE rowid IN (${d1Branches.join(' UNION ')})
+      AND json_valid(raw)
       AND COALESCE(json_extract(raw, '$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
       AND COALESCE(json_extract(raw, '$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
       AND lower(COALESCE(json_extract(raw, '$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')${d1Extra.length ? `\n      AND ${d1Extra.join('\n      AND ')}` : ''}`;
@@ -560,6 +566,22 @@ function buildUnpromotedMasterVendorsFilterParts(orgIds, rawFilters = {}) {
         vmr.email IS NULL OR TRIM(vmr.email) = '' OR NOT EXISTS (
           SELECT 1 FROM vendors v WHERE v.email = vmr.email COLLATE NOCASE
         )
+      )
+      AND (
+        vmr.email IS NULL OR TRIM(vmr.email) = '' OR vmr.id = (
+          SELECT vmr2.id
+          FROM vendor_master_records vmr2
+          WHERE vmr2.organization_id = vmr.organization_id
+            AND lower(trim(vmr2.email)) = lower(trim(vmr.email))
+            AND EXISTS (
+              SELECT 1 FROM vendor_ingestion_sessions vis2
+              WHERE vis2.id = vmr2.session_id
+                AND vis2.organization_id = vmr2.organization_id
+                AND vis2.status NOT IN ('DRAFT', 'VENDOR_MASTER_STORED')
+            )
+          ORDER BY vmr2.updated_at DESC, vmr2.source_row_number ASC, vmr2.id DESC
+          LIMIT 1
+        )
       )${d1Extra.length ? `\n      AND ${d1Extra.join('\n      AND ')}` : ''}`;
 
   const pgWhere = `WHERE vmr.organization_id IN (${placeholders})
@@ -572,6 +594,22 @@ function buildUnpromotedMasterVendorsFilterParts(orgIds, rawFilters = {}) {
       AND (
         vmr.email IS NULL OR TRIM(vmr.email) = '' OR NOT EXISTS (
           SELECT 1 FROM vendors v WHERE lower(v.email) = lower(vmr.email)
+        )
+      )
+      AND (
+        vmr.email IS NULL OR TRIM(vmr.email) = '' OR vmr.id = (
+          SELECT vmr2.id
+          FROM vendor_master_records vmr2
+          WHERE vmr2.organization_id = vmr.organization_id
+            AND lower(trim(vmr2.email)) = lower(trim(vmr.email))
+            AND EXISTS (
+              SELECT 1 FROM vendor_ingestion_sessions vis2
+              WHERE vis2.id = vmr2.session_id
+                AND vis2.organization_id = vmr2.organization_id
+                AND vis2.status NOT IN ('DRAFT', 'VENDOR_MASTER_STORED')
+            )
+          ORDER BY vmr2.updated_at DESC, vmr2.source_row_number ASC NULLS LAST, vmr2.id DESC
+          LIMIT 1
         )
       )${pgExtra.length ? `\n      AND ${pgExtra.join('\n      AND ')}` : ''}`;
 
