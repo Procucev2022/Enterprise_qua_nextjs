@@ -673,6 +673,15 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/buyer/dashboard',
     },
     {
+      id: 'purchase_requisitions',
+      screenTag: 'Screen 1.1b',
+      label: 'Purchase Requisitions',
+      description: 'Raise, approve, and convert PRs to RFQs',
+      icon: 'ClipboardList',
+      group: NAV_GROUPS.buyerSourcing,
+      route: '/buyer/purchase-requisitions',
+    },
+    {
       id: 'ingestion_wizard',
       screenTag: 'Screen 1.2',
       label: NAV_ITEMS.ingestionWizard.label,

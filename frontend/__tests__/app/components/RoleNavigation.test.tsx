@@ -73,7 +73,7 @@ describe('RoleNavigation Sidebar Dashboard', () => {
 
     // Standalone Dashboard sits above RFQ Management and stays visible when sections collapse,
     // while toggling RFQ Management collapses Create RFQ(AI) and RFQ Summary.
-    const dashboardLink = screen.getByRole('link', { name: /Screen 1\.1/ });
+    const dashboardLink = screen.getByRole('link', { name: /Screen 1\.1:/ });
     expect(dashboardLink).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Screen 1\.2/ })).toBeInTheDocument();
     fireEvent.click(sourcingSection);
@@ -89,7 +89,7 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     expect(screen.getByRole('link', { name: /Screen 1\.3/ })).toBeInTheDocument();
 
     // Active module is derived from the pathname and flagged for assistive tech
-    expect(screen.getByRole('link', { name: /Screen 1\.1/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: /Screen 1\.1:/ })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('link', { name: /Screen 1\.2/ })).not.toHaveAttribute('aria-current');
   });
 
@@ -98,7 +98,7 @@ describe('RoleNavigation Sidebar Dashboard', () => {
 
     render(<RoleNavigation />);
 
-    expect(screen.getByRole('link', { name: /Screen 1\.1/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Screen 1\.1:/ })).toBeInTheDocument();
     // Sign Out is omitted when no logout handler is supplied
     expect(screen.queryByRole('button', { name: NAV.signOut })).not.toBeInTheDocument();
   });
@@ -256,10 +256,12 @@ describe('RoleNavigation Sidebar Dashboard', () => {
 
     const rfqLinks = Array.from((rfqSectionBtn.parentElement as HTMLElement).querySelectorAll('a'));
     expect(rfqLinks.map((a) => a.textContent?.trim())).toEqual([
+      'Purchase Requisitions',
       'Create RFQ(AI)',
       'RFQ Summary',
     ]);
     expect(rfqLinks.map((a) => a.getAttribute('href'))).toEqual([
+      '/buyer/purchase-requisitions',
       '/buyer/ingestion-wizard',
       '/buyer/rfq-summary',
     ]);
