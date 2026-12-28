@@ -18,7 +18,7 @@ const {
   runEvaluationPipeline,
   scoreEvaluationRun,
 } = require('../services/vendorEvaluationPipeline');
-const { getRubric, getThresholdConfig } = require('../config/evaluationRubricRegistry');
+const { getRubric, getThresholdConfig, resolveQualificationStatus } = require('../config/evaluationRubricRegistry');
 const buyerEvaluationPolicy = require('../services/buyerEvaluationPolicy');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
 
@@ -599,22 +599,47 @@ async function getEvaluationRequests(req, res, next) {
 
     const filtered = applyRequestFilters(records, cleanQuery).slice(0, limit);
 
-    // Enrich with latest immutable AI evidence run metrics (graceful null defaults for legacy rows)
+    // Enrich with latest immutable AI evidence run metrics & criterion reviews (graceful defaults for legacy rows)
     const evalIds = filtered.map((r) => r.evaluation?.id).filter(Boolean);
     let runsByEvalId = new Map();
+    let reviewsByEvalId = new Map();
+    let docsByEvalId = new Map();
     if (hasStorage && evalIds.length > 0) {
       try {
         runsByEvalId = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(evalIds);
       } catch (err) {
         logger.warn('Could not load evaluation evidence runs for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
       }
+      if (typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
+        try {
+          reviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(evalIds);
+        } catch (err) {
+          logger.warn('Could not load criterion reviews for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
+        }
+      }
+      if (typeof evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds === 'function') {
+        try {
+          docsByEvalId = await evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds(evalIds);
+        } catch (err) {
+          logger.warn('Could not load evaluation documents for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
+        }
+      }
     }
 
     const enriched = filtered.map((rec) => {
-      const run = rec.evaluation?.id ? runsByEvalId.get(rec.evaluation.id) || null : null;
+      const evalId = rec.evaluation?.id;
+      const run = evalId ? runsByEvalId.get(evalId) || null : null;
+      const reviewsMap = evalId ? reviewsByEvalId.get(evalId) || {} : {};
+      const evalDocs = evalId ? docsByEvalId.get(evalId) || [] : [];
+      const runWithDocs = run ? { ...run, ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}) } : null;
+      const evaluationWithReviews = rec.evaluation
+        ? mergeCriterionReviewsIntoEvaluation(rec.evaluation, reviewsMap, evalDocs)
+        : null;
       return {
         ...rec,
-        evidenceRun: run,
+        evaluation: evaluationWithReviews,
+        evidenceRun: runWithDocs,
+        criterionReviews: reviewsMap,
         verifiedOverallScore: run ? run.verified_overall_score : null,
         indicatorScoreFoundOnly: run ? run.indicator_score_found_only : null,
         evidenceCoveragePct: run ? run.evidence_coverage_pct : null,
@@ -742,21 +767,42 @@ async function getEvaluations(req, res, next) {
     }
     const sortedEvals = [...(evals || [])].filter(Boolean).sort(compareEvaluationsNewestFirst);
 
-    // Attach latest immutable evidence run metadata safely (null for legacy rows)
+    // Attach latest immutable evidence run metadata & criterion reviews safely (null/empty for legacy rows)
     const evalIds = sortedEvals.map((ev) => ev?.id).filter(Boolean);
     let runsByEvalId = new Map();
+    let reviewsByEvalId = new Map();
+    let docsByEvalId = new Map();
     if (pool.hasStorage() && evalIds.length > 0) {
       try {
         runsByEvalId = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(evalIds);
       } catch (err) {
         logger.warn('Could not load evaluation evidence runs for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
       }
+      if (typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
+        try {
+          reviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(evalIds);
+        } catch (err) {
+          logger.warn('Could not load criterion reviews for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
+        }
+      }
+      if (typeof evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds === 'function') {
+        try {
+          docsByEvalId = await evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds(evalIds);
+        } catch (err) {
+          logger.warn('Could not load evaluation documents for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
+        }
+      }
     }
     const enrichedEvals = sortedEvals.map((ev) => {
       const run = ev?.id ? runsByEvalId.get(ev.id) || null : null;
+      const reviewsMap = ev?.id ? reviewsByEvalId.get(ev.id) || {} : {};
+      const evalDocs = ev?.id ? docsByEvalId.get(ev.id) || [] : [];
+      const mergedEv = mergeCriterionReviewsIntoEvaluation(ev, reviewsMap, evalDocs);
+      const runWithDocs = run ? { ...run, ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}) } : null;
       return {
-        ...ev,
-        evidenceRun: run,
+        ...mergedEv,
+        evidenceRun: runWithDocs,
+        criterionReviews: reviewsMap,
         verifiedOverallScore: run ? run.verified_overall_score : null,
         indicatorScoreFoundOnly: run ? run.indicator_score_found_only : null,
         evidenceCoveragePct: run ? run.evidence_coverage_pct : null,
@@ -902,9 +948,28 @@ async function createEvaluation(req, res, next) {
       (v) => Number.isFinite(Number(v)) && Number(v) > 0
     ).length;
 
+    const normalizedBreakdown = Array.isArray(body.questionBreakdown)
+      ? body.questionBreakdown.map((item) => {
+          if (!item || typeof item !== 'object') return item;
+          const remarkText = typeof item.vendor_remarks === 'string'
+            ? item.vendor_remarks
+            : (typeof item.remarks === 'string' ? item.remarks : '');
+          const nextStatus =
+            item.remark_status ||
+            (remarkText.trim().length > 0 ? 'PENDING_REVIEW' : 'NONE');
+          return {
+            ...item,
+            remarks: remarkText,
+            vendor_remarks: remarkText,
+            remark_status: nextStatus,
+          };
+        })
+      : [];
+
     const hardGatedPayload = {
       ...body,
       ...identity,
+      questionBreakdown: normalizedBreakdown,
       self_declared_score: selfDeclaredScore,
       overallScore: preCheckedSummary ? Number(preCheckedSummary.verified_overall_score || 0) : 0,
       status: preCheckedSummary
@@ -1522,6 +1587,426 @@ async function downloadEvaluationDocument(req, res, next) {
   }
 }
 
+function roundTwo(value) {
+  return Math.round(Number(value || 0) * 100) / 100;
+}
+
+function mergeCriterionReviewsIntoEvaluation(evaluation, reviewsMap = {}, evalDocs = []) {
+  if (!evaluation || typeof evaluation !== 'object') return evaluation;
+  const docsByFilename = new Map();
+  for (const doc of evalDocs || []) {
+    if (doc?.filename && !docsByFilename.has(doc.filename)) {
+      docsByFilename.set(doc.filename, doc);
+    }
+  }
+  const breakdown = Array.isArray(evaluation.questionBreakdown)
+    ? evaluation.questionBreakdown.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const review = item.refId ? reviewsMap[item.refId] : null;
+        const storedDoc = item.attachmentName ? docsByFilename.get(item.attachmentName) : null;
+        const vendorRemarks =
+          review && review.vendor_remarks !== undefined && review.vendor_remarks !== null
+            ? review.vendor_remarks
+            : (typeof item.vendor_remarks === 'string' ? item.vendor_remarks : (item.remarks || ''));
+        return {
+          ...item,
+          vendor_remarks: vendorRemarks,
+          remark_status: review?.remark_status || item.remark_status || (vendorRemarks.trim() ? 'PENDING_REVIEW' : 'NONE'),
+          reviewer_note: review ? review.reviewer_note : (item.reviewer_note ?? null),
+          original_ai_raw_score: review ? review.original_ai_raw_score : (item.original_ai_raw_score ?? null),
+          original_ai_weighted_score: review ? review.original_ai_weighted_score : (item.original_ai_weighted_score ?? null),
+          manual_override_raw_score: review ? review.manual_override_raw_score : (item.manual_override_raw_score ?? null),
+          manual_override_weighted_score: review ? review.manual_override_weighted_score : (item.manual_override_weighted_score ?? null),
+          reviewed_by_user_id: review ? review.reviewed_by_user_id : (item.reviewed_by_user_id ?? null),
+          reviewed_by_role: review ? review.reviewed_by_role : (item.reviewed_by_role ?? null),
+          reviewed_by_name: review ? review.reviewed_by_name : (item.reviewed_by_name ?? null),
+          reviewed_at: review ? review.reviewed_at : (item.reviewed_at ?? null),
+          ...(storedDoc
+            ? {
+                document_id: item.document_id || storedDoc.doc_id,
+                storage_available: Boolean(storedDoc.storage_available),
+              }
+            : {}),
+        };
+      })
+    : [];
+  return {
+    ...evaluation,
+    questionBreakdown: breakdown,
+    criterionReviews: reviewsMap,
+  };
+}
+
+function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight) {
+  if (overrideItem && Number.isFinite(Number(overrideItem.overridden_score))) {
+    const raw = Number(overrideItem.overridden_score);
+    return {
+      raw_score: raw,
+      weighted_score: roundTwo((raw / 5) * maxWeight),
+    };
+  }
+  if (
+    evidenceItem &&
+    evidenceItem.raw_score !== null &&
+    evidenceItem.raw_score !== undefined &&
+    Number.isFinite(Number(evidenceItem.raw_score)) &&
+    !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(evidenceItem.match_status)
+  ) {
+    const raw = Number(evidenceItem.raw_score);
+    return {
+      raw_score: raw,
+      weighted_score: roundTwo((raw / 5) * maxWeight),
+    };
+  }
+  return null;
+}
+
+async function reviewCriterionRemark(req, res, next) {
+  try {
+    const role = String(req.user?.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'category_manager') {
+      logger.warn('Rejected criterion remark review from unauthorized role', { role }, 'EVALUATION_CONTROLLER');
+      return res.status(403).json({
+        success: false,
+        error: 'Only admin or category_manager roles can approve, reject, or override evaluation criteria.',
+      });
+    }
+
+    const evaluationId = normalizeText(req.params?.id);
+    const refId = normalizeText(req.params?.refId);
+    if (!evaluationId || !refId) {
+      return res.status(400).json({ success: false, error: 'Evaluation ID and criterion refId are required.' });
+    }
+
+    const validation = validatePayload(VALIDATION_SCHEMAS.evaluationCriterionReview, req.body || {});
+    if (!validation.isValid) {
+      const firstErr = Object.values(validation.errors)[0] || 'Invalid criterion review payload.';
+      return res.status(400).json({
+        success: false,
+        error: firstErr,
+        errors: validation.errors,
+      });
+    }
+
+    const action = validation.sanitizedData.action;
+    const rawScoreInput = req.body?.new_raw_score;
+    const hasNewScore = rawScoreInput !== undefined && rawScoreInput !== null && rawScoreInput !== '';
+    if (action === 'UPDATE_SCORE' && !hasNewScore) {
+      return res.status(400).json({
+        success: false,
+        error: 'new_raw_score is required when action is UPDATE_SCORE.',
+      });
+    }
+    const parsedNewScore = hasNewScore ? Number(rawScoreInput) : null;
+    if (hasNewScore && (!Number.isFinite(parsedNewScore) || parsedNewScore < 0 || parsedNewScore > 5)) {
+      return res.status(400).json({
+        success: false,
+        error: 'new_raw_score must be a finite number between 0 and 5.',
+      });
+    }
+    const reviewerNote = typeof validation.sanitizedData.reviewer_note === 'string'
+      ? validation.sanitizedData.reviewer_note.trim()
+      : '';
+    if (action === 'REJECT' && reviewerNote.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'reviewer_note is required when rejecting a remark.',
+      });
+    }
+
+    const hasStorage = pool.hasStorage();
+    let evaluation = null;
+    if (hasStorage && typeof evaluationEvidenceQueries.getEvaluationById === 'function') {
+      evaluation = await evaluationEvidenceQueries.getEvaluationById(evaluationId);
+    }
+    if (!evaluation && Array.isArray(storeService.evaluations)) {
+      evaluation = storeService.evaluations.find((e) => e && e.id === evaluationId) || null;
+    }
+    if (!evaluation) {
+      return res.status(404).json({
+        success: false,
+        error: `Evaluation "${evaluationId}" not found.`,
+      });
+    }
+
+    const latestRun = hasStorage
+      ? await evaluationEvidenceQueries.getLatestRunForEvaluation(evaluationId).catch(() => null)
+      : (evaluation.evidenceRun || evaluation.analysisRun || null);
+    const rubric = getRubric(latestRun?.rubric_version || evaluation.rubricVersion || undefined);
+    const criterion = rubric.criteria.find((c) => c.refId === refId);
+    if (!criterion) {
+      return res.status(400).json({
+        success: false,
+        error: `Unknown criterion refId "${refId}" for rubric "${rubric.version}".`,
+      });
+    }
+
+    const existingReviews = hasStorage && typeof evaluationEvidenceQueries.getCriterionReviewsForEvaluation === 'function'
+      ? await evaluationEvidenceQueries.getCriterionReviewsForEvaluation(evaluationId).catch(() => ({}))
+      : (evaluation.criterionReviews || {});
+    const existingReview = existingReviews[refId] || null;
+    const evidenceList = latestRun?.evidence || latestRun?.criteria_results || [];
+    const evidenceByRef = new Map(evidenceList.map((e) => [e.ref_id, e]));
+    const overridesByRef = latestRun?.overrides || {};
+    const targetEvidence = evidenceByRef.get(refId) || null;
+    const targetOverride = overridesByRef[refId] || null;
+
+    const breakdownList = Array.isArray(evaluation.questionBreakdown) ? evaluation.questionBreakdown : [];
+    const existingBreakdownItem = breakdownList.find((q) => q && q.refId === refId) || null;
+    const vendorRemarks =
+      existingReview?.vendor_remarks !== undefined && existingReview?.vendor_remarks !== null
+        ? existingReview.vendor_remarks
+        : (typeof existingBreakdownItem?.vendor_remarks === 'string'
+            ? existingBreakdownItem.vendor_remarks
+            : (existingBreakdownItem?.remarks || ''));
+
+    const verifiedAiTarget = resolveVerifiedAiCriterionScore(targetEvidence, targetOverride, criterion.maxWeight);
+    const originalAiRawScore =
+      existingReview?.original_ai_raw_score ??
+      (verifiedAiTarget ? verifiedAiTarget.raw_score : null);
+    const originalAiWeightedScore =
+      existingReview?.original_ai_weighted_score ??
+      (verifiedAiTarget ? verifiedAiTarget.weighted_score : null);
+
+    let nextRemarkStatus = 'APPROVED';
+    let manualOverrideRawScore = existingReview?.manual_override_raw_score ?? null;
+    let manualOverrideWeightedScore = existingReview?.manual_override_weighted_score ?? null;
+    const previousRawScore =
+      existingReview?.manual_override_raw_score ??
+      (verifiedAiTarget ? verifiedAiTarget.raw_score : null);
+
+    if (action === 'REJECT') {
+      nextRemarkStatus = 'REJECTED';
+      if (hasNewScore) {
+        manualOverrideRawScore = parsedNewScore;
+        manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+      } else {
+        manualOverrideRawScore = null;
+        manualOverrideWeightedScore = null;
+      }
+    } else if (action === 'APPROVE') {
+      nextRemarkStatus = 'APPROVED';
+      if (hasNewScore) {
+        manualOverrideRawScore = parsedNewScore;
+        manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+      }
+    } else if (action === 'UPDATE_SCORE') {
+      nextRemarkStatus = 'APPROVED';
+      manualOverrideRawScore = parsedNewScore;
+      manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+    }
+
+    const reviewedAt = new Date().toISOString();
+    const reviewerUserId = firstText(req.user?.id, req.user?.userId, req.user?.uuid, req.user?.email, 'reviewer');
+    const reviewerName = firstText(req.user?.name, req.user?.fullName, req.user?.email, 'Reviewer');
+
+    const savedReview = {
+      evaluation_id: evaluationId,
+      ref_id: refId,
+      vendor_remarks: vendorRemarks,
+      remark_status: nextRemarkStatus,
+      reviewer_note: reviewerNote || null,
+      original_ai_raw_score: originalAiRawScore,
+      original_ai_weighted_score: originalAiWeightedScore,
+      manual_override_raw_score: manualOverrideRawScore,
+      manual_override_weighted_score: manualOverrideWeightedScore,
+      reviewed_by_user_id: reviewerUserId,
+      reviewed_by_role: role,
+      reviewed_by_name: reviewerName,
+      reviewed_at: reviewedAt,
+    };
+
+    const nextReviewsMap = {
+      ...existingReviews,
+      [refId]: savedReview,
+    };
+
+    // Recalculate pillar subtotals & overallScore strictly from:
+    //   1. Explicit manual_override_weighted_score (reviewed items)
+    //   2. Server-verified AI evidence weighted_score (when backed by evidenceRun)
+    //   3. 0.00 otherwise — SAFEGUARD: never sum unverified legacy 5.0 dropdown claims!
+    const nextModuleScores = { ...(evaluation.moduleScores || {}) };
+    const effectiveByRef = new Map();
+    let totalWeighted = 0;
+
+    for (const pillar of rubric.pillars) {
+      const pillarCriteria = rubric.criteria.filter((c) => c.module === pillar.id);
+      let pillarWeighted = 0;
+      let pillarRawSum = 0;
+      for (const c of pillarCriteria) {
+        const rev = nextReviewsMap[c.refId];
+        let effRaw = 0;
+        let effWeighted = 0;
+        if (rev && rev.manual_override_raw_score !== null && rev.manual_override_raw_score !== undefined && Number.isFinite(Number(rev.manual_override_raw_score))) {
+          effRaw = Number(rev.manual_override_raw_score);
+          effWeighted = roundTwo((effRaw / 5) * c.maxWeight);
+        } else {
+          const verifiedAi = resolveVerifiedAiCriterionScore(evidenceByRef.get(c.refId), overridesByRef[c.refId], c.maxWeight);
+          if (verifiedAi) {
+            effRaw = verifiedAi.raw_score;
+            effWeighted = verifiedAi.weighted_score;
+          }
+        }
+        effectiveByRef.set(c.refId, { raw_score: effRaw, weighted_score: effWeighted });
+        pillarRawSum += effRaw;
+        pillarWeighted += effWeighted;
+      }
+      const roundedPillarWeighted = roundTwo(pillarWeighted);
+      totalWeighted += roundedPillarWeighted;
+      nextModuleScores[pillar.key] = {
+        ...(nextModuleScores[pillar.key] || {}),
+        score: pillarCriteria.length > 0 ? Math.round((pillarRawSum / pillarCriteria.length) * 10) / 10 : 0,
+        maxScore: 5,
+        weight: pillar.weight,
+        weightedScore: roundedPillarWeighted,
+      };
+    }
+
+    const previousOverallScore = Number(evaluation.overallScore ?? 0);
+    const newOverallScore = roundTwo(Math.max(0, Math.min(100, totalWeighted)));
+    const thresholdConfig = getThresholdConfig(latestRun?.threshold_config_version || undefined);
+    const { status: nextStatus, systemAction: nextSystemAction } = resolveQualificationStatus(newOverallScore, thresholdConfig);
+    const originalOverallScore =
+      evaluation.original_overall_score !== undefined && evaluation.original_overall_score !== null
+        ? Number(evaluation.original_overall_score)
+        : (newOverallScore !== previousOverallScore ? previousOverallScore : null);
+
+    let updatedBreakdownItem = null;
+    const nextBreakdown = breakdownList.map((item) => {
+      if (!item || item.refId !== refId) return item;
+      const eff = effectiveByRef.get(refId);
+      const shouldUpdateDisplayedScore = manualOverrideRawScore !== null && manualOverrideRawScore !== undefined;
+      updatedBreakdownItem = {
+        ...item,
+        vendor_remarks: vendorRemarks,
+        remark_status: nextRemarkStatus,
+        reviewer_note: reviewerNote || null,
+        original_ai_raw_score: originalAiRawScore,
+        original_ai_weighted_score: originalAiWeightedScore,
+        manual_override_raw_score: manualOverrideRawScore,
+        manual_override_weighted_score: manualOverrideWeightedScore,
+        reviewed_by_user_id: reviewerUserId,
+        reviewed_by_role: role,
+        reviewed_by_name: reviewerName,
+        reviewed_at: reviewedAt,
+        ...(shouldUpdateDisplayedScore && eff
+          ? { score: eff.raw_score, weightedScore: eff.weighted_score }
+          : action === 'REJECT' && !hasNewScore && eff
+          ? { score: eff.raw_score, weightedScore: eff.weighted_score }
+          : {}),
+      };
+      return updatedBreakdownItem;
+    });
+
+    const updatedEvaluation = {
+      ...evaluation,
+      overallScore: newOverallScore,
+      ...(originalOverallScore !== null ? { original_overall_score: originalOverallScore } : {}),
+      status: nextStatus,
+      systemAction: nextSystemAction,
+      moduleScores: nextModuleScores,
+      questionBreakdown: nextBreakdown,
+      criterionReviews: nextReviewsMap,
+    };
+
+    if (hasStorage) {
+      await evaluationEvidenceQueries.upsertCriterionReviewAndAudit({
+        review: savedReview,
+        audit: {
+          evaluation_id: evaluationId,
+          ref_id: refId,
+          action,
+          previous_raw_score: previousRawScore,
+          new_raw_score: manualOverrideRawScore,
+          previous_overall_score: previousOverallScore,
+          new_overall_score: newOverallScore,
+          vendor_remarks: vendorRemarks,
+          reviewer_note: reviewerNote || null,
+          reviewed_by_user_id: reviewerUserId,
+          reviewed_by_role: role,
+          reviewed_by_name: reviewerName,
+        },
+      });
+      await domainQueries.upsertEvaluationInDB(updatedEvaluation);
+    }
+
+    if (Array.isArray(storeService.evaluations)) {
+      storeService.evaluations = [
+        updatedEvaluation,
+        ...storeService.evaluations.filter((e) => e && e.id !== updatedEvaluation.id),
+      ];
+    }
+
+    // Keep vendor directory summary score in sync after reviewer override
+    try {
+      const targetVendor =
+        (updatedEvaluation.vendorId && typeof storeService.getVendorById === 'function'
+          ? storeService.getVendorById(updatedEvaluation.vendorId, 'all')
+          : null) ||
+        (hasStorage && updatedEvaluation.email && typeof domainQueries.getVendorByEmailFromDB === 'function'
+          ? await domainQueries.getVendorByEmailFromDB(updatedEvaluation.email).catch(() => null)
+          : null);
+      if (targetVendor) {
+        const syncedVendor = {
+          ...targetVendor,
+          evaluationScore: newOverallScore,
+          evaluationStatus: nextStatus,
+        };
+        if (hasStorage && typeof domainQueries.upsertVendorInDB === 'function') {
+          await domainQueries.upsertVendorInDB(syncedVendor);
+        }
+        if (Array.isArray(storeService.vendors)) {
+          const idx = storeService.vendors.findIndex((v) => v && v.id === syncedVendor.id);
+          if (idx >= 0) storeService.vendors[idx] = syncedVendor;
+        }
+      }
+    } catch (syncErr) {
+      logger.warn('Failed to sync reviewed evaluation score to vendor record', {
+        evaluationId,
+        vendorId: updatedEvaluation.vendorId,
+        error: syncErr?.message,
+      }, 'EVALUATION_CONTROLLER');
+    }
+
+    if (typeof storeService.addAuditLog === 'function') {
+      storeService.addAuditLog({
+        userEmail: firstText(req.user?.email, reviewerName),
+        action: `Criterion review ${action} on ${evaluationId}/${refId} by ${role} (${reviewerName}): score ${previousRawScore ?? 'N/A'} -> ${manualOverrideRawScore ?? 'unchanged'}, overall ${previousOverallScore}% -> ${newOverallScore}%`,
+      });
+    }
+
+    logger.info('Saved criterion remark review decision', {
+      evaluationId,
+      refId,
+      action,
+      role,
+      previousOverallScore,
+      newOverallScore,
+      manualOverrideRawScore,
+    }, 'EVALUATION_CONTROLLER');
+
+    return res.json({
+      success: true,
+      data: {
+        evaluation_id: evaluationId,
+        ref_id: refId,
+        overallScore: newOverallScore,
+        original_overall_score: originalOverallScore,
+        status: nextStatus,
+        systemAction: nextSystemAction,
+        moduleScores: nextModuleScores,
+        criterionReview: savedReview,
+        questionItem: updatedBreakdownItem,
+        questionBreakdown: nextBreakdown,
+        criterionReviews: nextReviewsMap,
+      },
+    });
+  } catch (err) {
+    logger.error('Error reviewing evaluation criterion remark', err, 'EVALUATION_CONTROLLER');
+    return next(err);
+  }
+}
+
 async function getBuyerEvaluationQuota(req, res, next) {
   try {
     if (!req.user) {
@@ -1557,5 +2042,6 @@ module.exports = {
   createEvaluation,
   analyzeDocuments,
   overrideEvidence,
+  reviewCriterionRemark,
   downloadEvaluationDocument,
 };

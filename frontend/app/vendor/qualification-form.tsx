@@ -16,7 +16,7 @@ import {
 import { analyzeEvaluationDocuments, fetchEvaluationDocumentBlob } from '@/lib/vendorEvaluation360Client';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 import ExpandableCellInput from '@/app/components/ExpandableCellInput';
-import type { QuestionEvaluationItem, VendorEntry, VendorEvaluationRecord } from '@/lib/types';
+import type { CriterionReviewRecord, QuestionEvaluationItem, VendorEntry, VendorEvaluationRecord } from '@/lib/types';
 import {
   FileCheck,
   Award,
@@ -292,6 +292,31 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       if (latest.evidenceRun) {
         setAnalysisRun((prev) => prev || latest.evidenceRun || null);
       }
+      if (latest.criterionReviews && typeof latest.criterionReviews === 'object') {
+        setCriterionReviews(latest.criterionReviews);
+      } else if (Array.isArray(latest.questionBreakdown)) {
+        const derived: Record<string, CriterionReviewRecord> = {};
+        for (const item of latest.questionBreakdown) {
+          if (item?.refId && (item.remark_status === 'APPROVED' || item.remark_status === 'REJECTED' || item.reviewer_note)) {
+            derived[item.refId] = {
+              evaluation_id: latest.id,
+              ref_id: item.refId,
+              vendor_remarks: item.vendor_remarks ?? item.remarks ?? '',
+              remark_status: item.remark_status || 'NONE',
+              reviewer_note: item.reviewer_note ?? null,
+              original_ai_raw_score: item.original_ai_raw_score ?? null,
+              original_ai_weighted_score: item.original_ai_weighted_score ?? null,
+              manual_override_raw_score: item.manual_override_raw_score ?? null,
+              manual_override_weighted_score: item.manual_override_weighted_score ?? null,
+              reviewed_by_user_id: item.reviewed_by_user_id ?? null,
+              reviewed_by_role: item.reviewed_by_role ?? null,
+              reviewed_by_name: item.reviewed_by_name ?? null,
+              reviewed_at: item.reviewed_at ?? null,
+            };
+          }
+        }
+        setCriterionReviews(derived);
+      }
 
       if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
         const byRef = new Map(latest.questionBreakdown.map((item) => [item.refId, item]));
@@ -351,9 +376,81 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [rowScanState, setRowScanState] = useState<Record<string, RowScanEntry>>({});
   const [scannedRunIds, setScannedRunIds] = useState<string[]>([]);
+  const [criterionReviews, setCriterionReviews] = useState<Record<string, CriterionReviewRecord>>({});
+  const [lowMatchNote, setLowMatchNote] = useState<{ items: Array<{ refId: string; pct: number }>; key: number } | null>(null);
+  const [lowMatchRefs, setLowMatchRefs] = useState<Record<string, number>>({});
+  const lowMatchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const rowScanSeqRef = React.useRef<Record<string, number>>({});
   const topScanSeqRef = React.useRef(0);
   const scanQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    return () => {
+      if (lowMatchTimerRef.current) {
+        clearTimeout(lowMatchTimerRef.current);
+        lowMatchTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const dismissLowMatchNote = React.useCallback(() => {
+    if (lowMatchTimerRef.current) {
+      clearTimeout(lowMatchTimerRef.current);
+      lowMatchTimerRef.current = null;
+    }
+    setLowMatchNote(null);
+  }, []);
+
+  const triggerLowMatchNoteFromResults = React.useCallback(
+    (results: CriterionEvidenceResult[] | undefined, sourceQState: Record<string, QuestionFormState>, targetRefId?: string) => {
+      if (!Array.isArray(results) || results.length === 0) return;
+      const qualifying: Array<{ refId: string; pct: number }> = [];
+      const clearedRefs: string[] = [];
+
+      for (const item of results) {
+        if (!item || !item.ref_id) continue;
+        if (targetRefId && item.ref_id !== targetRefId) continue;
+        const maxWeight = sourceQState[item.ref_id]?.maxWeight ?? item.max_weight ?? 0;
+        const isVerified = isCriterionResultVerified(item);
+        if (!isVerified || !(Number(item.weighted_score) > 0) || !(maxWeight > 0)) {
+          clearedRefs.push(item.ref_id);
+          continue;
+        }
+        const badge = formatVerifiedMatchBadge({
+          weightedScore: item.weighted_score,
+          maxWeight,
+          rawScore: item.raw_score,
+          selfClaimedScore: sourceQState[item.ref_id]?.score,
+          isContradiction: item.is_contradiction,
+        });
+        if (badge.pct > 0 && badge.pct < 95) {
+          qualifying.push({ refId: item.ref_id, pct: badge.pct });
+        } else {
+          clearedRefs.push(item.ref_id);
+        }
+      }
+
+      if (clearedRefs.length > 0 || qualifying.length > 0) {
+        setLowMatchRefs((prev) => {
+          const next = { ...prev };
+          for (const ref of clearedRefs) delete next[ref];
+          for (const q of qualifying) next[q.refId] = q.pct;
+          return next;
+        });
+      }
+
+      if (qualifying.length === 0) return;
+      if (lowMatchTimerRef.current) {
+        clearTimeout(lowMatchTimerRef.current);
+      }
+      setLowMatchNote({ items: qualifying, key: Date.now() });
+      lowMatchTimerRef.current = setTimeout(() => {
+        setLowMatchNote(null);
+        lowMatchTimerRef.current = null;
+      }, 10_000);
+    },
+    []
+  );
 
   const localPreviewUrlsRef = React.useRef<Map<string, string>>(new Map());
   useEffect(() => {
@@ -702,6 +799,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             file: fileObj,
           },
         }));
+        triggerLowMatchNoteFromResults(scanData.criteria_results, currentQState, refId);
       });
   };
 
@@ -746,6 +844,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         setScannedRunIds((prev) => (prev.includes(scanData.run_id) ? prev : [...prev, scanData.run_id]));
       }
       setAnalysisRun((prev) => (filesOverride ? mergeAnalysisRuns(prev, scanData) : scanData));
+      triggerLowMatchNoteFromResults(scanData.criteria_results, qState);
       showToast(
         'Document Scan Complete',
         `Identity: ${scanData.identity_status} • Verified Score: ${scanData.verified_overall_score}% • Coverage: ${scanData.evidence_coverage_pct}%`,
@@ -836,6 +935,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       score: q.score,
       weightedScore: q.weightedScore,
       remarks: q.remarks || '',
+      vendor_remarks: q.remarks || '',
     }));
 
     const record: VendorEvaluationRecord = {
@@ -1432,13 +1532,55 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                             </div>
                           </td>
                           <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
-                            <ExpandableCellInput
-                              label="JUSTIFICATION REMARKS"
-                              value={q.remarks}
-                              onChange={(val) => updateQuestionRemarks(q.refId, val)}
-                              placeholder="Add remarks..."
-                              className="h-8 w-full min-w-0 truncate px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                            />
+                            {(() => {
+                              const review = criterionReviews[q.refId];
+                              const reviewOutcome = review?.remark_status === 'APPROVED' || review?.remark_status === 'REJECTED' ? review : null;
+                              const isLowMatchHighlighted = Boolean(
+                                !q.remarks.trim() &&
+                                  !reviewOutcome &&
+                                  ((verifiedBadge && verifiedBadge.pct > 0 && verifiedBadge.pct < 95) ||
+                                    (lowMatchRefs[q.refId] !== undefined && lowMatchRefs[q.refId] < 95))
+                              );
+                              const remarkTooltip = reviewOutcome
+                                ? `${reviewOutcome.remark_status === 'APPROVED' ? 'Approved' : 'Rejected'}${reviewOutcome.reviewer_note ? `: ${reviewOutcome.reviewer_note}` : ''}`
+                                : isLowMatchHighlighted
+                                ? 'Add details & justification for Admin/CM review to reach 100%'
+                                : undefined;
+                              return (
+                                <div className="flex items-center gap-1 min-w-0 w-full" title={remarkTooltip}>
+                                  <div className="min-w-0 flex-1">
+                                    <ExpandableCellInput
+                                      label="JUSTIFICATION REMARKS"
+                                      value={q.remarks}
+                                      onChange={(val) => updateQuestionRemarks(q.refId, val)}
+                                      placeholder={
+                                        isLowMatchHighlighted
+                                          ? 'Add details & justification for Admin/CM review to reach 100%'
+                                          : 'Add remarks...'
+                                      }
+                                      className={`h-8 w-full min-w-0 truncate px-2 text-[11px] font-medium rounded-md border bg-white dark:bg-gray-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                                        isLowMatchHighlighted
+                                          ? 'border-amber-400 ring-2 ring-amber-200/70 dark:border-amber-500 dark:ring-amber-900/50 focus:ring-amber-400/50'
+                                          : 'border-slate-200 dark:border-gray-700 focus:ring-blue-500/20'
+                                      }`}
+                                    />
+                                  </div>
+                                  {reviewOutcome && (
+                                    <span
+                                      data-testid={`vendor-review-badge-${q.refId}`}
+                                      className={`px-1 py-0.5 rounded text-[9px] font-bold shrink-0 whitespace-nowrap ${
+                                        reviewOutcome.remark_status === 'APPROVED'
+                                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                          : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                      }`}
+                                      title={remarkTooltip}
+                                    >
+                                      {reviewOutcome.remark_status === 'APPROVED' ? 'Approved' : 'Rejected'}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="px-1.5 py-1.5 text-center align-middle whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-slate-200/80 dark:border-gray-800">
                             {isRowScanning ? (
@@ -1603,6 +1745,40 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               </div>
             </div>
 
+            {Object.values(criterionReviews).some((r) => r.remark_status === 'APPROVED' || r.remark_status === 'REJECTED') && (
+              <div className="space-y-2" data-testid="detailed-report-reviews">
+                <h4 className="text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider">Reviewer Decisions</h4>
+                <div className="space-y-1.5">
+                  {Object.values(criterionReviews)
+                    .filter((r) => r.remark_status === 'APPROVED' || r.remark_status === 'REJECTED')
+                    .map((r) => (
+                      <div
+                        key={r.ref_id}
+                        className="p-2.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-850/50 text-xs flex flex-col gap-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-blue-700 dark:text-blue-300">{r.ref_id}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              r.remark_status === 'APPROVED'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                            }`}
+                          >
+                            {r.remark_status === 'APPROVED' ? 'Approved' : 'Rejected'}
+                          </span>
+                        </div>
+                        {r.reviewer_note && (
+                          <div className="text-[11px] text-slate-600 dark:text-gray-300">
+                            Reviewer note: {r.reviewer_note}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-gray-800">
               <button
                 type="button"
@@ -1613,6 +1789,49 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Non-blocking 10-second floating note for verified match < 95% */}
+      {lowMatchNote && (
+        <div
+          key={lowMatchNote.key}
+          role="status"
+          aria-live="polite"
+          data-testid="low-match-10s-note"
+          className="fixed bottom-4 right-4 z-50 w-full max-w-sm rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-gray-900 shadow-2xl overflow-hidden"
+        >
+          <div className="p-3.5 flex items-start gap-2.5">
+            <AlertTriangle size={16} className="text-amber-500 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                Want to reach a 100% score?
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-gray-300">
+                {lowMatchNote.items.length === 1
+                  ? `Your document for ${lowMatchNote.items[0].refId} was verified at ${lowMatchNote.items[0].pct}% Match (below 95%). Add all supporting details and justification in the Remarks column — our Category Manager or Admin will review it and can update your score up to 100%.`
+                  : `Your documents for ${lowMatchNote.items.map((i) => i.refId).join(', ')} matched below 95%. Add all supporting details and justification in the Remarks column so our Category Manager or Admin can review and update your score up to 100%.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={dismissLowMatchNote}
+              aria-label="Close note"
+              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-gray-200 cursor-pointer shrink-0"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="h-1 w-full bg-amber-100 dark:bg-amber-950/60 overflow-hidden">
+            <div
+              data-testid="low-match-progress-bar"
+              className="h-full bg-amber-500 origin-left"
+              style={{
+                animation: 'evalShrinkBar 10s linear forwards',
+              }}
+            />
+          </div>
+          <style>{`@keyframes evalShrinkBar { from { transform: scaleX(1); } to { transform: scaleX(0); } }`}</style>
         </div>
       )}
     </div>
