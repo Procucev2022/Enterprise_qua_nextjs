@@ -169,7 +169,8 @@ describe('Header loading states', () => {
         },
       });
       expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free RFQ Credits: 5');
-      expect(screen.getByTestId(TRIAL_BADGE)).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
+      expect(screen.getByTestId(TRIAL_BADGE)).toHaveTextContent('Trial Period: Mode 2 · 2 days left');
+      expect(screen.getByTestId(TRIAL_BADGE)).toHaveAttribute('title', expect.stringContaining('IST'));
       expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
     });
 
@@ -184,7 +185,85 @@ describe('Header loading states', () => {
         },
       });
       expect(screen.getByTestId('header-active-plan-badge')).toBeInTheDocument();
-      expect(screen.getByTestId(TRIAL_BADGE)).toHaveTextContent(/Trial \(Mode 2\) until .* IST/);
+      expect(screen.getByTestId(TRIAL_BADGE)).toHaveTextContent('Trial Period: Mode 2 · 2 days left');
+    });
+
+    it('hides redundant Trial Period badge when paid version_2 already covers mode_2 trial', async () => {
+      await renderHeader({
+        activeBuyerAccount: {
+          organizationName: 'Paid Gold Co',
+          subscriptionPlan: 'version_2',
+          subscriptionStatus: 'active',
+          trialActive: true,
+          trialMode: 'mode_2',
+          trialEndDate: new Date(Date.now() + 3 * DAY_MS).toISOString(),
+        },
+      });
+      expect(screen.getByTestId('header-active-plan-badge')).toHaveTextContent('Mode 2');
+      expect(screen.queryByTestId(TRIAL_BADGE)).not.toBeInTheDocument();
+    });
+
+    it('hides Trial Period badge for mode_0-only trial or future trialStartDate or trialActive=0', async () => {
+      await renderHeader({
+        remainingFreeRFQs: 5,
+        activeBuyerAccount: {
+          organizationName: 'Mode0 Trial Co',
+          subscriptionPlan: 'free_trial',
+          trialActive: true,
+          trialMode: 'mode_0',
+          trialEndDate: new Date(Date.now() + 3 * DAY_MS).toISOString(),
+          remainingFreeRFQs: 5,
+        },
+      });
+      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free RFQ Credits: 5');
+      expect(screen.queryByTestId(TRIAL_BADGE)).not.toBeInTheDocument();
+
+      await renderHeader({
+        remainingFreeRFQs: 5,
+        activeBuyerAccount: {
+          organizationName: 'Future Trial Co',
+          subscriptionPlan: 'free_trial',
+          trialActive: 1,
+          trialMode: 'mode_2',
+          trialStartDate: new Date(Date.now() + DAY_MS).toISOString(),
+          trialEndDate: new Date(Date.now() + 4 * DAY_MS).toISOString(),
+          remainingFreeRFQs: 5,
+        },
+      });
+      expect(screen.queryByTestId(TRIAL_BADGE)).not.toBeInTheDocument();
+
+      await renderHeader({
+        remainingFreeRFQs: 5,
+        activeBuyerAccount: {
+          organizationName: 'Inactive Trial Co',
+          subscriptionPlan: 'free_trial',
+          trialActive: 0,
+          trialMode: 'mode_2',
+          trialEndDate: new Date(Date.now() + 4 * DAY_MS).toISOString(),
+          remainingFreeRFQs: 5,
+        },
+      });
+      expect(screen.queryByTestId(TRIAL_BADGE)).not.toBeInTheDocument();
+    });
+
+    it('renders 1 day left and hours-left IST tooltip when trial ends within 24h', async () => {
+      await renderHeader({
+        remainingFreeRFQs: 5,
+        activeBuyerAccount: {
+          organizationName: 'One Day Trial Co',
+          subscriptionPlan: 'free_trial',
+          trialActive: true,
+          trialMode: 'mode_2',
+          trialEndDate: new Date(Date.now() + 10 * 60 * 60 * 1000).toISOString(),
+          remainingFreeRFQs: 5,
+        },
+      });
+      const badge = screen.getByTestId(TRIAL_BADGE);
+      expect(badge).toHaveTextContent('Trial Period: Mode 2 · 1 day left');
+      expect(badge.getAttribute('title')).toMatch(/10 hours left.*IST/);
+      expect(badge.getAttribute('aria-label')).toMatch(/10 hours left.*IST/);
+      expect(screen.getByTestId(FREE_CREDITS_BADGE)).toHaveTextContent('Free RFQ Credits: 5');
+      expect(screen.queryByTestId('header-active-plan-badge')).not.toBeInTheDocument();
     });
 
     it('shows the trial badge once a trial account has loaded', async () => {

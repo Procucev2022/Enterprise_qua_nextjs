@@ -1759,11 +1759,103 @@ describe('Indian address location extraction helpers', () => {
       expect(isRfqClosedForCalls({ status: 'Closed' })).toBe(true);
       expect(isRfqClosedForCalls({ status: 'Quotes Pending' })).toBe(false);
 
-      const { isBuyerUploadedVendor } = require('@/lib/constants');
+      const { isBuyerUploadedVendor, getBuyerTrialDisplayInfo } = require('@/lib/constants');
       expect(isBuyerUploadedVendor({ id: 'v-master-123' })).toBe(true);
       expect(isBuyerUploadedVendor({ isOwnVendor: true })).toBe(true);
       expect(isBuyerUploadedVendor({ source: 'vendor_master_ingestion' })).toBe(true);
       expect(isBuyerUploadedVendor({ id: 'v-master-123', isProcucevNetwork: true })).toBe(false);
+
+      const baseNow = Date.parse('2026-12-28T12:00:00.000+05:30');
+      expect(getBuyerTrialDisplayInfo(null, baseNow)).toBeNull();
+      expect(
+        getBuyerTrialDisplayInfo(
+          {
+            subscriptionPlan: 'free_trial',
+            trialActive: true,
+            trialMode: 'mode_2',
+            trialStartDate: '2026-12-28T10:00:00.000+05:30',
+            trialEndDate: '2026-12-29T10:49:00.000+05:30',
+          },
+          baseNow
+        )
+      ).toMatchObject({
+        modes: ['mode_2'],
+        modesLabel: 'Mode 2',
+        daysRemaining: 1,
+        daysLabel: '1 day left',
+        label: 'Trial Period: Mode 2 · 1 day left',
+      });
+      expect(
+        getBuyerTrialDisplayInfo(
+          {
+            subscriptionPlan: 'free_trial',
+            trialActive: true,
+            trialModes: ['mode_3', 'mode_1', 'mode_2'],
+            trialEndDate: new Date(baseNow + 7 * 86_400_000).toISOString(),
+          },
+          baseNow
+        )?.label
+      ).toBe('Trial Period: Mode 1, 2, 3 · 7 days left');
+      expect(
+        getBuyerTrialDisplayInfo(
+          {
+            subscriptionPlan: 'version_1',
+            subscriptionStatus: 'active',
+            trialActive: true,
+            trialModes: ['mode_1', 'mode_2'],
+            trialEndDate: new Date(baseNow + 3 * 86_400_000).toISOString(),
+          },
+          baseNow
+        )?.label
+      ).toBe('Trial Period: Mode 2 · 3 days left');
+      expect(
+        getBuyerTrialDisplayInfo(
+          {
+            subscriptionPlan: 'version_2',
+            subscriptionStatus: 'active',
+            trialActive: true,
+            trialMode: 'mode_2',
+            trialEndDate: new Date(baseNow + 3 * 86_400_000).toISOString(),
+          },
+          baseNow
+        )
+      ).toBeNull();
+      expect(
+        getBuyerTrialDisplayInfo(
+          {
+            subscriptionPlan: 'free_trial',
+            trialActive: true,
+            trialMode: 'mode_0',
+            trialEndDate: new Date(baseNow + 3 * 86_400_000).toISOString(),
+          },
+          baseNow
+        )
+      ).toBeNull();
+      expect(
+        getBuyerTrialDisplayInfo(
+          {
+            subscriptionPlan: 'free_trial',
+            trialActive: true,
+            trialMode: 'mode_2',
+            trialEndDate: '2026-12-28',
+          },
+          Date.parse('2026-12-28T23:30:00.000+05:30')
+        )
+      ).toMatchObject({
+        daysRemaining: 1,
+        label: 'Trial Period: Mode 2 · 1 day left',
+      });
+      const shortTooltip = getBuyerTrialDisplayInfo(
+        {
+          subscriptionPlan: 'free_trial',
+          trialActive: 1,
+          trialMode: 'mode_2',
+          trialEndDate: new Date(baseNow + 5 * 3_600_000).toISOString(),
+        },
+        baseNow
+      )?.tooltip;
+      expect(shortTooltip).toContain('5 hours left');
+      expect(shortTooltip).toContain('IST');
     });
   });
 });
