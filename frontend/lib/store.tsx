@@ -4090,6 +4090,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addAuditLog(`Created ${rfq.rfqNumber} (${rfq.title})`, rfq.rfqNumber);
     void refreshAIFeed();
     if (currentRole === 'buyer') {
+      activeBuyerAccountRequestGenerationRef.current += 1;
       void refreshActiveBuyerAccount();
     }
   };
@@ -4287,8 +4288,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (typeof saved.remainingFreeRFQs === 'number') {
       const remainingNum = saved.remainingFreeRFQs;
       setRemainingFreeRFQs(remainingNum);
-      setActiveBuyerAccount((prev) => (prev ? { ...prev, remainingFreeRFQs: remainingNum } : prev));
+      setActiveBuyerAccount((prev) => {
+        if (!prev) return prev;
+        const updated = { ...prev, remainingFreeRFQs: remainingNum };
+        setSessionCache('activeBuyerAccount', updated);
+        return updated;
+      });
     }
+    activeBuyerAccountRequestGenerationRef.current += 1;
     void refreshActiveBuyerAccount();
 
     return newRFQ;
