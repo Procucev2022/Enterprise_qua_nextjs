@@ -4858,6 +4858,30 @@ function isProcucevCorporateEmail(email) {
   return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
 }
 
+const MODE3_DISPATCH_POLICY = Object.freeze({
+  DIRECT_SEND_AND_EVALUATE: 'direct_send_and_evaluate',
+  EVALUATE_AND_SEND: 'evaluate_and_send',
+});
+const MODE3_DISPATCH_POLICY_VALUES = Object.freeze([
+  MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE,
+  MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND,
+]);
+const MODE3_MIN_EVAL_SCORE = 80;
+const MODE3_BLOCK_REASONS = Object.freeze({
+  EVALUATION_REQUIRED: 'evaluation_required',
+  EVALUATION_SCORE_BELOW_THRESHOLD: 'evaluation_score_below_threshold',
+});
+const MODE3_UNEVALUATED_STATUSES = Object.freeze([
+  'pending',
+  'in_progress',
+  'in progress',
+  'not_evaluated',
+  'not evaluated',
+  'draft',
+  'queued',
+  'requested',
+]);
+
 /**
  * Safely checks whether an RFQ object or sourcingMode string represents Mode 3.
  */
@@ -4868,6 +4892,126 @@ function isMode3SourcingMode(modeOrRfq) {
       : modeOrRfq;
   const mode = String(raw || '').trim().toLowerCase();
   return mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
+}
+
+/**
+ * Normalizes the Mode 3 Procucev Network dispatch/evaluation policy.
+ * Defaults to `'direct_send_and_evaluate'`.
+ */
+function normalizeMode3DispatchPolicy(value) {
+  const normalized = String(value || '').trim().toLowerCase();
+  if (normalized === MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND) {
+    return MODE3_DISPATCH_POLICY.EVALUATE_AND_SEND;
+  }
+  return MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE;
+}
+
+/**
+ * Parses a vendor evaluation score (0–100) for Mode 3 gating.
+ * Preserves numeric 0 as evaluated; treats null/undefined/blank/boolean/non-finite
+ * or pending/in-progress evaluation statuses as not evaluated (returns null).
+ */
+function normalizeMode3EvaluationScore(value, evaluationStatus = null) {
+  if (evaluationStatus !== null && evaluationStatus !== undefined) {
+    const normStatus = String(evaluationStatus).trim().toLowerCase();
+    if (MODE3_UNEVALUATED_STATUSES.includes(normStatus)) {
+      return null;
+    }
+  }
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num);
+}
+
+/**
+ * Single authoritative predicate governing Mode 3 Procucev Network vendor dispatch,
+ * portal visibility, and quote submission (strictly score > MODE3_MIN_EVAL_SCORE).
+ * Scoped strictly to (mode_3 RFQ && isProcucevNetwork && explicit mode3ProcucevDispatchPolicy).
+ * Pre-existing legacy mode_3 RFQs without this field remain unrestricted.
+ */
+function evaluateMode3ProcucevVendorPolicy({
+  rfq = null,
+  vendor = null,
+  evaluationScore = undefined,
+  evaluationStatus = null,
+  isProcucevNetwork = false,
+} = {}) {
+  const hasExplicitPolicy = Boolean(
+    rfq &&
+    typeof rfq === 'object' &&
+    typeof rfq.mode3ProcucevDispatchPolicy === 'string' &&
+    MODE3_DISPATCH_POLICY_VALUES.includes(rfq.mode3ProcucevDispatchPolicy.trim().toLowerCase())
+  );
+
+  if (!isMode3SourcingMode(rfq) || !isProcucevNetwork || !hasExplicitPolicy) {
+    return {
+      scoped: false,
+      policy: hasExplicitPolicy ? normalizeMode3DispatchPolicy(rfq.mode3ProcucevDispatchPolicy) : null,
+      isEvaluated: true,
+      score: null,
+      passedThreshold: true,
+      canViewRfq: true,
+      shouldDispatchInvite: true,
+      canSubmitQuote: true,
+      blockReason: null,
+    };
+  }
+
+  const policy = normalizeMode3DispatchPolicy(rfq.mode3ProcucevDispatchPolicy);
+  const effectiveRawScore =
+    evaluationScore !== undefined
+      ? evaluationScore
+      : (vendor && typeof vendor === 'object' ? vendor.evaluationScore : null);
+  const effectiveStatus =
+    evaluationStatus !== null && evaluationStatus !== undefined
+      ? evaluationStatus
+      : (vendor && typeof vendor === 'object' ? vendor.evaluationStatus : null);
+  const score = normalizeMode3EvaluationScore(effectiveRawScore, effectiveStatus);
+  const isEvaluated = score !== null;
+  const passedThreshold = isEvaluated && score > MODE3_MIN_EVAL_SCORE;
+
+  if (passedThreshold) {
+    return {
+      scoped: true,
+      policy,
+      isEvaluated: true,
+      score,
+      passedThreshold: true,
+      canViewRfq: true,
+      shouldDispatchInvite: true,
+      canSubmitQuote: true,
+      blockReason: null,
+    };
+  }
+
+  if (isEvaluated) {
+    return {
+      scoped: true,
+      policy,
+      isEvaluated: true,
+      score,
+      passedThreshold: false,
+      canViewRfq: false,
+      shouldDispatchInvite: false,
+      canSubmitQuote: false,
+      blockReason: MODE3_BLOCK_REASONS.EVALUATION_SCORE_BELOW_THRESHOLD,
+    };
+  }
+
+  const allowDirect = policy === MODE3_DISPATCH_POLICY.DIRECT_SEND_AND_EVALUATE;
+  return {
+    scoped: true,
+    policy,
+    isEvaluated: false,
+    score: null,
+    passedThreshold: false,
+    canViewRfq: allowDirect,
+    shouldDispatchInvite: allowDirect,
+    canSubmitQuote: false,
+    blockReason: MODE3_BLOCK_REASONS.EVALUATION_REQUIRED,
+  };
 }
 
 /**
@@ -5713,7 +5857,14 @@ module.exports = {
   PROCUCEV_UNVERIFIED_STATUSES,
   MASKED_CONFIDENTIAL_VENDOR_PREFIX,
   isProcucevCorporateEmail,
+  MODE3_DISPATCH_POLICY,
+  MODE3_DISPATCH_POLICY_VALUES,
+  MODE3_MIN_EVAL_SCORE,
+  MODE3_BLOCK_REASONS,
   isMode3SourcingMode,
+  normalizeMode3DispatchPolicy,
+  normalizeMode3EvaluationScore,
+  evaluateMode3ProcucevVendorPolicy,
   hasActiveMode3Subscription,
   canAccessUnmaskedVendorContacts,
   INDIAN_STATES,

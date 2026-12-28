@@ -5026,5 +5026,66 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
         sessionSpy.mockRestore();
       }
     });
+
+    it('renders Mode 3 Procucev Network Evaluation Policy radio ONLY in Mode 3 and submits chosen value', async () => {
+      mockCreateRFQ.mockClear();
+      setEnableMode3(true);
+      try {
+        renderWizard();
+
+        // Hidden in Modes 0, 1, and 2
+        for (const mode of ['mode_0', 'mode_1', 'mode_2']) {
+          fireEvent.click(screen.getByTestId(`mode-${mode}`));
+          expect(screen.queryByTestId('mode3-dispatch-policy-section')).not.toBeInTheDocument();
+        }
+
+        // Visible in Mode 3, defaulting to Direct Send & Evaluate
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const section = screen.getByTestId('mode3-dispatch-policy-section');
+        const directRadio = within(section).getByDisplayValue('direct_send_and_evaluate') as HTMLInputElement;
+        const evalFirstRadio = within(section).getByDisplayValue('evaluate_and_send') as HTMLInputElement;
+        expect(directRadio.checked).toBe(true);
+        expect(evalFirstRadio.checked).toBe(false);
+
+        // Toggle to Evaluate & Send
+        fireEvent.click(evalFirstRadio);
+        expect(evalFirstRadio.checked).toBe(true);
+        expect(directRadio.checked).toBe(false);
+
+        const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), { target: { value: 'Motor Assembly' } });
+        fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '3' } });
+        fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Nos' } });
+        const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(majorSelect, { target: { value: 'All Categories' } });
+        fireEvent.change(screen.getByPlaceholderText(MODAL.titlePlaceholder), { target: { value: 'Mode 3 Policy Submit' } });
+        fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), { target: { value: 'Pune Plant' } });
+        fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '411001' } });
+        fireEvent.change(screen.getByLabelText(/Target Delivery Date/i), { target: { value: '2027-06-01' } });
+
+        mockCreateRFQ.mockResolvedValueOnce({
+          success: true,
+          rfq: {
+            id: 'rfq-m3-pol',
+            rfqNumber: 'RFQ-M3-POL',
+            title: 'Mode 3 Policy Submit',
+            category: 'All Categories',
+            sourcingMode: 'mode_3',
+            mode3ProcucevDispatchPolicy: 'evaluate_and_send',
+            budget: 50000,
+            status: 'Quotes Pending',
+            assignedVendors: [],
+            extractedEntities: [],
+            createdAt: '2026-12-27T10:00:00Z',
+          },
+        });
+        completeRFQFields();
+        fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
+        await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalledTimes(1));
+        expect((mockCreateRFQ.mock.calls[0][0] as any).mode3ProcucevDispatchPolicy).toBe('evaluate_and_send');
+      } finally {
+        setEnableMode3(false);
+      }
+    });
   });
 });
