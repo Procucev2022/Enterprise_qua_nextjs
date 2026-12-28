@@ -5039,9 +5039,10 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
           expect(screen.queryByTestId('mode3-dispatch-policy-section')).not.toBeInTheDocument();
         }
 
-        // Visible in Mode 3, defaulting to Direct Send & Evaluate
+        // Visible inside Top Procucev Network Vendors panel in Mode 3, defaulting to Direct Send & Evaluate
         fireEvent.click(screen.getByTestId('mode-mode_3'));
-        const section = screen.getByTestId('mode3-dispatch-policy-section');
+        const procucevPanel = screen.getByTestId('procucev-v3-panel');
+        const section = within(procucevPanel).getByTestId('mode3-dispatch-policy-section');
         const directRadio = within(section).getByDisplayValue('direct_send_and_evaluate') as HTMLInputElement;
         const evalFirstRadio = within(section).getByDisplayValue('evaluate_and_send') as HTMLInputElement;
         expect(directRadio.checked).toBe(true);

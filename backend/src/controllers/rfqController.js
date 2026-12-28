@@ -952,7 +952,13 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
                   const inlineMatch = lookupVendorInMap(v, inlineMap);
                   const master = resolveVendorMasterRecord(v, dbVendorMap);
                   const isQuoted = isFollowUpVendorQuoted(enriched, rfq, inlineMatch, master);
-                  return applyQuotedStoppedChannels(enriched, isQuoted);
+                  const mode3Eval = !isQuoted && isMode3SourcingMode(rfq) && master && typeof storeService.evaluateMode3VendorAccess === 'function'
+                    ? storeService.evaluateMode3VendorAccess(rfq, master)
+                    : null;
+                  const withGate = mode3Eval && mode3Eval.awaitingEvaluationLabel
+                    ? { ...enriched, evaluationGateStatus: mode3Eval.awaitingEvaluationLabel }
+                    : enriched;
+                  return applyQuotedStoppedChannels(withGate, isQuoted);
                 }),
               }
             : {}),
@@ -1064,6 +1070,14 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
                   ...(v.whatsapp && typeof v.whatsapp === 'object' ? { whatsapp: sanitizeChannelObj(v.whatsapp) } : {}),
                   ...(v.sms && typeof v.sms === 'object' ? { sms: sanitizeChannelObj(v.sms) } : {}),
                   ...(nextEmail24h ? { email24h: nextEmail24h } : {}),
+                  ...(!isQuoted && !isOwn && isMode3SourcingMode(rfq) && master && typeof storeService.evaluateMode3VendorAccess === 'function'
+                    ? (() => {
+                        const mode3Eval = storeService.evaluateMode3VendorAccess(rfq, master);
+                        return mode3Eval.awaitingEvaluationLabel
+                          ? { evaluationGateStatus: mode3Eval.awaitingEvaluationLabel }
+                          : {};
+                      })()
+                    : {}),
                 };
                 acc.push(applyQuotedStoppedChannels(redactedRow, isQuoted));
                 return acc;
@@ -1293,7 +1307,26 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
  */
 function applyVendorBuyerPrivacy(rfq, vendorRecord) {
   if (!rfq) return rfq;
-  return stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+  const sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+  if (
+    sanitized &&
+    isMode3SourcingMode(rfq) &&
+    vendorRecord &&
+    typeof storeService.evaluateMode3VendorAccess === 'function'
+  ) {
+    const mode3Access = storeService.evaluateMode3VendorAccess(rfq, vendorRecord);
+    if (mode3Access.scoped && !mode3Access.passedThreshold) {
+      return {
+        ...sanitized,
+        mode3EvaluationRequired: !mode3Access.isEvaluated,
+        mode3EvaluationBlocked: true,
+        canDownloadRfq: false,
+        canSubmitQuote: false,
+        mode3BlockReason: mode3Access.blockReason,
+      };
+    }
+  }
+  return sanitized;
 }
 
 function isDirectBuyerRfqForVendor(rfq, vendorRecord) {
@@ -3635,6 +3668,13 @@ function respondToVendorUnlockFailure(res, unlockResult) {
   if (unlockResult && unlockResult.unauthorized) {
     payload.unauthorized = true;
   }
+  if (unlockResult && unlockResult.blockReason) {
+    payload.blockReason = unlockResult.blockReason;
+    payload.evaluationRequired = Boolean(unlockResult.evaluationRequired);
+    payload.evaluationScoreBelowThreshold = Boolean(unlockResult.evaluationScoreBelowThreshold);
+    if (unlockResult.evaluationScore !== undefined) payload.evaluationScore = unlockResult.evaluationScore;
+    if (unlockResult.minimumScore !== undefined) payload.minimumScore = unlockResult.minimumScore;
+  }
   res.status(status).json(payload);
   return true;
 }
@@ -3643,8 +3683,34 @@ async function downloadRFQ(req, res, next) {
   try {
     const { id } = req.params;
     const rfq = await storeService.getRFQByIdAsync(id);
-    if (!rfq || !(await canAccessRfq(req, rfq))) {
-      logger.warn(`RFQ not found or access denied for download: ${id}`, { id }, 'RFQ_CONTROLLER');
+    if (!rfq) {
+      logger.warn(`RFQ not found for download: ${id}`, { id }, 'RFQ_CONTROLLER');
+      return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
+    }
+    if (req.user && req.user.role === 'vendor' && isMode3SourcingMode(rfq) && typeof storeService.evaluateMode3VendorAccessAsync === 'function') {
+      const requestingVendorForGate = await resolveVendorForUser(req.user);
+      if (requestingVendorForGate) {
+        const mode3Gate = await storeService.evaluateMode3VendorAccessAsync(rfq, requestingVendorForGate);
+        if (!mode3Gate.canDownloadRfq) {
+          const isEvalRequired = mode3Gate.blockReason === MODE3_BLOCK_REASONS.EVALUATION_REQUIRED;
+          return res.status(403).json({
+            success: false,
+            unauthorized: true,
+            blockReason: mode3Gate.blockReason,
+            evaluationRequired: isEvalRequired,
+            evaluationScoreBelowThreshold: !isEvalRequired,
+            evaluationScore: mode3Gate.score,
+            minimumScore: MODE3_MIN_EVAL_SCORE,
+            creditCharged: 0,
+            error: isEvalRequired
+              ? `Complete your 360° supplier evaluation (score above ${MODE3_MIN_EVAL_SCORE}%) before downloading this RFQ.`
+              : 'This RFQ is not available for download based on your current supplier evaluation.',
+          });
+        }
+      }
+    }
+    if (!(await canAccessRfq(req, rfq))) {
+      logger.warn(`RFQ access denied for download: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
 
@@ -3698,7 +3764,33 @@ async function generateEmailPreview(req, res, next) {
     const { vendorId } = req.query;
     logger.info(`Generating email preview for RFQ ${id}`, { id, vendorId }, 'RFQ_CONTROLLER');
     const rfq = await storeService.getRFQByIdAsync(id);
-    if (!rfq || !(await canAccessRfq(req, rfq))) {
+    if (!rfq) {
+      logger.warn(`RFQ not found for email preview: ${id}`, { id }, 'RFQ_CONTROLLER');
+      return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
+    }
+    if (req.user && req.user.role === 'vendor' && isMode3SourcingMode(rfq) && typeof storeService.evaluateMode3VendorAccessAsync === 'function') {
+      const requestingVendorForGate = await resolveVendorForUser(req.user);
+      if (requestingVendorForGate) {
+        const mode3Gate = await storeService.evaluateMode3VendorAccessAsync(rfq, requestingVendorForGate);
+        if (!mode3Gate.canDownloadRfq) {
+          const isEvalRequired = mode3Gate.blockReason === MODE3_BLOCK_REASONS.EVALUATION_REQUIRED;
+          return res.status(403).json({
+            success: false,
+            unauthorized: true,
+            blockReason: mode3Gate.blockReason,
+            evaluationRequired: isEvalRequired,
+            evaluationScoreBelowThreshold: !isEvalRequired,
+            evaluationScore: mode3Gate.score,
+            minimumScore: MODE3_MIN_EVAL_SCORE,
+            creditCharged: 0,
+            error: isEvalRequired
+              ? `Complete your 360° supplier evaluation (score above ${MODE3_MIN_EVAL_SCORE}%) before downloading this RFQ.`
+              : 'This RFQ is not available for download based on your current supplier evaluation.',
+          });
+        }
+      }
+    }
+    if (!(await canAccessRfq(req, rfq))) {
       logger.warn(`RFQ not found for email preview: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }

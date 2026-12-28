@@ -499,6 +499,48 @@ function _updateLiveFollowUpStats(rfqNumber, channel, vendor, fallbackRfq = null
   }
 }
 
+function _isMode3ScopedRfq(rfq) {
+  if (!rfq || typeof rfq !== 'object') return false;
+  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  return (mode === 'mode_3' || mode === 'v3' || mode === 'version_3') &&
+    typeof rfq.mode3ProcucevDispatchPolicy === 'string';
+}
+
+async function _isMode3FollowUpPaused(rfq, vendor) {
+  if (!_isMode3ScopedRfq(rfq) || !vendor) return false;
+  try {
+    const storeService = require('./storeService');
+    if (typeof storeService.evaluateMode3VendorAccessAsync === 'function') {
+      const access = await storeService.evaluateMode3VendorAccessAsync(rfq, vendor);
+      return Boolean(access && access.followUpPaused);
+    }
+    if (typeof storeService.evaluateMode3VendorAccess === 'function') {
+      const access = storeService.evaluateMode3VendorAccess(rfq, vendor);
+      return Boolean(access && access.followUpPaused);
+    }
+  } catch (err) {
+    logger.warn(`[CHASER] Mode 3 policy check failed for ${vendor?.id || 'unknown'}: ${err.message}`, {}, 'RFQ_CHASER');
+  }
+  return false;
+}
+
+function _isMode3FollowUpPausedSync(rfq, vendor) {
+  if (!rfq || !vendor) return false;
+  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  if (mode !== 'mode_3' && mode !== 'v3' && mode !== 'version_3') return false;
+  if (typeof rfq.mode3ProcucevDispatchPolicy !== 'string') return false;
+  try {
+    const storeService = require('./storeService');
+    if (typeof storeService.evaluateMode3VendorAccess === 'function') {
+      const access = storeService.evaluateMode3VendorAccess(rfq, vendor);
+      return Boolean(access && access.followUpPaused);
+    }
+  } catch (_err) {
+    return false;
+  }
+  return false;
+}
+
 async function _dispatchWhatsApp(rfq, vendor, jobId, attempt = 1, followUpOptions = {}) {
   if (process.env.NODE_ENV === 'test') return { channel: 'whatsapp', skipped: true };
   if (!_isChaserChannelEnabled('CHASER_WHATSAPP_ENABLED')) {
@@ -533,6 +575,15 @@ async function _dispatchWhatsApp(rfq, vendor, jobId, attempt = 1, followUpOption
     );
     await _recordChaserJobFired(jobId, followUpOptions);
     return { channel: 'whatsapp', skipped: true, reason: 'quote_submitted' };
+  }
+
+  if (_isMode3ScopedRfq(liveRfq) && await _isMode3FollowUpPaused(liveRfq, vendor)) {
+    logger.info(
+      `[CHASER] WhatsApp paused for ${vendor.name} on ${liveRfq.rfqNumber} — Mode 3 evaluation required`,
+      { rfqNumber: liveRfq.rfqNumber, vendorId: vendor.id || null },
+      'RFQ_CHASER'
+    );
+    return { channel: 'whatsapp', skipped: true, reason: 'mode3_evaluation_pending' };
   }
 
   const phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
@@ -589,6 +640,15 @@ async function _dispatchSms(rfq, vendor, jobId, attempt = 1, followUpOptions = {
     await _recordChaserJobFired(jobId, followUpOptions);
     return { channel: 'sms', skipped: true, reason: 'disabled' };
   }
+  if (_isMode3ScopedRfq(rfq) && await _isMode3FollowUpPaused(rfq, vendor)) {
+    logger.info(
+      `[CHASER] SMS paused for ${vendor.name} on ${rfq.rfqNumber} — Mode 3 evaluation required`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id || null },
+      'RFQ_CHASER'
+    );
+    return { channel: 'sms', skipped: true, reason: 'mode3_evaluation_pending' };
+  }
+
   let phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
   if (!phone && vendor.id) {
     try {
@@ -677,6 +737,15 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
       );
       await _recordChaserJobFired(jobId, followUpOptions);
       return { channel: 'email', skipped: true, reason: 'quote_submitted' };
+    }
+
+    if (_isMode3ScopedRfq(liveRfq) && await _isMode3FollowUpPaused(liveRfq, vendor)) {
+      logger.info(
+        `[CHASER] Reminder email paused for ${vendor.email} on ${liveRfq.rfqNumber} — Mode 3 evaluation required`,
+        { rfqNumber: liveRfq.rfqNumber, vendorId: vendor.id || null },
+        'RFQ_CHASER'
+      );
+      return { channel: 'email', skipped: true, reason: 'mode3_evaluation_pending' };
     }
 
     const normEmail = String(vendor.email || '').trim().toLowerCase();
@@ -836,6 +905,14 @@ async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 
   const callVendor = obdCallRules.mergeVendorWithRfq(rfq, vendor);
   const vendorType = obdCallRules.classifyVendor(rfq, vendor);
   const quoted = obdCallRules.hasVendorQuoted(rfq, vendor);
+  if (!quoted && _isMode3ScopedRfq(rfq) && await _isMode3FollowUpPaused(rfq, vendor)) {
+    logger.info(
+      `[CHASER] Call reminder paused for ${vendor.name} on ${rfq.rfqNumber} — Mode 3 evaluation required`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id || null },
+      'RFQ_CHASER'
+    );
+    return { result: { channel: 'call', skipped: true, reason: 'mode3_evaluation_pending' } };
+  }
   const retryNumber = obdCallRules.retryNumberFromJobId(jobId);
   const stage = obdCallRules.callStageFromJobId(jobId);
 
@@ -1614,6 +1691,14 @@ function _scheduleInMemoryCallTimer({ rfq, vendor, jobId, timerKey, delayMs, dai
  */
 function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
   if (!rfq || !vendor) return;
+  if (_isMode3FollowUpPausedSync(rfq, vendor)) {
+    logger.info(
+      `[CHASER] Skipped scheduling follow-ups for ${vendor.name || vendor.id} on ${rfq.rfqNumber} — Mode 3 evaluation required`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id || null },
+      'RFQ_CHASER'
+    );
+    return;
+  }
 
   const { rfqNumber } = rfq;
   const isV0 = _isV0Rfq(rfq);
@@ -1918,9 +2003,12 @@ function scheduleRFQChasers(rfq, vendors, getCreditInfo = () => ({})) {
             : null;
 
     if (key && seenVendorKeys.has(key)) return;
+    if (_isMode3FollowUpPausedSync(rfq, vendor)) return;
     if (key) seenVendorKeys.add(key);
     dedupedVendors.push(vendor);
   });
+
+  if (dedupedVendors.length === 0) return;
 
   if (d1Bridge.getD1Binding()) {
     // One D1 batch for every vendor on this RFQ, instead of one write per vendor channel.

@@ -2688,4 +2688,36 @@ describe('OpportunityFeed: Mode 2 Hybrid Sourcing classification and download ga
     expect(screen.queryByText('Open Network')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Submit Quote' })).toBeEnabled();
   });
+
+  test('Mode 3 Direct Send & Evaluate shows Complete Evaluation First and hides Download RFQ until evaluated (even with 0 credits)', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_OWN,
+        id: 'rfq-m3-eval-gate',
+        rfqNumber: 'RFQ-M3-EVAL-01',
+        title: 'Mode 3 Evaluation Gated Enquiry',
+        sourcingMode: 'mode_3',
+        mode3EvaluationRequired: true,
+        canDownloadRfq: false,
+        assignedVendors: [],
+        viewerAssignment: {
+          hasAssignedVendors: false,
+          isAssigned: false,
+          isDirectClient: false,
+          source: 'procucev_network',
+        },
+      },
+    ]);
+
+    render(
+      <AppProvider>
+        <Harness subscription="premium" downloadsUsed={5} />
+      </AppProvider>
+    );
+
+    await waitFor(() => expect(screen.getByTestId('complete-eval-first-RFQ-M3-EVAL-01')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Download RFQ' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Submit Quote' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Upgrade/i })).not.toBeInTheDocument();
+  });
 });

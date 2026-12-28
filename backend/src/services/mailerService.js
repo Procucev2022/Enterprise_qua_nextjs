@@ -26,6 +26,7 @@ const {
   getCurrencySymbol,
   formatCurrencyValue,
   normalizeCurrencyCode,
+  MODE3_DOUBLE_BLIND_COPY,
 } = require('../config/constants');
 const { buildComparisonExcelAttachments } = require('./bidComparisonExcelService');
 const {
@@ -1700,8 +1701,55 @@ function buildRfqInviteEmail(to, context = {}) {
 }
 
 async function sendRfqInviteEmail(to, context = {}) {
+  if (context.mode3TeaserOnly === true) {
+    const routing = resolveVendorInviteRouting(context.vendor, context, context.rfq);
+    return deliverVendor(buildMode3TeaserInviteEmail(to, context), 'Mode 3 teaser RFQ invite email', { vendorChannel: routing.channel });
+  }
   const routing = resolveVendorInviteRouting(context.vendor, context, context.rfq);
   return deliverVendor(buildRfqInviteEmail(to, context), 'RFQ invite email', { vendorChannel: routing.channel });
+}
+
+/**
+ * Double-blind Mode 3 teaser email for unevaluated Direct Send & Evaluate vendors (5A).
+ * No BOQ attachment, no line items, no reply-to-quote format.
+ */
+function buildMode3TeaserInviteEmail(to, context = {}) {
+  const { rfq = {}, recipientName, vendor } = context;
+  const routing = resolveVendorInviteRouting(vendor, context, rfq);
+  const fromEmailAddr = context.from || routing.from || vendorFromAddress({ channel: routing.channel });
+  const evalUrl = `${getPublicFrontendUrl()}/vendor/qualification-form`;
+  const safeRecipient = recipientName ? escapeHtml(recipientName) : 'Partner';
+  const subject = `New Double-Blind Enquiry ${rfq.rfqNumber || ''} — Evaluation Required`.trim();
+  const inner = `
+    <p>Dear <strong>${safeRecipient}</strong>,</p>
+    <p>A new double-blind enquiry (<strong>${escapeHtml(rfq.rfqNumber || 'N/A')}</strong>) is available in the Procucev Vendor Portal.</p>
+    <div style="margin: 16px 0; padding: 14px 16px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 13px; color: #1e3a8a;">
+      ${escapeHtml(MODE3_DOUBLE_BLIND_COPY.TEASER_NOTICE)}
+    </div>
+    <p style="font-size: 13px; color: #334155;">No BOQ attachment is included in this teaser email. Complete steps in the portal: <strong>1. Complete Evaluation → 2. Download RFQ/BOQ → 3. Submit Quote</strong>.</p>
+    <div style="text-align: center; margin: 22px 0;">
+      <a href="${evalUrl}" style="background: #4f46e5; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; display: inline-block; font-size: 14px;">
+        Complete Evaluation First
+      </a>
+    </div>
+    <p style="font-size: 12px; color: #64748b;"><em>This is an automated double-blind notification from Procucev Enterprise.</em></p>
+  `;
+  return {
+    from: fromEmailAddr,
+    to,
+    subject,
+    text: [
+      `Dear ${recipientName || 'Partner'},`,
+      '',
+      `A new double-blind enquiry (${rfq.rfqNumber || 'N/A'}) is available in the Procucev Vendor Portal.`,
+      MODE3_DOUBLE_BLIND_COPY.TEASER_NOTICE,
+      'Steps: 1. Complete Evaluation -> 2. Download RFQ/BOQ -> 3. Submit Quote',
+      `Evaluation portal: ${evalUrl}`,
+      '',
+      'Team Procucev',
+    ].join('\n'),
+    html: wrapEmail('RFQ Enquiry Notice', '', inner, { showSubtitle: false }),
+  };
 }
 
 // ── RFQ minor category shortfall → Procucev team ─────────────────────────────
@@ -3430,6 +3478,95 @@ async function sendVendorEvaluationRequestEmail(params) {
 }
 
 /**
+ * Double-blind Mode 3 evaluation-request email (4A).
+ * Contains ZERO RFQ title/ID, BOQ, buyer name, or quote link.
+ * Routed through deliver() so X-Procucev-System: 1 is always attached.
+ */
+function buildMode3EvalRequestEmail({ to, recipientName, vendorName } = {}) {
+  const safeRecipient = recipientName || vendorName ? escapeHtml(recipientName || vendorName) : '';
+  const evalUrl = `${getPublicFrontendUrl()}/vendor/qualification-form`;
+  const inner = `
+    <div style="font-family: Arial, sans-serif; width: 100%; box-sizing: border-box;">
+      <p style="font-size: 15px; color: #1e293b;">${safeRecipient ? `Dear <strong>${safeRecipient}</strong>,` : 'Hello,'}</p>
+      <p style="font-size: 14px; color: #334155; line-height: 1.6;">
+        You have a new sourcing opportunity waiting on Procucev Enterprise. Complete your 360° supplier evaluation in the vendor portal to qualify and unlock enquiry details.
+      </p>
+      <div style="text-align: center; margin: 24px 0;">
+        <a href="${evalUrl}" style="background-color: #4f46e5; color: #ffffff; padding: 12px 26px; border-radius: 6px; text-decoration: none; font-weight: bold; font-size: 14px; display: inline-block;">
+          Complete Supplier Evaluation
+        </a>
+      </div>
+      <p style="font-size: 12px; color: #64748b;">
+        <em>This is an automated double-blind notification from Procucev Enterprise.</em>
+      </p>
+    </div>
+  `;
+  return {
+    from: fromAddress(),
+    to,
+    subject: MODE3_DOUBLE_BLIND_COPY.EVAL_REQUEST_SUBJECT,
+    text: [
+      safeRecipient ? `Dear ${recipientName || vendorName},` : 'Hello,',
+      '',
+      'You have a new sourcing opportunity waiting on Procucev Enterprise. Complete your 360° supplier evaluation in the vendor portal to qualify and unlock enquiry details.',
+      `Complete evaluation: ${evalUrl}`,
+      '',
+      'Team Procucev',
+    ].join('\n'),
+    html: wrapEmail('PROCUCEV ENTERPRISE', 'Supplier Evaluation Required', inner),
+  };
+}
+
+async function sendMode3EvalRequestEmail(params) {
+  return deliver(buildMode3EvalRequestEmail(params), 'Mode 3 double-blind evaluation request email');
+}
+
+/**
+ * Generic double-blind Mode 3 rejection reply (8A).
+ * Contains NO buyer identity and NO numeric threshold leaked.
+ * Routed through deliver() so X-Procucev-System: 1 is always attached.
+ */
+function buildMode3GenericRejectionEmail({ to, recipientName, rfqNumber } = {}) {
+  const safeRecipient = recipientName ? escapeHtml(recipientName) : '';
+  const evalUrl = `${getPublicFrontendUrl()}/vendor/qualification-form`;
+  const refLine = rfqNumber ? ` regarding enquiry <strong>${escapeHtml(rfqNumber)}</strong>` : '';
+  const inner = `
+    <div style="font-family: Arial, sans-serif; width: 100%; box-sizing: border-box;">
+      <p style="font-size: 15px; color: #1e293b;">${safeRecipient ? `Dear <strong>${safeRecipient}</strong>,` : 'Hello,'}</p>
+      <p style="font-size: 14px; color: #334155; line-height: 1.6;">
+        Thank you for your response${refLine}. ${escapeHtml(MODE3_DOUBLE_BLIND_COPY.GENERIC_REJECTION_DETAIL)}
+      </p>
+      <div style="text-align: center; margin: 24px 0;">
+        <a href="${evalUrl}" style="background-color: #0284c7; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; font-size: 13px; display: inline-block;">
+          Open Supplier Evaluation Portal
+        </a>
+      </div>
+      <p style="font-size: 12px; color: #64748b;">
+        <em>This is an automated system message. Do not reply directly to this email.</em>
+      </p>
+    </div>
+  `;
+  return {
+    from: fromAddress(),
+    to,
+    subject: MODE3_DOUBLE_BLIND_COPY.GENERIC_REJECTION_SUBJECT,
+    text: [
+      safeRecipient ? `Dear ${recipientName},` : 'Hello,',
+      '',
+      `${MODE3_DOUBLE_BLIND_COPY.GENERIC_REJECTION_DETAIL}`,
+      `Evaluation portal: ${evalUrl}`,
+      '',
+      'Team Procucev',
+    ].join('\n'),
+    html: wrapEmail('PROCUCEV ENTERPRISE', 'Quotation Update', inner),
+  };
+}
+
+async function sendMode3GenericRejectionEmail(params) {
+  return deliver(buildMode3GenericRejectionEmail(params), 'Mode 3 double-blind rejection email');
+}
+
+/**
  * Send one already-built ingestion email.
  *
  * Goes through `deliver`, so it no-ops under test and when SMTP is unconfigured
@@ -3809,6 +3946,11 @@ module.exports = {
   sendVendorIssueAcknowledgementEmail,
   buildVendorCategoryMismatchEmail,
   sendVendorCategoryMismatchEmail,
+  buildMode3EvalRequestEmail,
+  sendMode3EvalRequestEmail,
+  buildMode3GenericRejectionEmail,
+  sendMode3GenericRejectionEmail,
+  buildMode3TeaserInviteEmail,
   vendorUpgradeUrl,
   buildVendorCreditsExhaustedEmail,
   sendVendorCreditsExhaustedEmail,

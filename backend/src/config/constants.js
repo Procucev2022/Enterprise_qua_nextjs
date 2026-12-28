@@ -4873,6 +4873,8 @@ const MODE3_BLOCK_REASONS = Object.freeze({
 });
 const MODE3_UNEVALUATED_STATUSES = Object.freeze([
   'pending',
+  'pending_review',
+  'pending review',
   'in_progress',
   'in progress',
   'not_evaluated',
@@ -4880,7 +4882,17 @@ const MODE3_UNEVALUATED_STATUSES = Object.freeze([
   'draft',
   'queued',
   'requested',
+  'incomplete',
 ]);
+const MODE3_AWAITING_EVALUATION_STATUS = 'Awaiting Evaluation';
+const MODE3_DOUBLE_BLIND_COPY = Object.freeze({
+  EVAL_REQUEST_SUBJECT: 'Action Required: Complete Your Supplier Evaluation on Procucev',
+  GENERIC_REJECTION_SUBJECT: 'Update on Your Quotation Submission',
+  GENERIC_REJECTION_DETAIL:
+    'Your quotation cannot be accepted at this time. Please complete or update your supplier evaluation in the Procucev Vendor Portal.',
+  TEASER_NOTICE:
+    'Complete your 360° supplier evaluation in the Procucev Vendor Portal (score > 80%) to unlock BOQ download and quotation submission for this enquiry.',
+});
 
 /**
  * Safely checks whether an RFQ object or sourcingMode string represents Mode 3.
@@ -4936,6 +4948,9 @@ function evaluateMode3ProcucevVendorPolicy({
   vendor = null,
   evaluationScore = undefined,
   evaluationStatus = null,
+  evaluationCompleted = undefined,
+  manualReviewRequired = false,
+  pendingReview = false,
   isProcucevNetwork = false,
 } = {}) {
   const hasExplicitPolicy = Boolean(
@@ -4952,10 +4967,16 @@ function evaluateMode3ProcucevVendorPolicy({
       isEvaluated: true,
       score: null,
       passedThreshold: true,
+      pendingReview: false,
       canViewRfq: true,
+      canDownloadRfq: true,
       shouldDispatchInvite: true,
+      shouldSendTeaserInvite: false,
+      shouldSendEvalRequestEmail: false,
+      followUpPaused: false,
       canSubmitQuote: true,
       blockReason: null,
+      awaitingEvaluationLabel: null,
     };
   }
 
@@ -4968,8 +4989,20 @@ function evaluateMode3ProcucevVendorPolicy({
     evaluationStatus !== null && evaluationStatus !== undefined
       ? evaluationStatus
       : (vendor && typeof vendor === 'object' ? vendor.evaluationStatus : null);
-  const score = normalizeMode3EvaluationScore(effectiveRawScore, effectiveStatus);
-  const isEvaluated = score !== null;
+  const effectiveCompleted =
+    evaluationCompleted !== undefined
+      ? evaluationCompleted
+      : (vendor && typeof vendor === 'object' ? vendor.evaluationCompleted : undefined);
+  const isPendingReviewFlag = Boolean(
+    pendingReview ||
+    manualReviewRequired ||
+    (vendor && typeof vendor === 'object' && (vendor.pendingReview === true || vendor.manualReviewRequired === true || vendor.manual_review_required === true)) ||
+    String(effectiveStatus || '').trim().toLowerCase() === 'pending_review' ||
+    String(effectiveStatus || '').trim().toLowerCase() === 'pending review'
+  );
+  const isIncomplete = effectiveCompleted === false || isPendingReviewFlag;
+  const score = isIncomplete ? null : normalizeMode3EvaluationScore(effectiveRawScore, effectiveStatus);
+  const isEvaluated = !isIncomplete && score !== null;
   const passedThreshold = isEvaluated && score > MODE3_MIN_EVAL_SCORE;
 
   if (passedThreshold) {
@@ -4979,10 +5012,16 @@ function evaluateMode3ProcucevVendorPolicy({
       isEvaluated: true,
       score,
       passedThreshold: true,
+      pendingReview: false,
       canViewRfq: true,
+      canDownloadRfq: true,
       shouldDispatchInvite: true,
+      shouldSendTeaserInvite: false,
+      shouldSendEvalRequestEmail: false,
+      followUpPaused: false,
       canSubmitQuote: true,
       blockReason: null,
+      awaitingEvaluationLabel: null,
     };
   }
 
@@ -4993,10 +5032,16 @@ function evaluateMode3ProcucevVendorPolicy({
       isEvaluated: true,
       score,
       passedThreshold: false,
+      pendingReview: false,
       canViewRfq: false,
+      canDownloadRfq: false,
       shouldDispatchInvite: false,
+      shouldSendTeaserInvite: false,
+      shouldSendEvalRequestEmail: false,
+      followUpPaused: true,
       canSubmitQuote: false,
       blockReason: MODE3_BLOCK_REASONS.EVALUATION_SCORE_BELOW_THRESHOLD,
+      awaitingEvaluationLabel: null,
     };
   }
 
@@ -5007,10 +5052,16 @@ function evaluateMode3ProcucevVendorPolicy({
     isEvaluated: false,
     score: null,
     passedThreshold: false,
-    canViewRfq: allowDirect,
-    shouldDispatchInvite: allowDirect,
+    pendingReview: isPendingReviewFlag,
+    canViewRfq: allowDirect && !isPendingReviewFlag,
+    canDownloadRfq: false,
+    shouldDispatchInvite: allowDirect && !isPendingReviewFlag,
+    shouldSendTeaserInvite: allowDirect && !isPendingReviewFlag,
+    shouldSendEvalRequestEmail: !allowDirect,
+    followUpPaused: true,
     canSubmitQuote: false,
     blockReason: MODE3_BLOCK_REASONS.EVALUATION_REQUIRED,
+    awaitingEvaluationLabel: !allowDirect ? MODE3_AWAITING_EVALUATION_STATUS : null,
   };
 }
 
@@ -5861,6 +5912,8 @@ module.exports = {
   MODE3_DISPATCH_POLICY_VALUES,
   MODE3_MIN_EVAL_SCORE,
   MODE3_BLOCK_REASONS,
+  MODE3_AWAITING_EVALUATION_STATUS,
+  MODE3_DOUBLE_BLIND_COPY,
   isMode3SourcingMode,
   normalizeMode3DispatchPolicy,
   normalizeMode3EvaluationScore,
