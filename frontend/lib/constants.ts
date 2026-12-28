@@ -2755,6 +2755,8 @@ export function canBuyerManageVendor(
     vendor.buyerId,
     vendor.buyerAccountId,
     (vendor as any)?.organizationId,
+    (vendor as any)?.orgId,
+    (vendor as any)?.buyerOrganizationId,
   ]
     .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
     .map((s) => s.trim().toLowerCase());
@@ -2762,23 +2764,30 @@ export function canBuyerManageVendor(
   const vBuyerEmail = String(vendor.buyerEmail || '').trim().toLowerCase();
   const vCompany = String(vendor.addedByBuyerCompany || '').trim().toLowerCase();
 
-  // If ANY positive ownership match is confirmed, allow management:
-  const matchesId = vBuyerIds.length > 0 && buyerIds.some((bId) => vBuyerIds.includes(bId));
-  const matchesEmail = Boolean(vBuyerEmail && buyerEmail && (vBuyerEmail === buyerEmail || buyerIds.includes(vBuyerEmail)));
-  const matchesCompany = Boolean(vCompany && buyerOrg && (vCompany === buyerOrg || vCompany.includes(buyerOrg) || buyerOrg.includes(vCompany)));
-
-  if (matchesId || matchesEmail || matchesCompany) {
+  const hasExplicitOwnerId = vBuyerIds.length > 0;
+  const matchesId = hasExplicitOwnerId && buyerIds.some((bId) => vBuyerIds.includes(bId));
+  if (matchesId) {
     return true;
   }
 
-  // If vendor explicitly belongs to a foreign buyer/company with no matching claim, deny:
-  if (vBuyerIds.length > 0 && buyerIds.length > 0 && !buyerIds.some((bId) => vBuyerIds.includes(bId))) {
+  // Match backend checkVendorOwnershipWithContext: when an explicit owner ID is present and does
+  // not match the caller's scope, deny management instead of falling back to email/company.
+  if (hasExplicitOwnerId && buyerIds.length > 0) {
     return false;
   }
+
+  if (!hasExplicitOwnerId) {
+    const matchesEmail = Boolean(vBuyerEmail && buyerEmail && (vBuyerEmail === buyerEmail || buyerIds.includes(vBuyerEmail)));
+    const matchesCompany = Boolean(vCompany && buyerOrg && vCompany === buyerOrg);
+    if (matchesEmail || matchesCompany) {
+      return true;
+    }
+  }
+
   if (vBuyerEmail && buyerEmail && vBuyerEmail !== buyerEmail && !buyerIds.includes(vBuyerEmail)) {
     return false;
   }
-  if (vCompany && buyerOrg && vCompany !== buyerOrg && !vCompany.includes(buyerOrg) && !buyerOrg.includes(vCompany)) {
+  if (vCompany && buyerOrg && vCompany !== buyerOrg) {
     return false;
   }
 
