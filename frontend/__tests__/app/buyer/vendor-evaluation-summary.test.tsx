@@ -6,7 +6,7 @@ import VendorEvaluationSummary, {
   isRfqOrPoSummary,
 } from '@/app/buyer/vendor-evaluation-summary';
 import { useApp } from '@/lib/store';
-import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
+import { fetchEvaluationDocumentBlob, fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
 import { fetchAllVendors } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
@@ -319,9 +319,14 @@ describe('buyer evaluation summary: criteria matrix', () => {
     expect(screen.getByText('Machining precision DIN standard')).toBeInTheDocument();
   });
 
-  it('shows the attachment state, score and remarks of each criterion', () => {
+  it('shows the attachment state, score and remarks of each criterion on management view', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord()} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord()} />);
 
     expect(screen.getByText('terms.pdf')).toBeInTheDocument();
     expect(screen.getAllByText(SUMMARY.attachmentVerifiedBadge).length).toBeGreaterThanOrEqual(1);
@@ -2162,6 +2167,120 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
         Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectURL, configurable: true, writable: true });
         global.fetch = origFetch;
       }
+    });
+  });
+
+  describe('Buyer view-only matrix & inline document preview', () => {
+    it('omits REQUIRED MANDATORY ATTACHMENT wording on buyer view and opens view-only preview modal without Download', async () => {
+      const clientMod = require('@/lib/vendorEvaluation360Client');
+      const blobMock = jest.spyOn(clientMod, 'fetchEvaluationDocumentBlob').mockResolvedValue({
+        blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+        filename: 'iso9001.pdf',
+        contentType: 'application/pdf',
+      });
+      const createUrlSpy = jest.fn().mockReturnValue('blob:buyer-matrix-doc');
+      const revokeUrlSpy = jest.fn();
+      Object.defineProperty(URL, 'createObjectURL', { writable: true, value: createUrlSpy });
+      Object.defineProperty(URL, 'revokeObjectURL', { writable: true, value: revokeUrlSpy });
+
+      const evalWithEvidence = buildRecord({
+        id: 'eval-buyer-view-1',
+        vendorId: 'v-buyer-view-1',
+        vendorName: 'Buyer View Vendor',
+        questionBreakdown: [
+          {
+            pillarId: 'M1',
+            pillarName: 'Quality & Governance',
+            refId: 'M1-Q1',
+            criteria: 'ISO 9001 Certification',
+            score: 5,
+            weightedScore: 10,
+            attachmentName: 'iso9001.pdf',
+            attachmentVerified: true,
+            remarks: 'Valid certificate',
+          },
+        ],
+        evidenceRun: {
+          run_id: 'run-buyer-1',
+          evaluation_id: 'eval-buyer-view-1',
+          identity_status: 'MATCHED',
+          verified_overall_score: 85,
+          indicator_score_found_only: 85,
+          evidence_coverage_pct: 100,
+          contradiction_count: 0,
+          conflict_count: 0,
+          security_flags: [],
+          has_ocr_required: false,
+          manual_review_required: false,
+          status: 'VERIFIED',
+          uploaded_documents: [
+            { doc_id: 'doc-iso-1', filename: 'iso9001.pdf', mime_type: 'application/pdf', size_bytes: 1200, storage_available: true },
+          ],
+          criteria_results: [
+            {
+              ref_id: 'M1-Q1',
+              parameter: 'ISO 9001 Certification',
+              raw_score: 5,
+              weighted_score: 10,
+              max_weight: 10,
+              self_claimed_score: 5,
+              match_status: 'VERIFIED_MATCH',
+              is_contradiction: false,
+              document_id: 'doc-iso-1',
+              filename: 'iso9001.pdf',
+              storage_available: true,
+            },
+          ],
+        } as any,
+      });
+
+      mockStore({
+        buyerVendors: [buildVendor({ id: 'v-buyer-view-1', name: 'Buyer View Vendor', source: 'buyer_uploaded' })],
+        vendorEvaluations: [evalWithEvidence],
+      });
+
+      render(<VendorEvaluationSummary evaluationRecord={evalWithEvidence} />);
+      expect(screen.queryByText(/Required Mandatory Attachment/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/mandatory verified attachments/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Download/i })).not.toBeInTheDocument();
+      expect(screen.getByText('Individual question scores and AI auditor justification remarks.')).toBeInTheDocument();
+
+      const viewBtns = screen.getAllByRole('button', { name: /^View$/i });
+      fireEvent.click(viewBtns[0]);
+      await waitFor(() => {
+        expect(blobMock).toHaveBeenCalledWith('eval-buyer-view-1', 'doc-iso-1', false);
+        expect(screen.getByTestId('buyer-doc-preview-iframe')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+      expect(revokeUrlSpy).toHaveBeenCalledWith('blob:buyer-matrix-doc');
+      blobMock.mockRestore();
+    });
+
+    it('preserves REQUIRED MANDATORY ATTACHMENT column and Download on management (Admin/CM) view', async () => {
+      const evalMgmt = buildRecord({
+        id: 'eval-mgmt-view-1',
+        vendorId: 'v-mgmt-view-1',
+        vendorName: 'Mgmt View Vendor',
+        questionBreakdown: [
+          {
+            pillarId: 'M1',
+            pillarName: 'Quality & Governance',
+            refId: 'M1-Q1',
+            criteria: 'ISO 9001 Certification',
+            score: 5,
+            weightedScore: 10,
+            attachmentName: 'iso9001.pdf',
+            attachmentVerified: true,
+            remarks: 'Valid certificate',
+          },
+        ],
+      });
+      mockStore({
+        buyerVendors: [buildVendor({ id: 'v-mgmt-view-1', name: 'Mgmt View Vendor', source: 'buyer_uploaded' })],
+        vendorEvaluations: [evalMgmt],
+      });
+      render(<VendorEvaluationSummary portalMode="management" evaluationRecord={evalMgmt} />);
+      expect(screen.getByText(/Required Mandatory Attachment/i)).toBeInTheDocument();
     });
   });
 });
