@@ -646,4 +646,97 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     const activeModalCard = screen.getByTestId('view-profile-rating-revision-card');
     expect(within(activeModalCard).getByRole('button', { name: /Revise Rating/i })).toBeEnabled();
   });
+
+  it('honors server-authoritative vendor.canManage in table actions, Revise Rating, View Profile modal, and bulk status updates', async () => {
+    const mockBulkStatus = jest.fn().mockResolvedValue(true);
+    const managedByServer = {
+      id: 'v-server-managed',
+      name: 'Srinu solutions',
+      email: 'procucev1@gmail.com',
+      phone: '7337832345',
+      contactPerson: 'Srinu',
+      majorCategory: 'IT',
+      minorCategories: ['Laptop'],
+      source: 'buyer_manual',
+      // Simulates real DB shape where buyerId is legacy buyer_accounts.id (!== activeBuyerAccount.id = orgId)
+      buyerId: '229ece9a-db70-4ef7-8768-36563de3d334',
+      buyerAccountId: '229ece9a-db70-4ef7-8768-36563de3d334',
+      canManage: true,
+    };
+    const unmanagedByServer = {
+      id: 'v-server-unmanaged',
+      name: 'Orphaned Supplier',
+      email: 'orphan@vendor.test',
+      phone: '9988776611',
+      contactPerson: 'Orphan',
+      majorCategory: 'IT',
+      minorCategories: ['Laptop'],
+      source: 'historical_purchase_dump',
+      buyerId: 'user-orphaned-001',
+      buyerAccountId: 'user-orphaned-001',
+      canManage: false,
+    };
+
+    (useApp as jest.Mock).mockReturnValue(
+      storeWith({
+        buyerVendors: [managedByServer, unmanagedByServer],
+        setMultipleBuyerVendorsActiveStatus: mockBulkStatus,
+        activeBuyerAccount: {
+          id: 'c627c89f-9784-4ccc-b8cd-bc965fcdc9f6',
+          organizationId: 'c627c89f-9784-4ccc-b8cd-bc965fcdc9f6',
+          organizationName: 'Procucev',
+          corporateEmail: 'sudheer.kangala@procucev.com',
+          sourcingMode: 'mode_3',
+        },
+        currentUserSession: {
+          id: '41ace983-be77-41cb-b9ec-b393e9329b73',
+          orgId: 'c627c89f-9784-4ccc-b8cd-bc965fcdc9f6',
+          email: 'sudheer.kangala@procucev.com',
+          role: 'buyer',
+        },
+        evaluationQuota: {
+          sourcingMode: 'mode_3',
+          subscriptionActive: true,
+          monthlyLimit: 50,
+          used: 0,
+          remaining: 50,
+          resetsAt: null,
+        },
+      })
+    );
+
+    renderSummary();
+
+    // 1. Row Mark Inactive / Revise Rating reflect server canManage
+    expect(screen.getByTestId(`disable-vendor-${managedByServer.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`disable-vendor-${unmanagedByServer.id}`)).not.toBeInTheDocument();
+
+    const managedRow = screen.getByText('Srinu solutions').closest('tr') as HTMLElement;
+    const unmanagedRow = screen.getByText('Orphaned Supplier').closest('tr') as HTMLElement;
+    expect(within(managedRow).getByRole('button', { name: /Revise Rating/i })).toBeEnabled();
+    expect(within(unmanagedRow).getByRole('button', { name: /Revise Rating/i })).toBeDisabled();
+
+    // 2. View Profile modal respects server canManage for Mark Inactive button
+    fireEvent.click(within(managedRow).getByRole('button', { name: /^Profile$/i }));
+    expect(screen.getByTestId('view-profile-status-toggle-button')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+    fireEvent.click(within(unmanagedRow).getByRole('button', { name: /^Profile$/i }));
+    expect(screen.queryByTestId('view-profile-status-toggle-button')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+    // 3. Bulk status update filters out canManage: false vendors and keeps canManage: true vendors
+    fireEvent.click(screen.getByTestId(`select-vendor-${managedByServer.id}`));
+    fireEvent.click(screen.getByTestId(`select-vendor-${unmanagedByServer.id}`));
+    fireEvent.click(screen.getByTestId('bulk-disable-vendors-button'));
+    fireEvent.click(screen.getByTestId('confirm-bulk-status-button'));
+
+    await waitFor(() => {
+      expect(mockBulkStatus).toHaveBeenCalledWith(
+        [managedByServer.id],
+        false,
+        [expect.objectContaining({ id: managedByServer.id })]
+      );
+    });
+  });
 });

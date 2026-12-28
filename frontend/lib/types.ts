@@ -1499,6 +1499,7 @@ export interface VendorEntry {
   buyerId?: string;
   buyerAccountId?: string;
   buyerEmail?: string;
+  canManage?: boolean;
   isProcucevNetwork?: boolean;
   profileCompletionStatus?: 'pending' | 'completed';
 

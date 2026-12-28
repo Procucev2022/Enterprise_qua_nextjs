@@ -1087,10 +1087,15 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     setBulkStatusModalOpen(true);
   };
 
+  const canManageVendor = (vendor: Partial<VendorEntry> | null | undefined): boolean =>
+    typeof vendor?.canManage === 'boolean'
+      ? vendor.canManage
+      : canBuyerManageVendor(vendor, activeBuyerAccount, currentUserSession);
+
   // Confirm Bulk Status Update (Non-destructive Mark Inactive / Activate)
   const resolveBulkTargetVendors = (targetIsActive: boolean): VendorEntry[] => {
     const selectedVendors = mergedVendors.filter(
-      (v) => selectedVendorIds.includes(v.id) && canBuyerManageVendor(v, activeBuyerAccount, currentUserSession)
+      (v) => selectedVendorIds.includes(v.id) && canManageVendor(v)
     );
     const targetedVendors = selectedVendors.filter((v) =>
       targetIsActive ? isVendorInactive(v) : isVendorActive(v)
@@ -1745,7 +1750,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       vendor?.isProcucevNetwork === true ||
       isProcucevNetworkVendor(vendor);
     const isOwnVendor = isUploaded && !isNetworkVendor;
-    const canManage = canBuyerManageVendor(vendor, activeBuyerAccount, currentUserSession);
+    const canManage = canManageVendor(vendor);
     const originDetails = getVendorOriginDetails(vendor);
     const sourceBadgeLabel = isUploaded
       ? UI_STRINGS.vendorEvaluationSummary.tagBuyerUploaded
@@ -2899,7 +2904,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
           normalizeVendorRating(selectedVendorForCrud.storeRecord?.rating, selectedVendorForCrud.storeRecord?.overallScore) ??
           (typeof (selectedVendorForCrud as any).actualRating === 'number' ? (selectedVendorForCrud as any).actualRating : null);
         const viewInactive = isVendorInactive(selectedVendorForCrud);
-        const viewCanManage = canBuyerManageVendor(selectedVendorForCrud, activeBuyerAccount, currentUserSession);
+        const viewCanManage = canManageVendor(selectedVendorForCrud);
         const viewAddress =
           selectedVendorForCrud.location ||
           `${selectedVendorForCrud.city || ''}${selectedVendorForCrud.city && selectedVendorForCrud.state ? ', ' : ''}${selectedVendorForCrud.state || ''} ${selectedVendorForCrud.country || 'India'}`.trim();
@@ -3196,7 +3201,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {/* Actions */}
             <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-gray-800">
               <div className="flex items-center gap-2 flex-wrap">
-                {ENABLE_EDIT_VENDOR_PROFILE && canBuyerManageVendor(selectedVendorForCrud, activeBuyerAccount, currentUserSession) && (
+                {ENABLE_EDIT_VENDOR_PROFILE && viewCanManage && (
                   <button
                     type="button"
                     onClick={() => {
@@ -3208,7 +3213,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <Pencil size={13} /> Edit Profile
                   </button>
                 )}
-                {canBuyerManageVendor(selectedVendorForCrud, activeBuyerAccount, currentUserSession) && (
+                {viewCanManage && (
                   <button
                     type="button"
                     data-testid="view-profile-status-toggle-button"
