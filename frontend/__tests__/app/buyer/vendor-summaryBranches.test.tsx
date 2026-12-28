@@ -574,4 +574,76 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     expect(row4).toHaveTextContent('Consistently ahead of schedule');
     expect(row4).toHaveTextContent('Quality: 85');
   });
+
+  it('disables Revise Rating inside View Profile modal under mode_0 / Subscription Required while keeping it enabled for active subscribers', () => {
+    const mockOpenTarget = {
+      id: 'v-mode0-1',
+      name: 'Mode Zero Vendor',
+      email: 'mode0@vendor.test',
+      phone: '9988776655',
+      contactPerson: 'Kiran',
+      majorCategory: 'IT',
+      minorCategories: ['Hardware'],
+      source: 'buyer_uploaded',
+      buyerId: 'acc-1',
+    };
+
+    // 1. mode_0 (no active evaluation subscription) -> both table row and View Profile modal Revise Rating are disabled
+    (useApp as jest.Mock).mockReturnValue(
+      storeWith({
+        buyerVendors: [mockOpenTarget],
+        activeBuyerAccount: {
+          id: 'acc-1',
+          organizationName: 'Test Buyer',
+          corporateEmail: 'buyer@test.com',
+          sourcingMode: 'mode_0',
+        },
+        evaluationQuota: {
+          sourcingMode: 'mode_0',
+          subscriptionActive: false,
+          monthlyLimit: 0,
+          used: 0,
+          remaining: 0,
+          resetsAt: null,
+        },
+      })
+    );
+
+    const { unmount } = renderSummary();
+    const tableReviseBtn = screen.getByRole('button', { name: /Revise Rating/i });
+    expect(tableReviseBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Profile$/i }));
+    const modalCard = screen.getByTestId('view-profile-rating-revision-card');
+    const modalReviseBtn = within(modalCard).getByRole('button', { name: /Revise Rating/i });
+    expect(modalReviseBtn).toBeDisabled();
+    expect(modalReviseBtn).toHaveClass('cursor-not-allowed');
+    unmount();
+
+    // 2. Active subscriber (mode_1) -> View Profile modal Revise Rating is enabled
+    (useApp as jest.Mock).mockReturnValue(
+      storeWith({
+        buyerVendors: [mockOpenTarget],
+        activeBuyerAccount: {
+          id: 'acc-1',
+          organizationName: 'Test Buyer',
+          corporateEmail: 'buyer@test.com',
+          sourcingMode: 'mode_1',
+        },
+        evaluationQuota: {
+          sourcingMode: 'mode_1',
+          subscriptionActive: true,
+          monthlyLimit: 10,
+          used: 0,
+          remaining: 10,
+          resetsAt: null,
+        },
+      })
+    );
+
+    renderSummary();
+    fireEvent.click(screen.getByRole('button', { name: /^Profile$/i }));
+    const activeModalCard = screen.getByTestId('view-profile-rating-revision-card');
+    expect(within(activeModalCard).getByRole('button', { name: /Revise Rating/i })).toBeEnabled();
+  });
 });

@@ -1548,7 +1548,7 @@ async function registerUser(payload, ipAddress) {
     gstin: normalizedGstin,
     pan: normalizedPan,
     ...(isProcucevRegistration ? { verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED } : {}),
-    ...(isVendor ? { resetExisting: false, resetPasswordRequired: false } : {}),
+    ...(isVendor ? { resetExisting: false, resetPasswordRequired: false } : { isolateOrganization: true }),
   });
 
   if (!result.created) {

@@ -1453,4 +1453,104 @@ describe('Identity queries (Neon PostgreSQL)', () => {
       expect(identityQueries.buildPhoneMatchVariants('')).toEqual([]);
     });
   });
+
+  describe('Organization Isolation on Public Buyer Registration (isolateOrganization)', () => {
+    test('D1 path: isolateOrganization=true creates distinct organization UUIDs for identical company names and never updates existing org', async () => {
+      const originalCfEnv = globalThis.__CF_ENV__;
+      dbPool.pool = null;
+      globalThis.__CF_ENV__ = { DB: { prepare: jest.fn(), batch: jest.fn() } };
+      try {
+        jest.spyOn(dbPool, 'rows')
+          .mockResolvedValueOnce([]) // findExistingUserForAccount (signup 1)
+          .mockResolvedValueOnce([{ uuid: 'role-buyer' }])
+          .mockResolvedValueOnce([{ uuid: 'orgtype-buyer' }])
+          .mockResolvedValueOnce([{ uuid: 'status-active' }])
+          .mockResolvedValueOnce([]) // findExistingUserForAccount (signup 2)
+          .mockResolvedValueOnce([{ uuid: 'role-buyer' }])
+          .mockResolvedValueOnce([{ uuid: 'orgtype-buyer' }])
+          .mockResolvedValueOnce([{ uuid: 'status-active' }]);
+        const querySpy = jest.spyOn(dbPool, 'query');
+        const batchSpy = jest.spyOn(d1Bridge, 'batchD1')
+          .mockResolvedValueOnce([
+            { rows: [{ uuid: 'org-iso-1' }] },
+            { rows: [{ uuid: 'user-iso-1', org_uuid: 'org-iso-1' }] },
+          ])
+          .mockResolvedValueOnce([
+            { rows: [{ uuid: 'org-iso-2' }] },
+            { rows: [{ uuid: 'user-iso-2', org_uuid: 'org-iso-2' }] },
+          ]);
+
+        const first = await identityQueries.insertBuyerAccount({
+          email: 'buyer1@procucev.com',
+          password: 'Password@123',
+          phone: '9876543210',
+          fullName: 'Buyer One',
+          organizationName: 'Procucev',
+          gstin: '29AABCP1111A1Z5',
+          isolateOrganization: true,
+        });
+        const second = await identityQueries.insertBuyerAccount({
+          email: 'attacker@gmail.com',
+          password: 'Password@123',
+          phone: '9876543211',
+          fullName: 'Buyer Two',
+          organizationName: 'procucev',
+          gstin: '27ZZZZZ9999Z1Z9',
+          isolateOrganization: true,
+        });
+
+        expect(first.created).toBe(true);
+        expect(first.organizationReused).toBe(false);
+        expect(first.user.orgId).toBe('org-iso-1');
+        expect(second.created).toBe(true);
+        expect(second.organizationReused).toBe(false);
+        expect(second.user.orgId).toBe('org-iso-2');
+        expect(second.user.orgId).not.toBe(first.user.orgId);
+
+        // Never ran name-based org lookup or org UPDATE
+        expect(querySpy).not.toHaveBeenCalled();
+        const secondBatchSql = batchSpy.mock.calls[1][1].map((s) => s.text).join('\n');
+        expect(secondBatchSql).toContain('insert into organization');
+        expect(secondBatchSql).not.toContain('update organization');
+        expect(secondBatchSql).not.toContain('COLLATE NOCASE');
+      } finally {
+        globalThis.__CF_ENV__ = originalCfEnv;
+      }
+    });
+
+    test('PG path: isolateOrganization=true skips org name lookup and creates a brand-new organization row', async () => {
+      const originalCfEnv = globalThis.__CF_ENV__;
+      delete globalThis.__CF_ENV__;
+      try {
+        jest.spyOn(dbPool, 'hasStorage').mockReturnValue(true);
+        jest.spyOn(dbPool, 'rows')
+          .mockResolvedValueOnce([]) // findExistingUserForAccount
+          .mockResolvedValueOnce([{ uuid: 'role-buyer' }])
+          .mockResolvedValueOnce([{ uuid: 'orgtype-buyer' }])
+          .mockResolvedValueOnce([{ uuid: 'status-active' }]);
+        const clientQuery = jest.fn().mockResolvedValue({ rows: [] });
+        jest.spyOn(dbPool, 'withTransaction').mockImplementation(async (fn) => fn({ query: clientQuery }));
+
+        const res = await identityQueries.insertBuyerAccount({
+          email: 'isolated.pg@gmail.com',
+          password: 'Password@123',
+          phone: '9876543212',
+          fullName: 'PG Isolated Buyer',
+          organizationName: 'Procucev',
+          street: '100 Attacker St',
+          isolateOrganization: true,
+        });
+
+        expect(res.created).toBe(true);
+        expect(res.organizationReused).toBe(false);
+        expect(res.user.orgId).toBeTruthy();
+        const sqls = clientQuery.mock.calls.map((c) => String(c[0]));
+        expect(sqls.some((s) => s.includes('select uuid from organization'))).toBe(false);
+        expect(sqls.some((s) => s.includes('update organization'))).toBe(false);
+        expect(sqls.some((s) => s.includes('insert into organization'))).toBe(true);
+      } finally {
+        globalThis.__CF_ENV__ = originalCfEnv;
+      }
+    });
+  });
 });
