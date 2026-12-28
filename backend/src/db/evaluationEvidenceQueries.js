@@ -309,14 +309,36 @@ async function getLatestRunForEvaluation(evaluationId) {
   return { ...run, evidence: enrichedEvidence, overrides, uploaded_documents };
 }
 
-async function getLatestRunsByEvaluationIds(evaluationIds = []) {
-  if (!pool.hasStorage() || !Array.isArray(evaluationIds) || evaluationIds.length === 0) {
-    return new Map();
+const MAX_EVALUATION_ID_BATCH = 100;
+const STATIC_PLACEHOLDER_TOKENS = Object.freeze(
+  Array.from({ length: MAX_EVALUATION_ID_BATCH }, (_, i) => `$${i + 1}`)
+);
+
+function normalizeEvaluationIdBatch(evaluationIds = []) {
+  if (!Array.isArray(evaluationIds) || evaluationIds.length === 0) return [];
+  const uniqueIds = [];
+  const seen = new Set();
+  for (const rawId of evaluationIds) {
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    uniqueIds.push(trimmed);
+    if (uniqueIds.length >= MAX_EVALUATION_ID_BATCH) break;
   }
-  const uniqueIds = Array.from(new Set(evaluationIds.filter(Boolean))).slice(0, 100);
+  return uniqueIds;
+}
+
+function buildStaticInPlaceholders(count) {
+  return STATIC_PLACEHOLDER_TOKENS.slice(0, count).join(', ');
+}
+
+async function getLatestRunsByEvaluationIds(evaluationIds = []) {
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(evaluationIds);
   if (uniqueIds.length === 0) return new Map();
 
-  const placeholders = uniqueIds.map((_, idx) => `$${idx + 1}`).join(', ');
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
   const sql = `SELECT * FROM vendor_evaluation_runs WHERE evaluation_id IN (${placeholders}) ORDER BY created_at DESC`;
   const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
 
@@ -478,6 +500,24 @@ async function getEvaluationDocumentsForEvaluation(evaluationId) {
   const sql = `SELECT * FROM vendor_evaluation_documents WHERE evaluation_id = $1 ORDER BY created_at DESC`;
   const res = await pool.query(sql, [evaluationId], { d1: true, d1Text: sql });
   return (res?.rows || []).map(mapDocumentRow);
+}
+
+async function getEvaluationDocumentsByEvaluationIds(evaluationIds = []) {
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(evaluationIds);
+  if (uniqueIds.length === 0) return new Map();
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
+  const sql = `SELECT * FROM vendor_evaluation_documents WHERE evaluation_id IN (${placeholders}) ORDER BY created_at DESC`;
+  const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
+  const map = new Map();
+  for (const row of res?.rows || []) {
+    const mapped = mapDocumentRow(row);
+    if (!mapped.evaluation_id) continue;
+    const list = map.get(mapped.evaluation_id) || [];
+    list.push(mapped);
+    map.set(mapped.evaluation_id, list);
+  }
+  return map;
 }
 
 const ZERO_SCORE_STATUSES_DB = new Set([
@@ -675,8 +715,166 @@ async function linkMultipleRunsToEvaluation({
   return { linked: true, run: latest, linkedRunIds };
 }
 
+function normalizeCriterionReviewRow(row) {
+  if (!row) return null;
+  const toNullableNum = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+  return {
+    id: row.id ?? null,
+    evaluation_id: row.evaluation_id,
+    ref_id: row.ref_id,
+    vendor_remarks: row.vendor_remarks ?? '',
+    remark_status: row.remark_status || 'NONE',
+    reviewer_note: row.reviewer_note ?? null,
+    original_ai_raw_score: toNullableNum(row.original_ai_raw_score),
+    original_ai_weighted_score: toNullableNum(row.original_ai_weighted_score),
+    manual_override_raw_score: toNullableNum(row.manual_override_raw_score),
+    manual_override_weighted_score: toNullableNum(row.manual_override_weighted_score),
+    reviewed_by_user_id: row.reviewed_by_user_id || null,
+    reviewed_by_role: row.reviewed_by_role || null,
+    reviewed_by_name: row.reviewed_by_name || null,
+    reviewed_at: row.reviewed_at || null,
+    created_at: row.created_at || null,
+    updated_at: row.updated_at || null,
+  };
+}
+
+async function getEvaluationById(evaluationId) {
+  if (!pool.hasStorage() || !evaluationId) return null;
+  const sql = `SELECT raw FROM evaluations WHERE id = $1 LIMIT 1`;
+  const res = await pool.query(sql, [evaluationId], { d1: true, d1Text: sql });
+  const row = (res?.rows || [])[0];
+  if (!row || !row.raw) return null;
+  return parseJsonSafe(row.raw, null);
+}
+
+async function getCriterionReviewsForEvaluation(evaluationId) {
+  if (!pool.hasStorage() || !evaluationId) return {};
+  const sql = `SELECT * FROM vendor_evaluation_criterion_reviews WHERE evaluation_id = $1 ORDER BY ref_id ASC`;
+  const res = await pool.query(sql, [evaluationId], { d1: true, d1Text: sql });
+  const byRef = {};
+  for (const row of res?.rows || []) {
+    const normalized = normalizeCriterionReviewRow(row);
+    if (normalized) byRef[normalized.ref_id] = normalized;
+  }
+  return byRef;
+}
+
+async function getCriterionReviewsByEvaluationIds(evaluationIds = []) {
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(evaluationIds);
+  if (uniqueIds.length === 0) return new Map();
+
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
+  const sql = `SELECT * FROM vendor_evaluation_criterion_reviews WHERE evaluation_id IN (${placeholders}) ORDER BY ref_id ASC`;
+  const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
+
+  const map = new Map();
+  for (const row of res?.rows || []) {
+    const normalized = normalizeCriterionReviewRow(row);
+    if (!normalized) continue;
+    const existing = map.get(normalized.evaluation_id) || {};
+    existing[normalized.ref_id] = normalized;
+    map.set(normalized.evaluation_id, existing);
+  }
+  return map;
+}
+
+async function upsertCriterionReviewAndAudit({ review, audit }) {
+  if (!pool.hasStorage() || !review || !review.evaluation_id || !review.ref_id) {
+    return review || null;
+  }
+  const nowIso = review.reviewed_at || new Date().toISOString();
+  const upsertSql = `INSERT INTO vendor_evaluation_criterion_reviews (
+      evaluation_id, ref_id, vendor_remarks, remark_status, reviewer_note,
+      original_ai_raw_score, original_ai_weighted_score,
+      manual_override_raw_score, manual_override_weighted_score,
+      reviewed_by_user_id, reviewed_by_role, reviewed_by_name, reviewed_at, updated_at
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+    ON CONFLICT (evaluation_id, ref_id) DO UPDATE SET
+      vendor_remarks = EXCLUDED.vendor_remarks,
+      remark_status = EXCLUDED.remark_status,
+      reviewer_note = EXCLUDED.reviewer_note,
+      original_ai_raw_score = EXCLUDED.original_ai_raw_score,
+      original_ai_weighted_score = EXCLUDED.original_ai_weighted_score,
+      manual_override_raw_score = EXCLUDED.manual_override_raw_score,
+      manual_override_weighted_score = EXCLUDED.manual_override_weighted_score,
+      reviewed_by_user_id = EXCLUDED.reviewed_by_user_id,
+      reviewed_by_role = EXCLUDED.reviewed_by_role,
+      reviewed_by_name = EXCLUDED.reviewed_by_name,
+      reviewed_at = EXCLUDED.reviewed_at,
+      updated_at = EXCLUDED.updated_at`;
+  const upsertParams = [
+    review.evaluation_id,
+    review.ref_id,
+    review.vendor_remarks ?? '',
+    review.remark_status || 'NONE',
+    review.reviewer_note ?? null,
+    review.original_ai_raw_score ?? null,
+    review.original_ai_weighted_score ?? null,
+    review.manual_override_raw_score ?? null,
+    review.manual_override_weighted_score ?? null,
+    review.reviewed_by_user_id || null,
+    review.reviewed_by_role || null,
+    review.reviewed_by_name || null,
+    nowIso,
+    nowIso,
+  ];
+
+  const statements = [{ text: upsertSql, params: upsertParams }];
+  if (audit) {
+    const auditSql = `INSERT INTO vendor_evaluation_criterion_review_audit (
+        evaluation_id, ref_id, action, previous_raw_score, new_raw_score,
+        previous_overall_score, new_overall_score, vendor_remarks, reviewer_note,
+        reviewed_by_user_id, reviewed_by_role, reviewed_by_name, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`;
+    statements.push({
+      text: auditSql,
+      params: [
+        audit.evaluation_id || review.evaluation_id,
+        audit.ref_id || review.ref_id,
+        audit.action,
+        audit.previous_raw_score ?? null,
+        audit.new_raw_score ?? null,
+        audit.previous_overall_score ?? null,
+        audit.new_overall_score ?? null,
+        audit.vendor_remarks ?? review.vendor_remarks ?? '',
+        audit.reviewer_note ?? review.reviewer_note ?? null,
+        audit.reviewed_by_user_id || review.reviewed_by_user_id || null,
+        audit.reviewed_by_role || review.reviewed_by_role || null,
+        audit.reviewed_by_name || review.reviewed_by_name || null,
+        nowIso,
+      ],
+    });
+  }
+
+  const d1 = d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient();
+  if (d1) {
+    try {
+      await d1Bridge.batchD1(d1, statements);
+    } catch (err) {
+      logger.error(
+        'Atomic D1 batch failed while saving criterion review; transaction rolled back by D1',
+        {
+          evaluationId: review.evaluation_id,
+          refId: review.ref_id,
+          error: err?.message,
+        },
+        'EVAL_EVIDENCE_QUERIES'
+      );
+      throw err;
+    }
+  } else {
+    for (const stmt of statements) {
+      await pool.query(stmt.text, stmt.params, { d1: true, d1Text: stmt.text });
+    }
+  }
+
+  return { ...review, reviewed_at: nowIso, updated_at: nowIso };
+}
+
 module.exports = {
   EVALUATION_DOCUMENT_STORAGE_CONFIG,
+  ZERO_SCORE_STATUSES_DB,
   saveEvaluationRun,
   saveEvaluationRunAndDocuments,
   getRunById,
@@ -691,10 +889,16 @@ module.exports = {
   getEvaluationDocumentById,
   getEvaluationDocumentsForRun,
   getEvaluationDocumentsForEvaluation,
+  getEvaluationDocumentsByEvaluationIds,
   linkRunAndDocumentsToEvaluation,
   linkMultipleRunsToEvaluation,
   mergeEvidenceEntries,
+  getEvaluationById,
+  getCriterionReviewsForEvaluation,
+  getCriterionReviewsByEvaluationIds,
+  upsertCriterionReviewAndAudit,
   normalizeRunRow,
   normalizeEvidenceRow,
   normalizeOverrideRow,
+  normalizeCriterionReviewRow,
 };

@@ -93,7 +93,15 @@ describe('atomic vendor quote credit persistence', () => {
     expect(client.query.mock.calls[2][0]).toContain('UPDATE vendors');
     expect(client.query.mock.calls[3][0]).toContain("'RFQ_QUOTE'");
     expect(client.query.mock.calls[3][0]).toContain('SUM(amount)');
-    expect(client.query.mock.calls[3][1]).toEqual([options.transactionId, options.vendorId, options.rfqId, -1, options.idempotencyKey]);
+    expect(client.query.mock.calls[3][1]).toEqual([
+      options.transactionId,
+      options.vendorId,
+      options.rfqId,
+      -1,
+      options.idempotencyKey,
+      `init-${options.vendorId}`,
+      5,
+    ]);
   });
 
   test('records a zero-charge first quote for mapped or subscribed vendors', async () => {
@@ -154,7 +162,7 @@ describe('atomic vendor quote credit persistence', () => {
     expect(result).toMatchObject({ vendor: updated, creditCharged: 1 });
     expect(batch).toHaveBeenCalledWith(binding, expect.any(Array));
     const batchStatements = quoteCreditQueries.makeD1VendorQuoteCreditStatements(options).statements;
-    expect(batchStatements).toHaveLength(6);
+    expect(batchStatements).toHaveLength(7);
     expect(batchStatements[2].text).toContain("'$.quotedRfqIds'");
     expect(batchStatements[2].text).not.toContain('vendors.raw');
     expect(batchStatements[2].text).toContain("json_extract(raw, '$.quotedRfqIds')");

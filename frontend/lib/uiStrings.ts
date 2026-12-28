@@ -4150,7 +4150,7 @@ export const UI_STRINGS = {
     previewLoading: 'Loading document preview...',
     colScore: 'Score (1-5)',
     colWeighted: 'Weighted %',
-    colRemarks: 'AI / Auditor Justification Remarks',
+    colRemarks: 'Remarks & Review',
     scoreOutOfFive: '{score} / 5.0',
     weightedPercent: '+{value}%',
     pillarCriteriaName: '{name} ({weight}%)',

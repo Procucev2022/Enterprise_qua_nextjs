@@ -3505,5 +3505,177 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       await vendorController.getVendorRfqCredits({ user: { role: 'vendor', email: 'cred@test.com' }, params: {} }, res2, jest.fn());
       expect(res2.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: expect.objectContaining({ freeCreditsRemaining: 5 }) }));
     });
+
+    it('enforces strict explicit owner ID checks across orphaned, repaired, active, and cross-tenant same-email buyers', async () => {
+      const storeService = require('../src/services/storeService');
+      const pool = require('../src/db/pool');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+      const veeraAccount = {
+        id: '9c255580-f0ae-43db-9bd5-f9f78fbab9c8',
+        corporateEmail: 'veerababuv2002@gmail.com',
+        organizationName: 'Veera solutions pvt ltd',
+        organizationId: 'a4749f35-84ba-4699-b618-a84b19fd97d9',
+      };
+      const chandanSiblingAccount = {
+        id: '96cf8f9b-f1bc-4a4d-9829-0efa014d9a1b',
+        corporateEmail: 'veerababuv2002@gmail.com',
+        organizationName: 'Veera&Chandan Solutions',
+        organizationId: 'cee15d12-dc9e-415a-b399-3af3be284658',
+      };
+      const veeraUser = {
+        role: 'buyer',
+        sub: veeraAccount.id,
+        id: veeraAccount.id,
+        email: 'veerababuv2002@gmail.com',
+        orgId: veeraAccount.organizationId,
+        orgName: veeraAccount.organizationName,
+        mobile: '+919381877013',
+      };
+      const crossTenantSameEmailUser = {
+        role: 'buyer',
+        sub: chandanSiblingAccount.id,
+        id: chandanSiblingAccount.id,
+        email: 'veerababuv2002@gmail.com',
+        orgId: chandanSiblingAccount.organizationId,
+        orgName: chandanSiblingAccount.organizationName,
+        mobile: '+918984483769',
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockImplementation(async (_email, opts) => {
+        if (opts?.user?.orgId === chandanSiblingAccount.organizationId) return chandanSiblingAccount;
+        return veeraAccount;
+      });
+      jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([
+        veeraAccount,
+        chandanSiblingAccount,
+      ]);
+
+      const orphanedVendor = {
+        id: 'v-hist-orphaned-1',
+        name: 'Chandan Marketing solutions',
+        email: 'chandan.behera@procucev.com',
+        source: 'historical_purchase_dump',
+        status: 'INACTIVE',
+        isActive: false,
+        disabled: true,
+        buyerId: 'user-veerababuv2002-001',
+        buyerAccountId: 'user-veerababuv2002-001',
+        buyerEmail: 'veerababuv2002@gmail.com',
+        addedByBuyerCompany: 'Veera solutions pvt ltd',
+      };
+      const repairedVendor = {
+        id: 'v-hist-repaired-1',
+        name: 'Chandan Marketing solutions',
+        email: 'chandan.behera@procucev.com',
+        source: 'historical_purchase_dump',
+        status: 'INACTIVE',
+        isActive: false,
+        disabled: true,
+        previousStatus: 'PENDING EVALUATION',
+        buyerId: veeraAccount.id,
+        buyerAccountId: veeraAccount.id,
+        organizationId: veeraAccount.organizationId,
+        buyerEmail: 'veerababuv2002@gmail.com',
+        addedByBuyerCompany: 'Veera solutions pvt ltd',
+      };
+      const activeVendor = {
+        id: 'v-active-toggle-1',
+        name: 'Suneel solutions pvt Ltd',
+        email: 'suneel.koneru@procucev.com',
+        source: 'historical_purchase_dump',
+        status: 'NOT EVALUATED',
+        isActive: true,
+        disabled: false,
+        buyerId: veeraAccount.id,
+        buyerAccountId: veeraAccount.id,
+        organizationId: veeraAccount.organizationId,
+        buyerEmail: 'veerababuv2002@gmail.com',
+        addedByBuyerCompany: 'Veera solutions pvt ltd',
+      };
+
+      const vendorMap = {
+        [orphanedVendor.id]: orphanedVendor,
+        [repairedVendor.id]: repairedVendor,
+        [activeVendor.id]: activeVendor,
+      };
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementation(async (id) => vendorMap[id] || null);
+      jest.spyOn(storeService, 'updateVendorDurably').mockImplementation(async (id, updates) => {
+        vendorMap[id] = { ...vendorMap[id], ...updates };
+        return vendorMap[id];
+      });
+
+      // 1. Orphaned record with stale buyerId returns 403 even though buyerEmail/company match
+      const orphanRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: orphanedVendor.id }, user: veeraUser, body: { isActive: true } },
+        orphanRes,
+        jest.fn()
+      );
+      expect(orphanRes.status).toHaveBeenCalledWith(403);
+
+      // 2. Repaired record toggles Inactive -> Active -> Inactive with consistent status & disabled flags
+      const reactivateRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: repairedVendor.id }, user: veeraUser, body: { isActive: true } },
+        reactivateRes,
+        jest.fn()
+      );
+      expect(reactivateRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          data: expect.objectContaining({ isActive: true, disabled: false, status: 'PENDING EVALUATION' }),
+        })
+      );
+
+      const deactivateAgainRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: repairedVendor.id }, user: veeraUser, body: { isActive: false } },
+        deactivateAgainRes,
+        jest.fn()
+      );
+      expect(deactivateAgainRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          data: expect.objectContaining({ isActive: false, disabled: true, status: 'INACTIVE' }),
+        })
+      );
+
+      // 3. Existing active vendor toggles Active -> Inactive -> Active
+      const activeToInactiveRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: activeVendor.id }, user: veeraUser, body: { isActive: false } },
+        activeToInactiveRes,
+        jest.fn()
+      );
+      expect(activeToInactiveRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          data: expect.objectContaining({ isActive: false, disabled: true, status: 'INACTIVE' }),
+        })
+      );
+
+      const backToActiveRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: activeVendor.id }, user: veeraUser, body: { isActive: true } },
+        backToActiveRes,
+        jest.fn()
+      );
+      expect(backToActiveRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          data: expect.objectContaining({ isActive: true, disabled: false, status: 'NOT EVALUATED' }),
+        })
+      );
+
+      // 4. Cross-tenant buyer sharing the same email (Veera&Chandan Solutions) still gets 403
+      const crossTenantRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: repairedVendor.id }, user: crossTenantSameEmailUser, body: { isActive: true } },
+        crossTenantRes,
+        jest.fn()
+      );
+      expect(crossTenantRes.status).toHaveBeenCalledWith(403);
+    });
   });
 });
