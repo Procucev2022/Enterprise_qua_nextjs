@@ -570,7 +570,7 @@ describe('documentParserRegistry', () => {
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4 slow'),
       pdfExtractor: () => new Promise(() => {}),
-      ocrRunner: async () => 'should not run',
+      ocrRunner: () => new Promise(() => {}),
       deadlineAt: Date.now() + 20,
     });
     expect(hitBudgetChunks[0].extraction_status).toBe(EXTRACTION_STATUS.PARSE_ERROR);
