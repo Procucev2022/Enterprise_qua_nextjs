@@ -583,6 +583,8 @@ async function insertBuyerAccount({
   resetPasswordRequired = false,
   verificationStatus = IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
   sourceType = IDENTITY_MASTER_DATA.SOURCE_TYPE_WEB,
+  isolateOrganization = false,
+  organizationUuid = null,
 }) {
   if (!pool.hasStorage()) {
     throw new Error(pool.NOT_CONFIGURED_MESSAGE);
@@ -623,12 +625,17 @@ async function insertBuyerAccount({
   // The lookup is advisory; the conditional insert and user creation are
   // committed as one Workers D1 batch. The SQL guards also close the race
   // between this read and the batch when another registration is in flight.
+  // Public self-registration passes isolateOrganization=true so two signups
+  // typing the same free-text company name never share or mutate one org.
   if (hasD1()) {
-    const orgLookup = await pool.query(
-      'select uuid from organization where organization_name = $1 COLLATE NOCASE and org_type_uuid = $2 order by created_ts, uuid limit 1',
-      [orgName, orgTypeUuid],
-      { d1: true }
-    );
+    const explicitOrgUuid = !isolateOrganization && organizationUuid ? String(organizationUuid).trim() : null;
+    const orgLookup = isolateOrganization || explicitOrgUuid
+      ? { rows: explicitOrgUuid ? [{ uuid: explicitOrgUuid }] : [] }
+      : await pool.query(
+          'select uuid from organization where organization_name = $1 COLLATE NOCASE and org_type_uuid = $2 order by created_ts, uuid limit 1',
+          [orgName, orgTypeUuid],
+          { d1: true }
+        );
     const organizationReusedBeforeWrite = orgLookup.rows.length > 0;
     const candidateOrganizationUuid = crypto.randomUUID();
     const userUuid = crypto.randomUUID();
@@ -664,17 +671,19 @@ async function insertBuyerAccount({
         ];
         const valueRefs = insertParams.map((_, idx) => `$${idx + 1}`).join(', ');
         const orgTypeParamRef = `$${insertParams.length}`;
+        const orgNotExistsGuard = isolateOrganization
+          ? ''
+          : `\n                    and not exists (select 1 from organization where organization_name = $2 COLLATE NOCASE and org_type_uuid = ${orgTypeParamRef})`;
         statements.push({
           text: `insert into organization
                    (${insertCols.join(', ')})
                  select ${valueRefs},
                         strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  where not exists (select 1 from organization where organization_name = $2 COLLATE NOCASE and org_type_uuid = ${orgTypeParamRef})
-                    and not exists (select 1 from "user" where lower(username) = lower($4) and coalesce(phone, '') = $5)
+                  where not exists (select 1 from "user" where lower(username) = lower($4) and coalesce(phone, '') = $5)${orgNotExistsGuard}
                  returning uuid`,
           params: insertParams,
         });
-      } else if (streetAddress || addressCity || addressState || addressPincode || taxGstin || taxPan) {
+      } else if (!isolateOrganization && (streetAddress || addressCity || addressState || addressPincode || taxGstin || taxPan)) {
         const updateClauses = [
           "address1 = case when coalesce($1, '') <> '' then $1 else address1 end",
           "city = case when coalesce($2, '') <> '' then $2 else city end",
@@ -715,8 +724,40 @@ async function insertBuyerAccount({
       }
 
       const userInsertIndex = statements.length;
-      statements.push({
-        text: `insert into "user"
+      const isolatedOrgUuid = isolateOrganization ? candidateOrganizationUuid : explicitOrgUuid;
+      statements.push(
+        isolatedOrgUuid
+          ? {
+              text: `insert into "user"
+                 (uuid, username, email, password, full_name, first_name, phone,
+                  organization_name, org_uuid, role_uuid,
+                  is_active, is_approved, self_client, reset_password,
+                  verification_status, source_type, created_ts, last_modified_ts)
+               select $1, $2, $3, $4, $5, $6, $7, $8,
+                      $12,
+                      $9, 1, 1, 0, $10, $11, $13,
+                      strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                where exists (select 1 from organization where uuid = $12)
+                  and not exists (select 1 from "user" where lower(username) = lower($2) and coalesce(phone, '') = $7)
+               returning uuid, org_uuid`,
+              params: [
+                userUuid,
+                normalizedEmail,
+                normalizedEmail,
+                password,
+                displayName,
+                displayName,
+                normalizedPhone,
+                orgName,
+                roleUuid,
+                resetPasswordRequired ? 1 : 0,
+                verificationStatus,
+                isolatedOrgUuid,
+                sourceType,
+              ],
+            }
+          : {
+              text: `insert into "user"
                  (uuid, username, email, password, full_name, first_name, phone,
                   organization_name, org_uuid, role_uuid,
                   is_active, is_approved, self_client, reset_password,
@@ -730,22 +771,23 @@ async function insertBuyerAccount({
                 where exists (select 1 from organization where organization_name = $8 COLLATE NOCASE and org_type_uuid = $12)
                   and not exists (select 1 from "user" where lower(username) = lower($2) and coalesce(phone, '') = $7)
                returning uuid, org_uuid`,
-        params: [
-          userUuid,
-          normalizedEmail,
-          normalizedEmail,
-          password,
-          displayName,
-          displayName,
-          normalizedPhone,
-          orgName,
-          roleUuid,
-          resetPasswordRequired ? 1 : 0,
-          verificationStatus,
-          orgTypeUuid,
-          sourceType,
-        ],
-      });
+              params: [
+                userUuid,
+                normalizedEmail,
+                normalizedEmail,
+                password,
+                displayName,
+                displayName,
+                normalizedPhone,
+                orgName,
+                roleUuid,
+                resetPasswordRequired ? 1 : 0,
+                verificationStatus,
+                orgTypeUuid,
+                sourceType,
+              ],
+            }
+      );
 
       return { statements, organizationInsertIndex, userInsertIndex };
     };
@@ -803,10 +845,13 @@ async function insertBuyerAccount({
   }
 
   return pool.withTransaction(async (client) => {
-    const orgLookup = await client.query(
-      'select uuid from organization where (organization_name = $1 or lower(trim(organization_name)) = lower(trim($1))) and org_type_uuid = $2 order by (case when organization_name = $1 then 0 else 1 end), created_ts, uuid limit 1',
-      [orgName, orgTypeUuid]
-    );
+    const explicitOrgUuid = !isolateOrganization && organizationUuid ? String(organizationUuid).trim() : null;
+    const orgLookup = isolateOrganization || explicitOrgUuid
+      ? { rows: explicitOrgUuid ? [{ uuid: explicitOrgUuid }] : [] }
+      : await client.query(
+          'select uuid from organization where (organization_name = $1 or lower(trim(organization_name)) = lower(trim($1))) and org_type_uuid = $2 order by (case when organization_name = $1 then 0 else 1 end), created_ts, uuid limit 1',
+          [orgName, orgTypeUuid]
+        );
 
     const organizationReused = orgLookup.rows.length > 0;
     let orgUuid = organizationReused ? orgLookup.rows[0].uuid : null;

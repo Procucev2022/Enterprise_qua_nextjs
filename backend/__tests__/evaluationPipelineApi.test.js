@@ -1151,4 +1151,97 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(res.jsonBody.data.timed_out).toBe(true);
     expect(next).not.toHaveBeenCalled();
   });
+
+  test('GET /api/evaluations/:id/documents/:docId enforces buyer view-only RBAC (200 inline for paid own-vendor, 403 DOWNLOAD_FORBIDDEN on download, 403 on mode_0 or unowned vendor)', async () => {
+    const buyerApp = createTestApp({ role: 'buyer', email: 'buyer-doc@acme.test', orgId: 'org-buyer-doc' });
+    const buyerAccount = {
+      id: 'ba-doc-1',
+      corporateEmail: 'buyer-doc@acme.test',
+      organizationId: 'org-buyer-doc',
+      organizationName: 'Acme Buyer',
+      sourcingMode: 'mode_1',
+      subscriptionPlan: 'version_1',
+      subscriptions: [{ plan: 'version_1', status: 'active' }],
+    };
+    const ownVendor = {
+      id: 'vend_own_doc',
+      name: 'Own Doc Vendor',
+      source: 'buyer_uploaded',
+      buyerId: 'ba-doc-1',
+      organizationId: 'org-buyer-doc',
+    };
+    const networkVendor = {
+      id: 'vend_net_doc',
+      name: 'Network Vendor',
+      source: 'procucev_network',
+    };
+
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(buyerAccount);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentById').mockImplementation(async (docId) => {
+      if (docId === 'doc_own_pdf') {
+        return {
+          doc_id: 'doc_own_pdf',
+          evaluation_id: 'eval_own_1',
+          vendor_id: 'vend_own_doc',
+          filename: 'iso_cert.pdf',
+          mime_type: 'application/pdf',
+          storage_key: 'doc_own_pdf',
+          storage_provider: 'r2',
+        };
+      }
+      if (docId === 'doc_net_pdf') {
+        return {
+          doc_id: 'doc_net_pdf',
+          evaluation_id: 'eval_net_1',
+          vendor_id: 'vend_net_doc',
+          filename: 'net_cert.pdf',
+          mime_type: 'application/pdf',
+          storage_key: 'doc_net_pdf',
+          storage_provider: 'r2',
+        };
+      }
+      return null;
+    });
+    jest.spyOn(storeService, 'getVendorById').mockImplementation((vid) => {
+      if (vid === 'vend_own_doc') return ownVendor;
+      if (vid === 'vend_net_doc') return networkVendor;
+      return null;
+    });
+    jest.spyOn(rfqAttachmentService, 'loadAttachment').mockResolvedValue({
+      content: Buffer.from('%PDF-1.4\n'),
+      meta: { fileName: 'iso_cert.pdf', mimeType: 'application/pdf' },
+    });
+
+    // 1. Buyer with mode_1 & own vendor inline view -> 200 inline + nosniff + no-store
+    const okRes = await request(buyerApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf');
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers['content-disposition']).toMatch(/^inline; filename="iso_cert\.pdf"/);
+    expect(okRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(okRes.headers['cache-control']).toBe('private, no-store');
+
+    // 2. Buyer requesting ?download=1 or ?disposition=attachment -> 403 DOWNLOAD_FORBIDDEN
+    const dlRes1 = await request(buyerApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf?download=1');
+    expect(dlRes1.status).toBe(403);
+    expect(dlRes1.body.code).toBe('DOWNLOAD_FORBIDDEN');
+
+    const dlRes2 = await request(buyerApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf?disposition=attachment');
+    expect(dlRes2.status).toBe(403);
+    expect(dlRes2.body.code).toBe('DOWNLOAD_FORBIDDEN');
+
+    // 3. Buyer requesting procucev_network vendor document -> 403 VENDOR_NOT_OWNED
+    const netRes = await request(buyerApp).get('/api/evaluations/eval_net_1/documents/doc_net_pdf');
+    expect(netRes.status).toBe(403);
+    expect(netRes.body.code).toBe('VENDOR_NOT_OWNED');
+
+    // 4. Buyer on mode_0 -> 403 SUBSCRIPTION_REQUIRED
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      ...buyerAccount,
+      sourcingMode: 'mode_0',
+      subscriptionPlan: 'free_trial',
+      subscriptions: [],
+    });
+    const mode0Res = await request(buyerApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf');
+    expect(mode0Res.status).toBe(403);
+    expect(mode0Res.body.code).toBe('SUBSCRIPTION_REQUIRED');
+  });
 });

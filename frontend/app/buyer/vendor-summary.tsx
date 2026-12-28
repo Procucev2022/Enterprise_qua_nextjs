@@ -3137,12 +3137,19 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       {ENABLE_VENDOR_RATING && viewCanManage && (
                         <button
                           type="button"
+                          disabled={!hasActiveEvalSubscription}
                           onClick={() => {
+                            if (!hasActiveEvalSubscription) return;
                             const target = selectedVendorForCrud;
                             setViewModalOpen(false);
                             openRevisionModal(target);
                           }}
-                          className="btn btn-amber btn-xs font-bold flex items-center gap-1"
+                          className={`btn btn-amber btn-xs font-bold flex items-center gap-1${!hasActiveEvalSubscription ? ' opacity-50 cursor-not-allowed' : ''}`}
+                          title={
+                            !hasActiveEvalSubscription
+                              ? 'Subscription required for vendor evaluation'
+                              : 'Rate supplier manually or request vendor evaluation'
+                          }
                         >
                           <Star size={11} className="fill-current" /> Revise Rating
                         </button>
@@ -3165,12 +3172,19 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                   {ENABLE_VENDOR_RATING && viewCanManage && (
                     <button
                       type="button"
+                      disabled={!hasActiveEvalSubscription}
                       onClick={() => {
+                        if (!hasActiveEvalSubscription) return;
                         const target = selectedVendorForCrud;
                         setViewModalOpen(false);
                         openRevisionModal(target);
                       }}
-                      className="btn btn-amber btn-xs font-bold flex items-center gap-1 shrink-0"
+                      className={`btn btn-amber btn-xs font-bold flex items-center gap-1 shrink-0${!hasActiveEvalSubscription ? ' opacity-50 cursor-not-allowed' : ''}`}
+                      title={
+                        !hasActiveEvalSubscription
+                          ? 'Subscription required for vendor evaluation'
+                          : 'Rate supplier manually or request vendor evaluation'
+                      }
                     >
                       <Star size={11} className="fill-current" /> Revise Rating
                     </button>

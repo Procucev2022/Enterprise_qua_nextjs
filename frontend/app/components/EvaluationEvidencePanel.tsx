@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import EvaluationDocumentPreviewModal from '@/app/components/EvaluationDocumentPreviewModal';
 import {
   EVALUATION_UI_LABELS,
   formatVerifiedMatchBadge,
@@ -26,6 +27,7 @@ interface EvaluationEvidencePanelProps {
   evaluationId?: string | null;
   run: EvaluationAnalysisRun | null | undefined;
   allowOverride?: boolean;
+  allowDownload?: boolean;
   showUploadedFilesList?: boolean;
   compactSummaryRow?: boolean;
   onOverrideSaved?: (updated: {
@@ -67,6 +69,7 @@ export default function EvaluationEvidencePanel({
   evaluationId,
   run,
   allowOverride = false,
+  allowDownload = true,
   showUploadedFilesList = true,
   compactSummaryRow = false,
   onOverrideSaved,
@@ -79,9 +82,71 @@ export default function EvaluationEvidencePanel({
   const [saving, setSaving] = useState(false);
   const [localOverrides, setLocalOverrides] = useState<Record<string, { overridden_score: number; overridden_by: string; override_reason: string; overridden_at: string }>>({});
   const [docActionError, setDocActionError] = useState<string | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    isOpen: boolean;
+    filename: string;
+    contentType: string;
+    blobUrl: string | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    isOpen: false,
+    filename: '',
+    contentType: '',
+    blobUrl: null,
+    loading: false,
+    error: null,
+  });
+
+  useEffect(() => {
+    const activeUrl = previewState.blobUrl;
+    return () => {
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
+  }, [previewState.blobUrl]);
+
+  const closePreview = () => {
+    setPreviewState((prev) => {
+      if (prev.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+      return { isOpen: false, filename: '', contentType: '', blobUrl: null, loading: false, error: null };
+    });
+  };
 
   const handleDocumentAction = async (docId: string, fallbackName: string, download: boolean) => {
+    if (download && !allowDownload) return;
     setDocActionError(null);
+    if (!allowDownload) {
+      setPreviewState({
+        isOpen: true,
+        filename: fallbackName,
+        contentType: '',
+        blobUrl: null,
+        loading: true,
+        error: null,
+      });
+      const res = await fetchEvaluationDocumentBlob(evaluationId || 'pending', docId, false);
+      if ('error' in res) {
+        setPreviewState({
+          isOpen: true,
+          filename: fallbackName,
+          contentType: '',
+          blobUrl: null,
+          loading: false,
+          error: res.error,
+        });
+        return;
+      }
+      const url = URL.createObjectURL(res.blob);
+      setPreviewState({
+        isOpen: true,
+        filename: res.filename || fallbackName,
+        contentType: res.contentType,
+        blobUrl: url,
+        loading: false,
+        error: null,
+      });
+      return;
+    }
     const res = await fetchEvaluationDocumentBlob(evaluationId || 'pending', docId, download);
     if ('error' in res) {
       setDocActionError(res.error);
@@ -336,13 +401,15 @@ export default function EvaluationEvidencePanel({
                       >
                         <Eye size={11} /> View
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDocumentAction(docId, doc.filename, true)}
-                        className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
-                      >
-                        <Download size={11} /> Download
-                      </button>
+                      {allowDownload && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDocumentAction(docId, doc.filename, true)}
+                          className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
+                        >
+                          <Download size={11} /> Download
+                        </button>
+                      )}
                     </span>
                   ) : (
                     <span className="text-[10px] italic text-slate-400">No file stored</span>
@@ -426,13 +493,15 @@ export default function EvaluationEvidencePanel({
                             >
                               <Eye size={11} /> View
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDocumentAction(item.document_id!, item.filename || 'document', true)}
-                              className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
-                            >
-                              <Download size={11} /> Download
-                            </button>
+                            {allowDownload && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDocumentAction(item.document_id!, item.filename || 'document', true)}
+                                className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
+                              >
+                                <Download size={11} /> Download
+                              </button>
+                            )}
                           </span>
                         ) : (
                           <span className="italic text-slate-400">No file stored</span>
@@ -518,6 +587,15 @@ export default function EvaluationEvidencePanel({
           })}
         </div>
       )}
+      <EvaluationDocumentPreviewModal
+        isOpen={previewState.isOpen}
+        onClose={closePreview}
+        filename={previewState.filename}
+        contentType={previewState.contentType}
+        blobUrl={previewState.blobUrl}
+        loading={previewState.loading}
+        error={previewState.error}
+      />
     </div>
   );
 }

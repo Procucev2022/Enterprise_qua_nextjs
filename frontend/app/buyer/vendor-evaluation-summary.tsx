@@ -23,7 +23,7 @@ import {
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import ActionCenterSummaryPopupModal from '@/app/category-manager/components/ActionCenterSummaryPopupModal';
-import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
+import { fetchEvaluationDocumentBlob, fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
 import { fetchAllVendors } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
@@ -46,6 +46,7 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Eye,
   FileCheck,
   FileText,
   Paperclip,
@@ -56,6 +57,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
+import EvaluationDocumentPreviewModal from '@/app/components/EvaluationDocumentPreviewModal';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
 
 const SUMMARY = UI_STRINGS.vendorEvaluationSummary;
@@ -320,6 +322,67 @@ export default function VendorEvaluationSummary({
   const [kpiPopupRecords, setKpiPopupRecords] = useState<VendorEvaluation360Record[]>([]);
   const [isLoadingKpiPopup, setIsLoadingKpiPopup] = useState<boolean>(false);
   const [kpiPopupError, setKpiPopupError] = useState<string | null>(null);
+  const [buyerDocPreview, setBuyerDocPreview] = useState<{
+    isOpen: boolean;
+    filename: string;
+    contentType: string;
+    blobUrl: string | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    isOpen: false,
+    filename: '',
+    contentType: '',
+    blobUrl: null,
+    loading: false,
+    error: null,
+  });
+
+  useEffect(() => {
+    const activeUrl = buyerDocPreview.blobUrl;
+    return () => {
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
+  }, [buyerDocPreview.blobUrl]);
+
+  const closeBuyerDocPreview = useCallback(() => {
+    setBuyerDocPreview((prev) => {
+      if (prev.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+      return { isOpen: false, filename: '', contentType: '', blobUrl: null, loading: false, error: null };
+    });
+  }, []);
+
+  const openBuyerDocPreview = useCallback(async (evalId: string, docId: string, filename: string) => {
+    setBuyerDocPreview({
+      isOpen: true,
+      filename,
+      contentType: '',
+      blobUrl: null,
+      loading: true,
+      error: null,
+    });
+    const res = await fetchEvaluationDocumentBlob(evalId, docId, false);
+    if ('error' in res) {
+      setBuyerDocPreview({
+        isOpen: true,
+        filename,
+        contentType: '',
+        blobUrl: null,
+        loading: false,
+        error: res.error,
+      });
+      return;
+    }
+    const url = URL.createObjectURL(res.blob);
+    setBuyerDocPreview({
+      isOpen: true,
+      filename: res.filename || filename,
+      contentType: res.contentType,
+      blobUrl: url,
+      loading: false,
+      error: null,
+    });
+  }, []);
 
   // All buyer vendors come exclusively from backend API state (never localStorage).
   const reconciledBuyerVendors = useMemo<VendorEntry[]>(
@@ -1397,7 +1460,9 @@ export default function VendorEvaluationSummary({
               {questions.length > 0 && formatString(SUMMARY.matrixCount, { count: questions.length })}
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-gray-400 truncate">
-              {questions.length > 0 ? SUMMARY.matrixSubtitle : SUMMARY.matrixNoScores}
+              {questions.length > 0
+                ? (isManagementMode ? SUMMARY.matrixSubtitle : SUMMARY.matrixSubtitleBuyer)
+                : SUMMARY.matrixNoScores}
             </p>
           </div>
 
@@ -1425,7 +1490,7 @@ export default function VendorEvaluationSummary({
               <tr className="border-b border-slate-200 dark:border-gray-800 text-slate-400 dark:text-gray-500 uppercase tracking-wider text-[10px] bg-slate-50/50 dark:bg-gray-950/50">
                 <th className="py-2 px-2.5">{SUMMARY.colRef}</th>
                 <th className="py-2 px-2.5">{SUMMARY.colCriteria}</th>
-                <th className="py-2 px-2.5">{SUMMARY.colAttachment}</th>
+                <th className="py-2 px-2.5">{isManagementMode ? SUMMARY.colAttachment : SUMMARY.colDocumentBuyer}</th>
                 <th className="py-2 px-2.5 text-center">{SUMMARY.colScore}</th>
                 <th className="py-2 px-2.5 text-right">{SUMMARY.colWeighted}</th>
                 <th className="py-2 px-2.5">{SUMMARY.colRemarks}</th>
@@ -1448,26 +1513,55 @@ export default function VendorEvaluationSummary({
                           {toText(q.criteria) ?? NOT_RECORDED}
                         </td>
                         <td className="py-2 px-2.5">
-                          {q.attachmentName ? (
-                            <div className="flex items-center gap-1.5 font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
-                              <Paperclip size={12} className="shrink-0" />
-                              <span className="truncate max-w-[160px]" title={q.attachmentName}>{q.attachmentName}</span>
-                              {q.attachmentVerified ? (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
-                                  {SUMMARY.attachmentVerifiedBadge}
-                                </span>
-                              ) : (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
-                                  {SUMMARY.attachmentPendingReview}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400 font-medium">
-                              <Clock size={11} className="shrink-0" />
-                              <span>{SUMMARY.noAttachmentOnRecord}</span>
-                            </div>
-                          )}
+                          {isManagementMode ? (
+                            q.attachmentName ? (
+                              <div className="flex items-center gap-1.5 font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">
+                                <Paperclip size={12} className="shrink-0" />
+                                <span className="truncate max-w-[160px]" title={q.attachmentName}>{q.attachmentName}</span>
+                                {q.attachmentVerified ? (
+                                  <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                    {SUMMARY.attachmentVerifiedBadge}
+                                  </span>
+                                ) : (
+                                  <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                                    {SUMMARY.attachmentPendingReview}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400 font-medium">
+                                <Clock size={11} className="shrink-0" />
+                                <span>{SUMMARY.noAttachmentOnRecord}</span>
+                              </div>
+                            )
+                          ) : (() => {
+                            const activeRec =
+                              evaluationRecord ??
+                              (summary.vendorId
+                                ? findEvaluation(effectiveEvaluations, summary.vendorId, summary.vendorName, summary.email)
+                                : null);
+                            const run = activeRec?.evidenceRun || activeRec?.analysisRun;
+                            const evidenceItems = run?.criteria_results || run?.evidence || [];
+                            const matchedDoc = evidenceItems.find(
+                              (ev) =>
+                                ev &&
+                                ((q.refId && ev.ref_id === q.refId) || (q.attachmentName && ev.filename === q.attachmentName)) &&
+                                ev.document_id &&
+                                ev.storage_available === true
+                            );
+                            if (!activeRec?.id || !matchedDoc?.document_id) {
+                              return <span className="text-slate-400 dark:text-gray-500">{NOT_RECORDED}</span>;
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => void openBuyerDocPreview(activeRec.id, matchedDoc.document_id!, matchedDoc.filename || q.attachmentName || 'document')}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
+                              >
+                                <Eye size={12} /> {SUMMARY.viewDocumentButton}
+                              </button>
+                            );
+                          })()}
                         </td>
                         <td className="py-2 px-2.5 text-center font-bold text-slate-800 dark:text-gray-200 mono">
                           {score === null ? NOT_EVALUATED : formatString(SUMMARY.scoreOutOfFive, { score: score.toFixed(1) })}
@@ -1518,6 +1612,7 @@ export default function VendorEvaluationSummary({
             evaluationId={activeRecord.id}
             run={activeRun}
             allowOverride={isManagementMode}
+            allowDownload={isManagementMode}
           />
         );
       })()}
@@ -1593,6 +1688,15 @@ export default function VendorEvaluationSummary({
           </div>
         )}
       </div>
+      <EvaluationDocumentPreviewModal
+        isOpen={buyerDocPreview.isOpen}
+        onClose={closeBuyerDocPreview}
+        filename={buyerDocPreview.filename}
+        contentType={buyerDocPreview.contentType}
+        blobUrl={buyerDocPreview.blobUrl}
+        loading={buyerDocPreview.loading}
+        error={buyerDocPreview.error}
+      />
     </div>
   );
 }
