@@ -164,6 +164,58 @@ function formatCreditHistoryEntries(ledger, rfqNumberMap = new Map()) {
   });
 }
 
+async function ensureInitialAllocationIfMissing(vendorId, ledgerRows, defaultAllocated, domainQueries, { isSubscribed = false, isUnlimited = false } = {}) {
+  const rows = Array.isArray(ledgerRows) ? ledgerRows.slice() : [];
+  if (!vendorId || rows.length === 0 || isUnlimited) return rows;
+
+  const hasInitialAllocation = rows.some((r) => {
+    const t = String(r?.transaction_type || r?.transactionType || '').toUpperCase();
+    return t.includes('INITIAL') || t.includes('ALLOCATION');
+  });
+  if (hasInitialAllocation) return rows;
+
+  const sortedAsc = rows.slice().sort(compareAsc);
+  const firstPositiveIdx = sortedAsc.findIndex((r) => Number(r?.amount) > 0);
+  const firstNegativeIdx = sortedAsc.findIndex((r) => Number(r?.amount) < 0);
+  const hadFreeTierDeductionBeforeSub = firstNegativeIdx !== -1 && firstPositiveIdx !== -1 && firstNegativeIdx < firstPositiveIdx;
+  if (isSubscribed && !hadFreeTierDeductionBeforeSub) return rows;
+
+  const alloc = Math.max(0, Number(defaultAllocated || 0));
+  if (alloc <= 0) return rows;
+
+  const earliestMs = sortedAsc[0]?.created_at ? Date.parse(sortedAsc[0].created_at) : Date.now();
+  const seedCreatedAt = new Date((Number.isFinite(earliestMs) ? earliestMs : Date.now()) - 1000).toISOString();
+  const seedRow = {
+    id: `init-${vendorId}`,
+    vendor_id: vendorId,
+    rfq_id: null,
+    transaction_type: 'INITIAL_ALLOCATION',
+    amount: alloc,
+    balance_after: alloc,
+    idempotency_key: `init-${vendorId}`,
+    created_at: seedCreatedAt,
+  };
+
+  if (domainQueries && typeof domainQueries.recordCreditTransactionInDB === 'function') {
+    try {
+      await domainQueries.recordCreditTransactionInDB({
+        id: seedRow.id,
+        vendorId,
+        rfqId: null,
+        transactionType: 'INITIAL_ALLOCATION',
+        amount: alloc,
+        balanceAfter: alloc,
+        idempotencyKey: seedRow.idempotency_key,
+        createdAt: seedCreatedAt,
+      });
+    } catch {
+      // Non-fatal: still include the initial allocation in the reconciled snapshot
+    }
+  }
+
+  return [seedRow, ...rows];
+}
+
 /**
  * Reconcile a vendor credit snapshot object against `vendor_credit_transactions`
  * when database storage is active. Falls back to the provided snapshot on error
@@ -174,6 +226,7 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
   const pool = deps.pool || require('../db/pool');
   const domainQueries = deps.domainQueries || require('../db/domainQueries');
   const logger = deps.logger || require('./loggerService').logger;
+  const { VENDOR_FREE_CREDITS_LIMIT } = require('../config/constants');
   const isUnlimited = Boolean(
     info.isUnlimited ||
     info.hasUnlimitedDownloads ||
@@ -188,8 +241,15 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
     return info;
   }
   try {
-    const ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendorId, 1000);
+    let ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendorId, 1000);
     if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+      ledgerRows = await ensureInitialAllocationIfMissing(
+        vendorId,
+        ledgerRows,
+        info.freeCreditsAllocated ?? VENDOR_FREE_CREDITS_LIMIT,
+        domainQueries,
+        { isSubscribed: Boolean(info.isSubscribed), isUnlimited }
+      );
       const ledger = reconcileVendorCreditLedger(ledgerRows);
       info.freeCreditsAllocated = ledger.totalCreditsAllocated;
       info.freeCreditsUsed = ledger.totalCreditsConsumed;
@@ -208,6 +268,7 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
 module.exports = {
   reconcileVendorCreditLedger,
   reconcileCreditsSnapshotWithLedger,
+  ensureInitialAllocationIfMissing,
   formatCreditHistoryEntries,
   classifyTransaction,
   formatTransactionDescription,

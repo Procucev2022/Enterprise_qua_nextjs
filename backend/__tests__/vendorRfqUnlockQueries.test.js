@@ -279,7 +279,7 @@ describe('atomic vendor RFQ unlock persistence', () => {
       expect.objectContaining({ text: expect.stringContaining('json_each') }),
       expect.objectContaining({ text: expect.stringContaining('vendor_credit_transactions') }),
     ]));
-    expect(batch.mock.calls[0][1]).toHaveLength(9);
+    expect(batch.mock.calls[0][1]).toHaveLength(10);
     const updateStmt = batch.mock.calls[0][1][3];
     expect(updateStmt.text).not.toContain('vendors.raw');
     expect(updateStmt.text).toContain("json_extract(raw, '$.unlockedRfqIds')");
