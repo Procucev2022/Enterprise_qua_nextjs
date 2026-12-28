@@ -2881,6 +2881,9 @@ export const UI_STRINGS = {
     mode2ProcucevPreviewSubtitle: 'Procucev verified network suppliers matched alongside your private roster.',
     loadingProcucevVendors: 'Loading matched Procucev network vendors…',
     noProcucevVendorsMatched: 'No Procucev network vendors matched this RFQ category yet.',
+    usesFreeCreditNote: 'Uses 1 free credit ({remaining} left)',
+    freeDuringTrialWithEndNote: 'Free during trial · ends {endIst} IST',
+    freeDuringTrialNote: 'Free during trial',
   },
 
   vendorSubscriptionModal: {

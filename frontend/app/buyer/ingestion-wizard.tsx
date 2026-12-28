@@ -22,6 +22,9 @@ import {
   MODE3_DISPATCH_POLICY,
   MODE3_MIN_EVAL_SCORE,
   entitledSourcingModes,
+  getSourcingModeAccessStatus,
+  formatSourcingModeAccessNote,
+  resolveActivePaidBuyerPlan,
   isBuyerTrialActive,
   isVendorActive,
   createBackdropClickHandler,
@@ -502,7 +505,8 @@ export default function IngestionWizard({
     setForm((prev) => syncHeaderCategory(prev));
   }, [form.lineItems]);
   const isTrialActiveForMode = isBuyerTrialActive(activeBuyerAccount, form.sourcingMode);
-  const isPaidPlan = ['version_1', 'version_2', 'version_3'].includes(effectivePlan) || isTrialActiveForMode || hasUnlimitedAccess;
+  const activePaidPlan = resolveActivePaidBuyerPlan(activeBuyerAccount, effectivePlan);
+  const isPaidPlan = Boolean(activePaidPlan) || isTrialActiveForMode || hasUnlimitedAccess;
   const isQuotaExhausted = !isPaidPlan && effectiveRemaining <= 0 && form.sourcingMode !== 'mode_0';
 
   // Delivery location and pincode must come from the uploaded document, via
@@ -3176,6 +3180,13 @@ export default function IngestionWizard({
               const isSelected = form.sourcingMode === mode.id;
               const isEntitled = entitledModes.includes(mode.id as SourcingMode);
               const label = SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel;
+              const accessStatus = getSourcingModeAccessStatus(mode.id as SourcingMode, {
+                subscriptionPlan: effectivePlan,
+                remainingFreeRFQs: effectiveRemaining,
+                unlimitedRfqAccess: hasUnlimitedAccess,
+                account: activeBuyerAccount,
+              });
+              const accessNote = isEntitled ? formatSourcingModeAccessNote(accessStatus) : null;
 
               return (
                 <button
@@ -3221,6 +3232,17 @@ export default function IngestionWizard({
                         <span className="badge badge-amber text-[9px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5">
                           <Sparkles size={9} />
                           Upgrade
+                        </span>
+                      ) : accessNote ? (
+                        <span
+                          data-testid={`mode-access-note-${mode.id}`}
+                          className={`text-[10px] font-medium ${
+                            accessStatus.reason === 'trial'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-gray-400'
+                          }`}
+                        >
+                          {accessNote}
                         </span>
                       ) : null}
                     </span>
