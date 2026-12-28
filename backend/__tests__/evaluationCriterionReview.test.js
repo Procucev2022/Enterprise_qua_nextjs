@@ -152,8 +152,37 @@ describe('0067 criterion reviews migration & dual-DB helpers', () => {
 
   test('evaluationEvidenceQueries returns empty defaults when input empty', async () => {
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
     expect(await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds([])).toEqual(new Map());
     expect(await evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds([])).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds([123, null, '   '])).toEqual(new Map());
+    expect(querySpy).not.toHaveBeenCalled();
+
+    // Non-string/blank/duplicate IDs stripped and batch capped at 100
+    await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds([123, null, '   ', ' eval_1 ', 'eval_1']);
+    expect(querySpy).toHaveBeenLastCalledWith(
+      expect.stringContaining('IN ($1)'),
+      ['eval_1'],
+      expect.any(Object)
+    );
+    const many = Array.from({ length: 105 }, (_, i) => `eval_${i}`);
+    await evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds(many);
+    expect(querySpy.mock.calls[querySpy.mock.calls.length - 1][1]).toHaveLength(100);
+    await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['eval_1']);
+    await evaluationEvidenceQueries.getLatestRunsByEvaluationIds();
+    await evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds();
+    await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds();
+
+    querySpy.mockResolvedValueOnce({ rows: [{ doc_id: 'no_eval', filename: 'x.pdf' }] });
+    expect((await evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds(['eval_1'])).size).toBe(0);
+    querySpy.mockResolvedValueOnce({ rows: [null] });
+    expect((await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(['eval_1'])).size).toBe(0);
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    expect(await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(['eval_1'])).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds(['eval_1'])).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(['eval_1'])).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.upsertCriterionReviewAndAudit({ review: { evaluation_id: 'e1', ref_id: 'M1-Q1' } })).toEqual({ evaluation_id: 'e1', ref_id: 'M1-Q1' });
     expect(evaluationEvidenceQueries.normalizeCriterionReviewRow(null)).toBeNull();
   });
 });

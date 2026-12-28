@@ -309,14 +309,36 @@ async function getLatestRunForEvaluation(evaluationId) {
   return { ...run, evidence: enrichedEvidence, overrides, uploaded_documents };
 }
 
-async function getLatestRunsByEvaluationIds(evaluationIds = []) {
-  if (!pool.hasStorage() || !Array.isArray(evaluationIds) || evaluationIds.length === 0) {
-    return new Map();
+const MAX_EVALUATION_ID_BATCH = 100;
+const STATIC_PLACEHOLDER_TOKENS = Object.freeze(
+  Array.from({ length: MAX_EVALUATION_ID_BATCH }, (_, i) => `$${i + 1}`)
+);
+
+function normalizeEvaluationIdBatch(evaluationIds = []) {
+  if (!Array.isArray(evaluationIds) || evaluationIds.length === 0) return [];
+  const uniqueIds = [];
+  const seen = new Set();
+  for (const rawId of evaluationIds) {
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    uniqueIds.push(trimmed);
+    if (uniqueIds.length >= MAX_EVALUATION_ID_BATCH) break;
   }
-  const uniqueIds = Array.from(new Set(evaluationIds.filter(Boolean))).slice(0, 100);
+  return uniqueIds;
+}
+
+function buildStaticInPlaceholders(count) {
+  return STATIC_PLACEHOLDER_TOKENS.slice(0, count).join(', ');
+}
+
+async function getLatestRunsByEvaluationIds(evaluationIds = []) {
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(evaluationIds);
   if (uniqueIds.length === 0) return new Map();
 
-  const placeholders = uniqueIds.map((_, idx) => `$${idx + 1}`).join(', ');
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
   const sql = `SELECT * FROM vendor_evaluation_runs WHERE evaluation_id IN (${placeholders}) ORDER BY created_at DESC`;
   const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
 
@@ -481,12 +503,10 @@ async function getEvaluationDocumentsForEvaluation(evaluationId) {
 }
 
 async function getEvaluationDocumentsByEvaluationIds(evaluationIds = []) {
-  if (!pool.hasStorage() || !Array.isArray(evaluationIds) || evaluationIds.length === 0) {
-    return new Map();
-  }
-  const uniqueIds = Array.from(new Set(evaluationIds.filter(Boolean))).slice(0, 100);
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(evaluationIds);
   if (uniqueIds.length === 0) return new Map();
-  const placeholders = uniqueIds.map((_, idx) => `$${idx + 1}`).join(', ');
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
   const sql = `SELECT * FROM vendor_evaluation_documents WHERE evaluation_id IN (${placeholders}) ORDER BY created_at DESC`;
   const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
   const map = new Map();
@@ -740,13 +760,11 @@ async function getCriterionReviewsForEvaluation(evaluationId) {
 }
 
 async function getCriterionReviewsByEvaluationIds(evaluationIds = []) {
-  if (!pool.hasStorage() || !Array.isArray(evaluationIds) || evaluationIds.length === 0) {
-    return new Map();
-  }
-  const uniqueIds = Array.from(new Set(evaluationIds.filter(Boolean))).slice(0, 100);
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(evaluationIds);
   if (uniqueIds.length === 0) return new Map();
 
-  const placeholders = uniqueIds.map((_, idx) => `$${idx + 1}`).join(', ');
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
   const sql = `SELECT * FROM vendor_evaluation_criterion_reviews WHERE evaluation_id IN (${placeholders}) ORDER BY ref_id ASC`;
   const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
 
