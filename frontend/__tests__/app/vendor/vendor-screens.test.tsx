@@ -416,8 +416,10 @@ describe('Vendor Screens Comprehensive Suite', () => {
       renderWithProvider(<QuotationFormConnectWrapper onBack={onBack} />);
 
       expect(screen.queryByText(/Sourcing Enquiries & Quotation Tracking/i)).not.toBeInTheDocument();
-      expect(screen.getByText(/Active sourcing enquiries/i)).toBeInTheDocument();
-      expect(screen.getAllByText(/RFQs Received/i)[0]).toBeInTheDocument();
+      expect(screen.queryByText(/Active sourcing enquiries/i)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'All RFQs tab' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Pending Quotes tab' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Submitted Quotes tab' })).toBeInTheDocument();
 
       // Test Download RFQ button inside table
       const dlBtns = screen.queryAllByRole('button', { name: /Download RFQ/i });

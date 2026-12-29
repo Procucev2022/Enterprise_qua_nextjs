@@ -55,6 +55,8 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     expect(rail.className).toContain(SIDEBAR_LAYOUT.STICKY_OFFSET_CLASS);
     expect(rail.className).toContain(SIDEBAR_LAYOUT.HEIGHT_CLASS);
     expect(rail.className).toContain(SIDEBAR_LAYOUT.WIDTH_CLASS);
+    expect(rail.className).toContain('overflow-hidden');
+    expect(rail.querySelector('nav')?.className).toContain('overflow-y-auto');
     // Flush edges: no rounded card shell or outer gutters
     expect(rail.className).not.toContain('rounded');
     expect(rail.className).not.toContain('lg:top-[88px]');

@@ -30,7 +30,7 @@ export default function RootLayout({
         <AppProvider>
           <div className="min-h-screen flex flex-col">
             <Header />
-            <main className="flex-1 w-full flex flex-col">{children}</main>
+            <main className="flex-1 w-full flex flex-col pt-16">{children}</main>
             <NotificationToast />
             <StandardRFQEmailModal />
             <VendorRatingRevisionModal />

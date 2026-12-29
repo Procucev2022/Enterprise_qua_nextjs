@@ -24,7 +24,6 @@ import { submitRFQInquiry } from '@/lib/rfqClient';
 import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
-import PageHeader from '@/app/components/PageHeader';
 import Pagination from '@/app/components/Pagination';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import DualExcelDownloadMenu from '@/app/components/DualExcelDownloadMenu';
@@ -364,6 +363,55 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   const [selectedPincodes, setSelectedPincodes] = useState<string[]>([]);
   const [isPincodeDropdownOpen, setIsPincodeDropdownOpen] = useState(false);
   const pincodeDropdownRef = useRef<HTMLDivElement>(null);
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
+  const verticalScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const isSyncingScroll = useRef(false);
+  const isSyncingVerticalScroll = useRef(false);
+  const scrollSyncRafsRef = useRef<{ left: number | null; top: number | null }>({ left: null, top: null });
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
+  const [tableScrollHeight, setTableScrollHeight] = useState(0);
+  const [hasVerticalOverflow, setHasVerticalOverflow] = useState(false);
+
+  const syncTableScroll = (
+    lockRef: React.MutableRefObject<boolean>,
+    rafKey: 'left' | 'top',
+    source: HTMLDivElement | null,
+    target: HTMLDivElement | null,
+    axis: 'scrollLeft' | 'scrollTop'
+  ) => {
+    if (lockRef.current || !source || !target) return;
+    const nextPos = source[axis];
+    if (Math.abs(target[axis] - nextPos) < 1) return;
+    lockRef.current = true;
+    target[axis] = nextPos;
+    scrollSyncRafsRef.current[rafKey] = requestAnimationFrame(() => {
+      scrollSyncRafsRef.current[rafKey] = null;
+      lockRef.current = false;
+    });
+  };
+
+  useEffect(() => {
+    const rafs = scrollSyncRafsRef.current;
+    return () => {
+      if (rafs.left !== null) cancelAnimationFrame(rafs.left);
+      if (rafs.top !== null) cancelAnimationFrame(rafs.top);
+    };
+  }, []);
+
+  const handleTopScroll = () => {
+    syncTableScroll(isSyncingScroll, 'left', topScrollRef.current, tableContainerRef.current, 'scrollLeft');
+  };
+
+  const handleVerticalScroll = () => {
+    syncTableScroll(isSyncingVerticalScroll, 'top', verticalScrollRef.current, tableContainerRef.current, 'scrollTop');
+  };
+
+  const handleTableScroll = () => {
+    syncTableScroll(isSyncingScroll, 'left', tableContainerRef.current, topScrollRef.current, 'scrollLeft');
+    syncTableScroll(isSyncingVerticalScroll, 'top', tableContainerRef.current, verticalScrollRef.current, 'scrollTop');
+  };
 
   useEffect(
     () => registerOutsideClickClose(isPincodeDropdownOpen, pincodeDropdownRef, setIsPincodeDropdownOpen, false),
@@ -918,6 +966,30 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   const paginatedOpportunities = useMemo(() => {
     return filteredOpportunities.slice(startIdx, endIdx);
   }, [filteredOpportunities, startIdx, endIdx]);
+
+  useEffect(() => {
+    const el = tableContainerRef.current;
+    const tbl = tableRef.current;
+    const updateScrollMetrics = () => {
+      if (!tableContainerRef.current) return;
+      const { scrollWidth, scrollHeight, clientHeight } = tableContainerRef.current;
+      setTableScrollWidth(scrollWidth);
+      setTableScrollHeight(scrollHeight);
+      setHasVerticalOverflow(scrollHeight > clientHeight);
+    };
+    updateScrollMetrics();
+    window.addEventListener('resize', updateScrollMetrics);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateScrollMetrics);
+      if (el) observer.observe(el);
+      if (tbl) observer.observe(tbl);
+    }
+    return () => {
+      window.removeEventListener('resize', updateScrollMetrics);
+      observer?.disconnect();
+    };
+  }, [paginatedOpportunities, effectiveTab, opportunitySearch, opportunityStatusFilter, selectedCategories, selectedPincodes]);
 
   // ─── Real quote/bid submission ─────────────────────────────────────────
   const [biddingOn, setBiddingOn] = useState<VendorOpportunity | null>(null);
@@ -1568,9 +1640,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   };
 
   return (
-    <div className="vendor-quotation-page mx-auto w-full min-w-0 max-w-[1600px] space-y-6 pb-10">
+    <div className="vendor-quotation-page mx-auto w-full min-w-0 max-w-[1600px] space-y-3 pb-10">
       {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* HEADER & QUOTATION CREDITS PILL */}
+      {/* BACK BAR & QUOTATION CREDITS PILL */}
       {/* ═══════════════════════════════════════════════════════════════ */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
@@ -1594,80 +1666,27 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         </div>
       </div>
 
-      <PageHeader
-        title="Bid Quotes"
-        subtitle="Track active enquiries, submit itemized quotations, and manage buyer clarifications"
-        icon={<FileText size={20} className="text-indigo-600 dark:text-indigo-400" />}
-      />
-
       {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* VENDOR SOURCING SUMMARY CARDS (Top 3 Cards) */}
+      {/* UNIFIED 5-ITEM FILTER & METRICS ROW */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <div className="grid grid-cols-1 gap-3 text-xs font-medium md:grid-cols-3 sm:gap-4">
-        <div className="flex min-h-[104px] items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-gray-900/80 sm:p-5">
-          <div>
-            <div className="text-[11px] font-bold uppercase tracking-[0.1em] text-slate-500 dark:text-gray-400">
-              Total Enquiries
-              <span className="sr-only">RFQs Received (Active Enquiries)</span>
-            </div>
-            <span className="mt-2 block font-mono text-3xl font-black text-slate-900 dark:text-white">
-              {totalReceivedCount}
-            </span>
-          </div>
-          <div className="rounded-xl bg-blue-50 p-3 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
-            <FileText size={22} />
-          </div>
-        </div>
-
-        <div className="flex min-h-[104px] items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-gray-900/80 sm:p-5">
-          <div>
-            <div className="text-[11px] font-bold uppercase tracking-[0.1em] text-slate-500 dark:text-gray-400">
-              Pending Quotes
-            </div>
-            <span className="mt-2 block font-mono text-3xl font-black text-emerald-700 dark:text-emerald-400">
-              {pendingQuotesCount}
-            </span>
-          </div>
-          <div className="rounded-xl bg-emerald-50 p-3 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
-            <Send size={22} />
-          </div>
-        </div>
-
-        <div className="flex min-h-[104px] items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-gray-900/80 sm:p-5">
-          <div>
-            <div className="text-[11px] font-bold uppercase tracking-[0.1em] text-slate-500 dark:text-gray-400">
-              Submitted Quotes
-            </div>
-            <span className="sr-only">Quotations Submitted</span>
-            <span className="mt-2 block font-mono text-3xl font-black text-purple-700 dark:text-purple-400">
-              {totalSubmittedCount}
-              <span className="sr-only"> Sent</span>
-            </span>
-          </div>
-          <div className="rounded-xl bg-purple-50 p-3 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300">
-            <CheckCircle2 size={22} />
-          </div>
-        </div>
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* MY ENQUIRIES & PUBLIC ENQUIRIES TABS */}
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      <div className="flex items-center gap-3 flex-wrap">
+      <div className="grid grid-flow-col auto-cols-[minmax(145px,1fr)] gap-2.5 overflow-x-auto pb-0.5">
         <button
           type="button"
-          onClick={() => setUserSelectedTab('all')}
-          className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition-all shadow-sm ${
-            effectiveTab === 'all'
-              ? 'bg-[#1a3a8f] text-white shadow-blue-900/20'
+          onClick={() => {
+            setUserSelectedTab('all');
+            setOpportunityStatusFilter('all');
+          }}
+          className={`flex h-full min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs sm:text-[13px] font-bold whitespace-nowrap transition-all shadow-sm cursor-pointer ${
+            effectiveTab === 'all' && opportunityStatusFilter !== 'open' && opportunityStatusFilter !== 'submitted'
+              ? 'bg-[#1a3a8f] text-white shadow-blue-900/20 border border-[#1a3a8f]'
               : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200 dark:bg-gray-900 dark:text-gray-300 dark:border-slate-800'
           }`}
           aria-label="All RFQs tab"
         >
-          <FileText size={16} />
+          <FileText size={15} className="shrink-0" />
           <span>All RFQs</span>
-          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-            effectiveTab === 'all'
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+            effectiveTab === 'all' && opportunityStatusFilter !== 'open' && opportunityStatusFilter !== 'submitted'
               ? 'bg-white/20 text-white'
               : 'bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400'
           }`}>
@@ -1677,18 +1696,21 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
         <button
           type="button"
-          onClick={() => setUserSelectedTab('my_enquiries')}
-          className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition-all shadow-sm ${
-            effectiveTab === 'my_enquiries'
-              ? 'bg-[#1a3a8f] text-white shadow-blue-900/20'
+          onClick={() => {
+            setUserSelectedTab('my_enquiries');
+            setOpportunityStatusFilter('all');
+          }}
+          className={`flex h-full min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs sm:text-[13px] font-bold whitespace-nowrap transition-all shadow-sm cursor-pointer ${
+            effectiveTab === 'my_enquiries' && opportunityStatusFilter !== 'open' && opportunityStatusFilter !== 'submitted'
+              ? 'bg-[#1a3a8f] text-white shadow-blue-900/20 border border-[#1a3a8f]'
               : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200 dark:bg-gray-900 dark:text-gray-300 dark:border-slate-800'
           }`}
           aria-label="My Enquiries tab"
         >
-          <Users size={16} />
+          <Users size={15} className="shrink-0" />
           <span>My Enquiries</span>
-          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-            effectiveTab === 'my_enquiries'
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+            effectiveTab === 'my_enquiries' && opportunityStatusFilter !== 'open' && opportunityStatusFilter !== 'submitted'
               ? 'bg-white/20 text-white'
               : 'bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400'
           }`}>
@@ -1698,22 +1720,73 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
         <button
           type="button"
-          onClick={() => setUserSelectedTab('public_enquiries')}
-          className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition-all shadow-sm ${
-            effectiveTab === 'public_enquiries'
-              ? 'bg-[#1a3a8f] text-white shadow-blue-900/20'
+          onClick={() => {
+            setUserSelectedTab('public_enquiries');
+            setOpportunityStatusFilter('all');
+          }}
+          className={`flex h-full min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs sm:text-[13px] font-bold whitespace-nowrap transition-all shadow-sm cursor-pointer ${
+            effectiveTab === 'public_enquiries' && opportunityStatusFilter !== 'open' && opportunityStatusFilter !== 'submitted'
+              ? 'bg-[#1a3a8f] text-white shadow-blue-900/20 border border-[#1a3a8f]'
               : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200 dark:bg-gray-900 dark:text-gray-300 dark:border-slate-800'
           }`}
           aria-label="Public Enquiries tab"
         >
-          <Globe size={16} />
+          <Globe size={15} className="shrink-0" />
           <span>Public Enquiries</span>
-          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-            effectiveTab === 'public_enquiries'
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+            effectiveTab === 'public_enquiries' && opportunityStatusFilter !== 'open' && opportunityStatusFilter !== 'submitted'
               ? 'bg-white/20 text-white'
               : 'bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400'
           }`}>
             {publicEnquiries.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setUserSelectedTab('all');
+            setOpportunityStatusFilter('open');
+          }}
+          className={`flex h-full min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs sm:text-[13px] font-bold whitespace-nowrap transition-all shadow-sm cursor-pointer ${
+            opportunityStatusFilter === 'open'
+              ? 'bg-emerald-600 text-white shadow-emerald-900/20 border border-emerald-600'
+              : 'bg-white text-emerald-700 hover:bg-emerald-50/60 border border-slate-200 dark:bg-gray-900 dark:text-emerald-400 dark:border-slate-800'
+          }`}
+          aria-label="Pending Quotes tab"
+        >
+          <Send size={15} className="shrink-0" />
+          <span>Pending Quotes</span>
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+            opportunityStatusFilter === 'open'
+              ? 'bg-white/20 text-white'
+              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+          }`}>
+            {pendingQuotesCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setUserSelectedTab('all');
+            setOpportunityStatusFilter('submitted');
+          }}
+          className={`flex h-full min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs sm:text-[13px] font-bold whitespace-nowrap transition-all shadow-sm cursor-pointer ${
+            opportunityStatusFilter === 'submitted'
+              ? 'bg-purple-600 text-white shadow-purple-900/20 border border-purple-600'
+              : 'bg-white text-purple-700 hover:bg-purple-50/60 border border-slate-200 dark:bg-gray-900 dark:text-purple-400 dark:border-slate-800'
+          }`}
+          aria-label="Submitted Quotes tab"
+        >
+          <CheckCircle2 size={15} className="shrink-0" />
+          <span>Submitted Quotes</span>
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+            opportunityStatusFilter === 'submitted'
+              ? 'bg-white/20 text-white'
+              : 'bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300'
+          }`}>
+            {totalSubmittedCount}
           </span>
         </button>
       </div>
@@ -1722,26 +1795,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       {/* SOURCING ENQUIRIES TABLE & FILTERS CONTAINER */}
       {/* ═══════════════════════════════════════════════════════════════ */}
       <section className="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-gray-900/80">
-        <div className="space-y-4 border-b border-slate-100 p-4 dark:border-slate-800 sm:p-5">
-          <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
-            <div>
-              <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900 dark:text-gray-100 sm:text-base">
-                <span className="rounded-lg bg-blue-50 p-2 text-blue-700 dark:bg-blue-950/60 dark:text-cyan-300"><FileText size={16} /></span>
-                Active sourcing enquiries
-              </h2>
-              <p className="mt-1 pl-10 text-xs text-slate-500 dark:text-gray-400">
-                {effectiveTab === 'my_enquiries'
-                  ? 'Direct buyer RFQs invited specifically for your company. Download specifications and submit quotes freely.'
-                  : effectiveTab === 'public_enquiries'
-                  ? 'Public marketplace RFQs open to all vendors. Download RFQ specification to unlock quote submission.'
-                  : 'All sourcing enquiries from your buyers and open marketplace combined, newest first.'}
-              </p>
-            </div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400">
-              <Info size={13} className="shrink-0 text-blue-600 dark:text-blue-400" /> Buyer information becomes available for eligible enquiries
-            </span>
-          </div>
-
+        <div className="space-y-2.5 border-b border-slate-100 p-3.5 sm:px-4 sm:py-3.5 dark:border-slate-800">
           {/* Search, Categories, Pincodes, and Status Filters */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(160px,210px)_minmax(160px,210px)_180px]">
             <label className="relative block min-w-0">
@@ -1960,22 +2014,50 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           </div>
         ) : (
           <div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/75 dark:border-gray-800 dark:bg-gray-950/50 text-slate-600 dark:text-gray-300 uppercase tracking-wider text-[10px] font-extrabold">
-                    <th className="py-3 px-3 text-center w-12">S.No</th>
-                    <th className="py-3 px-3">RFQ Number</th>
-                    <th className="py-3 px-3 min-w-[200px]">Requirement / Title</th>
-                    <th className="py-3 px-3">Buyer</th>
-                    <th className="py-3 px-3">Category</th>
-                    <th className="py-3 px-3 text-center">Deadline</th>
-                    <th className="py-3 px-3">Your Bid</th>
-                    <th className="py-3 px-3 text-center">Clarifications</th>
-                    <th className="py-3 px-3 text-center">Status</th>
-                    <th className="py-3 px-3 text-center">View</th>
-                    <th className="py-3 px-3 text-center">Download RFQ</th>
-                    <th className="sticky right-0 z-10 py-3 px-3 text-right whitespace-nowrap bg-slate-50 dark:bg-gray-950 border-l border-slate-200/80 dark:border-gray-800">Action</th>
+            {/* Top Horizontal Scrollbar directly above the table header row */}
+            <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-800/50">
+              <div
+                ref={topScrollRef}
+                data-testid="bid-quotes-top-scroller"
+                onScroll={handleTopScroll}
+                className="w-full flex-1 min-w-0 overflow-x-scroll overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
+                style={{ height: '14px', overflowX: 'scroll' }}
+                tabIndex={-1}
+                aria-hidden="true"
+              >
+                <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, minWidth: '100%', height: '1px' }} />
+              </div>
+              {hasVerticalOverflow && (
+                <div
+                  className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
+                  style={{ height: '14px' }}
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+
+            <div className="flex items-stretch w-full">
+            <div
+              ref={tableContainerRef}
+              onScroll={handleTableScroll}
+              data-testid="bid-quotes-table-container"
+              className="flex-1 min-w-0 max-h-[calc(100vh-280px)] overflow-x-auto overflow-y-auto vendor-directory-main-scroll"
+            >
+              <table ref={tableRef} className="w-max min-w-full text-left text-xs border-collapse">
+                <thead className="sticky top-0 z-20 bg-slate-50 dark:bg-gray-950">
+                  <tr className="border-b border-slate-200 bg-slate-50 dark:border-gray-800 dark:bg-gray-950 text-slate-600 dark:text-gray-300 uppercase tracking-wider text-[10px] font-extrabold">
+                    <th className="py-3 px-3 text-center min-w-12 whitespace-nowrap">S.No</th>
+                    <th className="py-3 px-3 min-w-36 whitespace-nowrap">RFQ Number</th>
+                    <th className="py-3 px-3 min-w-72 whitespace-nowrap">Requirement / Title</th>
+                    <th className="py-3 px-3 min-w-28 whitespace-nowrap">Buyer</th>
+                    <th className="py-3 px-3 min-w-32 whitespace-nowrap">Category</th>
+                    <th className="py-3 px-3 text-center min-w-32 whitespace-nowrap">Deadline</th>
+                    <th className="py-3 px-3 min-w-28 whitespace-nowrap">Your Bid</th>
+                    <th className="py-3 px-3 text-center min-w-36 whitespace-nowrap">Clarifications</th>
+                    <th className="py-3 px-3 text-center min-w-24 whitespace-nowrap">Status</th>
+                    <th className="py-3 px-3 text-center min-w-24 whitespace-nowrap">View</th>
+                    <th className="py-3 px-3 text-center min-w-28 whitespace-nowrap">Download RFQ</th>
+                    <th className="sticky right-0 top-0 z-30 py-3 px-3 text-right min-w-36 whitespace-nowrap bg-slate-50 dark:bg-gray-950 border-l border-slate-200/80 dark:border-gray-800">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-[11px]">
@@ -2052,12 +2134,12 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         }`}
                       >
                         {/* 1. S.No */}
-                        <td data-label="S.No" className="py-3 px-3 text-center font-bold text-slate-500">
+                        <td data-label="S.No" className="py-3 px-3 min-w-12 text-center font-bold text-slate-500">
                           {startIdx + idx + 1}
                         </td>
 
                         {/* 2. RFQ Number */}
-                        <td data-label="RFQ Number" className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">
+                        <td data-label="RFQ Number" className="py-3 px-3 min-w-36 font-mono font-bold text-slate-900 dark:text-white">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"
@@ -2076,7 +2158,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 3. Requirement / Title */}
-                        <td data-label="Requirement / Title" className="py-3 px-3 max-w-[240px]">
+                        <td data-label="Requirement / Title" className="py-3 px-3 min-w-72 max-w-[320px]">
                           <div
                             className="font-bold text-slate-900 dark:text-gray-100 truncate whitespace-nowrap"
                             title={(opp.title || '').replace(/\bV[0-3]\b\s*·?\s*/gi, '')}
@@ -2118,7 +2200,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 4. Buyer */}
-                        <td data-label="Buyer" className="py-3 px-3">
+                        <td data-label="Buyer" className="py-3 px-3 min-w-28">
                           {canViewBuyerDetails ? (
                             <div className="flex items-center gap-2">
                               {buyerCompanyLogo ? (
@@ -2166,14 +2248,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 5. Category */}
-                        <td data-label="Category" className="py-3 px-3">
+                        <td data-label="Category" className="py-3 px-3 min-w-32">
                           <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300">
                             {resolveOpportunityCategory(opp) || 'General'}
                           </span>
                         </td>
 
                         {/* 6. Deadline */}
-                        <td data-label="Deadline" className="py-3 px-3 text-center whitespace-nowrap">
+                        <td data-label="Deadline" className="py-3 px-3 min-w-32 text-center whitespace-nowrap">
                           <div className="inline-flex items-center gap-1 text-slate-700 dark:text-gray-300 font-mono text-[11px]">
                             <Calendar size={12} className="text-amber-600" />
                             <span>{opp.deadline ? opp.deadline.split('T')[0] : '—'}</span>
@@ -2181,7 +2263,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 7. Your Bid */}
-                        <td data-label="Your Bid" className="py-3 px-3">
+                        <td data-label="Your Bid" className="py-3 px-3 min-w-28">
                           {quote ? (
                             <div className="space-y-1">
                               <span className="font-bold text-slate-800 dark:text-gray-200">
@@ -2208,7 +2290,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 9. Clarifications */}
-                        <td data-label="Clarifications" className="py-3 px-3 text-center">
+                        <td data-label="Clarifications" className="py-3 px-3 min-w-36 text-center">
                           <div className="flex flex-col items-center gap-1">
                             {ownInquiries.length > 0 ? (
                               <span className="text-[10px] font-semibold text-slate-700 dark:text-gray-200">
@@ -2238,7 +2320,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 10. Status */}
-                        <td data-label="Status" className="py-3 px-3 text-center">
+                        <td data-label="Status" className="py-3 px-3 min-w-24 text-center whitespace-nowrap">
                           {opp.status === 'Closed' || opp.status === 'Expired' ? (
                             <span className="inline-flex items-center gap-1 text-slate-500 font-semibold text-[11px]">
                               <span className="h-2 w-2 rounded-full bg-slate-400"></span> Closed
@@ -2251,7 +2333,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 10. View */}
-                        <td data-label="View" className="py-3 px-3 text-center">
+                        <td data-label="View" className="py-3 px-3 min-w-24 text-center whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
@@ -2265,7 +2347,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 12. Download RFQ */}
-                        <td data-label="Download RFQ" className="py-3 px-3 text-center">
+                        <td data-label="Download RFQ" className="py-3 px-3 min-w-28 text-center whitespace-nowrap">
                           <button
                             type="button"
                             disabled={opp.status === 'Closed' || opp.status === 'Expired'}
@@ -2282,7 +2364,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 handleDownloadRfq(opp);
                               }
                             }}
-                            className={`btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 dark:border-slate-700 ${
+                            className={`btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold whitespace-nowrap shrink-0 border border-slate-200 dark:border-slate-700 ${
                               opp.status === 'Closed' || opp.status === 'Expired'
                                 ? 'opacity-40 cursor-not-allowed'
                                 : 'hover:bg-slate-50'
@@ -2294,13 +2376,13 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                             }
                             aria-label="Download RFQ"
                           >
-                            <Download size={12} className="text-blue-600" />
+                            <Download size={12} className="text-blue-600 shrink-0" />
                             <span>Download</span>
                           </button>
                         </td>
 
                         {/* 13. Action */}
-                        <td data-label="Action" className="sticky right-0 z-10 py-3 px-3 text-right whitespace-nowrap bg-white dark:bg-gray-900 border-l border-slate-100 dark:border-gray-800">
+                        <td data-label="Action" className="sticky right-0 z-10 py-3 px-3 min-w-36 text-right whitespace-nowrap bg-white dark:bg-gray-900 border-l border-slate-200/80 dark:border-gray-800">
                           {(opp.status === 'Closed' || opp.status === 'Expired') ? (
                             <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-gray-800 text-slate-500 border border-slate-200 dark:border-gray-700">
                               🔒 RFQ Closed
@@ -2378,6 +2460,19 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                   })}
                 </tbody>
               </table>
+            </div>
+            {hasVerticalOverflow && (
+              <div
+                ref={verticalScrollRef}
+                data-testid="bid-quotes-vertical-scroller"
+                onScroll={handleVerticalScroll}
+                className="w-[14px] shrink-0 max-h-[calc(100vh-280px)] border-l border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50 vendor-directory-table-scroll vendor-directory-firefox-vscroll focus:outline-none"
+                tabIndex={-1}
+                aria-hidden="true"
+              >
+                <div style={{ width: '1px', height: `${tableScrollHeight}px` }} />
+              </div>
+            )}
             </div>
 
             {/* ═══════════════════════════════════════════════════════════════ */}

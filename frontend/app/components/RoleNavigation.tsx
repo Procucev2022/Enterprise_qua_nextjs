@@ -200,7 +200,7 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
           SIDEBAR_LAYOUT.HEIGHT_CLASS
         } w-[262px] ${
           SIDEBAR_LAYOUT.WIDTH_CLASS
-        } shrink-0 flex flex-col overflow-y-auto border-r border-slate-200 dark:border-gray-800/90 bg-white dark:bg-[#0b0f19] transition-transform duration-300 ease-out ${
+        } shrink-0 flex flex-col overflow-hidden border-r border-slate-200 dark:border-gray-800/90 bg-white dark:bg-[#0b0f19] transition-transform duration-300 ease-out ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         } lg:translate-x-0`}
       >
@@ -217,7 +217,7 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
         </div>
 
         {/* Module Groups */}
-        <nav className="flex-1 px-2 pb-2 pt-2">
+        <nav className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 pt-2">
           {standaloneItems.length > 0 && (
             <div className="space-y-0.5 pb-1">
               {standaloneItems.map(renderNavItem)}

@@ -11727,6 +11727,21 @@ i want the pr for all entire these files changes
 how much time it take to auto loginout for buyer/vendor
 ```
 
+---
+
+### Prompt — 2026-12-29T13:28:57+05:30
+
+```text
+change the time auto logout for buyer / vendor to 10 min and catgeory manager and admin to 3 hours and don't show the session time 30 min to admin
+```
+
+---
+
+### Prompt — 2026-12-29T13:33:05+05:30
+
+```text
+create the pr and pass all the coverages ready to merge
+```
 
 ---
 
@@ -11798,23 +11813,6 @@ You are fixing specific UI, layout, spacing, scrolling, zoom, text removal, and 
 - [ ] Active sourcing text removed; tight compact vertical spacing above search bar.
 - [ ] Bid Quotes horizontal scrollbar sits directly above table header row; bottom has no scrollbar.
 ```
-
----
-
-### Prompt — 2026-12-29T13:28:57+05:30
-
-```text
-change the time auto logout for buyer / vendor to 10 min and catgeory manager and admin to 3 hours and don't show the session time 30 min to admin
-```
-
----
-
-### Prompt — 2026-12-29T13:33:05+05:30
-
-```text
-create the pr and pass all the coverages ready to merge
-```
-
 
 ---
 

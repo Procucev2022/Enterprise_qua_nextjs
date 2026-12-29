@@ -23,6 +23,7 @@ describe('RootLayout Component', () => {
     );
 
     expect(screen.getByTestId('test-child-page')).toBeInTheDocument();
+    expect(screen.getByRole('main').className).toContain('pt-16');
     expect(screen.getByText(/Procucev Enterprise Solutions Private Limited/i)).toBeInTheDocument();
     expect(screen.queryByText(/Azure Region/i)).not.toBeInTheDocument();
   });
