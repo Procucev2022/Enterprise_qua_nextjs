@@ -54,26 +54,27 @@ describeWithSqlite('vendor credit history ledger seeding on the D1 schema', () =
     db.close();
   });
 
-  test('vendors whose ids share a prefix each get their own opening ledger rows', async () => {
+  test('GET credit history is strictly read-only for vendors whose ids share a prefix', async () => {
     for (const vendor of VENDORS) {
       const res = mockResponse();
       const next = jest.fn();
       await vendorDossierExtensions.getCreditHistory({ params: { id: vendor.id }, query: {}, user: CATEGORY_MANAGER }, res, next);
       expect({ vendor: vendor.id, status: res.statusCode, next: next.mock.calls.length }).toEqual({ vendor: vendor.id, status: 200, next: 0 });
       expect(res.body.success).toBe(true);
+      expect(res.body.summary).toMatchObject({
+        totalCreditsAllocated: 5,
+        totalCreditsConsumed: 0,
+        availableCredits: 5,
+        currentCreditBalance: 5,
+      });
+      expect(res.body.transactions).toEqual([]);
     }
 
-    const rows = db.prepare('SELECT id, vendor_id, transaction_type FROM vendor_credit_transactions ORDER BY vendor_id, transaction_type').all();
-    for (const vendor of VENDORS) {
-      const own = rows.filter((row) => row.vendor_id === vendor.id);
-      expect(own.map((row) => row.transaction_type)).toEqual(['INITIAL_ALLOCATION', 'RFQ_UNLOCK', 'RFQ_UNLOCK']);
-    }
-    // Every seeded id is distinct and fits the 64-character Postgres column.
-    expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
-    expect(rows.every((row) => row.id.length <= 64)).toBe(true);
+    const rows = db.prepare('SELECT id, vendor_id, transaction_type FROM vendor_credit_transactions').all();
+    expect(rows).toEqual([]);
   });
 
-  test('reading the history again does not seed a second set of rows', async () => {
+  test('reading the history repeatedly performs zero DB writes', async () => {
     const read = async () => {
       const res = mockResponse();
       await vendorDossierExtensions.getCreditHistory({ params: { id: VENDORS[0].id }, query: {}, user: CATEGORY_MANAGER }, res, jest.fn());
@@ -84,7 +85,7 @@ describeWithSqlite('vendor credit history ledger seeding on the D1 schema', () =
     const second = await read();
 
     expect(second.statusCode).toBe(200);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM vendor_credit_transactions').get().n).toBe(3);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM vendor_credit_transactions').get().n).toBe(0);
   });
 
   test('resolves RFQ numbers in one batch query across both id and rfq_number without N+1 fallbacks', async () => {
@@ -92,10 +93,16 @@ describeWithSqlite('vendor credit history ledger seeding on the D1 schema', () =
       VALUES ('rfq-1796202000001', 'RFQ260400001', 'IT', 'Active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '{}'),
              ('rfq-other-id', 'RFQ260400002', 'IT', 'Active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '{}'),
              ('rfq-no-num', NULL, 'IT', 'Active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '{}')`).run();
-    jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({
-      freeCreditsAllocated: 5,
-      unlockedRfqIds: ['rfq-1796202000001', 'RFQ260400002', 'rfq-no-num'],
-    });
+    db.prepare(`INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+      VALUES ('tx-init-1', ?, NULL, 'INITIAL_ALLOCATION', 5, 5, 'init-test-1', '2026-12-01T00:00:00Z'),
+             ('tx-u-1', ?, 'rfq-1796202000001', 'RFQ_UNLOCK', -1, 4, 'u-test-1', '2026-12-01T00:01:00Z'),
+             ('tx-u-2', ?, 'RFQ260400002', 'RFQ_UNLOCK', -1, 3, 'u-test-2', '2026-12-01T00:02:00Z'),
+             ('tx-u-3', ?, 'rfq-no-num', 'RFQ_UNLOCK', -1, 2, 'u-test-3', '2026-12-01T00:03:00Z')`).run(
+      VENDORS[0].id,
+      VENDORS[0].id,
+      VENDORS[0].id,
+      VENDORS[0].id
+    );
     const fallbackSpy = jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(null);
 
     const res = mockResponse();
@@ -103,6 +110,9 @@ describeWithSqlite('vendor credit history ledger seeding on the D1 schema', () =
 
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
+    // Invariant: allocated - consumed === available === latest row balance_after
+    expect(res.body.summary.totalCreditsAllocated - res.body.summary.totalCreditsConsumed).toBe(res.body.summary.availableCredits);
+    expect(res.body.transactions[0].updatedBalance).toBe(res.body.summary.availableCredits);
     // Only the row lacking an rfq_number triggers the fallback; id and rfq_number matches resolve in 1 batch.
     expect(fallbackSpy).toHaveBeenCalledTimes(1);
     expect(fallbackSpy).toHaveBeenCalledWith('rfq-no-num');

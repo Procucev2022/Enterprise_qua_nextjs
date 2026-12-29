@@ -73,13 +73,19 @@ describe('vendorCreditLedgerService', () => {
     expect(formatted[1]).toMatchObject({ transactionType: 'Credits Consumed', relatedRfqId: 'RFQ-001', creditsConsumed: 1 });
   });
 
-  test('never produces a negative running balance_after when deductions precede allocations', () => {
+  test('keeps exact signed running balance_after so allocated - consumed === available === latest balanceAfter', () => {
     const ledger = reconcileVendorCreditLedger([
-      { id: 'd1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r1', amount: -1, created_at: '2026-12-01T10:00:00Z' },
-      { id: 'd2', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r2', amount: -1, created_at: '2026-12-02T10:00:00Z' },
-      { id: 'top1', transaction_type: 'MANUAL_TOPUP', amount: 5, created_at: '2026-12-03T10:00:00Z' },
+      { id: 'd1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r1', amount: -1, created_at: '2026-11-18T05:41:55Z' },
+      { id: 'd2', transaction_type: 'CREDIT_DEDUCTION', amount: 3, created_at: '2026-11-22T03:45:55Z' },
+      { id: 'd3', transaction_type: 'RFQ_QUOTE', rfq_id: 'r2', amount: -1, created_at: '2026-11-26T05:25:00Z' },
+      { id: 'sub1', transaction_type: 'SUBSCRIPTION_UPGRADE', amount: 50, created_at: '2026-12-07T10:00:50Z' },
     ]);
-    expect(ledger.entries.map((e) => e.computedBalanceAfter)).toEqual([5, 0, 0]);
+    // Early deductions (-1, -3, -1 = -5) are preserved instead of floored to 0, preventing the +5 drift.
+    expect(ledger.totalCreditsAllocated).toBe(50);
+    expect(ledger.totalCreditsConsumed).toBe(5);
+    expect(ledger.availableCredits).toBe(45);
+    expect(ledger.entries[0].computedBalanceAfter).toBe(ledger.availableCredits);
+    expect(ledger.entries.map((e) => e.computedBalanceAfter)).toEqual([45, -5, -4, -1]);
   });
 
   test('vendorController.getVendorRfqCredits reconciles header credits from ledger and falls back on DB error', async () => {
@@ -276,7 +282,7 @@ describe('vendorCreditLedgerService', () => {
     expect(res404Pay.status).toHaveBeenCalledWith(404);
   });
 
-  test('reconcileCreditsSnapshotWithLedger backfills missing INITIAL_ALLOCATION (+5) after first RFQ unlock', async () => {
+  test('reconcileCreditsSnapshotWithLedger is strictly read-only and preserves carryover stacking', async () => {
     const {
       reconcileCreditsSnapshotWithLedger,
       ensureInitialAllocationIfMissing,
@@ -285,31 +291,44 @@ describe('vendorCreditLedgerService', () => {
     const mockDomainQueries = {
       getVendorCreditTransactionsFromDB: jest.fn().mockResolvedValue([
         { id: 'tx-1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-1', amount: -1, created_at: '2026-12-28T06:00:00Z' },
+        { id: 'tx-2', transaction_type: 'SUBSCRIPTION_PURCHASE', amount: 50, created_at: '2026-12-28T07:00:00Z' },
+        { id: 'tx-3', transaction_type: 'SUBSCRIPTION_UPGRADE', amount: 50, created_at: '2026-12-29T07:00:00Z' },
       ]),
-      recordCreditTransactionInDB: jest.fn().mockRejectedValueOnce(new Error('db write err')),
+      recordCreditTransactionInDB: jest.fn(),
     };
 
     const result = await reconcileCreditsSnapshotWithLedger(
-      'v-new-1',
-      { freeCreditsAllocated: 5, freeCreditsRemaining: 4, isSubscribed: false },
+      'v-conn-stack-1',
+      { subscriptionPlan: 'connect', freeCreditsAllocated: 50, freeCreditsRemaining: 49, isSubscribed: true },
       { pool: { hasStorage: () => true }, domainQueries: mockDomainQueries, logger: { warn: jest.fn() } }
     );
 
-    expect(mockDomainQueries.recordCreditTransactionInDB).toHaveBeenCalledWith(
-      expect.objectContaining({
-        vendorId: 'v-new-1',
-        transactionType: 'INITIAL_ALLOCATION',
-        amount: 5,
-      })
-    );
-    expect(result.freeCreditsAllocated).toBe(5);
+    // Zero writes on GET/reconciliation path, and Connect renewal stacking (>50) is NOT clamped.
+    expect(mockDomainQueries.recordCreditTransactionInDB).not.toHaveBeenCalled();
+    expect(result.freeCreditsAllocated).toBe(100);
     expect(result.freeCreditsUsed).toBe(1);
-    expect(result.freeCreditsRemaining).toBe(4);
+    expect(result.freeCreditsRemaining).toBe(99);
+    expect(result.totalCreditsAllocated).toBe(100);
+    expect(result.totalCreditsConsumed).toBe(1);
+    expect(result.availableCredits).toBe(99);
 
-    // Unlimited, empty, already-initialized, or 0-allocated skips backfill
+    // ensureInitialAllocationIfMissing is also strictly read-only even when rows lack INITIAL_ALLOCATION
+    const seeded = await ensureInitialAllocationIfMissing(
+      'v-new-1',
+      [{ id: 'tx-1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-1', amount: -1, created_at: '2026-12-28T06:00:00Z' }],
+      5,
+      mockDomainQueries,
+      { isSubscribed: false }
+    );
+    expect(mockDomainQueries.recordCreditTransactionInDB).not.toHaveBeenCalled();
+    expect(seeded).toHaveLength(2);
+    expect(seeded[0]).toMatchObject({ transaction_type: 'INITIAL_ALLOCATION', amount: 5 });
+
+    // Unlimited, empty, already-initialized, subscribed without pre-sub deduction, or 0-allocated skips backfill
     expect(await ensureInitialAllocationIfMissing('', [])).toEqual([]);
     expect(await ensureInitialAllocationIfMissing('v-init', [{ transactionType: 'INITIAL_ALLOCATION', amount: 5 }], 5)).toHaveLength(1);
     expect(await ensureInitialAllocationIfMissing('v-u', [{ amount: -1 }], 5, null, { isUnlimited: true })).toHaveLength(1);
+    expect(await ensureInitialAllocationIfMissing('v-sub', [{ amount: 50, created_at: '2026-12-01T00:00:00Z' }, { amount: -1, created_at: '2026-12-02T00:00:00Z' }], 5, null, { isSubscribed: true })).toHaveLength(2);
     expect(await ensureInitialAllocationIfMissing('v-0', [{ amount: -1 }], 0, null, { isSubscribed: false })).toHaveLength(1);
   });
 });
