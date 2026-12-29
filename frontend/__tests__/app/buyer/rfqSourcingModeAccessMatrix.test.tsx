@@ -166,9 +166,9 @@ describe('RFQ Sourcing Mode Access & UPGRADE Gating Matrix (Frontend)', () => {
         const btn = screen.getByTestId(`sourcing-mode-btn-${mode}`);
         expect(within(btn).queryByText('Upgrade')).not.toBeInTheDocument();
       }
-      expect(screen.getByTestId('mode-access-note-mode_1')).toHaveTextContent('Uses 1 free credit (5 left)');
-      expect(screen.getByTestId('mode-access-note-mode_2')).toHaveTextContent('Uses 1 free credit (5 left)');
-      expect(screen.getByTestId('mode-access-note-mode_3')).toHaveTextContent('Uses 1 free credit (5 left)');
+      expect(screen.queryByTestId('mode-access-note-mode_1')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mode-access-note-mode_2')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mode-access-note-mode_3')).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_2'));
       expect(screen.getByTestId('sourcing-mode-btn-mode_2')).toHaveAttribute('aria-checked', 'true');
@@ -214,8 +214,8 @@ describe('RFQ Sourcing Mode Access & UPGRADE Gating Matrix (Frontend)', () => {
         expect(within(screen.getByTestId(`sourcing-mode-btn-${mode}`)).queryByText('Upgrade')).not.toBeInTheDocument();
       }
       expect(screen.getByTestId('mode-access-note-mode_2')).toHaveTextContent(/Free during trial/);
-      expect(screen.getByTestId('mode-access-note-mode_1')).toHaveTextContent('Uses 1 free credit (5 left)');
-      expect(screen.getByTestId('mode-access-note-mode_3')).toHaveTextContent('Uses 1 free credit (5 left)');
+      expect(screen.queryByTestId('mode-access-note-mode_1')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mode-access-note-mode_3')).not.toBeInTheDocument();
     });
 
     it('Case 4: free_trial with 0 credits + active Mode 2 trial unlocks Mode 0 & Mode 2 and shows Upgrade on Mode 1 & Mode 3', () => {
@@ -332,7 +332,7 @@ describe('RFQ Sourcing Mode Access & UPGRADE Gating Matrix (Frontend)', () => {
 
       const { rerender } = render(<ManualRFQModal isOpen={true} onClose={jest.fn()} onCreated={jest.fn()} />);
       expect(screen.queryByText('LOCKED')).not.toBeInTheDocument();
-      expect(screen.getByTestId('manual-mode-access-note-mode_2')).toHaveTextContent('Uses 1 free credit (5 left)');
+      expect(screen.queryByTestId('manual-mode-access-note-mode_2')).not.toBeInTheDocument();
 
       // Paid version_1 with leftover credits + active Mode 2 trial
       (useApp as jest.Mock).mockReturnValue(buildStoreMock({

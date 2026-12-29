@@ -721,11 +721,6 @@ export function formatSourcingModeAccessNote(status: SourcingModeAccessStatus): 
       ? formatString(UI_STRINGS.sourcingModeVersions.freeDuringTrialWithEndNote, { endIst: status.endIst })
       : UI_STRINGS.sourcingModeVersions.freeDuringTrialNote;
   }
-  if (status.reason === 'free_credit' && status.remainingCredits !== null) {
-    return formatString(UI_STRINGS.sourcingModeVersions.usesFreeCreditNote, {
-      remaining: status.remainingCredits,
-    });
-  }
   return null;
 }
 
