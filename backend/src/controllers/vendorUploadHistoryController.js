@@ -38,14 +38,16 @@ async function resolveScopeForUser(user) {
       ).catch(() => null);
     }
     const buyerId = buyerAccount?.id || expandedScope?.buyerAccount?.id || orgId || userId || null;
+    const effectiveOrgId = buyerAccount?.organizationId || orgId;
     const ownerKey = buyerId || userId || email;
     const corporateEmail = String(buyerAccount?.corporateEmail || '').trim().toLowerCase();
     // Include email + corporateEmail + sibling buyer IDs/orgIds so batches created before
     // buyer account provisioning (keyed by email/orgId/userId) are never orphaned or hidden.
+    // When the persisted buyer account carries an organizationId, ignore any stale JWT orgId.
     const ownerKeys = uniqueLowerStrings([
       ownerKey,
       buyerId,
-      orgId,
+      effectiveOrgId,
       userId,
       email,
       corporateEmail,
@@ -54,7 +56,7 @@ async function resolveScopeForUser(user) {
     ]);
     const buyerIds = uniqueLowerStrings([
       buyerId,
-      orgId,
+      effectiveOrgId,
       userId,
       ...(expandedScope?.rfqBuyerIds || []),
       ...(expandedScope?.orgIds || []),
@@ -62,8 +64,7 @@ async function resolveScopeForUser(user) {
     const orgIds = Array.from(
       new Set(
         [
-          buyerAccount?.organizationId,
-          orgId,
+          effectiveOrgId,
           ...(expandedScope?.orgIds || []),
         ]
           .map((v) => String(v || '').trim())

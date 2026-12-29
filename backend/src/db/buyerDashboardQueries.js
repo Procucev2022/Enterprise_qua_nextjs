@@ -175,14 +175,12 @@ async function resolveBuyerScope(user, buyerIdParam = '', { resolveBuyerAccount,
     rfqBuyerIds.push(...uniqueStrings(rawScopeIds, { lower: false, max: 20 }));
   }
 
+  const authoritativeOrgId = buyerAccount?.organizationId || null;
   const orgIds = uniqueStrings(
     isBuyer
-      ? [
-          buyerAccount?.organizationId,
-          user?.orgId,
-          user?.organizationId,
-          ...allOwnAccounts.map((acc) => acc.organizationId),
-        ]
+      ? (authoritativeOrgId
+          ? [authoritativeOrgId, ...allOwnAccounts.map((acc) => acc.organizationId)]
+          : [user?.orgId, user?.organizationId, ...allOwnAccounts.map((acc) => acc.organizationId)])
       : [cleanParam],
     { lower: false, max: 10 }
   );

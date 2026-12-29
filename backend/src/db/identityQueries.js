@@ -1610,83 +1610,48 @@ async function ensureBuyerOrganization({
   const orgTypeUuid = await resolveMasterUuid('org_types', 'type_name', IDENTITY_MASTER_DATA.BUYER_ORG_TYPE);
   if (!orgTypeUuid) return null;
 
-  const existingOrg = await pool.query(
-    'select uuid from organization where (organization_name = $1 or lower(trim(organization_name)) = lower(trim($1))) and org_type_uuid = $2 order by (case when organization_name = $1 then 0 else 1 end), created_ts, uuid limit 1',
-    [orgName, orgTypeUuid],
-    {
-      d1: true,
-      d1Text: 'select uuid from organization where organization_name = $1 COLLATE NOCASE and org_type_uuid = $2 order by created_ts, uuid limit 1',
-    }
-  );
-  let orgUuid = existingOrg.rows[0]?.uuid || null;
-
-  if (!orgUuid) {
-    orgUuid = crypto.randomUUID();
-    const statusUuid = await resolveMasterUuid('master_status', 'status', IDENTITY_MASTER_DATA.BUYER_STATUS);
-    try {
-      await pool.query(
-        `insert into organization
+  // Always provision an isolated organization row when repairing a missing or dangling
+  // user.org_uuid so free-text company names never attach a buyer to (or overwrite) an
+  // existing tenant's organization record.
+  const orgUuid = crypto.randomUUID();
+  const statusUuid = await resolveMasterUuid('master_status', 'status', IDENTITY_MASTER_DATA.BUYER_STATUS);
+  try {
+    await pool.query(
+      `insert into organization
+         (uuid, organization_name, contact_person, email, organization_phonenumber,
+          address1, city, state, zip_code, pincode, country, gstin, pan, org_type_uuid,
+          client_status_uuid, self_client, source_type, company_id,
+          created_by, created_ts, last_modified_by, last_modified_ts)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, $16, $17, $18, now(), $18, now())`,
+      [
+        orgUuid,
+        orgName,
+        displayName,
+        normalizedEmail,
+        normalizedPhone,
+        streetAddress,
+        addressCity,
+        addressState,
+        addressPincode,
+        addressPincode,
+        addressCountry,
+        taxGstin,
+        taxPan,
+        orgTypeUuid,
+        statusUuid || null,
+        IDENTITY_MASTER_DATA.SOURCE_TYPE_WEB,
+        buildCompanyId(orgName),
+        actorEmail,
+      ],
+      {
+        d1: true,
+        d1Text: `insert into organization
            (uuid, organization_name, contact_person, email, organization_phonenumber,
             address1, city, state, zip_code, pincode, country, gstin, pan, org_type_uuid,
-            client_status_uuid, self_client, source_type, company_id,
-            created_by, created_ts, last_modified_by, last_modified_ts)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, $16, $17, $18, now(), $18, now())`,
-        [
-          orgUuid,
-          orgName,
-          displayName,
-          normalizedEmail,
-          normalizedPhone,
-          streetAddress,
-          addressCity,
-          addressState,
-          addressPincode,
-          addressPincode,
-          addressCountry,
-          taxGstin,
-          taxPan,
-          orgTypeUuid,
-          statusUuid || null,
-          IDENTITY_MASTER_DATA.SOURCE_TYPE_WEB,
-          buildCompanyId(orgName),
-          actorEmail,
-        ],
-        {
-          d1: true,
-          d1Text: `insert into organization
-             (uuid, organization_name, contact_person, email, organization_phonenumber,
-              address1, city, state, zip_code, pincode, country, gstin, pan, org_type_uuid,
-              created_ts, last_modified_ts)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
-          d1Params: [
-            orgUuid,
-            orgName,
-            displayName,
-            normalizedEmail,
-            normalizedPhone,
-            streetAddress,
-            addressCity,
-            addressState,
-            addressPincode,
-            addressPincode,
-            addressCountry,
-            taxGstin,
-            taxPan,
-            orgTypeUuid,
-          ],
-        }
-      );
-    } catch (err) {
-      if (!hasD1() || !isMissingD1ColumnError(err)) throw err;
-      await pool.query(
-        `insert into organization
-           (uuid, organization_name, contact_person, email, organization_phonenumber,
-            address1, city, state, zip_code, country, gstin, pan, org_type_uuid,
             created_ts, last_modified_ts)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                  strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
-        [
+        d1Params: [
           orgUuid,
           orgName,
           displayName,
@@ -1696,66 +1661,40 @@ async function ensureBuyerOrganization({
           addressCity,
           addressState,
           addressPincode,
+          addressPincode,
           addressCountry,
           taxGstin,
           taxPan,
           orgTypeUuid,
         ],
-        { d1: true }
-      );
-    }
-  } else {
-    try {
-      await pool.query(
-        `update organization
-            set address1 = case when coalesce($1, '') <> '' then $1 else address1 end,
-                city = case when coalesce($2, '') <> '' then $2 else city end,
-                state = case when coalesce($3, '') <> '' then $3 else state end,
-                zip_code = case when coalesce($4, '') <> '' then $4 else zip_code end,
-                pincode = case when coalesce($4, '') <> '' then $4 else pincode end,
-                country = case when coalesce($5, '') <> '' then $5 else country end,
-                gstin = case when coalesce($6, '') <> '' then $6 else gstin end,
-                pan = case when coalesce($7, '') <> '' then $7 else pan end,
-                contact_person = case when coalesce($8, '') <> '' then $8 else contact_person end,
-                last_modified_by = $9,
-                last_modified_ts = now()
-          where uuid = $10`,
-        [streetAddress, addressCity, addressState, addressPincode, addressCountry, taxGstin, taxPan, displayName, actorEmail, orgUuid],
-        {
-          d1: true,
-          d1Text: `update organization
-              set address1 = case when coalesce($1, '') <> '' then $1 else address1 end,
-                  city = case when coalesce($2, '') <> '' then $2 else city end,
-                  state = case when coalesce($3, '') <> '' then $3 else state end,
-                  zip_code = case when coalesce($4, '') <> '' then $4 else zip_code end,
-                  pincode = case when coalesce($5, '') <> '' then $5 else pincode end,
-                  country = case when coalesce($6, '') <> '' then $6 else country end,
-                  gstin = case when coalesce($7, '') <> '' then $7 else gstin end,
-                  pan = case when coalesce($8, '') <> '' then $8 else pan end,
-                  contact_person = case when coalesce($9, '') <> '' then $9 else contact_person end,
-                  last_modified_ts = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-            where uuid = $10`,
-          d1Params: [streetAddress, addressCity, addressState, addressPincode, addressPincode, addressCountry, taxGstin, taxPan, displayName, orgUuid],
-        }
-      );
-    } catch (err) {
-      if (!hasD1() || !isMissingD1ColumnError(err)) throw err;
-      await pool.query(
-        `update organization
-            set address1 = case when coalesce($1, '') <> '' then $1 else address1 end,
-                city = case when coalesce($2, '') <> '' then $2 else city end,
-                state = case when coalesce($3, '') <> '' then $3 else state end,
-                zip_code = case when coalesce($4, '') <> '' then $4 else zip_code end,
-                country = case when coalesce($5, '') <> '' then $5 else country end,
-                gstin = case when coalesce($6, '') <> '' then $6 else gstin end,
-                pan = case when coalesce($7, '') <> '' then $7 else pan end,
-                contact_person = case when coalesce($8, '') <> '' then $8 else contact_person end,
-                last_modified_ts = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-          where uuid = $9`,
-        [streetAddress, addressCity, addressState, addressPincode, addressCountry, taxGstin, taxPan, displayName, orgUuid],
-        { d1: true }
-      );
-    }
+      }
+    );
+  } catch (err) {
+    if (!hasD1() || !isMissingD1ColumnError(err)) throw err;
+    await pool.query(
+      `insert into organization
+         (uuid, organization_name, contact_person, email, organization_phonenumber,
+          address1, city, state, zip_code, country, gstin, pan, org_type_uuid,
+          created_ts, last_modified_ts)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+               strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
+      [
+        orgUuid,
+        orgName,
+        displayName,
+        normalizedEmail,
+        normalizedPhone,
+        streetAddress,
+        addressCity,
+        addressState,
+        addressPincode,
+        addressCountry,
+        taxGstin,
+        taxPan,
+        orgTypeUuid,
+      ],
+      { d1: true }
+    );
   }
 
   await pool.query(

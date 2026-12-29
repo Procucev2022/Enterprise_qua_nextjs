@@ -1145,7 +1145,6 @@ describe('Identity queries (Neon PostgreSQL)', () => {
       dbPool.pool = { connect: jest.fn() };
       jest.spyOn(dbPool, 'rows').mockResolvedValue([{ uuid: 'master-uuid' }]);
       const querySpy = jest.spyOn(dbPool, 'query')
-        .mockResolvedValueOnce({ rows: [] }) // no existing org
         .mockResolvedValueOnce({ rowCount: 1 }) // insert org
         .mockResolvedValueOnce({ rowCount: 1 }); // update user
 
@@ -1164,34 +1163,36 @@ describe('Identity queries (Neon PostgreSQL)', () => {
       });
 
       expect(orgUuid).toEqual(expect.any(String));
-      expect(querySpy).toHaveBeenCalledTimes(3);
-      expect(querySpy.mock.calls[1][0]).toContain('insert into organization');
-      expect(querySpy.mock.calls[2][0]).toContain('update "user" set org_uuid = $1');
+      expect(querySpy).toHaveBeenCalledTimes(2);
+      expect(querySpy.mock.calls[0][0]).toContain('insert into organization');
+      expect(querySpy.mock.calls[1][0]).toContain('update "user" set org_uuid = $1');
     });
 
-    test('reuses and populates an existing organization record', async () => {
+    test('always isolates a new buyer organization instead of reusing or overwriting a matching name', async () => {
       dbPool.pool = { connect: jest.fn() };
       jest.spyOn(dbPool, 'rows').mockResolvedValue([{ uuid: 'master-uuid' }]);
       const querySpy = jest.spyOn(dbPool, 'query')
-        .mockResolvedValueOnce({ rows: [{ uuid: 'existing-org-uuid' }] })
-        .mockResolvedValueOnce({ rowCount: 1 })
-        .mockResolvedValueOnce({ rowCount: 1 });
+        .mockResolvedValueOnce({ rowCount: 1 }) // insert new isolated org
+        .mockResolvedValueOnce({ rowCount: 1 }); // link user to new org
 
       const orgUuid = await identityQueries.ensureBuyerOrganization({
-        userUuid: 'u-existing-org',
-        email: 'existing@co.in',
+        userUuid: 'u-colliding-name',
+        email: 'newsignup@gmail.com',
+        organizationName: 'Procucev',
         city: 'Pune',
         state: 'Maharashtra',
         pincode: '411001',
         gstin: '27AAAAA0000A1Z5',
       });
 
-      expect(orgUuid).toBe('existing-org-uuid');
-      expect(querySpy.mock.calls[1][0]).toContain('update organization');
-      expect(querySpy.mock.calls[1][0]).toContain('pincode = case');
+      expect(orgUuid).toEqual(expect.any(String));
+      expect(querySpy).toHaveBeenCalledTimes(2);
+      expect(querySpy.mock.calls[0][0]).toContain('insert into organization');
+      expect(querySpy.mock.calls[0][0]).not.toContain('update organization');
+      expect(querySpy.mock.calls[1][0]).toContain('update "user" set org_uuid = $1');
     });
 
-    test('ensureBuyerOrganization retries without pincode on D1 missing-column errors for insert and update', async () => {
+    test('ensureBuyerOrganization retries without pincode on D1 missing-column errors for insert', async () => {
       const originalCfEnv = globalThis.__CF_ENV__;
       dbPool.pool = null;
       const fakeBinding = { prepare: jest.fn(), batch: jest.fn() };
@@ -1201,7 +1202,6 @@ describe('Identity queries (Neon PostgreSQL)', () => {
       try {
         // 1. Insert missing-column retry
         const querySpy = jest.spyOn(dbPool, 'query')
-          .mockResolvedValueOnce({ rows: [] })
           .mockRejectedValueOnce(new Error('SQLITE_ERROR: table organization has no column named pincode'))
           .mockResolvedValueOnce({ rowCount: 1 })
           .mockResolvedValueOnce({ rowCount: 1 });
@@ -1218,42 +1218,14 @@ describe('Identity queries (Neon PostgreSQL)', () => {
           pan: 'AAACK3921P',
         });
         expect(createdOrg).toEqual(expect.any(String));
-        expect(querySpy.mock.calls[2][0]).toContain('insert into organization');
-        expect(querySpy.mock.calls[2][0]).not.toContain('pincode');
+        expect(querySpy.mock.calls[1][0]).toContain('insert into organization');
+        expect(querySpy.mock.calls[1][0]).not.toContain('pincode');
 
         // Non-missing-column insert error rethrows
-        querySpy
-          .mockResolvedValueOnce({ rows: [] })
-          .mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+        querySpy.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
         await expect(
           identityQueries.ensureBuyerOrganization({ userUuid: 'u-d1-fail', email: 'fail@co.in', orgName: 'Fail Co' })
         ).rejects.toThrow('SQLITE_BUSY');
-
-        // 2. Update missing-column retry
-        querySpy
-          .mockResolvedValueOnce({ rows: [{ uuid: 'existing-d1-org' }] })
-          .mockRejectedValueOnce(new Error('D1_ERROR: no such column: pincode'))
-          .mockResolvedValueOnce({ rowCount: 1 })
-          .mockResolvedValueOnce({ rowCount: 1 });
-
-        const updatedOrg = await identityQueries.ensureBuyerOrganization({
-          userUuid: 'u-d1-update-org',
-          email: 'update@co.in',
-          orgName: 'D1 Update Co',
-          pincode: '560037',
-          gstin: '27AAACK3921P1Z9',
-        });
-        expect(updatedOrg).toBe('existing-d1-org');
-        expect(querySpy.mock.calls[8][0]).toContain('update organization');
-        expect(querySpy.mock.calls[8][0]).not.toContain('pincode =');
-
-        // Non-missing-column update error rethrows
-        querySpy
-          .mockResolvedValueOnce({ rows: [{ uuid: 'existing-d1-org-2' }] })
-          .mockRejectedValueOnce(new Error('SQLITE_LOCKED'));
-        await expect(
-          identityQueries.ensureBuyerOrganization({ userUuid: 'u-d1-fail-2', email: 'fail2@co.in', orgName: 'Fail2' })
-        ).rejects.toThrow('SQLITE_LOCKED');
       } finally {
         globalThis.__CF_ENV__ = originalCfEnv;
       }

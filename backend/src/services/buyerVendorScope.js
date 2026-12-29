@@ -8,16 +8,21 @@
  */
 function buyerScopeIdsFor(user, resolvedBuyerAccount = null, extraOrgId = null) {
   const ids = [];
+  const accountOrgId = resolvedBuyerAccount?.organizationId || null;
   if (resolvedBuyerAccount) {
     if (resolvedBuyerAccount.id) ids.push(resolvedBuyerAccount.id);
     if (resolvedBuyerAccount.corporateEmail) ids.push(resolvedBuyerAccount.corporateEmail);
-    if (resolvedBuyerAccount.organizationId) ids.push(resolvedBuyerAccount.organizationId);
+    if (accountOrgId) ids.push(accountOrgId);
   }
   if (user?.sub) ids.push(user.sub);
   if (user?.id) ids.push(user.id);
   if (user?.email) ids.push(user.email);
-  if (user?.orgId) ids.push(user.orgId);
-  if (user?.organizationId) ids.push(user.organizationId);
+  // Prefer the persisted buyer account's organizationId over JWT claims so a
+  // stale token minted before an org reassignment can never read the old org.
+  if (!accountOrgId) {
+    if (user?.orgId) ids.push(user.orgId);
+    if (user?.organizationId) ids.push(user.organizationId);
+  }
   if (extraOrgId) ids.push(extraOrgId);
   return ids;
 }
