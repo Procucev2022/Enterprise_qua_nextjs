@@ -144,6 +144,34 @@ describe('VendorFirstLoginPage', () => {
     );
   });
 
+  it('trims leading and trailing whitespace from newPassword and confirmPassword before submitting', async () => {
+    const updatedUser = { role: 'vendor', passwordChangeRequired: false };
+    (authClient.changePassword as jest.Mock).mockResolvedValue({
+      success: true,
+      user: updatedUser,
+      token: 'updated-token',
+    });
+    render(<VendorFirstLoginPage />);
+    fillPasswords('  Temporary@123  ', '  NewPassword@123  ', 'NewPassword@123');
+
+    submit();
+
+    await waitFor(() => {
+      expect(authClient.changePassword).toHaveBeenCalledWith('Temporary@123', 'NewPassword@123');
+      expect(mockReplace).toHaveBeenCalledWith(ROLE_LANDING_ROUTE.vendor);
+    });
+  });
+
+  it('rejects a whitespace-only new password as too short', () => {
+    render(<VendorFirstLoginPage />);
+    fillPasswords('Temporary@123', '        ', '        ');
+
+    submit();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('at least');
+    expect(authClient.changePassword).not.toHaveBeenCalled();
+  });
+
   it('keeps the vendor out of the dashboard when the change request throws', async () => {
     (authClient.changePassword as jest.Mock).mockRejectedValue(new Error('request failed'));
     render(<VendorFirstLoginPage />);

@@ -18,6 +18,13 @@ const {
   getThresholdConfig,
   resolveQualificationStatus,
   buildPromptRubricCriteria,
+  parseAdvancePaymentRawScore,
+  parseDefectRatePercent,
+  mapDefectPercentToRawScore,
+  parseTurnoverInCrores,
+  mapTurnoverCroresToRawScore,
+  formatSelectionCapNote,
+  appendSelectionCapNote,
 } = require('../config/evaluationRubricRegistry');
 const {
   EVAL_PROMPT_VERSION,
@@ -631,15 +638,45 @@ function scoreEvaluationRun({
     };
 
     const override = overridesByRefId[criterion.refId] || null;
+    const hasOverride = override !== null && typeof override.overridden_score === 'number';
     const hasValidAiScore = typeof ev.raw_score === 'number' && !ZERO_SCORE_MATCH_STATUSES.has(ev.match_status);
-    const effectiveRawScore = override !== null && typeof override.overridden_score === 'number'
-      ? override.overridden_score
-      : (hasValidAiScore ? ev.raw_score : 0);
+
+    const rawSelfInput =
+      selfScores && selfScores[criterion.refId] !== undefined && selfScores[criterion.refId] !== null && selfScores[criterion.refId] !== ''
+        ? Number(selfScores[criterion.refId])
+        : (typeof ev.self_claimed_score === 'number' ? ev.self_claimed_score : null);
+    const selfClaimed = rawSelfInput !== null && Number.isFinite(rawSelfInput) ? rawSelfInput : null;
+
+    const evidenceRawScore =
+      typeof ev.evidence_raw_score === 'number'
+        ? ev.evidence_raw_score
+        : (hasValidAiScore ? ev.raw_score : null);
+
+    let effectiveRawScore = 0;
+    let cappedBySelection = false;
+    let cappedNote = null;
+    let nextReasoning = typeof ev.reasoning === 'string' ? ev.reasoning : '';
+
+    if (hasOverride) {
+      effectiveRawScore = override.overridden_score;
+    } else if (hasValidAiScore) {
+      const uncappedRaw = evidenceRawScore !== null ? evidenceRawScore : ev.raw_score;
+      if (selfClaimed !== null && uncappedRaw > selfClaimed) {
+        effectiveRawScore = Math.max(0, Math.min(uncappedRaw, selfClaimed));
+        cappedBySelection = true;
+        const cappedWeighted = round2((effectiveRawScore / 5.0) * criterion.maxWeight);
+        const evidenceWeighted = round2((uncappedRaw / 5.0) * criterion.maxWeight);
+        cappedNote = formatSelectionCapNote(cappedWeighted, evidenceWeighted, criterion.maxWeight);
+        nextReasoning = appendSelectionCapNote(nextReasoning, cappedNote);
+      } else {
+        effectiveRawScore = uncappedRaw;
+      }
+    }
 
     const weightedScore = round2((effectiveRawScore / 5.0) * criterion.maxWeight);
     verifiedOverall += weightedScore;
 
-    const countsAsMatched = override !== null || hasValidAiScore || ev.match_status === 'NEGATION_OR_LOW_TIER' || ev.match_status === 'CONFLICTING_DOCS';
+    const countsAsMatched = hasOverride || hasValidAiScore || ev.match_status === 'NEGATION_OR_LOW_TIER' || ev.match_status === 'CONFLICTING_DOCS';
     if (countsAsMatched) {
       verifiedMatchedCount += 1;
       foundWeightedSum += weightedScore;
@@ -663,15 +700,9 @@ function scoreEvaluationRun({
       hasIrrelevantDoc = true;
     }
 
-    const selfClaimed =
-      selfScores && selfScores[criterion.refId] !== undefined && selfScores[criterion.refId] !== null && selfScores[criterion.refId] !== ''
-        ? Number(selfScores[criterion.refId])
-        : (typeof ev.self_claimed_score === 'number' ? ev.self_claimed_score : null);
-
-    const aiComparableScore = typeof ev.raw_score === 'number' ? ev.raw_score : null;
+    const aiComparableScore = evidenceRawScore !== null ? evidenceRawScore : (typeof ev.raw_score === 'number' ? ev.raw_score : null);
     const isContradiction =
       selfClaimed !== null &&
-      Number.isFinite(selfClaimed) &&
       ((aiComparableScore !== null && selfClaimed !== aiComparableScore) ||
         (selfClaimed > 0 && aiComparableScore === null && ZERO_SCORE_MATCH_STATUSES.has(ev.match_status)));
 
@@ -682,9 +713,13 @@ function scoreEvaluationRun({
       module: criterion.module,
       parameter: criterion.parameter,
       max_weight: criterion.maxWeight,
+      evidence_raw_score: evidenceRawScore,
       weighted_score: weightedScore,
       effective_score: effectiveRawScore,
-      self_claimed_score: Number.isFinite(selfClaimed) ? selfClaimed : null,
+      capped_by_selection: cappedBySelection,
+      capped_note: cappedNote,
+      reasoning: nextReasoning,
+      self_claimed_score: selfClaimed,
       is_contradiction: isContradiction,
       override: override
         ? {
@@ -1101,6 +1136,35 @@ async function runEvaluationPipeline({
         rawScore = null;
         confidence = 'LOW';
         finalReasoning = `Vendor identity not found in document '${sourceDocFilename || 'document'}' — 0 verified pts.`;
+      }
+    }
+
+    // Gate 3b: Never award verified points when no document is attached to the criterion
+    if (rawScore !== null && !ZERO_SCORE_MATCH_STATUSES.has(matchStatus) && !finalDocId && !finalFilename) {
+      matchStatus = 'NOT_FOUND';
+      rawScore = null;
+      confidence = 'LOW';
+      finalReasoning = finalReasoning || 'No supporting document linked to this criterion.';
+    }
+
+    // Deterministic math normalization for advance %, defect rate (PPM/%), and INR turnover tiers
+    if (rawScore !== null && !ZERO_SCORE_MATCH_STATUSES.has(matchStatus)) {
+      const probe = `${raw.extracted_value || ''} ${raw.evidence_quote || ''}`;
+      if (criterion.refId === 'M1-Q1' && (rawScore === 0 || rawScore === 1)) {
+        const parsedAdvance = parseAdvancePaymentRawScore(probe);
+        if (parsedAdvance !== null) rawScore = parsedAdvance;
+      } else if (criterion.refId === 'M3-Q2') {
+        const parsedDefect = parseDefectRatePercent(probe);
+        if (parsedDefect !== null) {
+          const mappedDefectScore = mapDefectPercentToRawScore(parsedDefect.percent);
+          if (mappedDefectScore !== null && allowedScores.has(mappedDefectScore)) rawScore = mappedDefectScore;
+        }
+      } else if (criterion.refId === 'M5-Q1') {
+        const parsedTurnoverCr = parseTurnoverInCrores(probe);
+        if (parsedTurnoverCr !== null) {
+          const mappedTurnoverScore = mapTurnoverCroresToRawScore(parsedTurnoverCr);
+          if (mappedTurnoverScore !== null && allowedScores.has(mappedTurnoverScore)) rawScore = mappedTurnoverScore;
+        }
       }
     }
 

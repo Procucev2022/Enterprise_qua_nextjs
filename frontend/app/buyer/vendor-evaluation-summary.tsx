@@ -67,6 +67,7 @@ import {
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
 import EvaluationDocumentPreviewModal from '@/app/components/EvaluationDocumentPreviewModal';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
+import { normalizeLegacyCriterionLabel } from '@/lib/evaluationRubric';
 
 const SUMMARY = UI_STRINGS.vendorEvaluationSummary;
 const NOT_RECORDED = UI_STRINGS.recordPlaceholders.notRecorded;
@@ -1727,7 +1728,7 @@ export default function VendorEvaluationSummary({
                           </span>
                         </td>
                         <td className="py-2 px-2 font-semibold text-slate-800 dark:text-gray-200 break-words overflow-hidden">
-                          {toText(q.criteria) ?? NOT_RECORDED}
+                          {normalizeLegacyCriterionLabel(toText(q.criteria)) || NOT_RECORDED}
                         </td>
                         <td className="py-2 px-2 overflow-hidden">
                           {isManagementMode ? (
@@ -1908,7 +1909,7 @@ export default function VendorEvaluationSummary({
                   Review Remark &amp; Score — {reviewModalItem.question.refId}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-gray-400">
-                  {reviewModalItem.question.criteria} (Max {reviewModalItem.maxWeight.toFixed(2)}%)
+                  {normalizeLegacyCriterionLabel(reviewModalItem.question.criteria)} (Max {reviewModalItem.maxWeight.toFixed(2)}%)
                 </p>
               </div>
               <button

@@ -28,23 +28,25 @@ export default function VendorFirstLoginPage() {
     event.preventDefault();
     if (saving) return;
     setError('');
-    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+    const trimmedCurrentPassword = currentPassword.trim();
+    const trimmedNewPassword = newPassword.trim();
+    const trimmedConfirmPassword = confirmPassword.trim();
+    if (trimmedNewPassword.length < PASSWORD_MIN_LENGTH) {
       setError(`Use a password with at least ${PASSWORD_MIN_LENGTH} characters.`);
       return;
     }
-    if (newPassword !== confirmPassword) {
+    if (trimmedNewPassword !== trimmedConfirmPassword) {
       setError('The new password and confirmation do not match.');
       return;
     }
-    const trimmedCurrentPassword = currentPassword.trim();
-    if (trimmedCurrentPassword === newPassword) {
+    if (trimmedCurrentPassword === trimmedNewPassword) {
       setError('Choose a new password that is different from your temporary password.');
       return;
     }
 
     setSaving(true);
     try {
-      const result = await authClient.changePassword(trimmedCurrentPassword, newPassword);
+      const result = await authClient.changePassword(trimmedCurrentPassword, trimmedNewPassword);
       if (!result.success || !result.user || !result.token) {
         setError(result.error || 'The password could not be changed. Please try again.');
         return;

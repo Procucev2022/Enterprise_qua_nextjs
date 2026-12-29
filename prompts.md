@@ -11562,6 +11562,7 @@ Strict Code-Reuse & Architecture Constraints:
 ---
 
 ... [truncated for diff preview]
+... [truncated for diff preview]
 ---
 
 ### Prompt � 2026-12-29T08:37:28+05:30
@@ -11894,4 +11895,51 @@ push this files in 760 pr and pass all the covergaes
 ```text
 [Enterprise_qua_nextjs#762](https://github.com/Procucev2022/Enterprise_qua_nextjs/pull/762)
 pushed this files changes in this 762 pr and pass all the covergaes
+```
+---
+
+### Prompt — 2026-12-29T20:05:09+05:30
+
+```text
+Apply these 5 rubric, label, and score-vs-selection consistency fixes across the 360° Vendor Evaluation flow (frontend rubric/UI + backend rubric/matching prompt/scoring pipeline). Work directly in the current working tree: NO git worktree, NO new branch, NO code duplication, NO DB migrations/writes, leave unrelated dirty files untouched, and do NOT push or deploy.
+
+HARD CONSTRAINTS:
+- Keep internal numeric raw scores on the `0–5` scale for backward compatibility with existing DB records, Admin/Category Manager manual overrides, and buyer evaluation summaries.
+- Preserve Gate 1/2/3 checks, `< 60s` scan budget, R2 RBAC, buyer view-only summary (no Download, no Mandatory card/OCR column), buyer subscription/quota rules (`mode_0`=0, `mode_1`=10, `mode_2`=25, `mode_3`=50, own-vendor-only), tenant isolation (`isolateOrganization: true`), and unrelated working-tree files.
+- Reuse ONE shared weighted-points formatting helper in `evaluationRubric.ts` across dropdowns, tooltips, `EvaluationEvidencePanel.tsx`, and summary/check rows (do NOT duplicate conversion math).
+
+1. M1-Q3 — RENAME "FOR Destination Only":
+   - Rename `FOR Destination Only` to `FOR Destination Only (No Door Delivery)` (raw 3, weighted 3.75 pts on M1) across frontend rubric, backend rubric/prompt, and tests.
+   - Keep backward-compatible label alias mapping if any code reads old saved text `"FOR Destination Only"`.
+
+2. M3-Q1 — REMOVE ISO YEAR & M3-Q2 — CONVERT PPM TO PERCENTAGE:
+   - `M3-Q1`: Rename parameter `ISO 9001:2015 Certification` -> `ISO Certification` across frontend rubric, backend rubric/prompt, `vendor-evaluation-summary.tsx` / report labels (where defined via rubric), and hints. Strip `:2015` / edition year from `M3-Q1` option labels and matching instructions. Do NOT alter unrelated ISO standard numbers in M6 (`ISO 14001`, `ISO 45001`, `ISO 27001`).
+   - `M3-Q2`: Rename parameter `Defect Rate (PPM History)` -> `Defect Rate (%)` and convert ALL PPM option labels (frontend + backend rubric/prompt) to exact percentage equivalents using `10,000 PPM = 1%` (preserving raw score values). Update backend matching prompt to handle either percentage or PPM. Keep alias handling for legacy saved PPM labels.
+
+3. M1-Q1 — SPLIT "100% Advance Payment" INTO TWO OPTIONS:
+   - Replace `100% Advance Payment (0 pts)` in `M1-Q1` with `Below 50% Advance Payment` (raw 1, 1.25 pts weighted on M1; awarded ONLY when verified with a valid supporting document) and `50-100% Advance Payment` (raw 0, 0 pts).
+   - Update backend prompt for `M1-Q1` so advance percentages map cleanly (`30% advance` / `20% advance` -> raw 1, `50%` / `60%` / `100% advance` -> raw 0).
+   - Map legacy saved `"100% Advance Payment"` values safely to raw 0 (`50-100% Advance Payment`) when hydrating older records.
+
+4. M5-Q1 — CHANGE ANNUAL TURNOVER TO ₹ Cr AMOUNT TIERS:
+   - Raw 5 (2.50 pts): `More than ₹5 Cr` (replacing `>= 3x turnover`)
+   - Raw 3 (1.50 pts): `₹1 Cr to ₹5 Cr` (replacing `1.5x - 3x turnover`)
+   - Raw 0 (0 pts): `Less than ₹1 Cr` (replacing `< 1.5x turnover`)
+   - Update backend matching prompt for `M5-Q1` to evaluate stated annual turnover amounts in INR (`Cr`, `Crore`, `Lakhs` where `100 Lakhs = ₹1 Cr`, full rupee amounts). Keep fallback display compatibility for legacy saved strings.
+
+5. FIX SCORE VS. COMPLIANCE OPTION & WEIGHTED POINT MISMATCH:
+   - A) Shared weighted-points helper in `evaluationRubric.ts` across ALL Compliance Option dropdown labels AND expanded check comparison text (fixing `Your Selection: 5 vs Check: ?`).
+   - B) Cap awarded score strictly at selected Compliance Option (backend + frontend), preserving `evidence_raw_score`, non-fatal capped note, unrestricted Admin/CM overrides.
+   - C) Trace & fix why `M2-Q3` and `M2-Q4` showed `Attach` / `No file` while awarding `+3.75 / 3.75`.
+
+TESTS & SEQUENTIAL VERIFICATION (IN-PLACE):
+   - Update/add focused tests and run sequentially: backend eval tests, frontend eval tests (+ summary if changed), tsc, isolated build, wrangler dry-run. Do NOT push or deploy.
+```
+
+## 2026-12-29T20:26:08+05:30
+```text
+fix(vendor-eval): cap scores at selection, hydrate verified evidence on re-login, reset button, and table polish- #763
+#763|
+
+push all those file changes into this pr and pass all the coverages and ready to merge and run locally
 ```

@@ -35,6 +35,13 @@ EVIDENCE & ACCURACY RULES:
 - Extract reusable raw normalized values whenever stated (e.g., INR amount, percentage, days, months, ISO standard IDs, cert number, issuer, expiry_date) even when a criterion requires external reference data (set match_status to "NEEDS_REFERENCE_VALUE" and raw_score to null when required target_context is null).
 - Do NOT compute weighted scores, totals, percentages, or pass/fail statuses. Return strictly valid JSON (no markdown fences) matching the schema below.
 
+CRITERION-SPECIFIC MATCHING RULES:
+- M1-Q1 (Commercial Payment Terms): Net 60+ days -> raw 5; Net 30 days -> raw 4; Net 15 days -> raw 2. For advance payment terms, extract the stated advance percentage: below 50% advance (e.g., 20% advance, 30% advance) -> raw 1 ("Below 50% Advance Payment"); 50% to 100% advance (e.g., 50% advance, 60% advance, 100% advance) -> raw 0 ("50-100% Advance Payment").
+- M1-Q3 (Freight Inclusivity / DDP): Full DDP / Door Delivery Included -> raw 5; FOR Destination Only (No Door Delivery) -> raw 3; Ex-Works Only (Freight Extra) -> raw 1.
+- M3-Q1 (ISO Certification): Accept any valid, non-expired ISO quality management certification without tying to edition year 2015. Keep M6 standard numbers (ISO 14001, ISO 45001, ISO 27001) exact.
+- M3-Q2 (Defect Rate (%)): Accept defect/rejection rates reported in EITHER percentage OR PPM. Convert PPM mathematically using 10,000 PPM = 1% (e.g., 400 PPM = 0.04% -> raw 5; 600 PPM = 0.06% -> raw 3; 1,500 PPM = 0.15% -> raw 1). Tiers: < 0.05% -> raw 5 ("< 0.05% Defect Rate"); 0.05% - 0.1% -> raw 3 ("0.05% - 0.1%"); > 0.1% -> raw 1 ("> 0.1%").
+- M5-Q1 (Annual Financial Turnover): Evaluate stated annual turnover amount in INR directly (no RFQ multiple required). Convert 100 Lakhs = ₹1 Cr and full rupee amounts (e.g., ₹3,50,00,000 = ₹3.5 Cr). Tiers: > ₹5 Cr -> raw 5 ("More than ₹5 Cr"); ₹1 Cr to ₹5 Cr -> raw 3 ("₹1 Cr to ₹5 Cr"); < ₹1 Cr -> raw 0 ("Less than ₹1 Cr").
+
 INPUT JSON SHAPE:
 {
   "rubric_version": "string",

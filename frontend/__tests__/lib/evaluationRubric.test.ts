@@ -6,10 +6,16 @@ import {
   CRITERION_REQUIRED_DETAILS,
   REQUIRED_EVIDENCE_UPLOAD_HINT,
   formatComplianceOptionLabel,
+  formatEvidenceMismatchLabel,
   formatRejectionReasonTooltip,
   formatVerifiedMatchBadge,
+  formatWeightedPoints,
+  formatWeightedPointsLabel,
   getCriterionRequiredDetails,
+  normalizeLegacyCriterionLabel,
+  normalizeLegacyOptionLabel,
   resolveFrontendQualificationStatus,
+  resolveLegacyAdvanceOptionScore,
 } from '@/lib/evaluationRubric';
 
 describe('evaluationRubric', () => {
@@ -50,14 +56,76 @@ describe('evaluationRubric', () => {
     expect(half.isAmber).toBe(true);
     expect(half.tooltip).toContain('Your Selection: N/A');
 
+    const capped = formatVerifiedMatchBadge({
+      weightedScore: 0.75,
+      maxWeight: 3.75,
+      rawScore: 5,
+      evidenceRawScore: 5,
+      selfClaimedScore: 1,
+      isContradiction: true,
+    });
+    expect(capped.label).toBe('Verified · 20% Match');
+    expect(capped.isAmber).toBe(true);
+    expect(capped.tooltip).toBe(
+      'Capped at your selection: 0.75 / 3.75 pts (document supports 3.75 / 3.75 pts — update Compliance Option to claim higher).'
+    );
+
     const noWeight = formatVerifiedMatchBadge({ weightedScore: 0, maxWeight: 0, rawScore: null, isContradiction: false });
     expect(noWeight.label).toBe('Verified');
     expect(noWeight.isAmber).toBe(false);
   });
 
-  test('provides requiredDetails hints for all 24 criteria and formats rejection tooltips', () => {
+  test('formats weighted points, mismatch comparisons, and legacy aliases consistently', () => {
+    expect(formatWeightedPoints(5, 6.25)).toBe('6.25');
+    expect(formatWeightedPoints(1, 3.75)).toBe('0.75');
+    expect(formatWeightedPoints(0, 3.75)).toBe('0');
+    expect(formatWeightedPoints(null, 2.5)).toBe('0');
+    expect(formatWeightedPointsLabel(3, 6.25)).toBe('3.75 pts');
+
+    expect(formatEvidenceMismatchLabel({ selfClaimedScore: 5, rawScore: null, maxWeight: 2.5, matchStatus: 'NEEDS_MANUAL_REVIEW' })).toBe(
+      'Mismatch (Your Selection: 2.50 pts vs Check: Unverified)'
+    );
+    expect(formatEvidenceMismatchLabel({ selfClaimedScore: 5, rawScore: null, maxWeight: 2.5, matchStatus: 'NOT_FOUND' })).toBe(
+      'Mismatch (Your Selection: 2.50 pts vs Check: Pending)'
+    );
+    expect(formatEvidenceMismatchLabel({ selfClaimedScore: 5, rawScore: 4, maxWeight: 6.25 })).toBe(
+      'Mismatch (Your Selection: 6.25 pts vs Check: 5.00 pts)'
+    );
+    expect(formatEvidenceMismatchLabel({ selfClaimedScore: null, rawScore: 2, maxWeight: 0 })).toBe(
+      'Mismatch (Your Selection: N/A vs Check: 2/5)'
+    );
+    expect(formatEvidenceMismatchLabel({ selfClaimedScore: 3, rawScore: 1, maxWeight: 0 })).toBe(
+      'Mismatch (Your Selection: 3/5 vs Check: 1/5)'
+    );
+
+    expect(normalizeLegacyCriterionLabel('ISO 9001:2015 Certification')).toBe('ISO Certification');
+    expect(normalizeLegacyCriterionLabel('Defect Rate (PPM History)')).toBe('Defect Rate (%)');
+    expect(normalizeLegacyCriterionLabel('Commercial Payment Terms')).toBe('Commercial Payment Terms');
+    expect(normalizeLegacyCriterionLabel(null)).toBe('');
+
+    expect(normalizeLegacyOptionLabel('M1-Q1', '100% Advance Payment (0 pts)')).toBe('50-100% Advance Payment');
+    expect(normalizeLegacyOptionLabel('M1-Q3', 'FOR Destination Only')).toBe('FOR Destination Only (No Door Delivery)');
+    expect(normalizeLegacyOptionLabel('M3-Q1', 'ISO 9001:2015 Verified Upload')).toBe('ISO Certification Verified Upload');
+    expect(normalizeLegacyOptionLabel('M3-Q2', '< 500 PPM Defect Rate')).toBe('< 0.05% Defect Rate');
+    expect(normalizeLegacyOptionLabel('M3-Q2', '500 - 1000 PPM')).toBe('0.05% - 0.1%');
+    expect(normalizeLegacyOptionLabel('M3-Q2', '> 1000 PPM')).toBe('> 0.1%');
+    expect(normalizeLegacyOptionLabel('M5-Q1', '>= 3x turnover')).toBe('More than ₹5 Cr');
+    expect(normalizeLegacyOptionLabel('M5-Q1', '1.5x - 3x turnover')).toBe('₹1 Cr to ₹5 Cr');
+    expect(normalizeLegacyOptionLabel('M5-Q1', '< 1.5x turnover')).toBe('Less than ₹1 Cr');
+    expect(normalizeLegacyOptionLabel('M5-Q1', null)).toBe('');
+    expect(resolveLegacyAdvanceOptionScore('M1-Q1', 1, '100% Advance Payment')).toBe(0);
+    expect(resolveLegacyAdvanceOptionScore('M1-Q1', 1, 'Below 50% Advance Payment')).toBe(1);
+  });
+
+  test('provides neutral related document data hints for all 24 criteria and formats rejection tooltips', () => {
     expect(Object.keys(CRITERION_REQUIRED_DETAILS)).toHaveLength(24);
-    expect(REQUIRED_EVIDENCE_UPLOAD_HINT).toContain('company name/GSTIN');
+    const forbiddenPattern = /\b(pan|gst|gstin)\b|required document|required details/i;
+    expect(REQUIRED_EVIDENCE_UPLOAD_HINT).toContain('related document data');
+    expect(REQUIRED_EVIDENCE_UPLOAD_HINT).not.toMatch(forbiddenPattern);
+    for (const hint of Object.values(CRITERION_REQUIRED_DETAILS)) {
+      expect(hint).toContain('related document data');
+      expect(hint).not.toMatch(forbiddenPattern);
+    }
     expect(getCriterionRequiredDetails('M1-Q1')).toContain('payment credit days/terms');
     expect(getCriterionRequiredDetails('M2-Q4')).toContain('support hours');
     expect(getCriterionRequiredDetails('M2-Q4')).toContain('SLA/response time');
@@ -77,13 +145,14 @@ describe('evaluationRubric', () => {
   });
 
   test('formats compliance option labels with true weighted points for M1/M2/M5/M6 and leaves M3/M4 unchanged', () => {
-    // M1 (6.25p) — suffixes, standalone, prefix-in-parens, singular/plural, zero
+    // M1 (6.25p) — updated labels
     expect(formatComplianceOptionLabel('Net 60+ Days (5 pts - Optimal)', 5, 6.25)).toBe('Net 60+ Days (6.25 pts - Optimal)');
     expect(formatComplianceOptionLabel('Net 30 Days (4 pts - Standard)', 4, 6.25)).toBe('Net 30 Days (5.00 pts - Standard)');
-    expect(formatComplianceOptionLabel('FOR Destination Only (3 pts)', 3, 6.25)).toBe('FOR Destination Only (3.75 pts)');
+    expect(formatComplianceOptionLabel('FOR Destination Only (No Door Delivery) (3 pts)', 3, 6.25)).toBe('FOR Destination Only (No Door Delivery) (3.75 pts)');
     expect(formatComplianceOptionLabel('Net 15 Days (2 pts)', 2, 6.25)).toBe('Net 15 Days (2.50 pts)');
+    expect(formatComplianceOptionLabel('Below 50% Advance Payment (1 pt)', 1, 6.25)).toBe('Below 50% Advance Payment (1.25 pts)');
+    expect(formatComplianceOptionLabel('50-100% Advance Payment (0 pts)', 0, 6.25)).toBe('50-100% Advance Payment (0 pts)');
     expect(formatComplianceOptionLabel('0% / No Volume Discount (1 pt)', 1, 6.25)).toBe('0% / No Volume Discount (1.25 pts)');
-    expect(formatComplianceOptionLabel('100% Advance Payment (0 pts)', 0, 6.25)).toBe('100% Advance Payment (0 pts)');
     expect(formatComplianceOptionLabel('Yes (Fixed 12 Months - 5 pts)', 5, 6.25)).toBe('Yes (Fixed 12 Months - 6.25 pts)');
     expect(formatComplianceOptionLabel('No (Variable Pricing - 1 pt)', 1, 6.25)).toBe('No (Variable Pricing - 1.25 pts)');
     expect(formatComplianceOptionLabel('Ex-Works Only (Freight Extra - 1 pt)', 1, 6.25)).toBe('Ex-Works Only (Freight Extra - 1.25 pts)');
@@ -96,17 +165,17 @@ describe('evaluationRubric', () => {
     expect(formatComplianceOptionLabel('Manual Machining Lines (1 pt)', 1, 3.75)).toBe('Manual Machining Lines (0.75 pts)');
     expect(formatComplianceOptionLabel('Non-Compliant (0 pts)', 0, 3.75)).toBe('Non-Compliant (0 pts)');
 
-    // M3 & M4 (5.00p) — unchanged
-    expect(formatComplianceOptionLabel('ISO 9001:2015 Verified Upload (5 pts)', 5, 5)).toBe('ISO 9001:2015 Verified Upload (5 pts)');
-    expect(formatComplianceOptionLabel('> 1000 PPM (1 pt)', 1, 5)).toBe('> 1000 PPM (1 pt)');
-    expect(formatComplianceOptionLabel('60% - 85% capacity utilization (5 pts - Optimal)', 5, 5)).toBe('60% - 85% capacity utilization (5 pts - Optimal)');
+    // M3 & M4 (5.00p) — formatted through shared helper
+    expect(formatComplianceOptionLabel('ISO Certification Verified Upload (5 pts)', 5, 5)).toBe('ISO Certification Verified Upload (5.00 pts)');
+    expect(formatComplianceOptionLabel('> 0.1% (1 pt)', 1, 5)).toBe('> 0.1% (1.00 pts)');
+    expect(formatComplianceOptionLabel('60% - 85% capacity utilization (5 pts - Optimal)', 5, 5)).toBe('60% - 85% capacity utilization (5.00 pts - Optimal)');
 
-    // M5 & M6 (2.50p) — including nested/preceding parens
-    expect(formatComplianceOptionLabel('>= 3x turnover (5 pts)', 5, 2.5)).toBe('>= 3x turnover (2.50 pts)');
-    expect(formatComplianceOptionLabel('1.5x - 3x turnover (3 pts)', 3, 2.5)).toBe('1.5x - 3x turnover (1.50 pts)');
+    // M5 & M6 (2.50p) — updated INR turnover tiers
+    expect(formatComplianceOptionLabel('More than ₹5 Cr (5 pts)', 5, 2.5)).toBe('More than ₹5 Cr (2.50 pts)');
+    expect(formatComplianceOptionLabel('₹1 Cr to ₹5 Cr (3 pts)', 3, 2.5)).toBe('₹1 Cr to ₹5 Cr (1.50 pts)');
     expect(formatComplianceOptionLabel('Current ratio < 1.5 (2 pts)', 2, 2.5)).toBe('Current ratio < 1.5 (1.00 pts)');
     expect(formatComplianceOptionLabel('Sample 1 pt tier (1 pt)', 1, 2.5)).toBe('Sample 1 pt tier (0.50 pts)');
-    expect(formatComplianceOptionLabel('< 1.5x turnover (0 pts)', 0, 2.5)).toBe('< 1.5x turnover (0 pts)');
+    expect(formatComplianceOptionLabel('Less than ₹1 Cr (0 pts)', 0, 2.5)).toBe('Less than ₹1 Cr (0 pts)');
     expect(formatComplianceOptionLabel('Investment Grade (AAA/A/BBB) (5 pts)', 5, 2.5)).toBe('Investment Grade (AAA/A/BBB) (2.50 pts)');
     expect(formatComplianceOptionLabel('GSTIN, PAN & statutory compliance verified (5 pts)', 5, 2.5)).toBe('GSTIN, PAN & statutory compliance verified (2.50 pts)');
     expect(formatComplianceOptionLabel('Pending verification (0 pts)', 0, 2.5)).toBe('Pending verification (0 pts)');

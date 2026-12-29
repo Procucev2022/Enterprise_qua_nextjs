@@ -502,8 +502,12 @@ function toPublicUser(user) {
  *
  * Does not auto-create accounts.
  */
+function normalizePasswordInput(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 async function authenticateWithPassword(email, password, ipAddress, mobile) {
-  const trimmedPassword = typeof password === 'string' ? password.trim() : '';
+  const trimmedPassword = normalizePasswordInput(password);
   if (!email || !trimmedPassword || !mobile) {
     throw new Error(AUTH_MESSAGES.EMAIL_MOBILE_PASSWORD_REQUIRED);
   }
@@ -594,13 +598,15 @@ async function authenticateWithPassword(email, password, ipAddress, mobile) {
  * first; see the note in identityQueries.
  */
 async function changePassword({ userUuid, email, currentPassword, newPassword, code, resetToken, ipAddress }) {
-  if (!newPassword) {
+  const trimmedNewPassword = normalizePasswordInput(newPassword);
+  const trimmedCurrentPassword = normalizePasswordInput(currentPassword);
+  if (!trimmedNewPassword) {
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_FIELDS_REQUIRED);
   }
-  if (!currentPassword && !code && !resetToken) {
+  if (!trimmedCurrentPassword && !code && !resetToken) {
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_FIELDS_REQUIRED);
   }
-  if (String(newPassword).length < PASSWORD_MIN_LENGTH) {
+  if (trimmedNewPassword.length < PASSWORD_MIN_LENGTH) {
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_TOO_SHORT);
   }
 
@@ -700,7 +706,6 @@ async function changePassword({ userUuid, email, currentPassword, newPassword, c
     verified = true;
   } else if (currentPassword) {
     // 3. Current password fallback
-    const trimmedCurrentPassword = typeof currentPassword === 'string' ? currentPassword.trim() : '';
     if (!trimmedCurrentPassword || !identityQueries.verifyStoredPassword(trimmedCurrentPassword, user.password)) {
       logger.warn(
         `Password change rejected, current password incorrect for ${normalizedEmail}`,
@@ -716,11 +721,11 @@ async function changePassword({ userUuid, email, currentPassword, newPassword, c
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_VERIFICATION_REQUIRED);
   }
 
-  if (currentPassword === newPassword || identityQueries.verifyStoredPassword(newPassword, user.password)) {
+  if (trimmedCurrentPassword === trimmedNewPassword || identityQueries.verifyStoredPassword(trimmedNewPassword, user.password)) {
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_UNCHANGED);
   }
 
-  const written = await identityQueries.updateUserPasswordByUuid(user.id, newPassword, user.email);
+  const written = await identityQueries.updateUserPasswordByUuid(user.id, trimmedNewPassword, user.email);
   if (!written) {
     logger.error(
       'Password change matched no row, so the existing password still stands',
@@ -1768,17 +1773,20 @@ async function completeBuyerOnboarding(user, payload, ipAddress) {
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_ACCOUNT_MISSING);
   }
 
+  const trimmedCurrentPassword = normalizePasswordInput(currentPassword);
+  const trimmedNewPassword = normalizePasswordInput(newPassword);
+
   // 1. Verify current password
-  if (!identityQueries.verifyStoredPassword(currentPassword, dbUser.password)) {
+  if (!identityQueries.verifyStoredPassword(trimmedCurrentPassword, dbUser.password)) {
     logger.warn(`Buyer onboarding failed: current password incorrect for ${normalizedEmail}`, { ipAddress }, 'AUTH_SERVICE');
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_CURRENT_INCORRECT);
   }
 
   // 2. Validate new password
-  if (!newPassword || String(newPassword).length < PASSWORD_MIN_LENGTH) {
+  if (!trimmedNewPassword || trimmedNewPassword.length < PASSWORD_MIN_LENGTH) {
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_TOO_SHORT);
   }
-  if (currentPassword === newPassword || identityQueries.verifyStoredPassword(newPassword, dbUser.password)) {
+  if (trimmedCurrentPassword === trimmedNewPassword || identityQueries.verifyStoredPassword(trimmedNewPassword, dbUser.password)) {
     throw new Error(AUTH_MESSAGES.CHANGE_PASSWORD_UNCHANGED);
   }
 
@@ -1851,7 +1859,7 @@ async function completeBuyerOnboarding(user, payload, ipAddress) {
   const updateSuccess = await identityQueries.updateBuyerOnboardingStatus({
     userUuid: dbUser.id,
     newPhone: cleanedMobile,
-    newPassword,
+    newPassword: trimmedNewPassword,
     verificationStatus: 'verified',
     actorEmail: normalizedEmail,
   });

@@ -1270,4 +1270,409 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     const guestRes = await request(guestApp).get('/api/evaluations/eval_own_1/documents/doc_own_pdf');
     expect(guestRes.status).toBe(403);
   });
+
+  it('hydrates criteria_results, evidence, overrides, and capped metadata on GET /api/evaluations using indexed run_id queries', async () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const db = new DatabaseSync(':memory:');
+    db.exec(fs.readFileSync(path.join(__dirname, '../src/db/migrations/0064_vendor_evaluation_evidence_pipeline.d1.sql'), 'utf8'));
+    const evPlan = db.prepare("EXPLAIN QUERY PLAN SELECT * FROM vendor_evaluation_evidence WHERE run_id IN ('r1') ORDER BY ref_id ASC").all();
+    const ovPlan = db.prepare("EXPLAIN QUERY PLAN SELECT * FROM vendor_evaluation_overrides WHERE run_id IN ('r1') ORDER BY overridden_at DESC, id DESC").all();
+    expect(evPlan.some((r) => /SEARCH .* USING INDEX/i.test(r.detail))).toBe(true);
+    expect(ovPlan.some((r) => /SEARCH .* USING INDEX/i.test(r.detail))).toBe(true);
+    expect(evPlan.some((r) => /SCAN vendor_evaluation_evidence/i.test(r.detail))).toBe(false);
+    expect(ovPlan.some((r) => /SCAN vendor_evaluation_overrides/i.test(r.detail))).toBe(false);
+    db.close();
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_hyd_1',
+      name: 'Veera Solutions Pvt LTD',
+      email: 'veera@example.com',
+    });
+    jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValue([
+      {
+        id: 'eval_hyd_1',
+        vendorId: 'vend_hyd_1',
+        overallScore: 2.5,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-29T10:00:00Z',
+        documents: [],
+        questionBreakdown: [{ refId: 'M1-Q1', score: 2, weightedScore: 2.5, attachmentName: '01_M1-Q1.pdf', remarks: '' }],
+      },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValue(
+      new Map([
+        [
+          'eval_hyd_1',
+          {
+            run_id: 'run_hyd_1',
+            evaluation_id: 'eval_hyd_1',
+            rubric_version: 'v1.0',
+            prompt_version: 'v2.0',
+            model_id: 'gemini',
+            threshold_config_version: 'v1.0',
+            identity_status: 'MATCHED',
+            verified_overall_score: 5,
+            indicator_score_found_only: 80,
+            evidence_coverage_pct: 4.17,
+            status: 'DISQUALIFIED SUPPLIER',
+            contradiction_count: 1,
+            conflict_count: 0,
+            security_flags: [],
+            manual_review_required: true,
+          },
+        ],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockResolvedValue(
+      new Map([
+        [
+          'run_hyd_1',
+          [
+            {
+              run_id: 'run_hyd_1',
+              ref_id: 'M1-Q1',
+              module: 'M1',
+              raw_score: 4,
+              evidence_raw_score: 4,
+              effective_score: 2,
+              capped_by_selection: true,
+              capped_note: null,
+              weighted_score: 5,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              document_id: 'doc_hyd_1',
+              filename: '01_M1-Q1.pdf',
+              reasoning: 'Matched Net 30',
+              self_claimed_score: 2,
+              is_contradiction: true,
+            },
+            {
+              run_id: 'run_hyd_1',
+              ref_id: 'M3-Q1',
+              module: 'M3',
+              parameter: 'ISO 9001:2015 Certification',
+              raw_score: null,
+              evidence_raw_score: null,
+              effective_score: 0,
+              capped_by_selection: false,
+              capped_note: null,
+              weighted_score: 0,
+              match_status: 'NOT_FOUND',
+              confidence: 'LOW',
+              document_id: null,
+              filename: null,
+              reasoning: '',
+              self_claimed_score: 0,
+              is_contradiction: false,
+            },
+          ],
+        ],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockResolvedValue(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValue(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValue(
+      new Map([
+        [
+          'eval_hyd_1',
+          [{ doc_id: 'doc_hyd_1', filename: '01_M1-Q1.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true }],
+        ],
+      ])
+    );
+
+    const vendorApp = createTestApp({ role: 'vendor', email: 'veera@example.com', name: 'Veera' });
+    const res = await request(vendorApp).get('/api/evaluations?limit=20');
+    expect(res.status).toBe(200);
+    const run = res.body.data[0].evidenceRun;
+    expect(run.verified_overall_score).toBe(2.5);
+    expect(run.criteria_results).toHaveLength(2);
+    expect(run.evidence).toHaveLength(2);
+    expect(run.criteria_results[0]).toMatchObject({
+      ref_id: 'M1-Q1',
+      parameter: 'Commercial Payment Terms',
+      max_weight: 6.25,
+      raw_score: 4,
+      evidence_raw_score: 4,
+      effective_score: 2,
+      weighted_score: 2.5,
+      capped_by_selection: true,
+      storage_available: true,
+      capped_note: 'Capped at your selection: 2.50 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).',
+    });
+    expect(run.criteria_results[1].parameter).toBe('ISO Certification');
+  });
+
+  it('caps submitted evaluation scores in POST /api/evaluations and linkRunAndDocumentsToEvaluation while keeping manual overrides unrestricted', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (/SELECT \* FROM vendor_evaluation_runs/i.test(sql)) {
+        return {
+          rows: [
+            {
+              run_id: 'run_cap_1',
+              vendor_id: 'vend_cap_1',
+              rubric_version: 'v1.0',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              verified_overall_score: 5,
+              indicator_score_found_only: 80,
+              evidence_coverage_pct: 4.17,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              manual_review_required: 0,
+            },
+          ],
+        };
+      }
+      if (/SELECT \* FROM vendor_evaluation_evidence/i.test(sql)) {
+        return {
+          rows: [
+            {
+              run_id: 'run_cap_1',
+              ref_id: 'M1-Q1',
+              module: 'M1',
+              raw_score: 4,
+              weighted_score: 5,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              reasoning: 'Matched Net 30',
+              self_claimed_score: 5,
+              is_contradiction: 0,
+            },
+            {
+              run_id: 'run_cap_1',
+              ref_id: 'M2-Q3',
+              module: 'M2',
+              raw_score: 5,
+              weighted_score: 3.75,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              reasoning: 'Lab',
+              self_claimed_score: 5,
+              is_contradiction: 0,
+            },
+            {
+              run_id: 'run_cap_1',
+              ref_id: 'M2-Q4',
+              module: 'M2',
+              raw_score: 5,
+              weighted_score: 3.75,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              reasoning: 'SLA',
+              self_claimed_score: 5,
+              is_contradiction: 0,
+            },
+          ],
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+
+    const linkRes = await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+      runId: 'run_cap_1',
+      evaluationId: 'eval_cap_1',
+      vendorId: 'vend_cap_1',
+      submittedSelfScores: { 'M1-Q1': 2, 'M2-Q3': 1, 'M2-Q4': 0 },
+    });
+    expect(linkRes.linked).toBe(true);
+    expect(linkRes.run.verified_overall_score).toBe(3.25);
+    expect(linkRes.run.contradiction_count).toBe(3);
+    const evUpdateCall = querySpy.mock.calls.find(([sql]) => /UPDATE vendor_evaluation_evidence/i.test(sql));
+    expect(evUpdateCall[1][2]).toBe(2.5);
+    expect(evUpdateCall[1][3]).toContain(
+      'Capped at your selection: 2.50 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).'
+    );
+
+    // POST /api/evaluations single-run pre-check also caps overallScore strictly at selected raw scores (2.50 + 0.75 + 0 = 3.25)
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_cap_1',
+      name: 'Cap Vendor',
+      email: 'cap@example.com',
+    });
+    let persistedPayload = null;
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementation(async (payload) => {
+      persistedPayload = payload;
+      return { ...payload, id: 'eval_cap_1' };
+    });
+    const vendorApp = createTestApp({ role: 'vendor', email: 'cap@example.com', name: 'Cap Vendor' });
+    const postRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        id: 'eval_cap_1',
+        run_id: 'run_cap_1',
+        overallScore: 21.3,
+        documents: [{ name: '01_M1-Q1.pdf', type: 'Commercial Payment Terms' }],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 2, weightedScore: 2.5, attachmentName: '01_M1-Q1.pdf' },
+          { refId: 'M2-Q3', score: 1, weightedScore: 0.75, attachmentName: 'm2.pdf' },
+          { refId: 'M2-Q4', score: 0, weightedScore: 0, attachmentName: '' },
+        ],
+      });
+    expect(postRes.status).toBe(201);
+    expect(persistedPayload.overallScore).toBe(3.25);
+
+    // Admin/CM manual override via overrideEvidence stays unrestricted (raw 2 -> raw 5 = 6.25)
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValue({
+      run_id: 'run_cap_1',
+      rubric_version: 'v1.0',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      security_flags: [],
+      evidence: [
+        { ref_id: 'M1-Q1', module: 'M1', raw_score: 4, evidence_raw_score: 4, self_claimed_score: 2, match_status: 'VERIFIED_MATCH', confidence: 'HIGH' },
+      ],
+      overrides: {},
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'insertEvidenceOverride').mockResolvedValue({
+      run_id: 'run_cap_1',
+      evaluation_id: 'eval_cap_1',
+      ref_id: 'M1-Q1',
+      overridden_score: 5,
+      overridden_by: 'admin@procucev.com',
+      override_reason: 'Executive override',
+      overridden_at: '2026-12-29T10:00:00Z',
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'updateRunSummaryAfterOverride').mockResolvedValue();
+    const adminApp = createTestApp({ role: 'admin', email: 'admin@procucev.com', name: 'Admin' });
+    const ovRes = await request(adminApp)
+      .patch('/api/evaluations/eval_cap_1/evidence/M1-Q1/override')
+      .send({ overridden_score: 5, override_reason: 'Executive override' });
+    expect(ovRes.status).toBe(200);
+    expect(ovRes.body.data.verified_overall_score).toBe(6.25);
+
+    // getEvidenceByRunIds & getOverridesByRunIds edge cases (empty/false storage)
+    expect(await evaluationEvidenceQueries.getEvidenceByRunIds([])).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.getOverridesByRunIds([])).toEqual(new Map());
+    const evMap = await evaluationEvidenceQueries.getEvidenceByRunIds(['run_cap_1']);
+    expect(evMap.get('run_cap_1')[0].evidence_raw_score).toBe(4);
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    expect(await evaluationEvidenceQueries.getEvidenceByRunIds(['run_cap_1'])).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.getOverridesByRunIds(['run_cap_1'])).toEqual(new Map());
+  });
+
+  it('covers getEvidenceByRunIds/getOverridesByRunIds/getEvaluations edge branches for overrides, unknown criteria, and query errors', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const qSpy = jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (/FROM vendor_evaluation_overrides/i.test(sql)) {
+        return {
+          rows: [
+            null,
+            { run_id: 'r_ov', ref_id: 'M1-Q1', overridden_score: 5, overridden_by: 'admin', override_reason: 'First', overridden_at: '2026-12-29T11:00:00Z' },
+            { run_id: 'r_ov', ref_id: 'M1-Q1', overridden_score: 3, overridden_by: 'admin', override_reason: 'Older', overridden_at: '2026-12-29T09:00:00Z' },
+          ],
+        };
+      }
+      if (/FROM vendor_evaluation_evidence/i.test(sql)) {
+        return {
+          rows: [
+            null,
+            { run_id: 'r_ev', ref_id: 'M1-Q1', module: 'M1', raw_score: null, weighted_score: 0, match_status: 'NOT_FOUND', confidence: 'LOW' },
+          ],
+        };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+
+    expect(await evaluationEvidenceQueries.getEvidenceByRunIds()).toEqual(new Map());
+    expect(await evaluationEvidenceQueries.getOverridesByRunIds()).toEqual(new Map());
+    const evRes = await evaluationEvidenceQueries.getEvidenceByRunIds(['r_ev']);
+    expect(evRes.get('r_ev')[0].effective_score).toBe(0);
+    const ovRes = await evaluationEvidenceQueries.getOverridesByRunIds(['r_ov']);
+    expect(ovRes.get('r_ov')['M1-Q1'].overridden_score).toBe(5);
+    qSpy.mockRestore();
+
+    // GET /api/evaluations: override on known & unknown criteria, doc_id null, uncapped item, and query error fallbacks
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ id: 'vend_br', name: 'Br Co', email: 'br@example.com' });
+    jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValue([
+      { id: 'eval_br_1', vendorId: 'vend_br', overallScore: 6.25, status: 'DISQUALIFIED SUPPLIER', submissionDate: '2026-12-29T10:00:00Z', documents: [], questionBreakdown: [] },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValue(
+      new Map([['eval_br_1', { run_id: 'run_br_1', evaluation_id: 'eval_br_1', rubric_version: 'v1.0', verified_overall_score: 6.25, security_flags: [] }]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockResolvedValueOnce(
+      new Map([
+        [
+          'run_br_1',
+          [
+            {
+              run_id: 'run_br_1',
+              ref_id: 'M1-Q1',
+              module: 'M1',
+              parameter: 'Custom Param',
+              max_weight: 6.25,
+              raw_score: 4,
+              effective_score: 4,
+              weighted_score: 5,
+              match_status: 'VERIFIED_MATCH',
+              document_id: null,
+              capped_by_selection: false,
+            },
+            {
+              run_id: 'run_br_1',
+              ref_id: 'UNKNOWN-REF',
+              module: 'M1',
+              raw_score: null,
+              effective_score: 0,
+              weighted_score: 1.5,
+              match_status: 'NOT_FOUND',
+              document_id: null,
+              capped_by_selection: false,
+            },
+          ],
+        ],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockResolvedValueOnce(
+      new Map([
+        [
+          'run_br_1',
+          {
+            'M1-Q1': { overridden_score: 5, overridden_by: 'admin', override_reason: 'ok', overridden_at: '2026-12-29T11:00:00Z' },
+            'UNKNOWN-REF': { overridden_score: 3, overridden_by: 'admin', override_reason: 'ok', overridden_at: '2026-12-29T11:00:00Z' },
+          },
+        ],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValue(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValue(new Map());
+
+    const vendorApp = createTestApp({ role: 'vendor', email: 'br@example.com', name: 'Br' });
+    const okRes = await request(vendorApp).get('/api/evaluations?limit=20');
+    expect(okRes.status).toBe(200);
+    const items = okRes.body.data[0].evidenceRun.criteria_results;
+    expect(items[0]).toMatchObject({ parameter: 'Commercial Payment Terms', weighted_score: 6.25, storage_available: false, capped_by_selection: false, capped_note: null });
+    expect(items[1]).toMatchObject({ ref_id: 'UNKNOWN-REF', weighted_score: 1.5 });
+    expect(items[1].max_weight).toBeUndefined();
+
+    // Query error catch branches on getEvidenceByRunIds & getOverridesByRunIds
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockRejectedValueOnce(new Error('ev read boom'));
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockRejectedValueOnce(new Error('ov read boom'));
+    const errFallbackRes = await request(vendorApp).get('/api/evaluations?limit=20');
+    expect(errFallbackRes.status).toBe(200);
+    expect(errFallbackRes.body.data[0].evidenceRun.criteria_results).toEqual([]);
+
+    // POST /api/evaluations single-run pre-check fallback when getEvidenceForRun returns []
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'run_empty_ev',
+      rubric_version: 'v1.0',
+      threshold_config_version: 'v1.0',
+      verified_overall_score: 0,
+      status: 'DISQUALIFIED SUPPLIER',
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockResolvedValueOnce([]);
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => ({ ...p, id: 'eval_empty_ev' }));
+    const emptyEvPost = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        id: 'eval_empty_ev',
+        run_id: 'run_empty_ev',
+        documents: [{ name: 'doc.pdf' }],
+        questionBreakdown: [{ refId: 'M1-Q1', score: 2 }],
+      });
+    expect(emptyEvPost.status).toBe(201);
+  });
 });

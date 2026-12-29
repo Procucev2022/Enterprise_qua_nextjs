@@ -64,10 +64,11 @@ const RUBRIC_V1_0 = Object.freeze({
         Object.freeze({ label: 'Net 60+ Days', score: 5 }),
         Object.freeze({ label: 'Net 30 Days', score: 4 }),
         Object.freeze({ label: 'Net 15 Days', score: 2 }),
-        Object.freeze({ label: '100% Advance Payment', score: 0 }),
+        Object.freeze({ label: 'Below 50% Advance Payment', score: 1 }),
+        Object.freeze({ label: '50-100% Advance Payment', score: 0 }),
       ]),
-      keywords: Object.freeze(['payment terms', 'net 60', 'net 45', 'net 30', 'net 15', 'advance payment', 'credit period', 'days credit']),
-      regexes: Object.freeze([/\bnet\s*\d+\b/i, /\b100%\s*advance\b/i, /\bpayment\s+terms?\b/i]),
+      keywords: Object.freeze(['payment terms', 'net 60', 'net 45', 'net 30', 'net 15', 'advance payment', 'credit period', 'days credit', 'advance']),
+      regexes: Object.freeze([/\bnet\s*\d+\b/i, /\b\d{1,3}%\s*advance\b/i, /\badvance\s+payment\b/i, /\bpayment\s+terms?\b/i]),
     }),
     Object.freeze({
       refId: 'M1-Q2',
@@ -92,7 +93,7 @@ const RUBRIC_V1_0 = Object.freeze({
       requiresReferenceField: null,
       allowedOptions: Object.freeze([
         Object.freeze({ label: 'Full DDP / Door Delivery Included', score: 5 }),
-        Object.freeze({ label: 'FOR Destination Only', score: 3 }),
+        Object.freeze({ label: 'FOR Destination Only (No Door Delivery)', score: 3 }),
         Object.freeze({ label: 'Ex-Works Only (Freight Extra)', score: 1 }),
       ]),
       keywords: Object.freeze(['ddp', 'delivered duty paid', 'freight absorbed', 'door delivery', 'freight included', 'for destination', 'ex-works', 'ex works', 'incoterms']),
@@ -180,30 +181,36 @@ const RUBRIC_V1_0 = Object.freeze({
       refId: 'M3-Q1',
       module: 'M3',
       pillarKey: 'quality',
-      parameter: 'ISO 9001:2015 Certification',
+      parameter: 'ISO Certification',
       maxWeight: 5.0,
       requiresReferenceField: null,
       allowedOptions: Object.freeze([
-        Object.freeze({ label: 'ISO 9001:2015 Verified Upload', score: 5 }),
+        Object.freeze({ label: 'ISO Certification Verified Upload', score: 5 }),
         Object.freeze({ label: 'No ISO Quality Certification', score: 0 }),
       ]),
-      keywords: Object.freeze(['iso 9001', 'iso 9001:2015', 'qms', 'quality management system', 'tuv', 'sgs', 'bureau veritas', 'certificate number']),
-      regexes: Object.freeze([/\biso[\s/-]?9001(?::2015)?\b/i, /\bqms\b/i]),
+      keywords: Object.freeze(['iso 9001', 'iso certification', 'iso quality', 'qms', 'quality management system', 'quality certificate', 'tuv', 'sgs', 'bureau veritas', 'certificate number']),
+      regexes: Object.freeze([/\biso[\s/-]?9001(?::\d{4})?\b/i, /\biso\s+(?:quality|certification|cert)\b/i, /\bqms\b/i]),
     }),
     Object.freeze({
       refId: 'M3-Q2',
       module: 'M3',
       pillarKey: 'quality',
-      parameter: 'Defect Rate (PPM History)',
+      parameter: 'Defect Rate (%)',
       maxWeight: 5.0,
       requiresReferenceField: null,
       allowedOptions: Object.freeze([
-        Object.freeze({ label: '< 500 PPM Defect Rate', score: 5 }),
-        Object.freeze({ label: '500 - 1000 PPM', score: 3 }),
-        Object.freeze({ label: '> 1000 PPM', score: 1 }),
+        Object.freeze({ label: '< 0.05% Defect Rate', score: 5 }),
+        Object.freeze({ label: '0.05% - 0.1%', score: 3 }),
+        Object.freeze({ label: '> 0.1%', score: 1 }),
       ]),
-      keywords: Object.freeze(['ppm', 'defect rate', 'rejection rate', 'six sigma', 'parts per million', 'quality yield', 'dppm']),
-      regexes: Object.freeze([/\b\d+(?:\.\d+)?\s*ppm\b/i, /\bdefect\s+rate\b/i, /\bsix\s+sigma\b/i]),
+      keywords: Object.freeze(['defect rate', 'rejection rate', '%', 'ppm', 'six sigma', 'parts per million', 'quality yield', 'dppm']),
+      regexes: Object.freeze([
+        /\b\d+(?:\.\d+)?\s*%\s*(?:defect|rejection)/i,
+        /\b(?:defect|rejection)\s+rate\s*[:=-]?\s*[<>=]?\s*\d+(?:\.\d+)?\s*%/i,
+        /\b\d+(?:\.\d+)?\s*ppm\b/i,
+        /\bdefect\s+rate\b/i,
+        /\bsix\s+sigma\b/i,
+      ]),
     }),
     Object.freeze({
       refId: 'M3-Q3',
@@ -304,14 +311,14 @@ const RUBRIC_V1_0 = Object.freeze({
       pillarKey: 'financial',
       parameter: 'Annual Financial Turnover',
       maxWeight: 2.5,
-      requiresReferenceField: 'target_contract_value_inr',
+      requiresReferenceField: null,
       allowedOptions: Object.freeze([
-        Object.freeze({ label: '>= 3x turnover', score: 5 }),
-        Object.freeze({ label: '1.5x - 3x turnover', score: 3 }),
-        Object.freeze({ label: '< 1.5x turnover', score: 0 }),
+        Object.freeze({ label: 'More than ₹5 Cr', score: 5 }),
+        Object.freeze({ label: '₹1 Cr to ₹5 Cr', score: 3 }),
+        Object.freeze({ label: 'Less than ₹1 Cr', score: 0 }),
       ]),
-      keywords: Object.freeze(['turnover', 'annual revenue', 'gross revenue', 'crore', 'lakh', 'inr', 'audited financial', 'revenue from operations']),
-      regexes: Object.freeze([/\b(?:annual\s+)?turnover\b/i, /\b(?:rs\.?|inr|₹)\s*[\d,.]+\s*(?:cr(?:ore)?s?|lakhs?)?\b/i]),
+      keywords: Object.freeze(['turnover', 'annual revenue', 'gross revenue', 'crore', 'cr', 'lakh', 'lakhs', 'inr', 'audited financial', 'revenue from operations']),
+      regexes: Object.freeze([/\b(?:annual\s+)?turnover\b/i, /\b(?:rs\.?|inr|₹)\s*[\d,.]+\s*(?:cr(?:ore)?s?|lakhs?)?\b/i, /\b[\d,.]+\s*(?:cr(?:ore)?s?|lakhs?)\b/i]),
     }),
     Object.freeze({
       refId: 'M5-Q2',
@@ -472,14 +479,133 @@ function buildPromptRubricCriteria(rubric = getRubric()) {
   }));
 }
 
+const LEGACY_OPTION_ALIASES = Object.freeze({
+  'M1-Q1': Object.freeze({
+    '100% advance payment': Object.freeze({ label: '50-100% Advance Payment', score: 0 }),
+  }),
+  'M1-Q3': Object.freeze({
+    'for destination only': Object.freeze({ label: 'FOR Destination Only (No Door Delivery)', score: 3 }),
+  }),
+  'M3-Q1': Object.freeze({
+    'iso 9001:2015 verified upload': Object.freeze({ label: 'ISO Certification Verified Upload', score: 5 }),
+  }),
+  'M3-Q2': Object.freeze({
+    '< 500 ppm defect rate': Object.freeze({ label: '< 0.05% Defect Rate', score: 5 }),
+    '500 - 1000 ppm': Object.freeze({ label: '0.05% - 0.1%', score: 3 }),
+    '> 1000 ppm': Object.freeze({ label: '> 0.1%', score: 1 }),
+  }),
+  'M5-Q1': Object.freeze({
+    '>= 3x turnover': Object.freeze({ label: 'More than ₹5 Cr', score: 5 }),
+    '1.5x - 3x turnover': Object.freeze({ label: '₹1 Cr to ₹5 Cr', score: 3 }),
+    '< 1.5x turnover': Object.freeze({ label: 'Less than ₹1 Cr', score: 0 }),
+  }),
+});
+
+function normalizeLegacyOptionAlias(refId, rawLabel) {
+  if (!refId || typeof rawLabel !== 'string') return null;
+  const cleaned = rawLabel.replace(/\s*\([^)]*pts?[^)]*\)\s*$/i, '').trim().toLowerCase();
+  const byRef = LEGACY_OPTION_ALIASES[refId];
+  return (byRef && byRef[cleaned]) || null;
+}
+
+function parseAdvancePaymentRawScore(text) {
+  const str = String(text || '');
+  const match = /\b(\d+(?:\.\d+)?)\s*%\s*(?:advance(?:\s+payment)?|upfront)\b/i.exec(str)
+    || /\badvance(?:\s+payment)?\s*(?:of|:|-)?\s*(\d+(?:\.\d+)?)\s*%/i.exec(str);
+  if (!match) return null;
+  const pct = Number(match[1]);
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 100) return null;
+  return pct < 50 ? 1 : 0;
+}
+
+function parseDefectRatePercent(text) {
+  const str = String(text || '');
+  const ppmMatch = /\b(\d+(?:,\d+)*(?:\.\d+)?)\s*ppm\b/i.exec(str);
+  if (ppmMatch) {
+    const ppm = Number(ppmMatch[1].replace(/,/g, ''));
+    if (Number.isFinite(ppm) && ppm >= 0) {
+      return { percent: ppm / 10000, source: 'ppm' };
+    }
+  }
+  const pctMatch =
+    /\b(?:defect|rejection)\s+rate\s*[:=-]?\s*[<>≤≥=]?\s*(\d+(?:\.\d+)?)\s*%/i.exec(str) ||
+    /\b(\d+(?:\.\d+)?)\s*%\s*(?:defect|rejection)/i.exec(str) ||
+    /[<>≤≥=]?\s*(\d+(?:\.\d+)?)\s*%/i.exec(str);
+  if (pctMatch) {
+    const pct = Number(pctMatch[1]);
+    if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+      return { percent: pct, source: 'percent' };
+    }
+  }
+  return null;
+}
+
+function mapDefectPercentToRawScore(percent) {
+  if (!Number.isFinite(percent) || percent < 0) return null;
+  if (percent < 0.05) return 5;
+  if (percent <= 0.1) return 3;
+  return 1;
+}
+
+function parseTurnoverInCrores(text) {
+  const str = String(text || '');
+  const crMatch = /\b(?:₹|rs\.?|inr)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:cr(?:ore)?s?)\b/i.exec(str);
+  if (crMatch) {
+    const val = Number(crMatch[1].replace(/,/g, ''));
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+  const lakhMatch = /\b(?:₹|rs\.?|inr)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:lakhs?|lacs?)\b/i.exec(str);
+  if (lakhMatch) {
+    const val = Number(lakhMatch[1].replace(/,/g, ''));
+    return Number.isFinite(val) && val >= 0 ? val / 100 : null;
+  }
+  const rupeeMatch = /(?:₹|rs\.?|inr)\s*(\d+(?:,\d+)+(?:\.\d+)?|\d{7,}(?:\.\d+)?)/i.exec(str);
+  if (rupeeMatch) {
+    const val = Number(rupeeMatch[1].replace(/,/g, ''));
+    return Number.isFinite(val) && val >= 0 ? val / 10000000 : null;
+  }
+  return null;
+}
+
+function mapTurnoverCroresToRawScore(crores) {
+  if (!Number.isFinite(crores) || crores < 0) return null;
+  if (crores > 5) return 5;
+  if (crores >= 1) return 3;
+  return 0;
+}
+
+
+function formatSelectionCapNote(effectiveWeighted, evidenceWeighted, maxWeight) {
+  const effStr = Number(effectiveWeighted ?? 0).toFixed(2);
+  const evStr = Number(evidenceWeighted ?? 0).toFixed(2);
+  const maxStr = Number(maxWeight ?? 0).toFixed(2);
+  return `Capped at your selection: ${effStr} / ${maxStr} pts (document supports ${evStr} / ${maxStr} pts — update Compliance Option to claim higher).`;
+}
+
+function appendSelectionCapNote(reasoning, capNote) {
+  const base = typeof reasoning === 'string' ? reasoning.trim() : '';
+  if (!capNote) return base;
+  const cleaned = base.replace(/\s*Capped at your selection:.*?update Compliance Option to claim higher\)\.\s*/gi, ' ').trim();
+  return cleaned ? `${cleaned} ${capNote}` : capNote;
+}
+
 module.exports = {
   DEFAULT_RUBRIC_VERSION,
   DEFAULT_THRESHOLD_CONFIG_VERSION,
   RUBRICS,
   THRESHOLD_CONFIGS,
+  LEGACY_OPTION_ALIASES,
   getRubric,
   listRubricVersions,
   getThresholdConfig,
   resolveQualificationStatus,
   buildPromptRubricCriteria,
+  normalizeLegacyOptionAlias,
+  parseAdvancePaymentRawScore,
+  parseDefectRatePercent,
+  mapDefectPercentToRawScore,
+  parseTurnoverInCrores,
+  mapTurnoverCroresToRawScore,
+  formatSelectionCapNote,
+  appendSelectionCapNote,
 };
