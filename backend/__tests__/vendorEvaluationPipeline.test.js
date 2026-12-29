@@ -1114,53 +1114,74 @@ describe('Vendor Evaluation 3-Stage Pipeline — 12 Golden Fixture Scenarios', (
     expect(slowRes.manual_review_required).toBe(true);
   });
 
-  test('regression: M2-Q4 accepts valid prajwal Solutions 24/7 SLA even with 0pt self-claim, while EuropeanaLocal/RFQ/blank/notice/wrong-company return 0', async () => {
+  test('regression: M2-Q4 verifies valid prajwal Solutions 24/7 SLA (capped at 0pt self-claim, full 3.75 when selected), while EuropeanaLocal/RFQ/blank/notice/wrong-company return 0', async () => {
     const prajwalProfile = {
       legal_name: 'prajwal Solutions',
       gstin: '27AAACK3921P1Z9',
       email: 'prajwal.karakoon@procucev.com',
     };
 
-    // 1. Valid M2-Q4 support policy for prajwal Solutions passes even when dropdown is 0 (No Post-Sales Support)
+    // 1. Valid M2-Q4 support policy for prajwal Solutions verifies (NOT IRRELEVANT_DOCUMENT)
+    //    and is strictly capped at the vendor's 0pt self-claim until Compliance Option is raised
     const validSupportChunk = makeChunk({
       document_id: 'doc_prajwal_support',
       filename: 'prajwal_24x7_support_sla.pdf',
       text: 'prajwal Solutions (GSTIN: 27AAACK3921P1Z9). 24/7 On-Site Engineering Support SLA: 2-hour response time, escalation manager +91-80-12345678.',
       extraction_status: 'OK',
     });
-    const validRes = await runEvaluationPipeline({
+    const prajwalLlm = async () => ({
+      model: 'mock-gemini',
+      data: {
+        vendor_identity: { identity_status: 'MATCHED' },
+        extracted_facts: [],
+        criteria_results: [
+          {
+            ref_id: 'M2-Q4',
+            module: 'M2',
+            raw_score: 5,
+            match_status: 'VERIFIED_MATCH',
+            confidence: 'HIGH',
+            doc_type: 'VENDOR_POLICY',
+            document_id: 'doc_prajwal_support',
+            filename: 'prajwal_24x7_support_sla.pdf',
+            unit_ref: '1',
+            evidence_quote: '24/7 On-Site Engineering Support SLA: 2-hour response time',
+          },
+        ],
+        security_flags: [],
+      },
+    });
+    const validCappedRes = await runEvaluationPipeline({
       chunks: [validSupportChunk],
       vendorProfile: prajwalProfile,
       selfScores: { 'M2-Q4': 0 },
       targetRefByDocId: { doc_prajwal_support: 'M2-Q4' },
       restrictToTargetedCriteria: true,
       currentDate: '2026-12-28',
-      llmRunner: async () => ({
-        model: 'mock-gemini',
-        data: {
-          vendor_identity: { identity_status: 'MATCHED' },
-          extracted_facts: [],
-          criteria_results: [
-            {
-              ref_id: 'M2-Q4',
-              module: 'M2',
-              raw_score: 5,
-              match_status: 'VERIFIED_MATCH',
-              confidence: 'HIGH',
-              doc_type: 'VENDOR_POLICY',
-              document_id: 'doc_prajwal_support',
-              filename: 'prajwal_24x7_support_sla.pdf',
-              unit_ref: '1',
-              evidence_quote: '24/7 On-Site Engineering Support SLA: 2-hour response time',
-            },
-          ],
-          security_flags: [],
-        },
-      }),
+      llmRunner: prajwalLlm,
+    });
+    const validCappedM2Q4 = validCappedRes.criteria_results.find((c) => c.ref_id === 'M2-Q4');
+    expect(validCappedM2Q4.match_status).toBe('VERIFIED_MATCH');
+    expect(validCappedM2Q4.evidence_raw_score).toBe(5);
+    expect(validCappedM2Q4.effective_score).toBe(0);
+    expect(validCappedM2Q4.weighted_score).toBe(0);
+    expect(validCappedM2Q4.capped_by_selection).toBe(true);
+    expect(validCappedM2Q4.capped_note).toContain('Capped at your selection: 0.00 / 3.75 pts (document supports 3.75 / 3.75 pts');
+    expect(validCappedRes.verified_overall_score).toBe(0);
+
+    const validRes = await runEvaluationPipeline({
+      chunks: [validSupportChunk],
+      vendorProfile: prajwalProfile,
+      selfScores: { 'M2-Q4': 5 },
+      targetRefByDocId: { doc_prajwal_support: 'M2-Q4' },
+      restrictToTargetedCriteria: true,
+      currentDate: '2026-12-28',
+      llmRunner: prajwalLlm,
     });
     const validM2Q4 = validRes.criteria_results.find((c) => c.ref_id === 'M2-Q4');
     expect(validM2Q4.match_status).toBe('VERIFIED_MATCH');
     expect(validM2Q4.weighted_score).toBe(3.75);
+    expect(validM2Q4.capped_by_selection).toBe(false);
     expect(validRes.verified_overall_score).toBe(3.75);
 
     // 2. Third-party EuropeanaLocal "Technical support.pdf" (no vendor ID, no 24/7 SLA) stays IRRELEVANT_DOCUMENT (0 pts)
@@ -1326,5 +1347,141 @@ describe('Vendor Evaluation 3-Stage Pipeline — 12 Golden Fixture Scenarios', (
     expect(pipelineRes.security_flag_details.every((e) => e.document_id === 'doc_qa' && e.filename === 'qa_bug_report.pdf')).toBe(true);
     expect(pipelineRes.verified_overall_score).toBe(0);
     expect(pipelineRes.manual_review_required).toBe(true);
+  });
+
+  test('scores M1-Q1 100% Advance Payment (raw 1) at 1.25 / 6.25 ONLY when verified, and still 0 when unverified/unrelated/blank', async () => {
+    const rubric = getRubric('v1.0');
+    const m1q1Crit = rubric.criteria.find((c) => c.refId === 'M1-Q1');
+    expect(m1q1Crit.allowedOptions.find((o) => o.label === '100% Advance Payment').score).toBe(1);
+
+    const advanceChunk = makeChunk({
+      document_id: 'doc_adv',
+      filename: 'advance_terms.pdf',
+      text: 'Apex Precision Engineering Pvt Ltd GSTIN 29AABCA1234F1Z5 Payment terms: 100% Advance Payment required.',
+    });
+
+    const verifiedAdvance = await runEvaluationPipeline({
+      chunks: [advanceChunk],
+      vendorProfile: BASE_VENDOR,
+      selfScores: { 'M1-Q1': 1 },
+      currentDate: '2026-12-29',
+      llmRunner: async () => ({
+        model: 'mock-gemini',
+        data: {
+          vendor_identity: { identity_status: 'MATCHED' },
+          extracted_facts: [],
+          criteria_results: [
+            {
+              ref_id: 'M1-Q1',
+              module: 'M1',
+              raw_score: 1,
+              selected_option: '100% Advance Payment',
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              doc_authority: 'VENDOR_POLICY',
+              document_id: 'doc_adv',
+              filename: 'advance_terms.pdf',
+              unit_ref: '1',
+              evidence_quote: '100% Advance Payment required',
+              reasoning: 'Verified 100% advance payment terms.',
+            },
+          ],
+          security_flags: [],
+        },
+      }),
+    });
+    const m1q1Ok = verifiedAdvance.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(m1q1Ok.match_status).toBe('VERIFIED_MATCH');
+    expect(m1q1Ok.weighted_score).toBe(1.25);
+    expect(verifiedAdvance.verified_overall_score).toBe(1.25);
+
+    // Missing / blank / unrelated / wrong-company remain strictly 0 pts even if vendor selected 1
+    for (const status of ['NOT_FOUND', 'EMPTY_FILE', 'IRRELEVANT_DOCUMENT', 'WRONG_DOCUMENT_TYPE', 'IDENTITY_MISMATCH']) {
+      const scoredZero = scoreEvaluationRun({
+        rubric,
+        criteriaEvidence: [
+          { ref_id: 'M1-Q1', module: 'M1', raw_score: status === 'NOT_FOUND' ? null : 1, match_status: status, confidence: 'LOW' },
+        ],
+        selfScores: { 'M1-Q1': 1 },
+      });
+      expect(scoredZero.criteria_results.find((c) => c.ref_id === 'M1-Q1').weighted_score).toBe(0);
+    }
+  });
+
+  test('caps awarded score strictly at self-claimed Compliance Option, preserves uncapped evidence_raw_score, attaches non-fatal note, and keeps manual overrides unrestricted', () => {
+    const rubric = getRubric('v1.0');
+    const capped = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        {
+          ref_id: 'M1-Q1',
+          module: 'M1',
+          raw_score: 4,
+          match_status: 'VERIFIED_MATCH',
+          confidence: 'HIGH',
+          reasoning: 'Matched Net 30 Days.',
+        },
+      ],
+      selfScores: { 'M1-Q1': 2 },
+    });
+    const m1q1 = capped.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(m1q1.match_status).toBe('VERIFIED_MATCH');
+    expect(m1q1.evidence_raw_score).toBe(4);
+    expect(m1q1.raw_score).toBe(4);
+    expect(m1q1.effective_score).toBe(2);
+    expect(m1q1.weighted_score).toBe(2.5);
+    expect(m1q1.capped_by_selection).toBe(true);
+    expect(m1q1.capped_note).toBe(
+      'Capped at your selection: 2.50 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).'
+    );
+    expect(m1q1.reasoning).toContain(m1q1.capped_note);
+    expect(capped.verified_overall_score).toBe(2.5);
+
+    // Re-scoring idempotently does not duplicate capped note even with decimals
+    const rescored = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [m1q1],
+      selfScores: { 'M1-Q1': 2 },
+    });
+    const m1q1Again = rescored.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(m1q1Again.reasoning.match(/Capped at your selection:/g)).toHaveLength(1);
+
+    // Raising selection above verified proof stays capped at proof (never inflates)
+    const raised = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [m1q1],
+      selfScores: { 'M1-Q1': 5 },
+    });
+    const m1q1Raised = raised.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(m1q1Raised.effective_score).toBe(4);
+    expect(m1q1Raised.weighted_score).toBe(5);
+    expect(m1q1Raised.capped_by_selection).toBe(false);
+
+    // Admin/CM manual override remains unrestricted even when selfScores is lower
+    const overridden = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [m1q1],
+      selfScores: { 'M1-Q1': 2 },
+      overridesByRefId: {
+        'M1-Q1': {
+          overridden_score: 5,
+          overridden_by: 'admin@procucev.com',
+          override_reason: 'Approved executive addendum',
+          overridden_at: '2026-12-29T10:00:00Z',
+        },
+      },
+    });
+    const m1q1Override = overridden.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(m1q1Override.effective_score).toBe(5);
+    expect(m1q1Override.weighted_score).toBe(6.25);
+    expect(m1q1Override.capped_by_selection).toBe(false);
+    expect(m1q1Override.capped_note).toBeNull();
+
+    // Registry helper edge branches (defaults, empty capNote, non-string reasoning)
+    const { formatSelectionCapNote, appendSelectionCapNote } = require('../src/config/evaluationRubricRegistry');
+    expect(buildPromptRubricCriteria()).toHaveLength(24);
+    expect(formatSelectionCapNote(undefined, null, undefined)).toContain('0.00 / 0.00 pts');
+    expect(appendSelectionCapNote('Existing note', '')).toBe('Existing note');
+    expect(appendSelectionCapNote(null, 'Cap note')).toBe('Cap note');
   });
 });

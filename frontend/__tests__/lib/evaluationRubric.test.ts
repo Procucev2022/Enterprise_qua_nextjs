@@ -50,14 +50,34 @@ describe('evaluationRubric', () => {
     expect(half.isAmber).toBe(true);
     expect(half.tooltip).toContain('Your Selection: N/A');
 
+    const capped = formatVerifiedMatchBadge({
+      weightedScore: 2.5,
+      maxWeight: 6.25,
+      rawScore: 4,
+      evidenceRawScore: 4,
+      selfClaimedScore: 2,
+      isContradiction: true,
+    });
+    expect(capped.label).toBe('Verified · 40% Match');
+    expect(capped.isAmber).toBe(true);
+    expect(capped.tooltip).toBe(
+      'Capped at your selection: 2.50 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).'
+    );
+
     const noWeight = formatVerifiedMatchBadge({ weightedScore: 0, maxWeight: 0, rawScore: null, isContradiction: false });
     expect(noWeight.label).toBe('Verified');
     expect(noWeight.isAmber).toBe(false);
   });
 
-  test('provides requiredDetails hints for all 24 criteria and formats rejection tooltips', () => {
+  test('provides neutral related document data hints for all 24 criteria and formats rejection tooltips', () => {
     expect(Object.keys(CRITERION_REQUIRED_DETAILS)).toHaveLength(24);
-    expect(REQUIRED_EVIDENCE_UPLOAD_HINT).toContain('company name/GSTIN');
+    const forbiddenPattern = /\b(pan|gst|gstin)\b|required document|required details/i;
+    expect(REQUIRED_EVIDENCE_UPLOAD_HINT).toContain('related document data');
+    expect(REQUIRED_EVIDENCE_UPLOAD_HINT).not.toMatch(forbiddenPattern);
+    for (const hint of Object.values(CRITERION_REQUIRED_DETAILS)) {
+      expect(hint).toContain('related document data');
+      expect(hint).not.toMatch(forbiddenPattern);
+    }
     expect(getCriterionRequiredDetails('M1-Q1')).toContain('payment credit days/terms');
     expect(getCriterionRequiredDetails('M2-Q4')).toContain('support hours');
     expect(getCriterionRequiredDetails('M2-Q4')).toContain('SLA/response time');
@@ -83,6 +103,7 @@ describe('evaluationRubric', () => {
     expect(formatComplianceOptionLabel('FOR Destination Only (3 pts)', 3, 6.25)).toBe('FOR Destination Only (3.75 pts)');
     expect(formatComplianceOptionLabel('Net 15 Days (2 pts)', 2, 6.25)).toBe('Net 15 Days (2.50 pts)');
     expect(formatComplianceOptionLabel('0% / No Volume Discount (1 pt)', 1, 6.25)).toBe('0% / No Volume Discount (1.25 pts)');
+    expect(formatComplianceOptionLabel('100% Advance Payment (1 pt)', 1, 6.25)).toBe('100% Advance Payment (1.25 pts)');
     expect(formatComplianceOptionLabel('100% Advance Payment (0 pts)', 0, 6.25)).toBe('100% Advance Payment (0 pts)');
     expect(formatComplianceOptionLabel('Yes (Fixed 12 Months - 5 pts)', 5, 6.25)).toBe('Yes (Fixed 12 Months - 6.25 pts)');
     expect(formatComplianceOptionLabel('No (Variable Pricing - 1 pt)', 1, 6.25)).toBe('No (Variable Pricing - 1.25 pts)');

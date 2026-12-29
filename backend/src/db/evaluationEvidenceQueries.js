@@ -14,6 +14,13 @@ const {
   ACCOUNT_DOCUMENT_MAX_BYTES,
   RFQ_ATTACHMENT_CONFIG,
 } = require('../config/constants');
+const {
+  getRubric,
+  getThresholdConfig,
+  resolveQualificationStatus,
+  formatSelectionCapNote,
+  appendSelectionCapNote,
+} = require('../config/evaluationRubricRegistry');
 
 const EVALUATION_DOCUMENT_STORAGE_CONFIG = Object.freeze({
   STORAGE_DIR: process.env.EVALUATION_DOCUMENT_DIR || 'uploads/evaluation-documents',
@@ -65,11 +72,26 @@ function normalizeRunRow(row) {
 
 function normalizeEvidenceRow(row) {
   if (!row) return null;
+  const rawScore = row.raw_score === null || row.raw_score === undefined ? null : Number(row.raw_score);
+  const selfClaimedScore =
+    row.self_claimed_score === null || row.self_claimed_score === undefined
+      ? null
+      : Number(row.self_claimed_score);
+  const hasValidAi = rawScore !== null && Number.isFinite(rawScore) && !ZERO_SCORE_STATUSES_DB.has(row.match_status);
+  const hasValidSelf = selfClaimedScore !== null && Number.isFinite(selfClaimedScore);
+  const cappedBySelection = Boolean(hasValidAi && hasValidSelf && rawScore > selfClaimedScore);
+  const effectiveScore = hasValidAi
+    ? (cappedBySelection ? Math.max(0, Math.min(rawScore, selfClaimedScore)) : rawScore)
+    : 0;
   return {
     run_id: row.run_id,
     ref_id: row.ref_id,
     module: row.module,
-    raw_score: row.raw_score === null || row.raw_score === undefined ? null : Number(row.raw_score),
+    raw_score: rawScore,
+    evidence_raw_score: hasValidAi ? rawScore : null,
+    effective_score: effectiveScore,
+    capped_by_selection: cappedBySelection,
+    capped_note: null,
     weighted_score: Number(row.weighted_score ?? 0),
     selected_option: row.selected_option || null,
     extracted_value: row.extracted_value || null,
@@ -85,10 +107,7 @@ function normalizeEvidenceRow(row) {
     expiry_date: row.expiry_date || null,
     conflict_notes: row.conflict_notes || null,
     reasoning: row.reasoning || '',
-    self_claimed_score:
-      row.self_claimed_score === null || row.self_claimed_score === undefined
-        ? null
-        : Number(row.self_claimed_score),
+    self_claimed_score: hasValidSelf ? selfClaimedScore : null,
     is_contradiction: toBool(row.is_contradiction),
     created_at: row.created_at || null,
   };
@@ -351,6 +370,48 @@ async function getLatestRunsByEvaluationIds(evaluationIds = []) {
   return map;
 }
 
+async function getEvidenceByRunIds(runIds = []) {
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(runIds);
+  if (uniqueIds.length === 0) return new Map();
+
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
+  const sql = `SELECT * FROM vendor_evaluation_evidence WHERE run_id IN (${placeholders}) ORDER BY ref_id ASC`;
+  const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
+
+  const map = new Map();
+  for (const row of res?.rows || []) {
+    const normalized = normalizeEvidenceRow(row);
+    if (!normalized || !normalized.run_id) continue;
+    const list = map.get(normalized.run_id) || [];
+    list.push(normalized);
+    map.set(normalized.run_id, list);
+  }
+  return map;
+}
+
+async function getOverridesByRunIds(runIds = []) {
+  if (!pool.hasStorage()) return new Map();
+  const uniqueIds = normalizeEvaluationIdBatch(runIds);
+  if (uniqueIds.length === 0) return new Map();
+
+  const placeholders = buildStaticInPlaceholders(uniqueIds.length);
+  const sql = `SELECT * FROM vendor_evaluation_overrides WHERE run_id IN (${placeholders}) ORDER BY overridden_at DESC, id DESC`;
+  const res = await pool.query(sql, uniqueIds, { d1: true, d1Text: sql });
+
+  const map = new Map();
+  for (const row of res?.rows || []) {
+    const normalized = normalizeOverrideRow(row);
+    if (!normalized || !normalized.run_id) continue;
+    const byRef = map.get(normalized.run_id) || {};
+    if (!byRef[normalized.ref_id]) {
+      byRef[normalized.ref_id] = normalized;
+    }
+    map.set(normalized.run_id, byRef);
+  }
+  return map;
+}
+
 async function getEvidenceForRun(runId) {
   if (!pool.hasStorage() || !runId) return [];
   const sql = `SELECT * FROM vendor_evaluation_evidence WHERE run_id = $1 ORDER BY ref_id ASC`;
@@ -561,35 +622,76 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
     WHERE run_id = $2 AND (evaluation_id IS NULL OR evaluation_id = $1)`;
   await pool.query(updateDocsSql, [evaluationId, runId], { d1: true, d1Text: updateDocsSql });
 
-  // Recompute contradiction flags deterministically from submitted self-scores vs server-stored AI raw_scores
+  // Recompute contradiction flags & selection-capped weighted scores deterministically
+  // from submitted self-scores vs server-stored uncapped AI raw_scores
   let contradictionCount = run.contradiction_count;
   let manualReviewRequired = run.manual_review_required;
+  let verifiedOverallScore = run.verified_overall_score;
+  let indicatorScoreFoundOnly = run.indicator_score_found_only;
+  let status = run.status;
   if (submittedSelfScores && typeof submittedSelfScores === 'object' && Object.keys(submittedSelfScores).length > 0) {
+    const rubric = getRubric(run.rubric_version);
+    const thresholdConfig = getThresholdConfig(run.threshold_config_version);
+    const criteriaByRef = new Map((rubric?.criteria || []).map((c) => [c.refId, c]));
     const evidenceRows = await getEvidenceForRun(runId);
     contradictionCount = 0;
+    let totalWeighted = 0;
+    let foundMaxWeight = 0;
+    let foundWeighted = 0;
     for (const ev of evidenceRows) {
+      const criterion = criteriaByRef.get(ev.ref_id);
+      const maxWeight = criterion ? Number(criterion.maxWeight) : 0;
       const rawSelf = submittedSelfScores[ev.ref_id];
       const selfNum = rawSelf !== undefined && rawSelf !== null && rawSelf !== '' ? Number(rawSelf) : null;
       const rawAi = ev.raw_score !== undefined && ev.raw_score !== null && ev.raw_score !== '' ? Number(ev.raw_score) : null;
       const hasValidSelf = selfNum !== null && Number.isFinite(selfNum);
       const hasValidAi = rawAi !== null && Number.isFinite(rawAi);
+      const isScoringStatus = hasValidAi && !ZERO_SCORE_STATUSES_DB.has(ev.match_status);
       const isContra =
         hasValidSelf &&
         ((hasValidAi && selfNum !== rawAi) ||
           (!hasValidAi && selfNum > 0 && ZERO_SCORE_STATUSES_DB.has(ev.match_status)));
       if (isContra) contradictionCount += 1;
-      const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2 WHERE run_id = $3 AND ref_id = $4`;
+
+      const isCapped = Boolean(isScoringStatus && hasValidSelf && rawAi > selfNum);
+      const effectiveRaw = isScoringStatus
+        ? (isCapped ? Math.max(0, Math.min(rawAi, selfNum)) : rawAi)
+        : 0;
+      const cappedWeighted = maxWeight > 0
+        ? Math.round(((effectiveRaw / 5) * maxWeight + Number.EPSILON) * 100) / 100
+        : Number(ev.weighted_score ?? 0);
+      const evidenceWeighted = maxWeight > 0 && isScoringStatus
+        ? Math.round(((rawAi / 5) * maxWeight + Number.EPSILON) * 100) / 100
+        : cappedWeighted;
+      const nextReasoning = isCapped && maxWeight > 0
+        ? appendSelectionCapNote(ev.reasoning, formatSelectionCapNote(cappedWeighted, evidenceWeighted, maxWeight))
+        : (ev.reasoning || '');
+
+      if (isScoringStatus || ev.match_status === 'NEGATION_OR_LOW_TIER' || ev.match_status === 'CONFLICTING_DOCS') {
+        foundWeighted += cappedWeighted;
+        foundMaxWeight += maxWeight;
+      }
+      totalWeighted += cappedWeighted;
+
+      const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2, weighted_score = $3, reasoning = $4 WHERE run_id = $5 AND ref_id = $6`;
       await pool.query(
         updateEvSql,
-        [hasValidSelf ? selfNum : null, isContra ? 1 : 0, runId, ev.ref_id],
+        [hasValidSelf ? selfNum : null, isContra ? 1 : 0, cappedWeighted, nextReasoning, runId, ev.ref_id],
         { d1: true, d1Text: updateEvSql }
       );
     }
+    if (evidenceRows.length > 0 && criteriaByRef.size > 0) {
+      verifiedOverallScore = Math.round((totalWeighted + Number.EPSILON) * 100) / 100;
+      indicatorScoreFoundOnly = foundMaxWeight > 0
+        ? Math.round(((foundWeighted / foundMaxWeight) * 100 + Number.EPSILON) * 100) / 100
+        : null;
+      status = resolveQualificationStatus(verifiedOverallScore, thresholdConfig).status;
+    }
     manualReviewRequired = Boolean(manualReviewRequired || contradictionCount > 0);
-    const updateCountsSql = `UPDATE vendor_evaluation_runs SET contradiction_count = $1, manual_review_required = $2 WHERE run_id = $3`;
+    const updateCountsSql = `UPDATE vendor_evaluation_runs SET contradiction_count = $1, manual_review_required = $2, verified_overall_score = $3, indicator_score_found_only = $4, status = $5 WHERE run_id = $6`;
     await pool.query(
       updateCountsSql,
-      [contradictionCount, manualReviewRequired ? 1 : 0, runId],
+      [contradictionCount, manualReviewRequired ? 1 : 0, verifiedOverallScore, indicatorScoreFoundOnly, status, runId],
       { d1: true, d1Text: updateCountsSql }
     );
   }
@@ -599,6 +701,9 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
     run: {
       ...run,
       evaluation_id: evaluationId,
+      verified_overall_score: verifiedOverallScore,
+      indicator_score_found_only: indicatorScoreFoundOnly,
+      status,
       contradiction_count: contradictionCount,
       manual_review_required: manualReviewRequired,
     },
@@ -880,6 +985,8 @@ module.exports = {
   getRunById,
   getLatestRunForEvaluation,
   getLatestRunsByEvaluationIds,
+  getEvidenceByRunIds,
+  getOverridesByRunIds,
   getEvidenceForRun,
   getLatestOverridesForRun,
   insertEvidenceOverride,

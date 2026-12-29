@@ -1029,6 +1029,9 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       );
       fireEvent.click(screen.getByRole('button', { name: /Done/i }));
 
+      // Select matching Net 60+ (5) on M1-Q1 so uncapped proof (5 -> +6.25 / 6.25) is awarded
+      fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '5' } });
+
       // Attach files on M1-Q1 and M1-Q2 so badges render Verified / Rejected cleanly after scan
       const fileInputs = document.querySelectorAll('input[type="file"]');
       fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF'], 'terms.pdf', { type: 'application/pdf' })] } });
@@ -1042,7 +1045,45 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       expect(screen.queryByText(/Differs from Answer/i)).not.toBeInTheDocument();
       expect(screen.getAllByText('Unrelated File').length).toBeGreaterThan(0);
 
-      // Re-scan with verified_overall_score >= 80 to cover emerald banner threshold + verified without quote / rejected without reasoning fallbacks
+      // Re-scan with verified criteria summing to 85% (override unrestricted) to cover emerald banner threshold + override branch in liveAnalysisRun
+      const highOverrideCriteria = [
+        { ref_id: 'M1-Q1', module: 'M1', max_weight: 6.25 },
+        { ref_id: 'M1-Q2', module: 'M1', max_weight: 6.25 },
+        { ref_id: 'M1-Q3', module: 'M1', max_weight: 6.25 },
+        { ref_id: 'M1-Q4', module: 'M1', max_weight: 6.25 },
+        { ref_id: 'M3-Q1', module: 'M3', max_weight: 5 },
+        { ref_id: 'M3-Q2', module: 'M3', max_weight: 5 },
+        { ref_id: 'M3-Q3', module: 'M3', max_weight: 5 },
+        { ref_id: 'M3-Q4', module: 'M3', max_weight: 5 },
+        { ref_id: 'M4-Q1', module: 'M4', max_weight: 5 },
+        { ref_id: 'M4-Q2', module: 'M4', max_weight: 5 },
+        { ref_id: 'M4-Q3', module: 'M4', max_weight: 5 },
+        { ref_id: 'M4-Q4', module: 'M4', max_weight: 5 },
+        { ref_id: 'M5-Q1', module: 'M5', max_weight: 2.5 },
+        { ref_id: 'M5-Q2', module: 'M5', max_weight: 2.5 },
+        { ref_id: 'M5-Q3', module: 'M5', max_weight: 2.5 },
+        { ref_id: 'M5-Q4', module: 'M5', max_weight: 2.5 },
+        { ref_id: 'M6-Q1', module: 'M6', max_weight: 2.5 },
+        { ref_id: 'M6-Q2', module: 'M6', max_weight: 2.5 },
+        { ref_id: 'M6-Q3', module: 'M6', max_weight: 2.5 },
+        { ref_id: 'M6-Q4', module: 'M6', max_weight: 2.5 },
+      ].map((c) => ({
+        ...c,
+        raw_score: 5,
+        weighted_score: c.max_weight,
+        match_status: 'VERIFIED_MATCH',
+        confidence: 'HIGH',
+        evidence_quote: null,
+        quote_verified: true,
+        reasoning: '',
+        is_contradiction: false,
+        override: {
+          overridden_score: 5,
+          overridden_by: 'admin@procucev.com',
+          override_reason: 'Executive approval',
+          overridden_at: '2026-12-29T10:00:00Z',
+        },
+      }));
       (global.fetch as jest.Mock).mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -1055,39 +1096,14 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
             threshold_config_version: 'v1.0',
             identity_status: 'MATCHED',
             verified_overall_score: 85,
-            indicator_score_found_only: 85,
-            evidence_coverage_pct: 100,
+            indicator_score_found_only: 100,
+            evidence_coverage_pct: 83.33,
             status: 'PREFERRED ENTERPRISE SUPPLIER',
             contradiction_count: 0,
             conflict_count: 0,
             security_flags: [],
             manual_review_required: false,
-            criteria_results: [
-              {
-                ref_id: 'M1-Q1',
-                module: 'M1',
-                raw_score: 5,
-                weighted_score: 6.25,
-                match_status: 'VERIFIED_MATCH',
-                confidence: 'HIGH',
-                evidence_quote: null,
-                quote_verified: true,
-                reasoning: '',
-                is_contradiction: false,
-              },
-              {
-                ref_id: 'M1-Q2',
-                module: 'M1',
-                raw_score: null,
-                weighted_score: 0,
-                match_status: 'NOT_FOUND',
-                confidence: 'LOW',
-                evidence_quote: null,
-                quote_verified: false,
-                reasoning: '',
-                is_contradiction: false,
-              },
-            ],
+            criteria_results: highOverrideCriteria,
             uploaded_documents: [],
           },
         }),
@@ -1225,6 +1241,9 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         </>
       );
       await waitForFormLoaded();
+
+      // Select matching Net 30 (4) on M1-Q1 so verified raw 4 scores +5.00 / 6.25
+      fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '4' } });
 
       const fileInputs = document.querySelectorAll('input[type="file"]');
       // Trigger first scan on M1-Q1 and wait until the request is actually in flight
@@ -1399,6 +1418,8 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
           },
         }),
       });
+      // Select matching option on M1-Q3 (5) so merged top upload scores +6.25 / 6.25 (6%)
+      fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '5' } });
       const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
       fireEvent.change(multiInput, { target: { files: [new File(['%PDF'], 'top.pdf', { type: 'application/pdf' })] } });
       await waitFor(() => {
@@ -1743,6 +1764,12 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
       await waitForFormLoaded();
 
+      // Select matching Compliance Options (4, 5, 5) on M1-Q1..M1-Q3 so proof scores 93.3% (17.5%)
+      const m1Selects = screen.getAllByRole('combobox');
+      fireEvent.change(m1Selects[0], { target: { value: '4' } });
+      fireEvent.change(m1Selects[1], { target: { value: '5' } });
+      fireEvent.change(m1Selects[2], { target: { value: '5' } });
+
       const fileInputs = document.querySelectorAll('input[type="file"]');
       fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF 1'], '01_M1-Q1_Payment.pdf', { type: 'application/pdf' })] } });
       fireEvent.change(fileInputs[2], { target: { files: [new File(['%PDF 2'], '02_M1-Q2_Fixed.pdf', { type: 'application/pdf' })] } });
@@ -1918,6 +1945,12 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       fireEvent.click(screen.getByRole('button', { name: /View Detailed Report/i }));
       expect(screen.getByTestId('detailed-report-reviews')).toHaveTextContent('Verified signed Net 60 PDF');
       fireEvent.click(screen.getByRole('button', { name: /Close Report/i }));
+
+      // Select matching Compliance Options (5, 5, 5) on M1-Q2..M1-Q4 so verified proof isn't capped below 80%/60%
+      const m1Opts = screen.getAllByRole('combobox');
+      fireEvent.change(m1Opts[1], { target: { value: '5' } });
+      fireEvent.change(m1Opts[2], { target: { value: '5' } });
+      fireEvent.change(m1Opts[3], { target: { value: '5' } });
 
       // Single-row <95% match triggers 10-second floating note with exact copy
       const fileInputs = document.querySelectorAll('input[type="file"]');
@@ -2169,10 +2202,25 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
       await waitForFormLoaded();
 
-      // Upload bar inline hint + M1-Q1 Parameter cell tooltip/info icon
-      expect(screen.getByTestId('upload-required-details-hint')).toHaveTextContent(/company name\/GSTIN/i);
-      const m1q1Hint = screen.getByTestId('required-details-M1-Q1');
+      // Upload bar inline hint removed; neutral subtitle is one clean line; M1-Q1 Parameter cell tooltip has NO ? icon or · 6.25p suffix
+      expect(screen.queryByTestId('upload-required-details-hint')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Required details:/i)).not.toBeInTheDocument();
+      expect(
+        screen.getByText('Upload PDF, Word, Excel, image, CSV, text, or email files (max 25 MB each).')
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId('required-details-M1-Q1')).not.toBeInTheDocument();
+      expect(screen.queryByText(/· 6\.25p/)).not.toBeInTheDocument();
+      const m1q1Hint = screen.getByTestId('parameter-hint-M1-Q1');
+      expect(m1q1Hint).toHaveAttribute('title', expect.stringContaining('related document data'));
       expect(m1q1Hint).toHaveAttribute('title', expect.stringContaining('payment credit days/terms'));
+      expect(m1q1Hint.getAttribute('title')).not.toMatch(/\b(pan|gst|gstin)\b|required document|required details/i);
+
+      // Rebalanced <colgroup> widths match 4% / 6% / 14% / 19% / 25% / 24% / 8%
+      const colClasses = Array.from(document.querySelectorAll('table colgroup col')).map((el) => el.className);
+      expect(colClasses).toEqual(['w-[4%]', 'w-[6%]', 'w-[14%]', 'w-[19%]', 'w-[25%]', 'w-[24%]', 'w-[8%]']);
+
+      // Select Net 60+ (5) on M1-Q1 so proof raw 4 awards +5.00 / 6.25 (5%) AND triggers 1 Mismatch (5 vs 4)
+      fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '5' } });
 
       // Attach verified file on M1-Q1 (triggers <95% floating note too) and failing file on M1-Q2
       const fileInputs = document.querySelectorAll('input[type="file"]');
@@ -2210,10 +2258,12 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
 
       // Switch to Module 2, check M2-Q4 requiredDetails hint & rejected Unrelated File badge tooltip
       fireEvent.click(screen.getAllByRole('button', { name: /Technical Capabilities/i })[0]);
-      const m2q4Hint = screen.getByTestId('required-details-M2-Q4');
+      const m2q4Hint = screen.getByTestId('parameter-hint-M2-Q4');
+      expect(m2q4Hint).toHaveAttribute('title', expect.stringContaining('related document data'));
       expect(m2q4Hint).toHaveAttribute('title', expect.stringContaining('support hours'));
       expect(m2q4Hint).toHaveAttribute('title', expect.stringContaining('SLA/response time'));
       expect(m2q4Hint).toHaveAttribute('title', expect.stringContaining('escalation contacts'));
+      expect(m2q4Hint.getAttribute('title')).not.toMatch(/\b(pan|gst|gstin)\b|required document|required details/i);
 
       const m2FileInputs = document.querySelectorAll('input[type="file"]');
       fireEvent.change(m2FileInputs[4], { target: { files: [new File(['%PDF ts'], 'Technical support.pdf', { type: 'application/pdf' })] } });
@@ -2282,6 +2332,11 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
       });
 
+      // Select matching Compliance Options on M2-Q1 (5) and M2-Q2 (5) so proof raw 4 awards +3.00 / 3.75
+      const m2Selects = screen.getAllByRole('combobox');
+      fireEvent.change(m2Selects[0], { target: { value: '5' } });
+      fireEvent.change(m2Selects[1], { target: { value: '5' } });
+
       const sharedFile = new File(['%PDF shared'], 'shared_m2.pdf', { type: 'application/pdf' });
       fireEvent.change(m2FileInputs[1], { target: { files: [sharedFile] } });
       await waitFor(() => {
@@ -2319,7 +2374,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: 'Net 60+ Days (6.25 pts - Optimal)', value: '5' },
       { text: 'Net 30 Days (5.00 pts - Standard)', value: '4' },
       { text: 'Net 15 Days (2.50 pts)', value: '2' },
-      { text: '100% Advance Payment (0 pts)', value: '0' },
+      { text: '100% Advance Payment (1.25 pts)', value: '1' },
     ]);
     expect(getOptions(1)).toEqual([
       { text: 'Yes (Fixed 12 Months - 6.25 pts)', value: '5' },
@@ -2335,7 +2390,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: '2% - 5% Volume Discount (3.75 pts)', value: '3' },
       { text: '0% / No Volume Discount (1.25 pts)', value: '1' },
     ]);
-    expect(screen.getAllByRole('combobox')[0]).toHaveAttribute('title', '100% Advance Payment (0 pts)');
+    expect(screen.getAllByRole('combobox')[0]).toHaveAttribute('title', '100% Advance Payment (1.25 pts)');
 
     // M2 (3.75p) — Q1..Q4
     fireEvent.click(screen.getAllByRole('button', { name: /Technical Capabilities/i })[0]);
@@ -2679,6 +2734,12 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       expect(screen.queryByText(/Security \/ Prompt-Injection Flags Detected/i)).not.toBeInTheDocument();
       expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
 
+      // Select matching Compliance Options on M1-Q1 (4), M1-Q2 (5), and M1-Q3 (5)
+      const topMatchSelects = screen.getAllByRole('combobox');
+      fireEvent.change(topMatchSelects[0], { target: { value: '4' } });
+      fireEvent.change(topMatchSelects[1], { target: { value: '5' } });
+      fireEvent.change(topMatchSelects[2], { target: { value: '5' } });
+
       // 3. Single-criterion top upload binds directly into M1-Q1 row Evidence cell, tab %, and banner VERIFIED SCORE
       fireEvent.change(multiInput, {
         target: { files: [new File(['%PDF pay'], '01_Payment_Terms.pdf', { type: 'application/pdf' })] },
@@ -2717,6 +2778,255 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       expect(screen.queryByText('📄 M1-Q2, M1-Q3')).not.toBeInTheDocument();
       expect(screen.queryByText('Master_MSA.pdf')).not.toBeInTheDocument();
       expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
+      expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('hydrates saved verified evaluation after logout/login, re-caps scores when dropdown drops, scores 100% Advance only when verified, and Reset clears staged state safely', async () => {
+    const origFetch = global.fetch;
+
+    try {
+      global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+        const target = String(url);
+        if (target.includes('/api/evaluations?limit=')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'eval_relogin_1',
+                  overallScore: 23.75,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-29T06:26:00.000Z',
+                  documents: [],
+                  questionBreakdown: [
+                    { refId: 'M1-Q1', score: 5, weightedScore: 6.25, attachmentName: '01_M1-Q1_Payment.pdf', remarks: 'Net 60 terms' },
+                    { refId: 'M1-Q2', score: 5, weightedScore: 6.25, attachmentName: '02_M1-Q2_Fixed.pdf', remarks: '' },
+                    { refId: 'M1-Q3', score: 1, weightedScore: 1.25, attachmentName: '03_M1-Q3_Freight.pdf', remarks: '' },
+                  ],
+                  evidenceRun: {
+                    run_id: 'run_relogin_1',
+                    rubric_version: 'v1.0',
+                    prompt_version: 'v2.0',
+                    model_id: 'gemini',
+                    threshold_config_version: 'v1.0',
+                    identity_status: 'MATCHED',
+                    verified_overall_score: 12.5,
+                    indicator_score_found_only: 66.7,
+                    evidence_coverage_pct: 12.5,
+                    status: 'DISQUALIFIED SUPPLIER',
+                    contradiction_count: 1,
+                    conflict_count: 0,
+                    security_flags: ['Suspicious note in qa_file.pdf'],
+                    manual_review_required: true,
+                    uploaded_documents: [
+                      { doc_id: 'doc_r1', filename: '01_M1-Q1_Payment.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                      { doc_id: 'doc_r2', filename: '02_M1-Q2_Fixed.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                      { doc_id: 'doc_r3', filename: '03_M1-Q3_Freight.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                    ],
+                    criteria_results: [
+                      {
+                        ref_id: 'M1-Q1',
+                        module: 'M1',
+                        parameter: 'Commercial Payment Terms',
+                        max_weight: 6.25,
+                        raw_score: 4,
+                        evidence_raw_score: 4,
+                        weighted_score: 5,
+                        match_status: 'VERIFIED_MATCH',
+                        confidence: 'HIGH',
+                        document_id: 'doc_r1',
+                        filename: '01_M1-Q1_Payment.pdf',
+                        reasoning: 'Matched Net 30',
+                        self_claimed_score: 5,
+                        is_contradiction: true,
+                      },
+                      {
+                        ref_id: 'M1-Q2',
+                        module: 'M1',
+                        parameter: 'Fixed Price Contract (12 Mo)',
+                        max_weight: 6.25,
+                        raw_score: 5,
+                        evidence_raw_score: 5,
+                        weighted_score: 6.25,
+                        match_status: 'VERIFIED_MATCH',
+                        confidence: 'HIGH',
+                        document_id: 'doc_r2',
+                        filename: '02_M1-Q2_Fixed.pdf',
+                        reasoning: 'Fixed 12 months',
+                        self_claimed_score: 5,
+                        is_contradiction: false,
+                      },
+                      {
+                        ref_id: 'M1-Q3',
+                        module: 'M1',
+                        parameter: 'Freight Inclusivity / DDP',
+                        max_weight: 6.25,
+                        raw_score: 1,
+                        evidence_raw_score: 1,
+                        weighted_score: 1.25,
+                        match_status: 'VERIFIED_MATCH',
+                        confidence: 'HIGH',
+                        document_id: 'doc_r3',
+                        filename: '03_M1-Q3_Freight.pdf',
+                        reasoning: 'Ex-works verified',
+                        self_claimed_score: 1,
+                        is_contradiction: false,
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          } as unknown as Response;
+        }
+        if (target.includes('/api/evaluations/analyze-documents')) {
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              success: false,
+              error: 'Too many files (11). Please scan up to 10 files per batch (recommended: 3–5 PDFs per batch).',
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      const firstRender = renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      // Hydrated saved verification state (NOT Waiting to Check / 0 / 6.25 / View All Checks (0))
+      await waitFor(() => {
+        expect(screen.getByText('Previously Submitted Evaluation:')).toBeInTheDocument();
+        expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
+      });
+      expect(screen.queryByText('Waiting to Check')).not.toBeInTheDocument();
+      expect(screen.getByText('+5.00 / 6.25')).toBeInTheDocument();
+      expect(screen.getByText('+6.25 / 6.25')).toBeInTheDocument();
+      expect(screen.getByText('+1.25 / 6.25')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /View All Checks \(3\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('50%');
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('13%');
+
+      // Lower M1-Q1 from Net 60+ (5) to Net 15 Days (2 / 2.50 pts): immediately caps Score, badge, module tab %, and top banner
+      const m1q1Select = screen.getAllByRole('combobox')[0];
+      fireEvent.change(m1q1Select, { target: { value: '2' } });
+      expect(screen.getByText('+2.50 / 6.25')).toBeInTheDocument();
+      expect(screen.getByText('Verified · 40% Match')).toBeInTheDocument();
+      expect(screen.getByText('Verified · 40% Match')).toHaveAttribute(
+        'title',
+        'Capped at your selection: 2.50 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).'
+      );
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('10%');
+      expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('40%');
+
+      // Lower M1-Q1 to 100% Advance Payment (1 / 1.25 pts): scores 1.25 / 6.25 while verified (alongside M1-Q3's 1.25 / 6.25)
+      fireEvent.change(m1q1Select, { target: { value: '1' } });
+      expect(screen.getAllByText('+1.25 / 6.25')).toHaveLength(2);
+      expect(screen.getAllByText('Verified · 20% Match')).toHaveLength(2);
+      expect(screen.getAllByText('Verified · 20% Match')[0]).toHaveAttribute(
+        'title',
+        'Capped at your selection: 1.25 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).'
+      );
+
+      // Raising M1-Q1 above verified proof (5) stays capped at verified proof (5.00 / 6.25), never inflates to 6.25
+      fireEvent.change(m1q1Select, { target: { value: '5' } });
+      expect(screen.getByText('+5.00 / 6.25')).toBeInTheDocument();
+      expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
+
+      // Trigger Too many files warning via multi-file batch > 10
+      const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+      const batch = Array.from({ length: 11 }, (_, i) => new File([`f${i}`], `batch_${i}.pdf`, { type: 'application/pdf' }));
+      fireEvent.change(multiInput, { target: { files: batch } });
+      await waitFor(() => {
+        expect(screen.getByText(/Too many files \(11\)/i)).toBeInTheDocument();
+      });
+
+      // Reset inline confirm -> Cancel keeps files; Confirm clears chips, warnings, security banner, and row evidence
+      // while preserving Previously Submitted Evaluation banner
+      fireEvent.click(screen.getByTestId('reset-staged-docs'));
+      expect(screen.getByText('Clear staged?')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.getByText(/Too many files \(11\)/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('reset-staged-docs'));
+      fireEvent.click(screen.getByTestId('confirm-reset-docs'));
+      expect(screen.queryByText(/Too many files/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Security \/ Prompt-Injection Flags Detected/i)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
+      expect(screen.queryByTitle('01_M1-Q1_Payment.pdf')).not.toBeInTheDocument();
+      expect(screen.getByText('Add Files (0)')).toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
+      expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('0%');
+      expect(screen.getAllByText('No file').length).toBeGreaterThanOrEqual(4);
+      expect(screen.getByText('Previously Submitted Evaluation:')).toBeInTheDocument();
+      expect(screen.getByTestId('reset-staged-docs')).toBeDisabled();
+      firstRender.unmount();
+
+      // Hydrating a saved evaluation with NO uploaded_documents/attachmentName (evidence-only array + unknown ref_id)
+      // covers direct Reset (no confirm step when hasStagedFiles === false) and liveAnalysisRun fallback branches
+      (global.fetch as jest.Mock).mockImplementation(async (url: RequestInfo | URL) => {
+        if (String(url).includes('/api/evaluations?limit=')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'eval_reset_direct',
+                  overallScore: 0,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-29T07:00:00.000Z',
+                  documents: [],
+                  questionBreakdown: [],
+                  evidenceRun: {
+                    run_id: 'run_ev_only',
+                    rubric_version: 'v1.0',
+                    prompt_version: 'v2.0',
+                    model_id: 'gemini',
+                    threshold_config_version: 'v1.0',
+                    identity_status: 'NOT_FOUND_IN_DOC',
+                    verified_overall_score: 0,
+                    indicator_score_found_only: null,
+                    evidence_coverage_pct: 0,
+                    status: 'DISQUALIFIED SUPPLIER',
+                    contradiction_count: 0,
+                    conflict_count: 0,
+                    security_flags: [],
+                    manual_review_required: false,
+                    evidence: [
+                      {
+                        ref_id: 'CUSTOM-REF',
+                        module: 'M1',
+                        raw_score: null,
+                        weighted_score: 0,
+                        match_status: 'NOT_FOUND',
+                        confidence: 'LOW',
+                        document_id: null,
+                        filename: null,
+                        reasoning: '',
+                        self_claimed_score: 2,
+                        is_contradiction: true,
+                      },
+                    ],
+                    uploaded_documents: [],
+                  },
+                },
+              ],
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      });
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitFor(() => {
+        expect(screen.getByTestId('compact-summary-row')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId('reset-staged-docs'));
       expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
     } finally {
       global.fetch = origFetch;

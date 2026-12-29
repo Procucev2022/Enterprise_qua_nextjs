@@ -8,7 +8,7 @@ import { UI_STRINGS } from '@/lib/uiStrings';
 import {
   ALLOWED_EVALUATION_EXTENSIONS,
   EVALUATION_UI_LABELS,
-  REQUIRED_EVIDENCE_UPLOAD_HINT,
+  computeCappedCriterionScore,
   formatComplianceOptionLabel,
   formatRejectionReasonTooltip,
   formatVerifiedMatchBadge,
@@ -42,11 +42,11 @@ import {
   Cpu,
   Clock,
   Briefcase,
-  HelpCircle,
   X,
   FileCode,
   Send,
   Paperclip,
+  RotateCcw,
   Check,
   Layers,
   Eye,
@@ -485,7 +485,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         status: latest.status,
       });
       if (latest.evidenceRun) {
-        setAnalysisRun((prev) => prev || latest.evidenceRun || null);
+        const hydratedCriteria = latest.evidenceRun.criteria_results || latest.evidenceRun.evidence || [];
+        const normalizedHydratedRun: EvaluationAnalysisRun = {
+          ...latest.evidenceRun,
+          criteria_results: hydratedCriteria,
+        };
+        setAnalysisRun((prev) => prev || normalizedHydratedRun);
       }
       if (latest.criterionReviews && typeof latest.criterionReviews === 'object') {
         setCriterionReviews(latest.criterionReviews);
@@ -515,10 +520,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
 
       if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
         const byRef = new Map(latest.questionBreakdown.map((item) => [item.refId, item]));
+        const hydratedCriteria = latest.evidenceRun?.criteria_results || latest.evidenceRun?.evidence || [];
+        const criteriaByRef = new Map(hydratedCriteria.map((c) => [c.ref_id, c]));
         const activeRunFilenames = new Set(
-          (latest.evidenceRun?.uploaded_documents || [])
-            .map((d) => d.filename)
-            .filter(Boolean)
+          [
+            ...(latest.evidenceRun?.uploaded_documents || []).map((d) => d.filename),
+            ...hydratedCriteria.map((c) => c.filename),
+          ].filter(Boolean) as string[]
         );
         const docsByCriteria = new Map(
           latest.documents.map((doc) => [doc.type, doc.name === 'Not Provided (Optional)' ? '' : doc.name])
@@ -527,16 +535,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           const next = { ...prev };
           for (const [refId, current] of Object.entries(prev)) {
             const saved = byRef.get(refId);
-            if (!saved) continue;
-            const candidateName = saved.attachmentName || docsByCriteria.get(current.criteria) || '';
+            const ev = criteriaByRef.get(refId);
+            if (!saved && !ev) continue;
+            const candidateName = saved?.attachmentName || docsByCriteria.get(current.criteria) || ev?.filename || '';
             const activeAttachmentName =
               candidateName && activeRunFilenames.has(candidateName) ? candidateName : '';
             next[refId] = {
               ...current,
-              score: typeof saved.score === 'number' ? saved.score : current.score,
-              weightedScore: typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
+              score: saved && typeof saved.score === 'number' ? saved.score : current.score,
+              weightedScore: saved && typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
               attachmentName: activeAttachmentName,
-              remarks: saved.remarks || '',
+              remarks: saved?.remarks || '',
             };
           }
           return next;
@@ -566,6 +575,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const [previousSubmission, setPreviousSubmission] = useState<{ submissionDate: string; overallScore: number; status: string } | null>(null);
   const [showDetailedReportModal, setShowDetailedReportModal] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const [analyzingDocs, setAnalyzingDocs] = useState(false);
   const [analysisRun, setAnalysisRun] = useState<EvaluationAnalysisRun | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
@@ -616,8 +626,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           weightedScore: item.weighted_score,
           maxWeight,
           rawScore: item.raw_score,
+          evidenceRawScore: item.evidence_raw_score ?? item.raw_score,
           selfClaimedScore: sourceQState[item.ref_id]?.score,
           isContradiction: item.is_contradiction,
+          hasOverride: Boolean(item.override),
         });
         if (badge.pct > 0 && badge.pct < 95) {
           qualifying.push({ refId: item.ref_id, pct: badge.pct });
@@ -734,12 +746,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     // remarks, so a genuine compliance claim requires the vendor to actually
     // make it.
     'M1-Q1': {
-      refId: 'M1-Q1', pillarId: 'M1', pillarName: 'Commercial Terms (25%)', criteria: 'Commercial Payment Terms', attachmentName: '', score: 0, weightedScore: 0, maxWeight: 6.25, remarks: '',
+      refId: 'M1-Q1', pillarId: 'M1', pillarName: 'Commercial Terms (25%)', criteria: 'Commercial Payment Terms', attachmentName: '', score: 1, weightedScore: 1.25, maxWeight: 6.25, remarks: '',
       options: [
         { label: 'Net 60+ Days (5 pts - Optimal)', value: 5 },
         { label: 'Net 30 Days (4 pts - Standard)', value: 4 },
         { label: 'Net 15 Days (2 pts)', value: 2 },
-        { label: '100% Advance Payment (0 pts)', value: 0 }
+        { label: '100% Advance Payment (1 pt)', value: 1 }
       ]
     },
     'M1-Q2': {
@@ -1141,7 +1153,42 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     );
   };
 
-  const handleScanAndMatchDocuments = async (filesOverride?: File[]) => {
+  const handleResetStagedDocuments = () => {
+    for (const rid of Object.keys(rowScanSeqRef.current)) {
+      rowScanSeqRef.current[rid] = (rowScanSeqRef.current[rid] || 0) + 1;
+    }
+    topScanSeqRef.current += 1;
+    rowRunIdRef.current = {};
+    localPreviewUrlsRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore revoke errors during cleanup
+      }
+    });
+    localPreviewUrlsRef.current.clear();
+
+    setUploadedFiles([]);
+    setRowScanState({});
+    setScannedRunIds([]);
+    setAnalysisRun(null);
+    setAnalysisError(null);
+    setAnalyzingDocs(false);
+    setLowMatchRefs({});
+    dismissLowMatchNote();
+    setConfirmingReset(false);
+    setQState((prev) => {
+      const next = { ...prev };
+      for (const [rid, item] of Object.entries(prev)) {
+        if (item.attachmentName) {
+          next[rid] = { ...item, attachmentName: '' };
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleScanAndMatchDocuments = async (filesOverride?: File[], totalStagedCountOverride?: number) => {
     const filesToScan = filesOverride && filesOverride.length > 0 ? filesOverride : uploadedFiles;
     if (filesToScan.length === 0) {
       setAnalysisError('Please upload at least one supporting document (PDF, TXT, CSV, DOCX, XLSX, or image) first.');
@@ -1160,7 +1207,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       if (!isMountedRef.current || topScanSeqRef.current !== seq) return;
       setAnalyzingDocs(false);
       if (!res.success || !res.data) {
-        setAnalysisError(res.error || 'Document analysis failed. You can still review and submit manually.');
+        const baseError = res.error || 'Document analysis failed. You can still review and submit manually.';
+        const stagedTotal = totalStagedCountOverride ?? uploadedFiles.length;
+        const contextualError =
+          filesOverride && /^Too many files/i.test(baseError) && stagedTotal > filesOverride.length
+            ? `${baseError} (${filesOverride.length} in this batch; ${stagedTotal} total files staged — click Reset to clear.)`
+            : baseError;
+        setAnalysisError(contextualError);
         return;
       }
       const scanData = res.data;
@@ -1245,20 +1298,88 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   );
 
   // Verified score helpers sourced strictly from the server-verified analysis run
-  const getCriterionEvidence = (refId: string) =>
-    analysisRun?.criteria_results?.find((c) => c.ref_id === refId);
-
+  // and dynamically capped against the vendor's currently selected Compliance Option.
   const isCriterionVerified = isCriterionResultVerified;
 
+  const liveAnalysisRun = React.useMemo<EvaluationAnalysisRun | null>(() => {
+    if (!analysisRun) return null;
+    const rawItems = analysisRun.criteria_results || analysisRun.evidence || [];
+    if (rawItems.length === 0) return analysisRun;
+    let totalWeighted = 0;
+    let matchedMaxWeight = 0;
+    let matchedWeighted = 0;
+    let contradictionCount = 0;
+
+    const updatedItems = rawItems.map((item) => {
+      const q = qState[item.ref_id];
+      const maxWeight = q?.maxWeight ?? item.max_weight ?? 0;
+      const verified = isCriterionResultVerified(item);
+      const hasOverride = Boolean(item.override);
+      const selfClaimed = q ? q.score : item.self_claimed_score;
+      const evidenceRaw = item.evidence_raw_score ?? item.raw_score;
+      const capped = verified
+        ? computeCappedCriterionScore({
+            evidenceRawScore: hasOverride ? item.override?.overridden_score : evidenceRaw,
+            weightedScore: item.weighted_score,
+            maxWeight,
+            selfClaimedScore: selfClaimed,
+            hasOverride,
+          })
+        : null;
+      const nextWeighted = capped ? capped.effectiveWeightedScore : 0;
+      const isContra = Boolean(
+        selfClaimed !== null &&
+          selfClaimed !== undefined &&
+          ((typeof evidenceRaw === 'number' && selfClaimed !== evidenceRaw) ||
+            (selfClaimed > 0 && evidenceRaw === null && ZERO_SCORE_STATUSES.includes(item.match_status)))
+      );
+      if (isContra) contradictionCount += 1;
+      if (verified) {
+        totalWeighted += nextWeighted;
+        matchedWeighted += nextWeighted;
+        matchedMaxWeight += maxWeight;
+      }
+      return {
+        ...item,
+        max_weight: maxWeight > 0 ? maxWeight : item.max_weight,
+        evidence_raw_score: hasOverride ? item.evidence_raw_score : (verified ? evidenceRaw : null),
+        effective_score: capped ? capped.effectiveRawScore : 0,
+        weighted_score: nextWeighted,
+        capped_by_selection: Boolean(capped?.isCapped),
+        capped_note: capped?.cappedNote ?? null,
+        self_claimed_score: selfClaimed ?? null,
+        is_contradiction: isContra,
+      };
+    });
+
+    const verifiedOverall = Math.round((totalWeighted + Number.EPSILON) * 100) / 100;
+    const foundOnly =
+      matchedMaxWeight > 0
+        ? Math.round(((matchedWeighted / matchedMaxWeight) * 100 + Number.EPSILON) * 10) / 10
+        : null;
+
+    return {
+      ...analysisRun,
+      criteria_results: updatedItems,
+      evidence: updatedItems,
+      verified_overall_score: verifiedOverall,
+      indicator_score_found_only: foundOnly,
+      contradiction_count: contradictionCount,
+    };
+  }, [analysisRun, qState]);
+
+  const getCriterionEvidence = (refId: string) =>
+    liveAnalysisRun?.criteria_results?.find((c) => c.ref_id === refId);
+
   const getVerifiedPillarWeighted = (pillarId: string) => {
-    const sum = (analysisRun?.criteria_results || [])
+    const sum = (liveAnalysisRun?.criteria_results || [])
       .filter((c) => c.module === pillarId && isCriterionVerified(c))
       .reduce((acc, c) => acc + c.weighted_score, 0);
     return Math.round(sum * 10) / 10;
   };
 
-  const verifiedScorePercent = analysisRun
-    ? Math.round(analysisRun.verified_overall_score)
+  const verifiedScorePercent = liveAnalysisRun
+    ? Math.round(liveAnalysisRun.verified_overall_score)
     : 0;
 
   const getQualificationStatus = (score: number) => {
@@ -1403,6 +1524,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   };
 
   const activeQuestions = Object.values(qState).filter((q) => q.pillarId === activeTab);
+  const hasStagedFiles = uploadedFiles.length > 0 || Object.values(qState).some((q) => Boolean(q.attachmentName));
+  const hasStagedOrScanned =
+    hasStagedFiles ||
+    Boolean(analysisRun) ||
+    Boolean(analysisError) ||
+    Object.keys(rowScanState).length > 0;
   const vendorName = myVendorRecord?.name || currentUserSession?.orgName || currentUserSession?.name || 'Vendor';
   const vendorInitials = vendorName.split(' ').map((n) => n[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'VE';
 
@@ -1515,18 +1642,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <UploadCloud size={15} className="text-blue-600 shrink-0" />
               Upload Supporting Documents &amp; Run Evidence Match
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-gray-400 truncate" title={`Accepted formats: ${ALLOWED_EVALUATION_EXTENSIONS.join(', ')} (max 25 MB per file). ${REQUIRED_EVIDENCE_UPLOAD_HINT}`}>
-              Accepted formats: {ALLOWED_EVALUATION_EXTENSIONS.join(', ')} (max 25 MB per file). Verify vendor identity and extract verbatim evidence quotes before submitting.
-            </p>
-            <p
-              data-testid="upload-required-details-hint"
-              className="text-[10.5px] font-medium text-blue-700 dark:text-blue-300 truncate"
-              title={REQUIRED_EVIDENCE_UPLOAD_HINT}
-            >
-              Required details: {REQUIRED_EVIDENCE_UPLOAD_HINT}
+            <p className="text-[11px] text-slate-500 dark:text-gray-400">
+              Upload PDF, Word, Excel, image, CSV, text, or email files (max 25 MB each).
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             <label className="btn btn-secondary btn-sm cursor-pointer inline-flex items-center gap-1.5 font-bold py-1.5">
               <Paperclip size={13} />
               <span>Add Files ({uploadedFiles.length})</span>
@@ -1549,8 +1669,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       }
                     }
                     if (newlyAdded.length > 0) {
+                      const nextTotal = uploadedFiles.length + newlyAdded.length;
+                      setConfirmingReset(false);
                       setUploadedFiles((prev) => [...prev, ...newlyAdded]);
-                      void handleScanAndMatchDocuments(newlyAdded);
+                      void handleScanAndMatchDocuments(newlyAdded, nextTotal);
                     }
                   }
                 }}
@@ -1566,6 +1688,48 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <Sparkles size={13} />
               <span>{analyzingDocs ? 'Scanning...' : 'Scan & Match Documents'}</span>
             </button>
+            {confirmingReset ? (
+              <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px]">
+                <span className="font-semibold text-rose-800 dark:text-rose-200 whitespace-nowrap">Clear staged?</span>
+                <button
+                  type="button"
+                  onClick={handleResetStagedDocuments}
+                  data-testid="confirm-reset-docs"
+                  className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold hover:bg-rose-700 cursor-pointer whitespace-nowrap"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(false)}
+                  className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-200 font-semibold hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!hasStagedOrScanned}
+                onClick={() => {
+                  if (hasStagedFiles) {
+                    setConfirmingReset(true);
+                  } else {
+                    handleResetStagedDocuments();
+                  }
+                }}
+                data-testid="reset-staged-docs"
+                title={
+                  hasStagedOrScanned
+                    ? 'Clear staged files, warnings, and active checks (saved evaluation record stays until resubmit)'
+                    : 'Nothing to reset'
+                }
+                className="btn btn-secondary btn-sm inline-flex items-center gap-1 font-bold py-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <RotateCcw size={13} />
+                <span>Reset</span>
+              </button>
+            )}
           </div>
         </div>
         {uploadedFiles.length > 0 && (
@@ -1642,10 +1806,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           </div>
         )}
       </div>
-      {analysisRun && (
+      {liveAnalysisRun && (
         <EvaluationEvidencePanel
           evaluationId={existingEvalId}
-          run={analysisRun}
+          run={liveAnalysisRun}
           allowOverride={false}
           showUploadedFilesList={false}
           compactSummaryRow={true}
@@ -1738,23 +1902,23 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <div className="w-full overflow-hidden rounded-lg border border-slate-200 dark:border-gray-800">
                 <table className="w-full table-fixed text-left text-xs border-collapse">
                   <colgroup>
-                    <col className="w-[5.5%] min-w-[52px]" />
-                    <col className="w-[7%]" />
-                    <col className="w-[22%]" />
-                    <col className="w-[18%]" />
-                    <col className="w-[24.5%]" />
-                    <col className="w-[13%]" />
-                    <col className="w-[10%]" />
+                    <col className="w-[4%]" />
+                    <col className="w-[6%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[19%]" />
+                    <col className="w-[25%]" />
+                    <col className="w-[24%]" />
+                    <col className="w-[8%]" />
                   </colgroup>
                   <thead>
                     <tr className="bg-slate-100/80 dark:bg-gray-950 text-[11px] font-bold text-slate-700 dark:text-gray-300">
-                      <th className="px-2 py-2 text-center whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800" title="S.No">S.No</th>
+                      <th className="px-1 py-2 text-center whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800" title="S.No">S.No</th>
                       <th className="px-1.5 py-2 text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="ID">ID</th>
                       <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Parameter">Parameter</th>
                       <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Compliance Option">Compliance Option</th>
                       <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Evidence">Evidence</th>
                       <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Remarks">Remarks</th>
-                      <th className="px-2 py-2 text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-slate-200 dark:border-gray-800" title="Score">Score</th>
+                      <th className="px-1.5 py-2 text-right whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-slate-200 dark:border-gray-800" title="Score">Score</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1763,19 +1927,25 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       const rowScan = rowScanState[q.refId];
                       const isRowScanning = rowScan?.status === 'scanning';
                       const isRowError = rowScan?.status === 'error';
-                      const verified = isCriterionVerified(ev);
+                      const verified = Boolean(
+                        isCriterionVerified(ev) &&
+                          (!ev?.filename || !q.attachmentName || ev.filename === q.attachmentName)
+                      );
                       const isDocInCurrentRun = Boolean(
                         rowScan ||
                           (ev?.filename && ev.filename === q.attachmentName) ||
-                          (analysisRun?.uploaded_documents || []).some((d) => d.filename === q.attachmentName)
+                          (liveAnalysisRun?.uploaded_documents || []).some((d) => d.filename === q.attachmentName)
                       );
                       const rejected = Boolean(
                         ev &&
                           REJECTED_MATCH_STATUSES.includes(ev.match_status) &&
-                          (ev.match_status !== 'NOT_FOUND' || isDocInCurrentRun)
+                          (ev.match_status !== 'NOT_FOUND' || isDocInCurrentRun) &&
+                          (!ev.filename || !q.attachmentName || ev.filename === q.attachmentName)
                       );
+                      const hasOverride = Boolean(ev?.override);
+                      const evidenceRaw = ev ? (hasOverride ? ev.override?.overridden_score : (ev.evidence_raw_score ?? ev.raw_score)) : null;
                       const isClaimMismatch = Boolean(
-                        verified && ev && typeof ev.raw_score === 'number' && ev.raw_score !== q.score
+                        verified && ev && typeof evidenceRaw === 'number' && evidenceRaw !== q.score
                       );
                       const verifiedBadge =
                         verified && ev
@@ -1783,14 +1953,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               weightedScore: ev.weighted_score,
                               maxWeight: q.maxWeight,
                               rawScore: ev.raw_score,
+                              evidenceRawScore: evidenceRaw,
                               selfClaimedScore: q.score,
                               isContradiction: isClaimMismatch,
+                              hasOverride,
+                              cappedNote: ev.capped_note,
                             })
                           : null;
                       const canPreview =
                         Boolean(q.attachmentName) &&
                         (uploadedFiles.some((f) => f.name === q.attachmentName) ||
-                          (analysisRun?.uploaded_documents || []).some(
+                          (liveAnalysisRun?.uploaded_documents || []).some(
                             (d) => d.filename === q.attachmentName && d.storage_available
                           ));
                       const maxWeightLabel = q.maxWeight.toFixed(2);
@@ -1812,25 +1985,15 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               {q.refId}
                             </span>
                           </td>
-                          <td
-                            className="px-2 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800"
-                            title={`${q.criteria} (Max ${q.maxWeight} pts) — Required: ${requiredDetails}`}
-                          >
-                            <div className="flex items-center gap-1 min-w-0 whitespace-nowrap overflow-hidden">
-                              <span className="truncate min-w-0">
-                                <span className="font-bold text-slate-900 dark:text-white text-[11px]">{q.criteria}</span>
-                                <span className="text-[10px] text-slate-400 font-mono font-normal ml-1">· {q.maxWeight}p</span>
-                              </span>
-                              <button
-                                type="button"
-                                data-testid={`required-details-${q.refId}`}
-                                aria-label={`Required details for ${q.refId}: ${requiredDetails}`}
-                                title={`Required details: ${requiredDetails}`}
-                                className="inline-flex items-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 shrink-0 cursor-help"
-                              >
-                                <HelpCircle size={12} />
-                              </button>
-                            </div>
+                          <td className="px-2 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
+                            <span
+                              tabIndex={0}
+                              data-testid={`parameter-hint-${q.refId}`}
+                              title={`${q.criteria} — ${requiredDetails}`}
+                              className="block truncate font-bold text-slate-900 dark:text-white text-[11px] cursor-help hover:underline hover:decoration-dotted hover:decoration-slate-400 focus:outline-none focus:underline focus:decoration-dotted underline-offset-2"
+                            >
+                              {q.criteria}
+                            </span>
                           </td>
                           <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             <select
@@ -1994,7 +2157,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               );
                             })()}
                           </td>
-                          <td className="px-1.5 py-1.5 text-center align-middle whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-slate-200/80 dark:border-gray-800">
+                          <td className="px-1.5 py-1.5 text-right align-middle whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-slate-200/80 dark:border-gray-800">
                             {isRowScanning ? (
                               <span
                                 className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 font-mono text-[10px]"

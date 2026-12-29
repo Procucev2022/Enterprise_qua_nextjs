@@ -64,7 +64,7 @@ const RUBRIC_V1_0 = Object.freeze({
         Object.freeze({ label: 'Net 60+ Days', score: 5 }),
         Object.freeze({ label: 'Net 30 Days', score: 4 }),
         Object.freeze({ label: 'Net 15 Days', score: 2 }),
-        Object.freeze({ label: '100% Advance Payment', score: 0 }),
+        Object.freeze({ label: '100% Advance Payment', score: 1 }),
       ]),
       keywords: Object.freeze(['payment terms', 'net 60', 'net 45', 'net 30', 'net 15', 'advance payment', 'credit period', 'days credit']),
       regexes: Object.freeze([/\bnet\s*\d+\b/i, /\b100%\s*advance\b/i, /\bpayment\s+terms?\b/i]),
@@ -472,6 +472,20 @@ function buildPromptRubricCriteria(rubric = getRubric()) {
   }));
 }
 
+function formatSelectionCapNote(effectiveWeighted, evidenceWeighted, maxWeight) {
+  const effStr = Number(effectiveWeighted ?? 0).toFixed(2);
+  const evStr = Number(evidenceWeighted ?? 0).toFixed(2);
+  const maxStr = Number(maxWeight ?? 0).toFixed(2);
+  return `Capped at your selection: ${effStr} / ${maxStr} pts (document supports ${evStr} / ${maxStr} pts — update Compliance Option to claim higher).`;
+}
+
+function appendSelectionCapNote(reasoning, capNote) {
+  const base = typeof reasoning === 'string' ? reasoning.trim() : '';
+  if (!capNote) return base;
+  const cleaned = base.replace(/\s*Capped at your selection:.*?update Compliance Option to claim higher\)\.\s*/gi, ' ').trim();
+  return cleaned ? `${cleaned} ${capNote}` : capNote;
+}
+
 module.exports = {
   DEFAULT_RUBRIC_VERSION,
   DEFAULT_THRESHOLD_CONFIG_VERSION,
@@ -482,4 +496,6 @@ module.exports = {
   getThresholdConfig,
   resolveQualificationStatus,
   buildPromptRubricCriteria,
+  formatSelectionCapNote,
+  appendSelectionCapNote,
 };

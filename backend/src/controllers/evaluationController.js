@@ -18,7 +18,7 @@ const {
   runEvaluationPipeline,
   scoreEvaluationRun,
 } = require('../services/vendorEvaluationPipeline');
-const { getRubric, getThresholdConfig, resolveQualificationStatus } = require('../config/evaluationRubricRegistry');
+const { getRubric, getThresholdConfig, resolveQualificationStatus, formatSelectionCapNote } = require('../config/evaluationRubricRegistry');
 const buyerEvaluationPolicy = require('../services/buyerEvaluationPolicy');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
 
@@ -772,11 +772,28 @@ async function getEvaluations(req, res, next) {
     let runsByEvalId = new Map();
     let reviewsByEvalId = new Map();
     let docsByEvalId = new Map();
+    let evidenceByRunId = new Map();
+    let overridesByRunId = new Map();
     if (pool.hasStorage() && evalIds.length > 0) {
       try {
         runsByEvalId = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(evalIds);
       } catch (err) {
         logger.warn('Could not load evaluation evidence runs for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
+      }
+      const runIds = Array.from(runsByEvalId.values()).map((r) => r?.run_id).filter(Boolean);
+      if (runIds.length > 0 && typeof evaluationEvidenceQueries.getEvidenceByRunIds === 'function') {
+        try {
+          evidenceByRunId = await evaluationEvidenceQueries.getEvidenceByRunIds(runIds);
+        } catch (err) {
+          logger.warn('Could not load evaluation evidence items for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
+        }
+      }
+      if (runIds.length > 0 && typeof evaluationEvidenceQueries.getOverridesByRunIds === 'function') {
+        try {
+          overridesByRunId = await evaluationEvidenceQueries.getOverridesByRunIds(runIds);
+        } catch (err) {
+          logger.warn('Could not load evaluation evidence overrides for list', { error: err?.message }, 'EVALUATION_CONTROLLER');
+        }
       }
       if (typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
         try {
@@ -798,7 +815,57 @@ async function getEvaluations(req, res, next) {
       const reviewsMap = ev?.id ? reviewsByEvalId.get(ev.id) || {} : {};
       const evalDocs = ev?.id ? docsByEvalId.get(ev.id) || [] : [];
       const mergedEv = mergeCriterionReviewsIntoEvaluation(ev, reviewsMap, evalDocs);
-      const runWithDocs = run ? { ...run, ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}) } : null;
+      const runWithDocs = run
+        ? (() => {
+            const rubric = getRubric(run.rubric_version);
+            const criteriaByRef = new Map((rubric?.criteria || []).map((c) => [c.refId, c]));
+            const availByDocId = new Map(evalDocs.map((d) => [d.doc_id, Boolean(d.storage_available)]));
+            const runOverrides = overridesByRunId.get(run.run_id) || {};
+            const rawEvidence = evidenceByRunId.get(run.run_id) || [];
+            const enrichedCriteria = rawEvidence.map((item) => {
+              const criterion = criteriaByRef.get(item.ref_id);
+              const override = runOverrides[item.ref_id] || null;
+              const maxWeight = criterion ? Number(criterion.maxWeight) : (typeof item.max_weight === 'number' ? item.max_weight : 0);
+              const hasValidAi = typeof item.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(item.match_status);
+              const cappedBySelection = !override && Boolean(item.capped_by_selection);
+              const evidenceWeighted = hasValidAi && maxWeight > 0 ? roundTwo((item.raw_score / 5) * maxWeight) : 0;
+              const cappedWeighted = cappedBySelection && maxWeight > 0
+                ? roundTwo((item.effective_score / 5) * maxWeight)
+                : item.weighted_score;
+              const cappedNote = cappedBySelection && maxWeight > 0
+                ? formatSelectionCapNote(cappedWeighted, evidenceWeighted, maxWeight)
+                : null;
+              return {
+                ...item,
+                parameter: item.parameter || criterion?.parameter,
+                max_weight: item.max_weight ?? (criterion ? criterion.maxWeight : undefined),
+                storage_available: item.document_id ? Boolean(availByDocId.get(item.document_id)) : false,
+                capped_by_selection: cappedBySelection,
+                capped_note: cappedNote,
+                ...(cappedBySelection ? { weighted_score: cappedWeighted } : {}),
+                ...(override
+                  ? {
+                      override,
+                      effective_score: override.overridden_score,
+                      weighted_score: maxWeight > 0 ? roundTwo((override.overridden_score / 5) * maxWeight) : item.weighted_score,
+                    }
+                  : {}),
+              };
+            });
+            const hasCappedLegacy = enrichedCriteria.some((c) => c.capped_by_selection);
+            const recomputedOverall = hasCappedLegacy
+              ? roundTwo(enrichedCriteria.reduce((acc, c) => acc + Number(c.weighted_score || 0), 0))
+              : run.verified_overall_score;
+            return {
+              ...run,
+              verified_overall_score: recomputedOverall,
+              criteria_results: enrichedCriteria,
+              evidence: enrichedCriteria,
+              overrides: runOverrides,
+              ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}),
+            };
+          })()
+        : null;
       return {
         ...mergedEv,
         evidenceRun: runWithDocs,
@@ -916,7 +983,27 @@ async function createEvaluation(req, res, next) {
 
     let preCheckedSummary = null;
     if (preCheckedRuns.length === 1) {
-      preCheckedSummary = preCheckedRuns[0];
+      const singleRun = preCheckedRuns[0];
+      const hasSubmittedSelfScores = Object.keys(submittedSelfScores).length > 0;
+      const singleEvidence =
+        hasSubmittedSelfScores && typeof evaluationEvidenceQueries.getEvidenceForRun === 'function'
+          ? await evaluationEvidenceQueries.getEvidenceForRun(singleRun.run_id).catch(() => [])
+          : [];
+      if (singleEvidence.length > 0) {
+        preCheckedSummary = scoreEvaluationRun({
+          rubric: getRubric(singleRun.rubric_version),
+          thresholdConfig: getThresholdConfig(singleRun.threshold_config_version),
+          criteriaEvidence: singleEvidence,
+          selfScores: submittedSelfScores,
+          identityStatus: singleRun.identity_status,
+          securityFlags: singleRun.security_flags || [],
+          hasOcrRequired: singleEvidence.some((e) =>
+            ['EMPTY_FILE', 'INVALID_PDF', 'OCR_REQUIRED', 'PARSE_ERROR'].includes(e.match_status)
+          ),
+        });
+      } else {
+        preCheckedSummary = singleRun;
+      }
     } else if (preCheckedRuns.length > 1) {
       const runsWithEv = [];
       for (const r of preCheckedRuns) {
@@ -1703,10 +1790,15 @@ function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight) 
     Number.isFinite(Number(evidenceItem.raw_score)) &&
     !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(evidenceItem.match_status)
   ) {
-    const raw = Number(evidenceItem.raw_score);
+    const rawAi = Number(evidenceItem.raw_score);
+    const hasSelf =
+      evidenceItem.self_claimed_score !== null &&
+      evidenceItem.self_claimed_score !== undefined &&
+      Number.isFinite(Number(evidenceItem.self_claimed_score));
+    const effectiveRaw = hasSelf ? Math.max(0, Math.min(rawAi, Number(evidenceItem.self_claimed_score))) : rawAi;
     return {
-      raw_score: raw,
-      weighted_score: roundTwo((raw / 5) * maxWeight),
+      raw_score: effectiveRaw,
+      weighted_score: roundTwo((effectiveRaw / 5) * maxWeight),
     };
   }
   return null;

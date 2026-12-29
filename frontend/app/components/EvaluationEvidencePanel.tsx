@@ -434,8 +434,11 @@ export default function EvaluationEvidencePanel({
                   weightedScore: item.weighted_score,
                   maxWeight: item.max_weight,
                   rawScore: activeOverride ? activeOverride.overridden_score : item.raw_score,
+                  evidenceRawScore: activeOverride ? activeOverride.overridden_score : (item.evidence_raw_score ?? item.raw_score),
                   selfClaimedScore: item.self_claimed_score,
                   isContradiction: item.is_contradiction,
+                  hasOverride: Boolean(activeOverride),
+                  cappedNote: activeOverride ? null : item.capped_note,
                 })
               : null;
             const badgeClass = verifiedBadge
