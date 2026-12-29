@@ -490,7 +490,7 @@ describe('entitledSourcingModes', () => {
       })
     ).toEqual(['mode_0', 'mode_1']);
 
-    // Mode access status & subtle notes
+    // Free credit subtext is intentionally suppressed; trial notes remain visible
     const creditNote = formatSourcingModeAccessNote(
       getSourcingModeAccessStatus('mode_2', {
         subscriptionPlan: 'free_trial',
@@ -498,7 +498,7 @@ describe('entitledSourcingModes', () => {
         account: { subscriptionPlan: 'free_trial', remainingFreeRFQs: 5 },
       })
     );
-    expect(creditNote).toBe('Uses 1 free credit (5 left)');
+    expect(creditNote).toBeNull();
 
     const trialStatus = getSourcingModeAccessStatus('mode_2', {
       subscriptionPlan: 'free_trial',

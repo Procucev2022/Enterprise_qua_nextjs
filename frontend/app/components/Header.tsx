@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useApp, clearSessionCache } from '@/lib/store';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { ROLE_PROFILE_ROUTES, LOGIN_ROUTE, RFQ_MODES, RFQ_MODE_LABELS, getBuyerTrialDisplayInfo } from '@/lib/constants';
+import { ROLE_PROFILE_ROUTES, LOGIN_ROUTE, SESSION_TIMEOUT_SECONDS, RFQ_MODES, RFQ_MODE_LABELS, getBuyerTrialDisplayInfo } from '@/lib/constants';
 import { resolveBuyerPlanFromSubscriptionMode } from '@/lib/validationSchemas';
 import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -157,15 +157,15 @@ export default function Header() {
   // fallback.
   const currentOrgName = resolveSessionOrgName(currentUserSession, activeBuyerAccount);
 
-  // Session duration: 3 hours for Category Manager (10800s); 30 minutes for standard roles (1800s)
-  // For Buyer & Vendor roles, sessions time out after 5 minutes of inactivity (300s).
+  // Session duration: 3 hours for Category Manager & Admin (10800s);
+  // 10 minutes of inactivity for Buyer & Vendor (600s).
+  // The countdown badge is shown only for Category Manager (hidden for Buyer, Vendor, and Admin).
   const isBuyerOrVendorRole = currentRole === 'buyer' || currentRole === 'vendor';
-  const INACTIVITY_LIMIT_SECONDS = 5 * 60; // 5 minutes inactivity limit for Buyer & Vendor
+  const showSessionTimer = currentRole === 'category_manager';
+  const INACTIVITY_LIMIT_SECONDS = SESSION_TIMEOUT_SECONDS.BUYER_VENDOR_INACTIVITY;
   const SESSION_DURATION_SECONDS = isBuyerOrVendorRole
     ? INACTIVITY_LIMIT_SECONDS
-    : currentRole === 'category_manager'
-    ? 3 * 60 * 60
-    : 30 * 60;
+    : SESSION_TIMEOUT_SECONDS.CATEGORY_MANAGER_ADMIN;
   const [sessionSecondsLeft, setSessionSecondsLeft] = useState<number>(SESSION_DURATION_SECONDS);
   const sessionExpiresAtRef = useRef<number>(0);
   const sessionRoleRef = useRef<UserRole>(currentRole);
@@ -206,7 +206,7 @@ export default function Header() {
     setSessionSecondsLeft(SESSION_DURATION_SECONDS);
   }, [SESSION_DURATION_SECONDS, currentRole]);
 
-  // Inactivity activity tracker: resets the 5-minute inactivity countdown on any user interaction for Buyer & Vendor
+  // Inactivity activity tracker: resets the 10-minute inactivity countdown on any user interaction for Buyer & Vendor
   useEffect(() => {
     if (!isLoggedIn || !isBuyerOrVendorRole) return;
 
@@ -533,12 +533,14 @@ export default function Header() {
             </div>
           )}
 
-          {/* Active Session Countdown & Auto Logout Indicator (hidden for Buyer and Vendor, shown for internal roles like Category Manager) */}
-          {!isBuyerOrVendorRole && (
+          {/* Active Session Countdown & Auto Logout Indicator (shown only for Category Manager; hidden for Buyer, Vendor, and Admin) */}
+          {showSessionTimer && (
             <div
               data-testid="header-session-timer"
               onClick={handleExtendSession}
-              title={`Active Session: ${formatSessionCountdown(sessionSecondsLeft)} remaining. ${isBuyerOrVendorRole ? 'Automatically resets on activity. Inactivity timeout: 5 minutes.' : `Click to extend by ${currentRole === 'category_manager' ? '3 hrs' : '30 mins'}.`}`}
+              title={formatString(UI_STRINGS.headerNav.sessionTimerTooltip, {
+                time: formatSessionCountdown(sessionSecondsLeft),
+              })}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {

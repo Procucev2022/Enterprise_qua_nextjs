@@ -721,11 +721,6 @@ export function formatSourcingModeAccessNote(status: SourcingModeAccessStatus): 
       ? formatString(UI_STRINGS.sourcingModeVersions.freeDuringTrialWithEndNote, { endIst: status.endIst })
       : UI_STRINGS.sourcingModeVersions.freeDuringTrialNote;
   }
-  if (status.reason === 'free_credit' && status.remainingCredits !== null) {
-    return formatString(UI_STRINGS.sourcingModeVersions.usesFreeCreditNote, {
-      remaining: status.remainingCredits,
-    });
-  }
   return null;
 }
 
@@ -1336,6 +1331,12 @@ export const ROLE_PROFILE_ROUTES: Partial<Record<UserRole, string>> = {
 
 /** Path of the sign-in screen. */
 export const LOGIN_ROUTE = '/login';
+
+/** Client-side auto-logout durations (seconds) enforced by the global Header. */
+export const SESSION_TIMEOUT_SECONDS = {
+  BUYER_VENDOR_INACTIVITY: 10 * 60,
+  CATEGORY_MANAGER_ADMIN: 3 * 60 * 60,
+} as const;
 
 /** Vendor quotation form. Chaser messages link to it with the RFQ number in the `rfq` query parameter. */
 export const VENDOR_QUOTATION_ROUTE = '/vendor/quotation-form';
