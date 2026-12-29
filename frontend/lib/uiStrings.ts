@@ -3066,6 +3066,7 @@ export const UI_STRINGS = {
     trialPeriodBadgeSingle: '1 Day Left (Unlimited RFQs)',
     profile: 'Profile',
     openProfileTitle: 'Open profile page',
+    sessionTimerTooltip: 'Active Session: {time} remaining. Click to extend by 3 hrs.',
   },
 
   vendorDirectoryLogin: {

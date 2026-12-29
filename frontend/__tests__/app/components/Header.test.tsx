@@ -653,43 +653,127 @@ describe('Header Session Timer and Auto Logout', () => {
     expect(mockShowToast).not.toHaveBeenCalled();
   });
 
-  it('resets the admin session countdown to 30 minutes on click, without a server-extension toast', () => {
-    (storeModule.useApp as jest.Mock).mockReturnValue({
-      isLoggedIn: true,
-      currentRole: 'admin',
-      setIsLoggedIn: mockSetIsLoggedIn,
-      setCurrentRole: mockSetCurrentRole,
-      setCurrentUserSession: mockSetCurrentUserSession,
-      showToast: mockShowToast,
-      addAuditLog: mockAddAuditLog,
-    });
-    render(<Header />);
-    const timer = screen.getByTestId('header-session-timer');
-    fireEvent.click(timer);
-    expect(screen.getByTestId('header-session-timer')).toHaveTextContent('30:00');
-    // No server call backs the extension, so no "extended" claim is shown.
-    expect(mockShowToast).not.toHaveBeenCalled();
+  it('hides session timer badge for admin and auto-logs out after 3 hours (not 30 minutes)', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.now();
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        isLoggedIn: true,
+        currentRole: 'admin',
+        setIsLoggedIn: mockSetIsLoggedIn,
+        setCurrentRole: mockSetCurrentRole,
+        setCurrentUserSession: mockSetCurrentUserSession,
+        showToast: mockShowToast,
+        addAuditLog: mockAddAuditLog,
+      });
+      render(<Header />);
+      expect(screen.queryByTestId('header-session-timer')).not.toBeInTheDocument();
+
+      // Still logged in after the old 30-minute timeout
+      jest.setSystemTime(start + 30 * 60 * 1000);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(mockSetIsLoggedIn).not.toHaveBeenCalled();
+
+      // Auto-logs out at 3 hours
+      jest.setSystemTime(start + 3 * 60 * 60 * 1000);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(mockSetIsLoggedIn).toHaveBeenCalledWith(false);
+      expect(mockSetCurrentUserSession).toHaveBeenCalledWith(null);
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Session Expired',
+        expect.stringContaining('logged out automatically'),
+        'warning'
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
-  it('triggers auto logout when session timer expires', () => {
+  it('triggers auto logout for buyer after 10 minutes of inactivity and resets on activity', () => {
     jest.useFakeTimers();
-    const start = Date.now();
-    render(<Header />);
+    try {
+      const start = Date.now();
+      render(<Header />);
 
-    // Fast-forward past the 5-minute buyer inactivity window
-    jest.setSystemTime(start + 5 * 60 * 1000 - 1000);
-    act(() => {
-      jest.advanceTimersByTime(1000);
-    });
+      // Still logged in after the old 5-minute timeout
+      jest.setSystemTime(start + 5 * 60 * 1000);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(mockSetIsLoggedIn).not.toHaveBeenCalled();
 
-    expect(mockSetIsLoggedIn).toHaveBeenCalledWith(false);
-    expect(mockSetCurrentUserSession).toHaveBeenCalledWith(null);
-    expect(mockShowToast).toHaveBeenCalledWith(
-      'Session Expired',
-      expect.stringContaining('logged out automatically'),
-      'warning'
-    );
-    jest.useRealTimers();
+      // User activity resets the 10-minute inactivity countdown (with 1s throttle)
+      fireEvent.mouseDown(window);
+      fireEvent.mouseDown(window);
+
+      // Still logged in at the original 10-minute mark because activity extended the idle window
+      jest.setSystemTime(start + 10 * 60 * 1000);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(mockSetIsLoggedIn).not.toHaveBeenCalled();
+
+      // Auto-logs out 10 minutes after the last activity
+      jest.setSystemTime(start + 15 * 60 * 1000);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(mockSetIsLoggedIn).toHaveBeenCalledWith(false);
+      expect(mockSetCurrentUserSession).toHaveBeenCalledWith(null);
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Session Expired',
+        expect.stringContaining('logged out automatically'),
+        'warning'
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('triggers auto logout for vendor after 10 minutes of inactivity (not 5 minutes)', () => {
+    jest.useFakeTimers();
+    try {
+      const start = Date.now();
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        isLoggedIn: true,
+        currentRole: 'vendor',
+        setIsLoggedIn: mockSetIsLoggedIn,
+        setCurrentRole: mockSetCurrentRole,
+        setCurrentUserSession: mockSetCurrentUserSession,
+        showToast: mockShowToast,
+        addAuditLog: mockAddAuditLog,
+        vendorFreeCreditsRemaining: 3,
+      });
+      render(<Header />);
+
+      // Still logged in after the old 5-minute timeout
+      jest.setSystemTime(start + 5 * 60 * 1000);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(mockSetIsLoggedIn).not.toHaveBeenCalled();
+
+      // Fast-forward past the 10-minute vendor inactivity window
+      jest.setSystemTime(start + 10 * 60 * 1000);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(mockSetIsLoggedIn).toHaveBeenCalledWith(false);
+      expect(mockSetCurrentUserSession).toHaveBeenCalledWith(null);
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Session Expired',
+        expect.stringContaining('logged out automatically'),
+        'warning'
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('covers active plan versions, vendor zero credits, and modal backdrop click', () => {
