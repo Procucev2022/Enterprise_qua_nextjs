@@ -1640,7 +1640,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   };
 
   return (
-    <div className="vendor-quotation-page mx-auto w-full min-w-0 max-w-[1600px] space-y-3 pb-10">
+    <div className="vendor-quotation-page w-full min-w-0 space-y-3 pb-10">
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* BACK BAR & QUOTATION CREDITS PILL */}
       {/* ═══════════════════════════════════════════════════════════════ */}
