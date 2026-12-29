@@ -100,7 +100,7 @@ async function buildBuyerOwnershipContext(user, precomputed = {}) {
     }
   }
   const scopeSet = new Set(
-    [...buyerScope, ...canonicalOwnerIds]
+    [...buyerScope, ...canonicalOwnerIds, buyerAccount?.userId]
       .map((id) => String(id || '').trim().toLowerCase())
       .filter(Boolean)
   );
@@ -146,7 +146,8 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       const vBuyerEmail = vendorOrEmail.buyerEmail ? String(vendorOrEmail.buyerEmail).toLowerCase() : '';
       const vCompany = vendorOrEmail.addedByBuyerCompany ? String(vendorOrEmail.addedByBuyerCompany).toLowerCase() : '';
 
-      const hasExplicitOwnerId = Boolean(vBuyerId || vBuyerAccountId || vOrgId);
+      const hasExplicitBuyerId = Boolean(vBuyerId || vBuyerAccountId);
+      const hasExplicitOwnerId = Boolean(hasExplicitBuyerId || vOrgId);
       const matchesBuyerId =
         (vBuyerId && (vBuyerId === sId || scopeSet.has(vBuyerId))) ||
         (vBuyerAccountId && (vBuyerAccountId === sId || scopeSet.has(vBuyerAccountId))) ||
@@ -154,10 +155,15 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       if (matchesBuyerId) {
         return true;
       }
+      const matchesBuyerEmail = Boolean(
+        vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail))
+      );
+      if (!hasExplicitBuyerId && matchesBuyerEmail) {
+        return true;
+      }
       if (!hasExplicitOwnerId) {
-        const matchesBuyerEmail = vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail));
         const matchesCompany = Boolean(vCompany && orgName && vCompany === orgName);
-        if (matchesBuyerEmail || matchesCompany) {
+        if (matchesCompany) {
           return true;
         }
       }

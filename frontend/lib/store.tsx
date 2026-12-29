@@ -2198,7 +2198,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (res.status === 403 && body) {
         const errCode = typeof body.code === 'string' ? body.code : 'SUBSCRIPTION_REQUIRED';
         const errMsg = typeof body.error === 'string' ? body.error : 'Access denied.';
-        setEvaluationAccessError({ code: errCode, error: errMsg });
+        // Only treat account-level errors (e.g. SUBSCRIPTION_REQUIRED) as page-wide blocks.
+        // A single-vendor VENDOR_NOT_OWNED response must not lock the entire Evaluation Summary screen.
+        if (errCode !== 'VENDOR_NOT_OWNED') {
+          setEvaluationAccessError({ code: errCode, error: errMsg });
+        }
         if (body.quota) {
           setEvaluationQuota(body.quota as BuyerEvaluationQuota);
         }

@@ -316,6 +316,7 @@ export default function VendorEvaluationSummary({
     fetchVendorEvaluation,
     currentUserSession,
     evaluationAccessError,
+    setEvaluationAccessError,
     evaluationQuota,
     currentMode,
   } = useApp();
@@ -1291,24 +1292,26 @@ export default function VendorEvaluationSummary({
       />
     );
 
+  // Clear any stale per-vendor VENDOR_NOT_OWNED error so the buyer can view their own evaluations.
+  useEffect(() => {
+    if (!isManagementMode && evaluationAccessError?.code === 'VENDOR_NOT_OWNED') {
+      setEvaluationAccessError?.(null);
+    }
+  }, [isManagementMode, evaluationAccessError, setEvaluationAccessError]);
+
   const isBuyerAccessBlocked =
     !isManagementMode &&
     Boolean(
-      evaluationAccessError ||
+      (evaluationAccessError && evaluationAccessError.code !== 'VENDOR_NOT_OWNED') ||
         (evaluationQuota && !evaluationQuota.canEvaluate) ||
         (!evaluationQuota && currentMode === 'mode_0')
     );
 
   if (isBuyerAccessBlocked) {
-    const isOwnershipBlock = evaluationAccessError?.code === 'VENDOR_NOT_OWNED';
-    const blockTitle = isOwnershipBlock
-      ? 'Vendor Evaluation Restricted'
-      : 'Subscription Required for Vendor Evaluation';
+    const blockTitle = 'Subscription Required for Vendor Evaluation';
     const blockBody =
       evaluationAccessError?.error ||
-      (isOwnershipBlock
-        ? 'You can only evaluate vendors belonging to your organization.'
-        : 'Active subscription required to evaluate vendors. Upgrade from Mode 0 (Free Trial) to unlock evaluations.');
+      'Active subscription required to evaluate vendors. Upgrade from Mode 0 (Free Trial) to unlock evaluations.';
 
     return (
       <div className="space-y-4 animate-fade-in pb-4">

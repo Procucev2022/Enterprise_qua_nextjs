@@ -257,55 +257,59 @@ export default function Header() {
   if (!isLoggedIn) {
     return (
       <header className="fixed top-0 left-0 right-0 z-50 h-16 w-full border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-[#0b0f19] transition-colors">
-        <div className="w-full h-16 overflow-x-auto overflow-y-hidden">
-        <div className="w-full min-w-max max-w-[1280px] mx-auto px-5 sm:px-6 lg:px-10 xl:px-16 h-16 flex items-center justify-between gap-3">
-          {/* Brand & Logo: Procucev | QUA AI | version pill */}
-          <div className="flex items-center gap-2.5 sm:gap-4 shrink-0 min-w-max">
+        <div className="h-full w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-16 flex items-center gap-3">
+          {/* Pinned Brand & Logo: Procucev | QUA AI */}
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 min-w-max">
             <img
               src="/procucev-logo.png"
               alt="Procucev Logo"
-              className="h-6 sm:h-8 lg:h-9 w-auto object-contain shrink-0"
+              className="h-7 sm:h-8 lg:h-9 w-auto object-contain shrink-0"
             />
             <div className="h-6 sm:h-7 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
             <img
               src="/qua-ai-logo.jpeg"
               alt="Qua AI Logo"
-              className="h-8 sm:h-10 lg:h-11 w-auto object-contain shrink-0"
+              className="h-7 sm:h-8 lg:h-9 w-auto object-contain shrink-0"
             />
-            <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[#EEF2FA] dark:bg-slate-800 text-[#0B1B3D] dark:text-slate-200 border border-[#CBD5E8] dark:border-slate-700 shrink-0 whitespace-nowrap">
-              QUA AI 2.0
-            </span>
           </div>
 
-          {/* Controls */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {pathname !== '/login' && (
-              <Link
-                href="/login"
-                className="px-3 sm:px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-all text-xs sm:text-sm font-semibold shadow-xs flex items-center gap-1.5"
-                title={UI_STRINGS.headerNav.signIn}
-              >
-                <LogIn size={15} />
-                <span>{UI_STRINGS.headerNav.signIn}</span>
-              </Link>
-            )}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="px-2.5 sm:px-3 py-1 rounded-xl bg-white dark:bg-gray-800 border border-slate-300 dark:border-gray-700 text-[#0B1B3D] dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 transition-all text-xs font-semibold shadow-xs"
-              title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
-            >
-              {theme === 'dark' ? 'Dark' : 'Light'}
-            </button>
-            <a
-              href="mailto:support@procucev.com"
-              className="px-2.5 sm:px-3 py-1 rounded-xl bg-white dark:bg-gray-800 border border-slate-300 dark:border-gray-700 text-[#0B1B3D] dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 transition-all text-xs font-semibold shadow-xs"
-            >
-              <span className="sm:hidden">{UI_STRINGS.headerNav.support}</span>
-              <span className="hidden sm:inline">{UI_STRINGS.headerNav.needSupport}</span>
-            </a>
+          {/* Scrollable right-side controls track */}
+          <div className="flex-1 min-w-0 h-full overflow-x-auto overflow-y-hidden flex items-center">
+            <div className="w-full min-w-max flex items-center justify-between gap-2 sm:gap-3">
+              <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[#EEF2FA] dark:bg-slate-800 text-[#0B1B3D] dark:text-slate-200 border border-[#CBD5E8] dark:border-slate-700 shrink-0 whitespace-nowrap">
+                QUA AI 2.0
+              </span>
+
+              {/* Controls */}
+              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                {pathname !== '/login' && (
+                  <Link
+                    href="/login"
+                    className="px-3 sm:px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-all text-xs sm:text-sm font-semibold shadow-xs flex items-center gap-1.5 whitespace-nowrap"
+                    title={UI_STRINGS.headerNav.signIn}
+                  >
+                    <LogIn size={15} />
+                    <span>{UI_STRINGS.headerNav.signIn}</span>
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="px-2.5 sm:px-3 py-1 rounded-xl bg-white dark:bg-gray-800 border border-slate-300 dark:border-gray-700 text-[#0B1B3D] dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 transition-all text-xs font-semibold shadow-xs whitespace-nowrap"
+                  title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
+                >
+                  {theme === 'dark' ? 'Dark' : 'Light'}
+                </button>
+                <a
+                  href="mailto:support@procucev.com"
+                  className="px-2.5 sm:px-3 py-1 rounded-xl bg-white dark:bg-gray-800 border border-slate-300 dark:border-gray-700 text-[#0B1B3D] dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 transition-all text-xs font-semibold shadow-xs whitespace-nowrap"
+                >
+                  <span className="sm:hidden">{UI_STRINGS.headerNav.support}</span>
+                  <span className="hidden sm:inline">{UI_STRINGS.headerNav.needSupport}</span>
+                </a>
+              </div>
+            </div>
           </div>
-        </div>
         </div>
       </header>
     );
@@ -313,20 +317,23 @@ export default function Header() {
 
   return (
     <>
-      <header className="fixed top-0 left-0 right-0 z-50 h-16 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0b0f19]/95 backdrop-blur-xl transition-colors">
-      <div className="w-full h-16 overflow-x-auto overflow-y-hidden">
-      <div className="w-full min-w-max max-w-[1600px] mx-auto px-4 lg:px-6 h-16 flex items-center justify-between gap-4">
-        {/* Brand & Logo */}
-        <div className="flex items-center gap-3 py-1 shrink-0 min-w-max">
-          <div className="bg-transparent dark:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex items-center gap-3 shrink-0 min-w-max">
-            <img src="/procucev-logo.png" alt="Procucev Logo" className="h-10 sm:h-11 w-auto object-contain shrink-0 dark:brightness-110" />
-            <div className="h-7 w-[1px] bg-slate-200 dark:bg-slate-700 shrink-0" />
-            <img src="/qua-ai-logo.jpeg" alt="Qua AI Logo" className="h-10 sm:h-11 w-auto object-contain rounded shrink-0 dark:brightness-110" />
+      <header className="fixed top-0 left-0 right-0 z-50 h-16 w-full border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b0f19] transition-colors">
+      <div className="h-full w-full px-3 sm:px-4 lg:px-5 flex items-center gap-3">
+        {/* Pinned Brand & Logo Slot (non-scrolling, matches sidebar edge) */}
+        <div className="flex items-center shrink-0 min-w-max lg:w-[242px]">
+          <div className="bg-transparent dark:bg-slate-900/60 px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex items-center gap-2.5 shrink-0 min-w-max">
+            <img src="/procucev-logo.png" alt="Procucev Logo" className="h-8 sm:h-9 w-auto object-contain shrink-0 dark:brightness-110" />
+            <div className="h-6 w-[1px] bg-slate-200 dark:bg-slate-700 shrink-0" />
+            <img src="/qua-ai-logo.jpeg" alt="Qua AI Logo" className="h-8 sm:h-9 w-auto object-contain rounded shrink-0 dark:brightness-110" />
           </div>
+        </div>
+
+        {/* Scrollable right-side controls track (QUA AI 2.0, credits/Active Plan, theme, bell, profile) */}
+        <div className="flex-1 min-w-0 h-full overflow-x-auto overflow-y-hidden flex items-center">
+        <div className="w-full min-w-max flex items-center justify-between gap-2 sm:gap-3">
           <span className="px-2.5 py-1 text-[11px] font-bold rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 shrink-0 self-center whitespace-nowrap inline-block">
             QUA AI 2.0
           </span>
-        </div>
 
         {/* The buyer/CM "Sourcing Mode" and vendor "Access Tier" quick-switchers
             that used to render here have been removed entirely, not just
@@ -636,14 +643,15 @@ export default function Header() {
             </button>
           </div>
         </div>
-      </div>
+        </div>
+        </div>
       </div>
 
       {/* Corner Box Popover rendered outside the horizontal scroll container so overflow-y-hidden never clips it */}
       {userProfileDropdownOpen && (
         <div
           ref={userProfilePopoverRef}
-          className="absolute top-full mt-2 w-84 sm:w-96 right-4 lg:right-6 bg-white dark:bg-gray-900 border-2 border-slate-200 dark:border-gray-700 rounded-3xl shadow-2xl p-4 z-50 backdrop-blur-2xl animate-scale-up space-y-4"
+          className="fixed top-[4.5rem] right-4 lg:right-6 w-84 sm:w-96 bg-white dark:bg-gray-900 border-2 border-slate-200 dark:border-gray-700 rounded-3xl shadow-2xl p-4 z-[60] backdrop-blur-2xl animate-scale-up space-y-4"
         >
                 {/* Active Persona Header Card */}
                 <div className="p-3.5 rounded-2xl bg-gradient-to-br from-slate-50 to-indigo-50/50 dark:from-gray-800/80 dark:to-indigo-950/40 border border-indigo-100 dark:border-indigo-900/60 space-y-2.5">
