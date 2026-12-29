@@ -526,7 +526,7 @@ export default function ItemCatalogue() {
     : 'bg-gradient-to-r from-indigo-600 to-blue-500';
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5 animate-fade-in pb-10">
+    <div className="space-y-5 animate-fade-in pb-10">
       {/* Title & Screen Identification */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1">
         <div className="flex items-center gap-3">

@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useApp, clearSessionCache } from '@/lib/store';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { ROLE_PROFILE_ROUTES, LOGIN_ROUTE, RFQ_MODES, RFQ_MODE_LABELS, registerOutsideClickClose, getBuyerTrialDisplayInfo } from '@/lib/constants';
+import { ROLE_PROFILE_ROUTES, LOGIN_ROUTE, RFQ_MODES, RFQ_MODE_LABELS, getBuyerTrialDisplayInfo } from '@/lib/constants';
 import { resolveBuyerPlanFromSubscriptionMode } from '@/lib/validationSchemas';
 import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -124,11 +124,22 @@ export default function Header() {
 
   const [userProfileDropdownOpen, setUserProfileDropdownOpen] = useState(false);
   const userProfileDropdownRef = useRef<HTMLDivElement>(null);
+  const userProfilePopoverRef = useRef<HTMLDivElement>(null);
 
-  useEffect(
-    () => registerOutsideClickClose(userProfileDropdownOpen, userProfileDropdownRef, setUserProfileDropdownOpen, false),
-    [userProfileDropdownOpen]
-  );
+  useEffect(() => {
+    if (!userProfileDropdownOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        !userProfileDropdownRef.current?.contains(target) &&
+        !userProfilePopoverRef.current?.contains(target)
+      ) {
+        setUserProfileDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [userProfileDropdownOpen]);
 
   // Visibility of the Account & Security overlay. The forms inside it live in
   // AccountSecurityPanel, which owns its own field state.
@@ -245,10 +256,11 @@ export default function Header() {
 
   if (!isLoggedIn) {
     return (
-      <header className="sticky top-0 z-50 w-full border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-[#0b0f19] transition-colors">
-        <div className="max-w-[1280px] mx-auto px-5 sm:px-6 lg:px-10 xl:px-16 py-1.5 sm:py-2 flex items-center justify-between gap-3">
+      <header className="fixed top-0 left-0 right-0 z-50 h-16 w-full border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-[#0b0f19] transition-colors">
+        <div className="w-full h-16 overflow-x-auto overflow-y-hidden">
+        <div className="w-full min-w-max max-w-[1280px] mx-auto px-5 sm:px-6 lg:px-10 xl:px-16 h-16 flex items-center justify-between gap-3">
           {/* Brand & Logo: Procucev | QUA AI | version pill */}
-          <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-4 shrink-0 min-w-max">
             <img
               src="/procucev-logo.png"
               alt="Procucev Logo"
@@ -260,7 +272,7 @@ export default function Header() {
               alt="Qua AI Logo"
               className="h-8 sm:h-10 lg:h-11 w-auto object-contain shrink-0"
             />
-            <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[#EEF2FA] dark:bg-slate-800 text-[#0B1B3D] dark:text-slate-200 border border-[#CBD5E8] dark:border-slate-700 shrink-0">
+            <span className="inline-flex items-center px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[#EEF2FA] dark:bg-slate-800 text-[#0B1B3D] dark:text-slate-200 border border-[#CBD5E8] dark:border-slate-700 shrink-0 whitespace-nowrap">
               QUA AI 2.0
             </span>
           </div>
@@ -294,22 +306,24 @@ export default function Header() {
             </a>
           </div>
         </div>
+        </div>
       </header>
     );
   }
 
   return (
     <>
-      <header className="sticky top-0 z-50 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0b0f19]/95 backdrop-blur-xl transition-colors">
-      <div className="max-w-[1600px] mx-auto px-4 lg:px-6 h-16 flex items-center justify-between gap-4">
+      <header className="fixed top-0 left-0 right-0 z-50 h-16 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0b0f19]/95 backdrop-blur-xl transition-colors">
+      <div className="w-full h-16 overflow-x-auto overflow-y-hidden">
+      <div className="w-full min-w-max max-w-[1600px] mx-auto px-4 lg:px-6 h-16 flex items-center justify-between gap-4">
         {/* Brand & Logo */}
-        <div className="flex items-center gap-3 py-1">
-          <div className="bg-transparent dark:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex items-center gap-3">
+        <div className="flex items-center gap-3 py-1 shrink-0 min-w-max">
+          <div className="bg-transparent dark:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex items-center gap-3 shrink-0 min-w-max">
             <img src="/procucev-logo.png" alt="Procucev Logo" className="h-10 sm:h-11 w-auto object-contain shrink-0 dark:brightness-110" />
             <div className="h-7 w-[1px] bg-slate-200 dark:bg-slate-700 shrink-0" />
             <img src="/qua-ai-logo.jpeg" alt="Qua AI Logo" className="h-10 sm:h-11 w-auto object-contain rounded shrink-0 dark:brightness-110" />
           </div>
-          <span className="px-2.5 py-1 text-[11px] font-bold rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 shrink-0 self-center hidden sm:inline-block">
+          <span className="px-2.5 py-1 text-[11px] font-bold rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 shrink-0 self-center whitespace-nowrap inline-block">
             QUA AI 2.0
           </span>
         </div>
@@ -325,7 +339,7 @@ export default function Header() {
             misuse, not a feature worth preserving. */}
 
         {/* Right Section: Buyer Credits / Active Plan, Theme Toggle, Notifications, and Sleek Corner User Profile Box */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {(currentRole === 'category_manager' || currentRole === 'admin') &&
             pathname !== '/category-manager/vendor-console' &&
             pathname !== '/admin/vendor-console' && (
@@ -618,10 +632,17 @@ export default function Header() {
                 }`}
               />
             </button>
+          </div>
+        </div>
+      </div>
+      </div>
 
-            {/* Corner Box Popover: User Details & Role Persona Switcher */}
-            {userProfileDropdownOpen && (
-              <div className="absolute top-full mt-2 w-84 sm:w-96 right-0 bg-white dark:bg-gray-900 border-2 border-slate-200 dark:border-gray-700 rounded-3xl shadow-2xl p-4 z-50 backdrop-blur-2xl animate-scale-up space-y-4">
+      {/* Corner Box Popover rendered outside the horizontal scroll container so overflow-y-hidden never clips it */}
+      {userProfileDropdownOpen && (
+        <div
+          ref={userProfilePopoverRef}
+          className="absolute top-full mt-2 w-84 sm:w-96 right-4 lg:right-6 bg-white dark:bg-gray-900 border-2 border-slate-200 dark:border-gray-700 rounded-3xl shadow-2xl p-4 z-50 backdrop-blur-2xl animate-scale-up space-y-4"
+        >
                 {/* Active Persona Header Card */}
                 <div className="p-3.5 rounded-2xl bg-gradient-to-br from-slate-50 to-indigo-50/50 dark:from-gray-800/80 dark:to-indigo-950/40 border border-indigo-100 dark:border-indigo-900/60 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
@@ -704,9 +725,6 @@ export default function Header() {
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      </div>
     </header>
 
     {/* Account Settings & Security Modal */}

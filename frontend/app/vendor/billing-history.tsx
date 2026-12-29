@@ -284,13 +284,13 @@ export default function VendorBillingHistory() {
     // The vendor record comes with the vendor list. Until that list has loaded, the record is not missing yet.
     if (isLoadingVendors) {
       return (
-        <div className="max-w-3xl mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+        <div className="w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
           <LoadingState message={UI_STRINGS.loadingStates.messages.billingHistory} />
         </div>
       );
     }
     return (
-      <div className="max-w-3xl mx-auto p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+      <div className="w-full p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
         <RefreshCw size={28} className="mx-auto text-emerald-600 mb-2 animate-spin" />
         <p className="text-sm text-slate-600 dark:text-gray-300">Loading your billing and credit history…</p>
       </div>
@@ -315,7 +315,7 @@ export default function VendorBillingHistory() {
   const isInvoicesFirstLoad = loading && links.length === 0;
 
   return (
-    <div className="max-w-5xl mx-auto p-4 sm:p-5 space-y-4">
+    <div className="space-y-4 animate-fade-in pb-10">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <PageHeader

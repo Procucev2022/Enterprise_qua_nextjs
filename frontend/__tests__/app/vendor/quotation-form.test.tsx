@@ -287,18 +287,36 @@ describe("QuotationForm Comprehensive Suite", () => {
     authClient.setSession(null, null);
   });
 
-  test("Renders summary counters, table items, and triggers onBack navigation", () => {
+  test("Renders unified 5-item metrics/tabs row in order, removes obsolete headings, and triggers onBack navigation", () => {
     const onBack = jest.fn();
     const { unmount } = renderWithProvider(
       <QuotationFormCustomWrapper onBack={onBack} />,
     );
 
     expect(screen.queryByText(/Sourcing Enquiries & Quotation Tracking/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Active sourcing enquiries/i)).toBeInTheDocument();
-    expect(
-      screen.getByText(/RFQs Received \(Active Enquiries\)/i),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Quotations Submitted/i)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^Bid Quotes$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Track active enquiries, submit itemized quotations/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Total Enquiries/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Active sourcing enquiries/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/All sourcing enquiries from your buyers and open marketplace combined/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Buyer information becomes available for eligible enquiries/i)).not.toBeInTheDocument();
+
+    const orderedTabs = [
+      screen.getByRole("button", { name: "All RFQs tab" }),
+      screen.getByRole("button", { name: "My Enquiries tab" }),
+      screen.getByRole("button", { name: "Public Enquiries tab" }),
+      screen.getByRole("button", { name: "Pending Quotes tab" }),
+      screen.getByRole("button", { name: "Submitted Quotes tab" }),
+    ];
+    for (let i = 0; i < orderedTabs.length - 1; i++) {
+      expect(
+        Boolean(orderedTabs[i].compareDocumentPosition(orderedTabs[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+    }
+
+    fireEvent.click(orderedTabs[3]);
+    fireEvent.click(orderedTabs[4]);
+    fireEvent.click(orderedTabs[0]);
 
     const backBtn = screen.getByRole("button", {
       name: /Back to Dashboard/i,
@@ -627,9 +645,7 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     // Should render normally without throwing despite the failed lookup
     await waitFor(() =>
-      expect(
-        screen.getByText(/Active sourcing enquiries/i),
-      ).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: "All RFQs tab" })).toBeInTheDocument(),
     );
   });
 
@@ -1031,9 +1047,7 @@ describe("QuotationForm Comprehensive Suite", () => {
       fireEvent.click(downloadBtns[0]);
     });
     // No throw — handled gracefully via a warning toast
-    expect(
-      screen.getByText(/Active sourcing enquiries/i),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All RFQs tab" })).toBeInTheDocument();
   });
 
   test("downloading an RFQ downloads only the specification file once per click without downloading attached documents", async () => {
@@ -1650,7 +1664,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/Active sourcing enquiries/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "All RFQs tab" })).toBeInTheDocument();
     });
 
     const statusFilter = screen.getByRole("combobox", { name: /Filter enquiries by status/i });
@@ -1669,6 +1683,80 @@ describe("QuotationForm Comprehensive Suite", () => {
     await waitFor(() => {
       expect(screen.getByText(/All enquiries/i)).toBeInTheDocument();
     });
+  });
+
+  test("positions horizontal scrollbar above sticky thead, sets explicit min-widths, and syncs scroll positions", async () => {
+    serveVendorRFQs(["RFQ-2026-00421", "RFQ-2026-00501"]);
+    const rafSpy = jest
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      });
+    try {
+      renderWithProvider(
+        <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+      );
+
+      const topScroller = await screen.findByTestId("bid-quotes-top-scroller");
+      const tableContainer = screen.getByTestId("bid-quotes-table-container");
+      expect(
+        Boolean(topScroller.compareDocumentPosition(tableContainer) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(topScroller.className).toContain("vendor-directory-table-scroll");
+      expect(tableContainer.className).toContain("vendor-directory-main-scroll");
+      expect(tableContainer.className).toContain("overflow-y-auto");
+
+      const table = tableContainer.querySelector("table") as HTMLTableElement;
+      const thead = table.querySelector("thead") as HTMLElement;
+      expect(thead.className).toContain("sticky");
+      expect(thead.className).toContain("top-0");
+
+      const headers = Array.from(thead.querySelectorAll("th"));
+      const expectedMinWidths = [
+        "min-w-12",
+        "min-w-36",
+        "min-w-72",
+        "min-w-28",
+        "min-w-32",
+        "min-w-32",
+        "min-w-28",
+        "min-w-36",
+        "min-w-24",
+        "min-w-24",
+        "min-w-28",
+        "min-w-36",
+      ];
+      expect(headers).toHaveLength(12);
+      expectedMinWidths.forEach((cls, idx) => {
+        expect(headers[idx].className).toContain(cls);
+      });
+      expect(headers[11].className).toContain("sticky");
+      expect(headers[11].className).toContain("right-0");
+      expect(headers[11].className).toContain("border-l");
+
+      Object.defineProperty(tableContainer, "scrollWidth", { configurable: true, value: 1800 });
+      Object.defineProperty(tableContainer, "scrollHeight", { configurable: true, value: 900 });
+      Object.defineProperty(tableContainer, "clientHeight", { configurable: true, value: 300 });
+      fireEvent(window, new Event("resize"));
+
+      topScroller.scrollLeft = 220;
+      fireEvent.scroll(topScroller);
+      expect(tableContainer.scrollLeft).toBe(220);
+
+      tableContainer.scrollLeft = 100;
+      tableContainer.scrollTop = 150;
+      fireEvent.scroll(tableContainer);
+      expect(topScroller.scrollLeft).toBe(100);
+
+      const verticalScroller = await screen.findByTestId("bid-quotes-vertical-scroller");
+      expect(verticalScroller.scrollTop).toBe(150);
+      verticalScroller.scrollTop = 40;
+      fireEvent.scroll(verticalScroller);
+      expect(tableContainer.scrollTop).toBe(40);
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 
   test("Resubmit Bid opens form and pre-populates existing quote details", async () => {

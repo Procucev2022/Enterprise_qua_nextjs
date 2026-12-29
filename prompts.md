@@ -11727,6 +11727,21 @@ i want the pr for all entire these files changes
 how much time it take to auto loginout for buyer/vendor
 ```
 
+---
+
+### Prompt — 2026-12-29T13:28:57+05:30
+
+```text
+change the time auto logout for buyer / vendor to 10 min and catgeory manager and admin to 3 hours and don't show the session time 30 min to admin
+```
+
+---
+
+### Prompt — 2026-12-29T13:33:05+05:30
+
+```text
+create the pr and pass all the coverages ready to merge
+```
 
 ---
 
@@ -11801,25 +11816,72 @@ You are fixing specific UI, layout, spacing, scrolling, zoom, text removal, and 
 
 ---
 
-### Prompt — 2026-12-29T13:28:57+05:30
-
-```text
-change the time auto logout for buyer / vendor to 10 min and catgeory manager and admin to 3 hours and don't show the session time 30 min to admin
-```
-
----
-
-### Prompt — 2026-12-29T13:33:05+05:30
-
-```text
-create the pr and pass all the coverages ready to merge
-```
-
-
----
-
 ### Prompt — 2026-12-29T13:31:25+05:30
 
 ```text
 create the pr and pa ss all the coverages and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt — 2026-12-29T14:54:24+05:30
+
+```text
+You are fixing inconsistent horizontal/vertical page gaps across Vendor and Buyer routes—specifically, `/vendor/billing-history` has much larger left, right, and top whitespace than other pages like `/vendor/vendor-profile` and `/vendor/vendor-subscription`. Make minimal, surgical edits that REUSE the existing shared layout/container spacing pattern. Do NOT rewrite pages from scratch and do NOT break any existing functionality.
+
+### Core Rules
+1. **Reuse existing spacing, don't invent new values:** Inspect the exact container classes/padding used by the full-width Vendor pages (`/vendor/vendor-profile`, `/vendor/vendor-subscription`, `/vendor/opportunity-feed`, `/vendor/quotation-form`) and the shared layout shell. Reuse that exact spacing pattern (or shared wrapper class/component) everywhere instead of adding hardcoded one-off pixel values.
+2. **Preserve all existing functionality:** Do NOT modify routes, API calls, credit balances, invoice downloads, receipts, profile forms, subscription logic, tabs, search/filters, authentication, RBAC, Light/Dark mode, header/logo behavior, or existing table/modal behavior.
+3. **Prevent recurrence across both roles:** Fix the inconsistency at the wrapper/layout level so **every** navigation link on both the **Vendor** and **Buyer** sides shares the same gap—never leave individual pages with custom `max-w-* mx-auto` or extra outer `px-*` / `py-*` overrides unless a page strictly requires a modal/dialog width.
+
+---
+
+### Step 1: Audit Before Editing
+Inspect the codebase and briefly list:
+1. **Reference standard gap:** The exact shared layout wrapper classes (`main` padding, container width, top spacing) used on `/vendor/vendor-profile`, `/vendor/vendor-subscription`, `/vendor/opportunity-feed`, and `/vendor/quotation-form`.
+2. **Vendor pages out of sync:** Check **every** route linked from the Vendor sidebar navigation:
+   - `Dashboard` (`/vendor/opportunity-feed`)
+   - `Bid Quotes` (`/vendor/quotation-form`)
+   - `360° AI Self-Evaluation`
+   - `Item Catalogue`
+   - `Subscription Plans` (`/vendor/vendor-subscription`)
+   - `Vendor Profile` (`/vendor/vendor-profile`)
+   - `Billing History` (`/vendor/billing-history`) — specifically check for `max-w-4xl` / `max-w-5xl` / `max-w-6xl` / `mx-auto` or extra `px-*` / `pt-*` / `py-*` causing the large side margins and extra top gap above `"Billing & RFQ Credit History"`.
+3. **Buyer pages out of sync:** Read the Buyer sidebar navigation config and audit **every** linked Buyer page (including `Dashboard`, `RFQ Management` / RFQ Summary, `Vendor Directory`, `Evaluation Summary`, `Create RFQ(AI)`, and any billing, subscription, profile, or settings routes) for inconsistent `max-w-*`, `mx-auto`, `p-*`, `px-*`, `py-*`, or `mt-*` wrappers.
+4. **Sidebar navigation button gaps:** Confirm that every sidebar button and section group on both Vendor and Buyer sidebars uses the exact same shared padding, vertical gap (`gap-*` / `space-y-*`), and alignment—flag any section (e.g., `SUBSCRIPTION & PROFILE`) or role sidebar that overrides it. (Also note whether `Sign Out` gets partially clipped at the bottom on shorter viewports in `Billing History` or `Subscription Plans` and fix only if caused by the same wrapper height rule.)
+
+---
+
+### Step 2: Apply Surgical Fixes
+1. **Unify `/vendor/billing-history` with the standard full-width page gap:**
+   - Remove the narrower `max-w-*` / `mx-auto` constraint and extra outer `px-*` / `py-*` / `pt-*` wrapper padding causing the oversized left, right, and top gaps around `"Billing & RFQ Credit History"`, the `"RFQ Credit Usage History"` / `"Subscription Invoices"` tabs, and the receipts table card.
+   - Reuse the exact outer container width and padding pattern used by `/vendor/vendor-profile` and `/vendor/vendor-subscription` so the page edge lines up cleanly against the sidebar on the left and the viewport padding on the right.
+   - Verify the `"SUBSCRIPTION PAYMENT RECEIPTS"` table (`PAYMENT DATE`, `TRANSACTION ID`, `PLAN NAME`, `SUBTOTAL`, `GST (18%)`, `TOTAL PAID`, `PAYMENT STATUS`, `RECEIPT`) spans cleanly across the wider card using `w-full` without awkward column compression or clipping. Check the `"RFQ Credit Usage History"` tab table too.
+2. **Apply the exact same gap to every other Vendor & Buyer navigation page:**
+   - Remove conflicting per-page outer `max-w-* mx-auto` or mismatched outer `p-*` / `px-*` / `py-*` / `mt-*` wrappers on any other Vendor or Buyer sidebar page you found in Step 1.
+   - Ensure double-padding does not occur (e.g., `main` already applies `p-4` or `px-6` AND a child page adds another `p-6` / `px-8`). Keep outer page padding in **one** single shared source wherever possible.
+   - Do **not** alter internal card padding (`p-4`/`p-6` inside white cards), modal/popup widths, or intentional form grid widths inside cards—only normalize the **outer workspace gap** between the fixed header/sidebar and each page's top content and outer cards.
+3. **Standardize sidebar nav button spacing (Vendor & Buyer):**
+   - If any sidebar item or group on Vendor or Buyer differs in button padding or vertical gap, align it to the existing shared sidebar nav class/token so every nav button shares identical spacing.
+
+---
+
+### Step 3: Verify & Guard Against Recurrence
+1. Check there are no leftover per-page CSS overrides (`!important`, negative margins, or duplicate outer wrapper divs) causing spacing drift between routes.
+2. Run the project's existing build, type-check, and lint checks and fix any issues introduced.
+3. **Runtime / visual check across routes:**
+   - Switch between **every** Vendor sidebar link (`Dashboard`, `Bid Quotes`, `360° AI Self-Evaluation`, `Item Catalogue`, `Subscription Plans`, `Vendor Profile`, `Billing History`) at `100%` zoom (plus `125%`) — the top offset under the header, left gap from the sidebar, and right edge gap should stay identical across pages with zero jump or inward centering on `Billing History`.
+   - Confirm both tabs inside `Billing History` (`RFQ Credit Usage History` and `Subscription Invoices`) keep working and `Download` receipts trigger properly.
+   - Repeat the same navigation switch check across **every** Buyer sidebar link (including checking that no page has double padding or narrow centering).
+   - Confirm the shared fixed header, `PROCUCEV` logo, sidebar spacing, and `Sign Out` visibility remain intact across both roles.
+4. **Final summary:** List (a) the exact reference gap/classes reused, (b) every file edited (Vendor, Buyer, and shared sidebar/layout), (c) what double-padding or `max-w-*` override caused the mismatch on Billing History and any other pages, (d) build/lint/test results, and (e) any Buyer/Vendor pages you could not runtime-test (e.g., if credentials were unavailable).
+```
+
+---
+
+### Prompt — 2026-12-29T15:03:17+05:30
+
+```text
+push this files in 760 pr and pass all the covergaes
 ```

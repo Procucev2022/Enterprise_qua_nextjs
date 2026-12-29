@@ -102,13 +102,13 @@ export default function BuyerBillingHistory() {
     // page shows the same loading state the payment list uses next.
     if (isLoadingActiveBuyerAccount) {
       return (
-        <div className="max-w-4xl mx-auto p-2 sm:p-3 animate-fade-in pb-4">
+        <div className="animate-fade-in pb-4">
           <LoadingState message={UI_STRINGS.loadingStates.messages.billingHistory} />
         </div>
       );
     }
     return (
-      <div className="max-w-3xl mx-auto p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+      <div className="w-full p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
         <AlertCircle size={28} className="mx-auto text-amber-500 mb-2" />
         <p className="text-sm text-slate-600 dark:text-gray-300">Could not find your buyer account.</p>
       </div>
@@ -116,7 +116,7 @@ export default function BuyerBillingHistory() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto p-2 sm:p-3 space-y-2.5 animate-fade-in pb-4">
+    <div className="space-y-2.5 animate-fade-in pb-4">
 
       {loading && <LoadingState message={UI_STRINGS.loadingStates.messages.billingHistory} />}
 
