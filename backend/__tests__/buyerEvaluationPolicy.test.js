@@ -748,6 +748,20 @@ describe('Buyer Vendor Evaluation Policy & Quota Enforcement', () => {
       expect(
         buyerEvaluationPolicy.assertBuyerOwnsVendor({ buyerId: 'org-1' }, { id: 'v-net-unowned', source: 'procucev_network' }).ok
       ).toBe(false);
+      // Vendor attributed by buyerEmail with stale organizationId and no conflicting buyerId/buyerAccountId
+      expect(
+        buyerEvaluationPolicy.assertBuyerOwnsVendor(
+          { buyerId: 'acc-1', resolvedOrgId: 'org-new', uEmail: 'buyer@acme.com' },
+          { id: 'v-legacy-email', source: 'buyer_uploaded', organizationId: 'org-old', buyerEmail: 'buyer@acme.com' }
+        ).ok
+      ).toBe(true);
+      // Explicit conflicting buyerId must still be denied even when buyerEmail matches
+      expect(
+        buyerEvaluationPolicy.assertBuyerOwnsVendor(
+          { buyerId: 'acc-1', resolvedOrgId: 'org-new', uEmail: 'buyer@acme.com' },
+          { id: 'v-other-owner', source: 'buyer_uploaded', buyerId: 'acc-other', buyerEmail: 'buyer@acme.com' }
+        ).ok
+      ).toBe(false);
     });
   });
 });

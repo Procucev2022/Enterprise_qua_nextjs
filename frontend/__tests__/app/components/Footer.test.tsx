@@ -14,10 +14,21 @@ describe('Footer component', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('renders footer on other routes with company name', () => {
+  it('renders footer on role routes with sidebar left offset and company name', () => {
     (usePathname as jest.Mock).mockReturnValue('/buyer/dashboard');
     render(<Footer />);
     expect(screen.getByText(/Procucev Enterprise Solutions Private Limited/i)).toBeInTheDocument();
     expect(screen.getByText(/Enterprise QUA AI Production Release 2.0/i)).toBeInTheDocument();
+    expect(screen.getByRole('contentinfo').className).toContain('lg:pl-[262px]');
+  });
+
+  it('omits sidebar left offset on public routes and when pathname is null', () => {
+    (usePathname as jest.Mock).mockReturnValue('/vendors');
+    const { rerender } = render(<Footer />);
+    expect(screen.getByRole('contentinfo').className).not.toContain('lg:pl-[262px]');
+
+    (usePathname as jest.Mock).mockReturnValue(null);
+    rerender(<Footer />);
+    expect(screen.getByRole('contentinfo').className).not.toContain('lg:pl-[262px]');
   });
 });

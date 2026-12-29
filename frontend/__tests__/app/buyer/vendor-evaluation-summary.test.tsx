@@ -2062,7 +2062,8 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       expect(card).toHaveTextContent(/Active subscription required to evaluate vendors/i);
     });
 
-    it('renders restricted state card on 403 VENDOR_NOT_OWNED', () => {
+    it('does not lock the entire evaluation summary page on stale 403 VENDOR_NOT_OWNED', async () => {
+      const setEvaluationAccessError = jest.fn();
       mockStore({
         buyerVendors: [],
         vendorEvaluations: [],
@@ -2070,14 +2071,16 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
           code: 'VENDOR_NOT_OWNED',
           error: 'You can only evaluate vendors belonging to your organization.',
         },
+        setEvaluationAccessError,
       });
       render(<VendorEvaluationSummary onBack={jest.fn()} />);
-      const card = screen.getByTestId('buyer-evaluation-locked-card');
-      expect(card).toHaveTextContent('Vendor Evaluation Restricted');
-      expect(card).toHaveTextContent(/belonging to your organization/i);
+      expect(screen.queryByTestId('buyer-evaluation-locked-card')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(setEvaluationAccessError).toHaveBeenCalledWith(null);
+      });
     });
 
-    it('renders locked state fallback copy for mode_0 and VENDOR_NOT_OWNED without explicit error text', () => {
+    it('renders locked state fallback copy for mode_0 without explicit error text', () => {
       mockStore({
         buyerVendors: [],
         vendorEvaluations: [],
@@ -2085,17 +2088,8 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
         evaluationQuota: null,
         evaluationAccessError: null,
       });
-      const { unmount } = render(<VendorEvaluationSummary />);
-      expect(screen.getByTestId('buyer-evaluation-locked-card')).toHaveTextContent(/Upgrade from Mode 0/i);
-      unmount();
-
-      mockStore({
-        buyerVendors: [],
-        vendorEvaluations: [],
-        evaluationAccessError: { code: 'VENDOR_NOT_OWNED' },
-      });
       render(<VendorEvaluationSummary />);
-      expect(screen.getByTestId('buyer-evaluation-locked-card')).toHaveTextContent(/belonging to your organization/i);
+      expect(screen.getByTestId('buyer-evaluation-locked-card')).toHaveTextContent(/Upgrade from Mode 0/i);
     });
   });
 
@@ -2216,6 +2210,30 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       expect(screen.getByText(/Required Mandatory Attachment/i)).toBeInTheDocument();
       expect(screen.getByText(/Mandatory File Attachments Audit Status/i)).toBeInTheDocument();
       expect(screen.getByText(SUMMARY.colPillarAttachments)).toBeInTheDocument();
+    });
+
+    it('clears stale per-vendor VENDOR_NOT_OWNED error and renders buyer evaluation summary instead of locking the page', async () => {
+      const setEvaluationAccessError = jest.fn();
+      const evalBuyer = buildRecord({
+        id: 'eval-buyer-own-1',
+        vendorId: 'v-buyer-own-1',
+        vendorName: 'Owned Supplier Pvt Ltd',
+      });
+      mockStore({
+        buyerVendors: [buildVendor({ id: 'v-buyer-own-1', name: 'Owned Supplier Pvt Ltd', source: 'buyer_uploaded' })],
+        vendorEvaluations: [evalBuyer],
+        evaluationAccessError: {
+          code: 'VENDOR_NOT_OWNED',
+          error: 'You can only evaluate vendors belonging to your organization.',
+        },
+        setEvaluationAccessError,
+      });
+      render(<VendorEvaluationSummary portalMode="buyer" evaluationRecord={evalBuyer} />);
+      expect(screen.queryByTestId('buyer-evaluation-locked-card')).not.toBeInTheDocument();
+      expect(screen.getAllByText('Owned Supplier Pvt Ltd').length).toBeGreaterThan(0);
+      await waitFor(() => {
+        expect(setEvaluationAccessError).toHaveBeenCalledWith(null);
+      });
     });
   });
 });

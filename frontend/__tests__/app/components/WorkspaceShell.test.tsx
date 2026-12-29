@@ -95,6 +95,8 @@ describe('WorkspaceShell route guard', () => {
     );
 
     expect(screen.getByText('buyer screen')).toBeInTheDocument();
+    expect(screen.getByRole('main').className).toContain('lg:pl-[262px]');
+    expect(screen.getByRole('main').className).not.toContain('overflow-y-auto');
     expect(mockReplace).not.toHaveBeenCalled();
   });
 

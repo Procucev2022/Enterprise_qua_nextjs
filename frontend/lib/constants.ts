@@ -2887,9 +2887,15 @@ export function canBuyerManageVendor(
     ''
   ).trim().toLowerCase();
 
-  const vBuyerIds = [
+  const vExplicitBuyerIds = [
     vendor.buyerId,
     vendor.buyerAccountId,
+  ]
+    .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+    .map((s) => s.trim().toLowerCase());
+
+  const vBuyerIds = [
+    ...vExplicitBuyerIds,
     (vendor as any)?.organizationId,
     (vendor as any)?.orgId,
     (vendor as any)?.buyerOrganizationId,
@@ -2900,22 +2906,29 @@ export function canBuyerManageVendor(
   const vBuyerEmail = String(vendor.buyerEmail || '').trim().toLowerCase();
   const vCompany = String(vendor.addedByBuyerCompany || '').trim().toLowerCase();
 
+  const hasExplicitBuyerId = vExplicitBuyerIds.length > 0;
   const hasExplicitOwnerId = vBuyerIds.length > 0;
   const matchesId = hasExplicitOwnerId && buyerIds.some((bId) => vBuyerIds.includes(bId));
   if (matchesId) {
     return true;
   }
 
-  // Match backend checkVendorOwnershipWithContext: when an explicit owner ID is present and does
-  // not match the caller's scope, deny management instead of falling back to email/company.
+  const matchesEmail = Boolean(vBuyerEmail && buyerEmail && (vBuyerEmail === buyerEmail || buyerIds.includes(vBuyerEmail)));
+  // Match backend checkVendorOwnershipWithContext & buyerDashboardQueries: when no conflicting
+  // buyerId/buyerAccountId is set, a vendor attributed by buyerEmail remains manageable.
+  if (!hasExplicitBuyerId && matchesEmail) {
+    return true;
+  }
+
+  // When an explicit owner ID is present and does not match the caller's scope, deny management
+  // instead of falling back to company name.
   if (hasExplicitOwnerId && buyerIds.length > 0) {
     return false;
   }
 
   if (!hasExplicitOwnerId) {
-    const matchesEmail = Boolean(vBuyerEmail && buyerEmail && (vBuyerEmail === buyerEmail || buyerIds.includes(vBuyerEmail)));
     const matchesCompany = Boolean(vCompany && buyerOrg && vCompany === buyerOrg);
-    if (matchesEmail || matchesCompany) {
+    if (matchesCompany) {
       return true;
     }
   }
