@@ -13,6 +13,10 @@ const {
   formatMessage,
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
+  getEntitledRfqCreationModes,
+  resolveActivePaidBuyerPlan,
+  hasExplicitUnlimitedRfqAccess,
+  normalizeSourcingMode,
   hasUnlimitedRfqAccess,
   isTrialActive,
   hasUnlimitedQuoteAccess,
@@ -1838,7 +1842,7 @@ class StoreService {
 
     if (idx === -1) {
       if (typeof idOrAccount === 'object' && idOrAccount !== null) {
-        if (hasUnlimitedRfqAccess(idOrAccount)) {
+        if (hasExplicitUnlimitedRfqAccess(idOrAccount)) {
           return { ok: true, remaining: idOrAccount.remainingFreeRFQs !== undefined ? idOrAccount.remainingFreeRFQs : 999999 };
         }
         const remaining = idOrAccount.remainingFreeRFQs !== undefined ? idOrAccount.remainingFreeRFQs : BUYER_FREE_TRIAL_RFQ_CREDITS;
@@ -1864,7 +1868,7 @@ class StoreService {
     }
 
     const buyer = this.buyerAccounts[idx];
-    if (hasUnlimitedRfqAccess(buyer)) {
+    if (hasExplicitUnlimitedRfqAccess(buyer)) {
       return { ok: true, remaining: buyer.remainingFreeRFQs !== undefined ? buyer.remainingFreeRFQs : 999999 };
     }
     const remaining = buyer.remainingFreeRFQs !== undefined ? buyer.remainingFreeRFQs : BUYER_FREE_TRIAL_RFQ_CREDITS;
@@ -1908,7 +1912,7 @@ class StoreService {
     });
     if (idx === -1) return;
     const buyer = this.buyerAccounts[idx];
-    if (hasUnlimitedRfqAccess(buyer)) return;
+    if (hasExplicitUnlimitedRfqAccess(buyer)) return;
     const current = buyer.remainingFreeRFQs !== undefined ? buyer.remainingFreeRFQs : 0;
     const updated = {
       ...buyer,
@@ -1981,17 +1985,16 @@ class StoreService {
     if (!hasId && !hasEmail) return { consumed: false, remaining: null };
 
     // Database-level unlimited RFQ access or active scoped trial override bypasses credit deductions
-    if (hasUnlimitedRfqAccess(buyerAccount) || isTrialActive(buyerAccount, sourcingMode)) {
+    if (hasExplicitUnlimitedRfqAccess(buyerAccount) || isTrialActive(buyerAccount, sourcingMode)) {
       const current =
         buyerAccount.remainingFreeRFQs !== undefined ? buyerAccount.remainingFreeRFQs : null;
       return { consumed: false, remaining: current };
     }
 
-    const plan = buyerAccount.subscriptionPlan || 'free_trial';
-    const isPaidPlan = plan === 'version_1' || plan === 'version_2' || plan === 'version_3' || plan === 'unlimited';
+    const activePaidPlan = resolveActivePaidBuyerPlan(buyerAccount);
 
-    // V0 and paid plans never draw down the free-trial credit pool.
-    if (this.isV0SourcingMode(sourcingMode) || isPaidPlan) {
+    // V0 and active unexpired paid plans never draw down the free-trial credit pool.
+    if (this.isV0SourcingMode(sourcingMode) || activePaidPlan) {
       const current =
         buyerAccount.remainingFreeRFQs !== undefined ? buyerAccount.remainingFreeRFQs : null;
       return { consumed: false, remaining: current };
@@ -6117,12 +6120,21 @@ class StoreService {
 
     let locallyConsumedCredit = false;
     if (!storageConfigured && requestingBuyerAccount && requestingBuyerAccount.id) {
-      const plan = String(requestingBuyerAccount.subscriptionPlan || 'free_trial').toLowerCase();
-      const isPaidPlan = ['version_1', 'version_2', 'version_3', 'unlimited'].includes(plan);
+      const activePaidPlan = resolveActivePaidBuyerPlan(requestingBuyerAccount);
       const creditSourcingMode = created.sourcingMode || rfqData.sourcingMode;
+      const normalizedMode = normalizeSourcingMode(creditSourcingMode) || RFQ_MODES.MODE_0;
+      const entitledModes = getEntitledRfqCreationModes(requestingBuyerAccount);
+      if (activePaidPlan && !entitledModes.includes(normalizedMode)) {
+        this.rfqs = this.rfqs.filter((rfq) => rfq.id !== created.id);
+        const modeError = new Error(`Your ${activePaidPlan} subscription does not include ${normalizedMode}. Upgrade to unlock it.`);
+        modeError.statusCode = 403;
+        modeError.code = 'SUBSCRIPTION_MODE_NOT_ENTITLED';
+        throw modeError;
+      }
       const requiresCredit = !this.isV0SourcingMode(creditSourcingMode)
-        && !isPaidPlan
-        && !hasUnlimitedRfqAccess(requestingBuyerAccount);
+        && !activePaidPlan
+        && !hasExplicitUnlimitedRfqAccess(requestingBuyerAccount)
+        && !isTrialActive(requestingBuyerAccount, creditSourcingMode);
       const creditResult = this.consumeRFQCreditIfApplicable(requestingBuyerAccount, creditSourcingMode);
       locallyConsumedCredit = creditResult.consumed;
       if (requiresCredit && !creditResult.consumed) {

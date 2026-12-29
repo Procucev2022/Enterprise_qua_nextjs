@@ -21,6 +21,7 @@ import type {
   MockDbOverloadOperation,
 } from './types';
 import { UI_STRINGS, formatString } from './uiStrings';
+import { FEATURE_FLAGS } from './featureFlags';
 import {
   EXACT_10_DIGIT_MOBILE_PATTERN,
   EXTENSION_MIN_DAYS,
@@ -370,6 +371,7 @@ export type TrialAccountLike = {
   subscriptionStatus?: string | null;
   subscriptionExpiry?: string | null;
   expiresAt?: string | null;
+  remainingFreeRFQs?: number | null;
 };
 
 export type BuyerTrialDisplayInfo = {
@@ -480,6 +482,41 @@ const DISPLAYABLE_TRIAL_MODES: SourcingMode[] = [
   RFQ_MODES.MODE_3,
 ];
 
+export function isBuyerAccountSubscriptionExpired(
+  account?: TrialAccountLike | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!account) return false;
+  const statusKey = String(account.subscriptionStatus || '').trim().toLowerCase();
+  if (statusKey === 'expired' || statusKey === 'inactive') return true;
+  const expiryRaw = account.subscriptionExpiry || account.expiresAt;
+  if (expiryRaw) {
+    const expiryMs = Date.parse(String(expiryRaw));
+    if (Number.isFinite(expiryMs) && expiryMs <= nowMs) return true;
+  }
+  return false;
+}
+
+function canonicalPaidBuyerPlanKey(rawPlan?: string | null): 'version_1' | 'version_2' | 'version_3' | 'unlimited' | null {
+  const plan = String(rawPlan || '').trim().toLowerCase();
+  if (!plan) return null;
+  if (plan === 'version_1' || plan === 'v1' || plan === 'mode_1') return 'version_1';
+  if (plan === 'version_2' || plan === 'v2' || plan === 'mode_2') return 'version_2';
+  if (plan === 'version_3' || plan === 'v3' || plan === 'mode_3') return 'version_3';
+  if (plan === 'unlimited') return 'unlimited';
+  return null;
+}
+
+export function resolveActivePaidBuyerPlan(
+  account?: TrialAccountLike | null,
+  fallbackPlan?: string | null,
+  nowMs: number = Date.now()
+): 'version_1' | 'version_2' | 'version_3' | 'unlimited' | null {
+  if (isBuyerAccountSubscriptionExpired(account, nowMs)) return null;
+  const rawPlan = account?.subscriptionPlan ?? fallbackPlan;
+  return canonicalPaidBuyerPlanKey(rawPlan);
+}
+
 /**
  * Resolves concise buyer trial badge copy and IST tooltip from active trial state,
  * excluding Mode 0 (always free) and modes already covered by an active unexpired paid plan.
@@ -493,18 +530,8 @@ export function getBuyerTrialDisplayInfo(
   const paidTrialModes = DISPLAYABLE_TRIAL_MODES.filter((mode) => activeModes.includes(mode));
   if (paidTrialModes.length === 0) return null;
 
-  const planKey = String(account.subscriptionPlan || '').trim().toLowerCase();
-  const statusKey = String(account.subscriptionStatus || '').trim().toLowerCase();
-  const expiryRaw = account.subscriptionExpiry || account.expiresAt;
-  const expiryMs = expiryRaw ? Date.parse(String(expiryRaw)) : NaN;
-  const isPaidPlanExpired =
-    statusKey === 'expired' ||
-    statusKey === 'inactive' ||
-    (Number.isFinite(expiryMs) && expiryMs <= nowMs);
-  const isPaidPlanActive =
-    !isPaidPlanExpired &&
-    ['version_1', 'version_2', 'version_3', 'unlimited'].includes(planKey);
-  const coveredModes = isPaidPlanActive ? SUBSCRIPTION_MODE_ENTITLEMENTS[planKey] || [] : [];
+  const activePaidPlan = resolveActivePaidBuyerPlan(account, null, nowMs);
+  const coveredModes = activePaidPlan ? SUBSCRIPTION_MODE_ENTITLEMENTS[activePaidPlan] || [] : [];
   const uncoveredModes = paidTrialModes.filter((mode) => !coveredModes.includes(mode));
   if (uncoveredModes.length === 0) return null;
 
@@ -553,45 +580,153 @@ export function getBuyerTrialDisplayInfo(
   };
 }
 
+function guardMode3Flag(modes: SourcingMode[]): SourcingMode[] {
+  return FEATURE_FLAGS.ENABLE_MODE_3
+    ? modes
+    : modes.filter((mode) => mode !== RFQ_MODES.MODE_3);
+}
+
+const UNPAID_BUYER_PLAN_KEYS = new Set([
+  'free_trial',
+  'free_tier',
+  'free',
+  'none',
+  'version_0',
+  'v0',
+  'mode_0',
+]);
+
 /**
- * Sourcing modes a buyer's subscription plan actually entitles them to use.
+ * Sourcing modes a buyer's subscription plan actually entitles them to use during RFQ creation.
  *
- * For free_trial:
+ * For free_trial / unpaid / expired paid:
  * - If remaining free RFQ credits > 0: entitled to V0, V1, V2, V3.
- * - If remaining free RFQ credits <= 0: entitled ONLY to V0 (mode_0).
+ * - If remaining free RFQ credits <= 0 (or unset): entitled ONLY to V0 (mode_0) + active trial modes.
  *
- * For paid plans:
- * - version_1: mode_0, mode_1
- * - version_2: mode_0, mode_1, mode_2
- * - version_3: mode_0, mode_1, mode_2, mode_3
- * - unlimited: mode_0, mode_1, mode_2, mode_3
+ * For active unexpired paid plans:
+ * - version_1: mode_0, mode_1 (+ active trial modes)
+ * - version_2: mode_0, mode_1, mode_2 (+ active trial modes)
+ * - version_3 / unlimited: mode_0, mode_1, mode_2, mode_3
+ * Leftover free credits on an active paid plan never widen its mode access.
  */
 export function entitledSourcingModes(
   subscriptionPlan?: string | null,
-  _remainingFreeRFQs?: number | null,
+  remainingFreeRFQs?: number | null,
   unlimitedRfqAccess?: boolean,
   account?: TrialAccountLike | null
 ): SourcingMode[] {
   if (unlimitedRfqAccess) {
-    return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+    return guardMode3Flag([RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3]);
   }
   const trialModes = getActiveBuyerTrialModes(account);
+  const isExpired = isBuyerAccountSubscriptionExpired(account);
+  const normalizedPlan = subscriptionPlan ? subscriptionPlan.trim().toLowerCase() : '';
+  const hasPositiveCredits =
+    typeof remainingFreeRFQs === 'number' &&
+    Number.isFinite(remainingFreeRFQs) &&
+    remainingFreeRFQs > 0;
+
   let baseModes: SourcingMode[];
-  if (!subscriptionPlan) {
-    baseModes = SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
+  if (!normalizedPlan) {
+    baseModes = isExpired
+      ? (hasPositiveCredits ? [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3] : [RFQ_MODES.MODE_0])
+      : SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
+  } else if (UNPAID_BUYER_PLAN_KEYS.has(normalizedPlan) || isExpired) {
+    baseModes = hasPositiveCredits
+      ? [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3]
+      : [RFQ_MODES.MODE_0];
   } else {
-    const plan = subscriptionPlan.trim().toLowerCase();
-    if (plan === 'unlimited') {
-      return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+    const activePaidPlan = canonicalPaidBuyerPlanKey(normalizedPlan);
+    if (activePaidPlan === 'unlimited') {
+      return guardMode3Flag([RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3]);
     }
-    if (plan === 'free_trial') {
-      baseModes = [RFQ_MODES.MODE_0];
-    } else {
-      baseModes = SUBSCRIPTION_MODE_ENTITLEMENTS[plan] || SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
-    }
+    baseModes = activePaidPlan
+      ? SUBSCRIPTION_MODE_ENTITLEMENTS[activePaidPlan]
+      : SUBSCRIPTION_MODE_ENTITLEMENTS.version_1;
   }
-  if (trialModes.length === 0) return baseModes;
-  return Array.from(new Set([...baseModes, ...trialModes]));
+
+  const combined = trialModes.length === 0 ? baseModes : Array.from(new Set([...baseModes, ...trialModes]));
+  return guardMode3Flag(combined);
+}
+
+export type SourcingModeAccessReason = 'free_forever' | 'paid_plan' | 'trial' | 'free_credit' | 'locked';
+
+export type SourcingModeAccessStatus = {
+  isEntitled: boolean;
+  reason: SourcingModeAccessReason;
+  endIst: string | null;
+  remainingCredits: number | null;
+};
+
+export function getSourcingModeAccessStatus(
+  mode: SourcingMode,
+  options: {
+    subscriptionPlan?: string | null;
+    remainingFreeRFQs?: number | null;
+    unlimitedRfqAccess?: boolean;
+    account?: TrialAccountLike | null;
+  }
+): SourcingModeAccessStatus {
+  if (mode === RFQ_MODES.MODE_0) {
+    return { isEntitled: true, reason: 'free_forever', endIst: null, remainingCredits: null };
+  }
+  if (mode === RFQ_MODES.MODE_3 && !FEATURE_FLAGS.ENABLE_MODE_3) {
+    return { isEntitled: false, reason: 'locked', endIst: null, remainingCredits: null };
+  }
+  const { subscriptionPlan, remainingFreeRFQs, unlimitedRfqAccess, account } = options;
+  if (unlimitedRfqAccess) {
+    return { isEntitled: true, reason: 'paid_plan', endIst: null, remainingCredits: null };
+  }
+
+  const activePaidPlan = resolveActivePaidBuyerPlan(account, subscriptionPlan);
+  const trialActiveForMode = isBuyerTrialActive(account, mode);
+  const trialEndIst = trialActiveForMode
+    ? formatTrialIstDateTime(account?.trialEndDate || account?.trial_end_date, true)
+    : null;
+
+  if (activePaidPlan) {
+    const covered = (SUBSCRIPTION_MODE_ENTITLEMENTS[activePaidPlan] || []).includes(mode);
+    if (covered) {
+      return { isEntitled: true, reason: 'paid_plan', endIst: null, remainingCredits: null };
+    }
+    if (trialActiveForMode) {
+      return { isEntitled: true, reason: 'trial', endIst: trialEndIst, remainingCredits: null };
+    }
+    return { isEntitled: false, reason: 'locked', endIst: null, remainingCredits: null };
+  }
+
+  if (trialActiveForMode) {
+    return { isEntitled: true, reason: 'trial', endIst: trialEndIst, remainingCredits: null };
+  }
+
+  if (
+    typeof remainingFreeRFQs === 'number' &&
+    Number.isFinite(remainingFreeRFQs) &&
+    remainingFreeRFQs > 0
+  ) {
+    return {
+      isEntitled: true,
+      reason: 'free_credit',
+      endIst: null,
+      remainingCredits: Math.max(0, Math.floor(remainingFreeRFQs)),
+    };
+  }
+
+  return { isEntitled: false, reason: 'locked', endIst: null, remainingCredits: null };
+}
+
+export function formatSourcingModeAccessNote(status: SourcingModeAccessStatus): string | null {
+  if (status.reason === 'trial') {
+    return status.endIst
+      ? formatString(UI_STRINGS.sourcingModeVersions.freeDuringTrialWithEndNote, { endIst: status.endIst })
+      : UI_STRINGS.sourcingModeVersions.freeDuringTrialNote;
+  }
+  if (status.reason === 'free_credit' && status.remainingCredits !== null) {
+    return formatString(UI_STRINGS.sourcingModeVersions.usesFreeCreditNote, {
+      remaining: status.remainingCredits,
+    });
+  }
+  return null;
 }
 
 /** RFQ downloads included per paid vendor plan per 3-month period (mirrors backend VENDOR_PLAN_RFQ_QUOTA). */

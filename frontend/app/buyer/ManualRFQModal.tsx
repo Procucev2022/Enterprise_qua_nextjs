@@ -72,6 +72,9 @@ import {
   RFQ_MODES,
   RFQ_MODE_LABELS,
   entitledSourcingModes,
+  getSourcingModeAccessStatus,
+  formatSourcingModeAccessNote,
+  resolveActivePaidBuyerPlan,
   isBuyerTrialActive,
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
@@ -320,7 +323,8 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     setForm((prev) => syncHeaderCategory(prev));
   }, [form.lineItems]);
   const isTrialActiveForMode = isBuyerTrialActive(activeBuyerAccount, form.sourcingMode);
-  const isPaidPlan = hasUnlimited || isTrialActiveForMode || (reportedPlan !== null && PAID_PLANS.includes(reportedPlan));
+  const activePaidPlan = resolveActivePaidBuyerPlan(activeBuyerAccount, reportedPlan);
+  const isPaidPlan = hasUnlimited || isTrialActiveForMode || Boolean(activePaidPlan && PAID_PLANS.includes(activePaidPlan));
   // The upgrade prompt appears only when the store reports the free balance as used up.
   const isQuotaExhausted = !isPaidPlan && reportedBalance !== null && reportedBalance <= 0 && form.sourcingMode !== 'mode_0';
 
@@ -1802,6 +1806,13 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
               {SOURCING_MODES.map((mode) => {
                 const isSelected = form.sourcingMode === mode.id;
                 const isEntitled = entitledModes.includes(mode.id as SourcingMode);
+                const accessStatus = getSourcingModeAccessStatus(mode.id as SourcingMode, {
+                  subscriptionPlan: reportedPlan,
+                  remainingFreeRFQs: reportedBalance,
+                  unlimitedRfqAccess: hasUnlimited,
+                  account: activeBuyerAccount,
+                });
+                const accessNote = isEntitled ? formatSourcingModeAccessNote(accessStatus) : null;
 
                 const modeConfigMap: Record<string, { icon: string; accent: string; badge: string | null }> = {
                   mode_0: {
@@ -1962,6 +1973,18 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                     </div>
 
                     {/* Selected / locked footer */}
+                    {isEntitled && accessNote && (
+                      <div
+                        data-testid={`manual-mode-access-note-${mode.id}`}
+                        className={`mt-2 text-[10px] font-semibold ${
+                          accessStatus.reason === 'trial'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-gray-400'
+                        }`}
+                      >
+                        {accessNote}
+                      </div>
+                    )}
                     {isEntitled && isSelected && (
                       <div className="mt-3 flex items-center gap-1.5 text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
                         <CheckCircle2 size={12} />

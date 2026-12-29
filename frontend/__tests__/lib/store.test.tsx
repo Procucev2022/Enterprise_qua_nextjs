@@ -1,8 +1,7 @@
 import React from 'react';
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import { AppProvider, useApp } from '@/lib/store';
-import { RFQItem, VendorEntry, BuyerAccount, VendorEvaluationRecord, ExtractedEntity } from '@/lib/types';
-import type { UserSession } from '@/lib/types';
+import { RFQItem, VendorEntry, BuyerAccount, VendorEvaluationRecord, ExtractedEntity, type UserSession } from '@/lib/types';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { STORE_MESSAGES } from '@/lib/constants';
 import { authClient } from '@/lib/authClient';
@@ -2951,6 +2950,30 @@ describe('lib/store.tsx - RFQ edit and delete', () => {
       });
 
       expect(ctx().remainingFreeRFQs).toBe(5);
+    });
+
+    it('immediately refreshes activeBuyerAccount with cache: no-store after RFQ creation', async () => {
+      const balance = { remaining: 5 };
+      serveRFQs({ balance });
+      const ctx = await mountStore();
+      await waitFor(() => expect(ctx().remainingFreeRFQs).toBe(5));
+
+      balance.remaining = 4;
+      mockFetch.mockClear();
+      const created = { ...STORED, id: '106', rfqNumber: 'RFQ260409000106', sourcingMode: 'mode_2' } as RFQItem;
+      await act(async () => {
+        ctx().adoptCreatedRFQ(created, 4);
+      });
+
+      await waitFor(() => {
+        const activeAccountCalls = mockFetch.mock.calls.filter(([u]) => u === '/api/buyer-accounts/active');
+        expect(activeAccountCalls.length).toBeGreaterThanOrEqual(1);
+        expect(activeAccountCalls[activeAccountCalls.length - 1][1]).toEqual(
+          expect.objectContaining({ cache: 'no-store' })
+        );
+      });
+      expect(ctx().remainingFreeRFQs).toBe(4);
+      expect(ctx().activeBuyerAccount?.remainingFreeRFQs).toBe(4);
     });
   });
 });

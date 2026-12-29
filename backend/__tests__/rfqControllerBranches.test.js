@@ -1964,8 +1964,8 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       expect(resUnentitled.statusCode).toBe(403);
       expect(resUnentitled.data.error).toContain('does not include mode_2');
 
-      // The persisted transaction is authoritative for the latest balance.
-      const buyerExhausted = { id: 'buyer-exh', subscriptionPlan: 'free', remainingFreeRFQs: 0 };
+      // The persisted transaction is authoritative for the latest balance (e.g. concurrent spend after controller precheck).
+      const buyerExhausted = { id: 'buyer-exh', subscriptionPlan: 'free', remainingFreeRFQs: 1 };
       storeService.getBuyerAccountByEmail.mockReturnValue(buyerExhausted);
       const creditExhaustedError = Object.assign(new Error('Free RFQ credits exhausted'), {
         statusCode: 403,

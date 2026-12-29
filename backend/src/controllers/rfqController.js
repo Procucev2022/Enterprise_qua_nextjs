@@ -30,8 +30,10 @@ const {
   RFQ_MODE_LABELS,
   RFQ_MODE_MAP,
   RFQ_DOWNLOAD_ERRORS,
-  hasUnlimitedRfqAccess,
-  getActiveTrialModes,
+  getEntitledRfqCreationModes,
+  hasExplicitUnlimitedRfqAccess,
+  resolveActivePaidBuyerPlan,
+  normalizeSourcingMode,
   hasUnlimitedQuoteAccess,
   hasUnlimitedDownloadAccess,
   resolveBuyerSourcingMode,
@@ -108,26 +110,6 @@ function trackBackgroundRfqEmail(sendEmail, failureMessage, rfqNumber) {
   }
   return tracked;
 }
-
-// Which sourcing modes each buyer subscription plan includes. Cumulative —
-// each paid tier adds one mode on top of the last, matching store.tsx's
-// existing client-side gate (addNewRFQ) that this mirrors server-side.
-const SUBSCRIPTION_MODE_ENTITLEMENTS = {
-  free_trial: [
-    RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3,
-    'v0', 'v1', 'v2', 'v3', 'version_0', 'version_1', 'version_2', 'version_3',
-    'mode 0', 'mode 1', 'mode 2', 'mode 3',
-  ],
-  version_0: [RFQ_MODES.MODE_0, 'v0', 'version_0', 'mode 0'],
-  v0: [RFQ_MODES.MODE_0, 'v0', 'version_0', 'mode 0'],
-  version_1: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, 'v0', 'v1', 'version_0', 'version_1', 'mode 0', 'mode 1'],
-  v1: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, 'v0', 'v1', 'version_0', 'version_1', 'mode 0', 'mode 1'],
-  version_2: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, 'v0', 'v1', 'v2', 'version_0', 'version_1', 'version_2', 'mode 0', 'mode 1', 'mode 2'],
-  v2: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, 'v0', 'v1', 'v2', 'version_0', 'version_1', 'version_2', 'mode 0', 'mode 1', 'mode 2'],
-  version_3: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3, 'v0', 'v1', 'v2', 'v3', 'version_0', 'version_1', 'version_2', 'version_3', 'mode 0', 'mode 1', 'mode 2', 'mode 3'],
-  v3: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3, 'v0', 'v1', 'v2', 'v3', 'version_0', 'version_1', 'version_2', 'version_3', 'mode 0', 'mode 1', 'mode 2', 'mode 3'],
-  unlimited: [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3, 'v0', 'v1', 'v2', 'v3', 'version_0', 'version_1', 'version_2', 'version_3', 'mode 0', 'mode 1', 'mode 2', 'mode 3'],
-};
 
 /**
  * Checks whether an ISO date string (YYYY-MM-DD...) represents a calendar date in the past.
@@ -2342,25 +2324,31 @@ async function createRFQ(req, res, next) {
     // buyer-account record at all (e.g. admin/CM-raised RFQs) — there is no
     // subscription to enforce against.
     if (requestingBuyerAccount) {
-      const isUnlimited = hasUnlimitedRfqAccess(requestingBuyerAccount) || hasUnlimitedRfqAccess(req.user);
       const isTrueUnlimited =
-        requestingBuyerAccount.unlimitedRfqAccess === true ||
-        requestingBuyerAccount.unlimitedAccess === true ||
-        requestingBuyerAccount.isUnlimited === true ||
-        String(requestingBuyerAccount.subscriptionPlan || '').trim().toLowerCase() === 'unlimited' ||
-        hasUnlimitedRfqAccess(req.user);
-      const plan = requestingBuyerAccount.subscriptionPlan || 'free_trial';
-      const baseEntitledModes = SUBSCRIPTION_MODE_ENTITLEMENTS[plan] || SUBSCRIPTION_MODE_ENTITLEMENTS.free_trial;
-      const activeTrialModes = getActiveTrialModes(requestingBuyerAccount);
-      const entitledModes = isTrueUnlimited
-        ? SUBSCRIPTION_MODE_ENTITLEMENTS.unlimited
-        : Array.from(new Set([...baseEntitledModes, ...activeTrialModes]));
-      const requestedMode = body.sourcingMode || 'mode_0';
-      const isV0 = requestedMode === 'mode_0' || requestedMode === 'v0' || requestedMode === 'version_0';
+        hasExplicitUnlimitedRfqAccess(requestingBuyerAccount) ||
+        hasExplicitUnlimitedRfqAccess(req.user);
+      const activePaidPlan = resolveActivePaidBuyerPlan(requestingBuyerAccount);
+      const plan = activePaidPlan || requestingBuyerAccount.subscriptionPlan || 'free_trial';
+      const entitledModes = getEntitledRfqCreationModes(requestingBuyerAccount);
+      const requestedMode = normalizeSourcingMode(body.sourcingMode) || RFQ_MODES.MODE_0;
+      const isV0 = requestedMode === RFQ_MODES.MODE_0;
 
       // Enterprise QUA – V0 (Free Starter Trial) is universally available to all accounts (0 credits consumed).
-      // Entitlement check is NEVER applied to V0 (always allowed). Only enforced for V1 / V2 / V3 unless account has database-level unlimited access or an active scoped admin trial override.
+      // Entitlement check is NEVER applied to V0 (always allowed). Only enforced for V1 / V2 / V3 unless
+      // account has explicit unlimited access, an active paid tier, free credits (> 0), or an active scoped trial.
       if (!isV0 && !isTrueUnlimited && !entitledModes.includes(requestedMode)) {
+        if (!activePaidPlan) {
+          logger.warn(
+            'Rejected RFQ creation: free trial RFQ credits exhausted for uncovered mode',
+            { plan, requestedMode, remainingFreeRFQs: requestingBuyerAccount.remainingFreeRFQs },
+            'RFQ_CONTROLLER'
+          );
+          return res.status(403).json({
+            success: false,
+            code: 'FREE_RFQ_CREDITS_EXHAUSTED',
+            error: RFQ_CREATION_ERRORS.FREE_CREDITS_EXHAUSTED,
+          });
+        }
         logger.warn(
           `Rejected RFQ creation: ${plan} plan does not include ${requestedMode}`,
           { plan, requestedMode },
@@ -2372,10 +2360,9 @@ async function createRFQ(req, res, next) {
         });
       }
 
-      // Credit availability and consumption are checked against the persisted
-      // buyer row inside createRFQDurably's RFQ+ledger transaction. A cache
-      // precheck here could reject a newly credited account or overspend after
-      // concurrent requests.
+      // Concurrency and atomic credit deduction are enforced inside
+      // createRFQDurably's transaction so two simultaneous requests with
+      // remainingFreeRFQs === 1 cannot both succeed or push credits below 0.
     }
 
     // Generated from the line items the buyer confirmed, so the summary

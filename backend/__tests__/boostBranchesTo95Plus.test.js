@@ -489,8 +489,9 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
       },
       user: { email: 'exhausted@example.com' },
     }, resExhausted, next);
-    expect(next).toHaveBeenCalledWith(expect.objectContaining({
-      statusCode: 403,
+    expect(resExhausted.status).toHaveBeenCalledWith(403);
+    expect(resExhausted.json).toHaveBeenCalledWith(expect.objectContaining({
+      success: false,
       code: 'FREE_RFQ_CREDITS_EXHAUSTED',
     }));
 
@@ -515,8 +516,9 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
       },
       user: { email: 'trialactive@example.com' },
     }, resConsumeFail, next);
-    expect(next).toHaveBeenCalledWith(expect.objectContaining({
-      statusCode: 403,
+    expect(resExhausted.status).toHaveBeenCalledWith(403);
+    expect(resExhausted.json).toHaveBeenCalledWith(expect.objectContaining({
+      success: false,
       code: 'FREE_RFQ_CREDITS_EXHAUSTED',
     }));
 
@@ -600,8 +602,9 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
       },
       user: { email: 'multirfq@example.com' },
     }, resRfq3Blocked, next);
-    expect(next).toHaveBeenCalledWith(expect.objectContaining({
-      statusCode: 403,
+    expect(resExhausted.status).toHaveBeenCalledWith(403);
+    expect(resExhausted.json).toHaveBeenCalledWith(expect.objectContaining({
+      success: false,
       code: 'FREE_RFQ_CREDITS_EXHAUSTED',
     }));
 
