@@ -129,27 +129,23 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
     });
 
-    test('seeds initial transaction and deductions when DB has no records', async () => {
-      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB')
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          { id: 'vtx-init-1', transaction_type: 'INITIAL_ALLOCATION', amount: 15, balance_after: 15 },
-          { id: 'vtx-unlock-1', transaction_type: 'RFQ_UNLOCK', amount: -1, balance_after: 14 },
-        ]);
+    test('is strictly read-only and returns snapshot summary when DB has no records', async () => {
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValueOnce([]);
       jest.spyOn(domainQueries, 'recordCreditTransactionInDB').mockResolvedValue({ id: 'vtx-ok' });
 
       const req = { user: adminUser, params: { id: 'v-test-1' } };
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await vendorDossierExtensions.getCreditHistory(req, res, jest.fn());
 
-      expect(domainQueries.recordCreditTransactionInDB).toHaveBeenCalled();
+      expect(domainQueries.recordCreditTransactionInDB).not.toHaveBeenCalled();
+      expect(domainQueries.getVendorCreditTransactionsFromDB).toHaveBeenCalledTimes(1);
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           success: true,
           summary: expect.objectContaining({
             totalCreditsAllocated: expect.any(Number),
           }),
-          transactions: expect.any(Array),
+          transactions: [],
         })
       );
     });
@@ -457,7 +453,7 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       expect(vendor).toEqual(expect.objectContaining({ id: 'v-fallback' }));
     });
 
-    test('getCreditHistory handles zero allocation, empty unlocked IDs, and depleted running balance', async () => {
+    test('getCreditHistory handles zero allocation, untyped rows, and signed deductions without writing', async () => {
       jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-edge', name: 'Edge Vendor' });
       jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({
         vendorId: 'v-edge',
@@ -465,22 +461,18 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
         freeCreditsUsed: 0,
         unlockedRfqIds: ['rfq-1', 'rfq-2'],
       });
-      let recordCallCount = 0;
-      jest.spyOn(domainQueries, 'recordCreditTransactionInDB').mockImplementation(async () => {
-        recordCallCount += 1;
-      });
-      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB')
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          { id: 'tx-untyped', amount: 0 },
-          { id: 'tx-unlock-positive', transaction_type: 'RFQ_UNLOCK', amount: 1 },
-          { id: 'tx-negative-no-unlock', transaction_type: 'FEE', amount: -2 },
-        ]);
+      jest.spyOn(domainQueries, 'recordCreditTransactionInDB').mockResolvedValue({ id: 'should-not-run' });
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValueOnce([
+        { id: 'tx-untyped', amount: 0 },
+        { id: 'tx-unlock-positive', transaction_type: 'RFQ_UNLOCK', amount: 1 },
+        { id: 'tx-negative-no-unlock', transaction_type: 'FEE', amount: -2 },
+      ]);
 
       const req = { user: adminUser, params: { id: 'v-edge' } };
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await vendorDossierExtensions.getCreditHistory(req, res, jest.fn());
 
+      expect(domainQueries.recordCreditTransactionInDB).not.toHaveBeenCalled();
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           success: true,
