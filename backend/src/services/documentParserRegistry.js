@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const {
   ACCOUNT_DOCUMENT_ALLOWED_EXTENSIONS,
   ACCOUNT_DOCUMENT_MAX_BYTES,
+  GEMINI_CONFIG,
   RFQ_ATTACHMENT_CONFIG,
 } = require('../config/constants');
 const { sanitizeTextForModel } = require('./documentTextSanitizer');
@@ -28,9 +29,63 @@ const EXTRACTION_STATUS = Object.freeze({
   OCR_REQUIRED: 'OCR_REQUIRED',
   EMPTY_FILE: 'EMPTY_FILE',
   INVALID_PDF: 'INVALID_PDF',
+  INVALID_IMAGE: 'INVALID_IMAGE',
+  IMAGE_TOO_LARGE: 'IMAGE_TOO_LARGE',
   STUB_UNIMPLEMENTED: 'STUB_UNIMPLEMENTED',
   PARSE_ERROR: 'PARSE_ERROR',
 });
+
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const IMAGE_OCR_TIMEOUT_MS = 15000;
+const MAX_INLINE_IMAGE_OCR_BYTES = Math.min(
+  Number(GEMINI_CONFIG.MAX_DOCUMENT_BYTES) || 10 * 1024 * 1024,
+  10 * 1024 * 1024
+);
+const INVALID_IMAGE_MESSAGE = 'File is not a valid JPG, PNG, or WebP image.';
+const IMAGE_TOO_LARGE_MESSAGE = 'Image too large for automated scan; please upload under 10 MB or convert to PDF.';
+
+function sniffImageMimeType(buffer) {
+  if (!buffer || buffer.length < 3) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.slice(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function isClaimedImageFile({ filename, mimeType } = {}) {
+  const ext = path.extname(String(filename || '')).toLowerCase();
+  const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext) || cleanMime.startsWith('image/');
+}
+
+function sanitizePromptFilename(filename) {
+  const cleaned = String(filename || 'image')
+    .replace(/[\r\n\x00-\x1f\x7f"'`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return cleaned || 'image';
+}
 
 const MIN_READABLE_CHARS_PER_PAGE = 50;
 const MAX_OCR_PAGES_PER_DOC = 2;
@@ -181,8 +236,9 @@ function resolveMimeType(mimeType, filename) {
   return EXTENSION_TO_MIME[ext] || cleanMime || 'application/octet-stream';
 }
 
-function validateUploadFile({ filename, mimeType, sizeBytes }) {
+function validateUploadFile({ filename, mimeType, sizeBytes, buffer }) {
   const ext = path.extname(String(filename || '')).toLowerCase();
+  const cleanDeclaredMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
   const resolvedMime = resolveMimeType(mimeType, filename);
 
   const allowedExt = new Set([
@@ -196,6 +252,32 @@ function validateUploadFile({ filename, mimeType, sizeBytes }) {
   const allowedMimes = new Set([
     ...RFQ_ATTACHMENT_CONFIG.ALLOWED_MIME_TYPES.map((m) => m.toLowerCase()),
   ]);
+
+  const claimedImage = isClaimedImageFile({ filename, mimeType: cleanDeclaredMime });
+  if (claimedImage && (cleanDeclaredMime === 'image/jpg' || allowedExt.has(ext) || allowedMimes.has(resolvedMime))) {
+    // Allow non-standard image/jpg to proceed to magic-byte verification when buffer is present.
+    if (buffer !== undefined && buffer !== null) {
+      const buf = toBuffer(buffer);
+      const sniffed = sniffImageMimeType(buf);
+      if (!sniffed) {
+        return {
+          valid: false,
+          code: 'INVALID_IMAGE',
+          error: INVALID_IMAGE_MESSAGE,
+          mimeType: resolvedMime,
+        };
+      }
+      if (typeof sizeBytes === 'number' && sizeBytes > ACCOUNT_DOCUMENT_MAX_BYTES) {
+        const maxMb = Math.round(ACCOUNT_DOCUMENT_MAX_BYTES / (1024 * 1024));
+        return {
+          valid: false,
+          error: `File "${filename}" exceeds the maximum allowed size of ${maxMb} MB.`,
+          mimeType: sniffed,
+        };
+      }
+      return { valid: true, error: null, mimeType: sniffed };
+    }
+  }
 
   if (ext && !allowedExt.has(ext) && !allowedMimes.has(resolvedMime)) {
     return {
@@ -235,18 +317,33 @@ function toBuffer(input) {
   return null;
 }
 
-async function defaultOcrRunner({ buffer, mimeType, pageNumber, filename }) {
+async function defaultOcrRunner({ buffer, mimeType, pageNumber, filename, budgetMs }) {
   try {
     const geminiService = require('./geminiService');
     if (typeof geminiService.isConfigured !== 'function' || !geminiService.isConfigured()) {
       return null;
     }
     if (!buffer || buffer.length === 0) return null;
+    if (isClaimedImageFile({ filename, mimeType }) && buffer.length > MAX_INLINE_IMAGE_OCR_BYTES) {
+      logger.warn('Image exceeds inline OCR cap; skipping Gemini OCR', {
+        filename,
+        sizeBytes: buffer.length,
+        maxInlineBytes: MAX_INLINE_IMAGE_OCR_BYTES,
+      }, 'DOC_PARSER');
+      return null;
+    }
+    const safeName = sanitizePromptFilename(filename);
+    const effectiveBudgetMs = Number.isFinite(Number(budgetMs)) && Number(budgetMs) > 0
+      ? Number(budgetMs)
+      : IMAGE_OCR_TIMEOUT_MS;
+    const base64Data = buffer.toString('base64');
     const result = await geminiService.generateJson({
-      prompt: `Transcribe all legible text verbatim from "${filename}"${pageNumber ? ` (page ${pageNumber})` : ''}. Return strictly JSON: {"text": "..."}.`,
-      inlineParts: [{ mimeType, data: buffer.toString('base64') }],
-      label: `eval_ocr_${filename}`,
+      prompt: `Transcribe all legible text verbatim from "${safeName}"${pageNumber ? ` (page ${pageNumber})` : ''}. Preserve exact alphanumeric characters in GSTIN, PAN, and certificate numbers (do NOT substitute 0/O, 1/I, 5/S, or 8/B). Return strictly JSON: {"text": "..."}.`,
+      inlineParts: [{ mimeType, data: base64Data }],
+      label: `eval_ocr_${safeName}`,
       tier: 'fast',
+      budgetMs: effectiveBudgetMs,
+      perModelTimeoutMs: Math.min(IMAGE_OCR_TIMEOUT_MS, effectiveBudgetMs),
     });
     const text = result?.data?.text;
     return typeof text === 'string' && text.trim().length > 0 ? text.trim() : null;
@@ -594,11 +691,78 @@ function parseCsvDocument({ documentId, filename, mimeType, buffer, authorityOve
 }
 
 function createStubParser(unitType, formatLabel) {
-  return async ({ documentId, filename, mimeType, buffer, authorityOverride, ocrRunner }) => {
+  return async ({ documentId, filename, mimeType, buffer, authorityOverride, ocrRunner, deadlineAt }) => {
     const authority = classifyDocumentAuthority(filename, '', authorityOverride);
     if (unitType === 'page' && formatLabel === 'image') {
+      if (buffer && buffer.length > MAX_INLINE_IMAGE_OCR_BYTES) {
+        return [
+          normalizeChunk({
+            document_id: documentId,
+            filename,
+            mime_type: mimeType,
+            inferred_doc_authority: authority,
+            unit_type: 'page',
+            unit_ref: '1',
+            section_heading: `${filename} (${IMAGE_TOO_LARGE_MESSAGE})`,
+            text: '',
+            ocr_used: false,
+            extraction_status: EXTRACTION_STATUS.IMAGE_TOO_LARGE,
+            truncation_reason: IMAGE_TOO_LARGE_MESSAGE,
+          }),
+        ];
+      }
+      if (ocrRunner === undefined && buffer && buffer.length > 0 && !sniffImageMimeType(buffer)) {
+        return [
+          normalizeChunk({
+            document_id: documentId,
+            filename,
+            mime_type: mimeType,
+            inferred_doc_authority: authority,
+            unit_type: 'page',
+            unit_ref: '1',
+            section_heading: `${filename} (${INVALID_IMAGE_MESSAGE})`,
+            text: '',
+            ocr_used: false,
+            extraction_status: EXTRACTION_STATUS.INVALID_IMAGE,
+            truncation_reason: INVALID_IMAGE_MESSAGE,
+          }),
+        ];
+      }
+      const ocrBudgetMs = Math.min(IMAGE_OCR_TIMEOUT_MS, getRemainingBudgetMs(deadlineAt, IMAGE_OCR_TIMEOUT_MS));
+      if (ocrBudgetMs <= 0) {
+        return [
+          normalizeChunk({
+            document_id: documentId,
+            filename,
+            mime_type: mimeType,
+            inferred_doc_authority: authority,
+            unit_type: 'page',
+            unit_ref: '1',
+            section_heading: `${filename} (${SCAN_LIMIT_MESSAGE})`,
+            text: '',
+            ocr_used: false,
+            extraction_status: EXTRACTION_STATUS.OCR_REQUIRED,
+            truncated: true,
+            truncation_reason: SCAN_LIMIT_MESSAGE,
+          }),
+        ];
+      }
       const runner = ocrRunner === undefined ? defaultOcrRunner : ocrRunner;
-      const ocrText = typeof runner === 'function' ? await runner({ buffer, mimeType, pageNumber: 1, filename }) : null;
+      const safeName = sanitizePromptFilename(filename);
+      const ocrText = typeof runner === 'function'
+        ? await withTimeout(
+            Promise.resolve(runner({ buffer, mimeType, pageNumber: 1, filename, budgetMs: ocrBudgetMs })),
+            ocrBudgetMs,
+            `Image OCR for ${safeName}`
+          ).catch((err) => {
+            logger.warn('Image OCR attempt failed or timed out; falling back to OCR_REQUIRED', {
+              filename: safeName,
+              error: err?.message,
+              budgetMs: ocrBudgetMs,
+            }, 'DOC_PARSER');
+            return null;
+          })
+        : null;
       if (ocrText) {
         return [
           normalizeChunk({
@@ -877,9 +1041,16 @@ module.exports = {
   SMALL_PDF_PARSE_TIMEOUT_MS,
   PDF_PARSE_TIMEOUT_MS,
   MAX_TEXT_DOC_CHARS,
+  MAX_INLINE_IMAGE_OCR_BYTES,
+  IMAGE_OCR_TIMEOUT_MS,
+  INVALID_IMAGE_MESSAGE,
+  IMAGE_TOO_LARGE_MESSAGE,
   SCAN_LIMIT_MESSAGE,
   withTimeout,
   getRemainingBudgetMs,
+  sniffImageMimeType,
+  isClaimedImageFile,
+  sanitizePromptFilename,
   classifyDocumentAuthority,
   normalizeChunk,
   resolveMimeType,

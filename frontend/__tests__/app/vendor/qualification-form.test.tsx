@@ -3150,4 +3150,137 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       global.fetch = origFetch;
     }
   });
+
+  it('rejects unsupported extensions (.svg/.gif) and >25MB files client-side without calling analyze-documents', async () => {
+    const origFetch = global.fetch;
+    const fetchMock = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, data: [] }),
+    })) as jest.Mock;
+    global.fetch = fetchMock;
+
+    try {
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+      expect(multiInput.getAttribute('accept')).toContain('.webp');
+      expect(multiInput.getAttribute('accept')).not.toContain('.svg');
+
+      fetchMock.mockClear();
+
+      fireEvent.change(multiInput, {
+        target: { files: [new File(['<svg/>'], 'evil.svg', { type: 'image/svg+xml' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/Unsupported file format "\.svg"/i)).toBeInTheDocument();
+      });
+
+      const hugeFile = new File(['x'], 'oversized.jpg', { type: 'image/jpeg' });
+      Object.defineProperty(hugeFile, 'size', { value: 26 * 1024 * 1024 });
+      fireEvent.change(multiInput, { target: { files: [hugeFile] } });
+      await waitFor(() => {
+        expect(screen.getByText(/exceeds the maximum allowed size of 25 MB/i)).toBeInTheDocument();
+      });
+
+      const analyzeCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'));
+      expect(analyzeCalls).toHaveLength(0);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('validates row-level Attach/Change picker with accept list, pre-flight rejection, and image-only >10MB warning', async () => {
+    const origFetch = global.fetch;
+    const fetchMock = jest.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/analyze-documents')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_row_preflight',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'NOT_FOUND_IN_DOC',
+              verified_overall_score: 0,
+              indicator_score_found_only: null,
+              evidence_coverage_pct: 0,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: false,
+              criteria_results: [],
+              uploaded_documents: [],
+            },
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+    global.fetch = fetchMock;
+
+    try {
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+      const rowInputs = Array.from(document.querySelectorAll('input[type="file"]:not([multiple])')) as HTMLInputElement[];
+      expect(rowInputs.length).toBeGreaterThan(0);
+      const rowInput = rowInputs[0];
+      expect(rowInput.getAttribute('accept')).toBe(multiInput.getAttribute('accept'));
+
+      fetchMock.mockClear();
+
+      // Reject .svg on row picker without calling analyze-documents
+      fireEvent.change(rowInput, {
+        target: { files: [new File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/Unsupported file format "\.svg"/i)).toBeInTheDocument();
+      });
+
+      // Reject .gif on row picker without calling analyze-documents
+      fireEvent.change(rowInput, {
+        target: { files: [new File(['GIF89a'], 'anim.gif', { type: 'image/gif' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/Unsupported file format "\.gif"/i)).toBeInTheDocument();
+      });
+
+      // Reject >25MB file on row picker without calling analyze-documents
+      const hugeRowFile = new File(['x'], 'too_big.jpg', { type: 'image/jpeg' });
+      Object.defineProperty(hugeRowFile, 'size', { value: 26 * 1024 * 1024 });
+      fireEvent.change(rowInput, { target: { files: [hugeRowFile] } });
+      await waitFor(() => {
+        expect(screen.getByText(/exceeds the maximum allowed size of 25 MB/i)).toBeInTheDocument();
+      });
+      expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(0);
+
+      // 10-25MB image shows compression warning AND proceeds with row scan
+      const bigImg = new File(['x'], 'phone_cert.jpg', { type: 'image/jpeg' });
+      Object.defineProperty(bigImg, 'size', { value: 12 * 1024 * 1024 });
+      fireEvent.change(rowInput, { target: { files: [bigImg] } });
+      await waitFor(() => {
+        expect(screen.getByText(/exceeds 10 MB — automated scan requires images under 10 MB/i)).toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(1);
+      });
+
+      // 10-25MB PDF does NOT show the 10MB image warning
+      const bigPdf = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' });
+      Object.defineProperty(bigPdf, 'size', { value: 12 * 1024 * 1024 });
+      fireEvent.change(rowInput, { target: { files: [bigPdf] } });
+      await waitFor(() => {
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(2);
+      });
+      expect(screen.queryByText(/exceeds 10 MB — automated scan requires images under 10 MB/i)).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
 });

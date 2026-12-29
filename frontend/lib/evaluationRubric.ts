@@ -18,11 +18,61 @@ export const ALLOWED_EVALUATION_EXTENSIONS = [
   '.png',
   '.jpg',
   '.jpeg',
+  '.webp',
   '.txt',
   '.csv',
   '.eml',
   '.msg',
 ] as const;
+
+export const MAX_EVALUATION_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_INLINE_IMAGE_OCR_BYTES = 10 * 1024 * 1024;
+export const MAX_EVALUATION_BATCH_FILES = 10;
+
+export const EVALUATION_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'] as const;
+
+export function validateEvaluationFilesPreFlight(files: File[]): {
+  validFiles: File[];
+  error: string | null;
+  warning: string | null;
+} {
+  if (!Array.isArray(files) || files.length === 0) {
+    return { validFiles: [], error: null, warning: null };
+  }
+  const allowedSet = new Set<string>(ALLOWED_EVALUATION_EXTENSIONS);
+  const imageExtSet = new Set<string>(EVALUATION_IMAGE_EXTENSIONS);
+  const validFiles: File[] = [];
+  const rejectedErrors: string[] = [];
+  const largeImageWarnings: string[] = [];
+
+  for (const file of files) {
+    const name = file.name || '';
+    const dotIdx = name.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : '';
+    if (!ext || !allowedSet.has(ext)) {
+      rejectedErrors.push(
+        `Unsupported file format "${ext || name}". Allowed: ${ALLOWED_EVALUATION_EXTENSIONS.join(', ')}.`
+      );
+      continue;
+    }
+    if (file.size > MAX_EVALUATION_FILE_BYTES) {
+      rejectedErrors.push(`File "${name}" exceeds the maximum allowed size of 25 MB.`);
+      continue;
+    }
+    if (imageExtSet.has(ext) && file.size > MAX_INLINE_IMAGE_OCR_BYTES) {
+      largeImageWarnings.push(
+        `Image "${name}" exceeds 10 MB — automated scan requires images under 10 MB. Please compress it or convert to PDF.`
+      );
+    }
+    validFiles.push(file);
+  }
+
+  return {
+    validFiles,
+    error: rejectedErrors.length > 0 ? rejectedErrors[0] : null,
+    warning: largeImageWarnings.length > 0 ? largeImageWarnings[0] : null,
+  };
+}
 
 export type EvidenceMatchStatus =
   | 'VERIFIED_MATCH'
@@ -37,6 +87,8 @@ export type EvidenceMatchStatus =
   | 'IDENTITY_UNVERIFIED'
   | 'EMPTY_FILE'
   | 'INVALID_PDF'
+  | 'INVALID_IMAGE'
+  | 'IMAGE_TOO_LARGE'
   | 'OCR_REQUIRED'
   | 'PARSE_ERROR'
   | 'UNVERIFIED_QUOTE'
@@ -159,6 +211,8 @@ export const EVALUATION_STATUS_LABELS: Record<string, string> = {
   IDENTITY_UNVERIFIED: 'Company Not Found',
   EMPTY_FILE: 'Empty File',
   INVALID_PDF: 'Broken PDF',
+  INVALID_IMAGE: 'Invalid Image',
+  IMAGE_TOO_LARGE: 'Image Too Large (>10 MB)',
   OCR_REQUIRED: 'No Readable Text',
   PARSE_ERROR: 'Could Not Read File',
   EXPIRED_CERT: 'Expired',

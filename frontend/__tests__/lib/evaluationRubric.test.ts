@@ -3,6 +3,9 @@ import {
   FRONTEND_THRESHOLD_CONFIG_VERSION,
   FRONTEND_EVALUATION_THRESHOLDS,
   ALLOWED_EVALUATION_EXTENSIONS,
+  MAX_EVALUATION_FILE_BYTES,
+  MAX_INLINE_IMAGE_OCR_BYTES,
+  validateEvaluationFilesPreFlight,
   CRITERION_REQUIRED_DETAILS,
   REQUIRED_EVIDENCE_UPLOAD_HINT,
   formatComplianceOptionLabel,
@@ -179,5 +182,37 @@ describe('evaluationRubric', () => {
     expect(formatComplianceOptionLabel('Investment Grade (AAA/A/BBB) (5 pts)', 5, 2.5)).toBe('Investment Grade (AAA/A/BBB) (2.50 pts)');
     expect(formatComplianceOptionLabel('GSTIN, PAN & statutory compliance verified (5 pts)', 5, 2.5)).toBe('GSTIN, PAN & statutory compliance verified (2.50 pts)');
     expect(formatComplianceOptionLabel('Pending verification (0 pts)', 0, 2.5)).toBe('Pending verification (0 pts)');
+  });
+
+  test('includes .webp parity and validates files pre-flight (unsupported ext, >25MB, >10MB image warning)', () => {
+    expect(ALLOWED_EVALUATION_EXTENSIONS).toContain('.webp');
+    expect(ALLOWED_EVALUATION_EXTENSIONS).not.toContain('.svg');
+    expect(ALLOWED_EVALUATION_EXTENSIONS).not.toContain('.gif');
+
+    const okWebp = new File([new Uint8Array(100)], 'cert.webp', { type: 'image/webp' });
+    expect(validateEvaluationFilesPreFlight([okWebp])).toEqual({ validFiles: [okWebp], error: null, warning: null });
+
+    const svgFile = new File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' });
+    const svgRes = validateEvaluationFilesPreFlight([svgFile]);
+    expect(svgRes.validFiles).toHaveLength(0);
+    expect(svgRes.error).toContain('.svg');
+
+    const gifFile = new File(['GIF89a'], 'anim.gif', { type: 'image/gif' });
+    expect(validateEvaluationFilesPreFlight([gifFile]).validFiles).toHaveLength(0);
+
+    const hugePdf = new File([new Uint8Array(10)], 'huge.pdf', { type: 'application/pdf' });
+    Object.defineProperty(hugePdf, 'size', { value: MAX_EVALUATION_FILE_BYTES + 1 });
+    const hugeRes = validateEvaluationFilesPreFlight([hugePdf]);
+    expect(hugeRes.validFiles).toHaveLength(0);
+    expect(hugeRes.error).toContain('25 MB');
+
+    const bigImg = new File([new Uint8Array(10)], 'phone_photo.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(bigImg, 'size', { value: MAX_INLINE_IMAGE_OCR_BYTES + 1 });
+    const bigImgRes = validateEvaluationFilesPreFlight([bigImg]);
+    expect(bigImgRes.validFiles).toEqual([bigImg]);
+    expect(bigImgRes.error).toBeNull();
+    expect(bigImgRes.warning).toContain('10 MB');
+
+    expect(validateEvaluationFilesPreFlight([])).toEqual({ validFiles: [], error: null, warning: null });
   });
 });

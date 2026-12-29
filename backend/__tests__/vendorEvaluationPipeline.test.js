@@ -1510,4 +1510,133 @@ describe('Vendor Evaluation 3-Stage Pipeline — 12 Golden Fixture Scenarios', (
     expect(overriddenM1Q1.capped_by_selection).toBe(false);
     expect(overriddenM1Q1.capped_note).toBeNull();
   });
+
+  test('image OCR flow: valid ISO jpg scores verified pts, blurry OCR_REQUIRED scores 0, and non-ISO expiry dates trigger EXPIRED_CERT', async () => {
+    const { extractIsoDateOnly } = require('../src/services/vendorEvaluationPipeline');
+    expect(extractIsoDateOnly('2026-12-31')).toBe('2026-12-31');
+    expect(extractIsoDateOnly('31-Dec-2024')).toBe('2024-12-31');
+    expect(extractIsoDateOnly('15 Mar 2027')).toBe('2027-03-15');
+    expect(extractIsoDateOnly('31/12/2024')).toBe('2024-12-31');
+    expect(extractIsoDateOnly('05-01-2026')).toBe('2026-01-05');
+    expect(extractIsoDateOnly('31/02/2025')).toBeNull();
+    expect(extractIsoDateOnly('not-a-date')).toBeNull();
+
+    // Valid vendor_iso_cert.jpg OCR_USED chunk passes Stage A-C and earns verified score
+    const validIsoJpgChunk = makeChunk({
+      document_id: 'doc_iso_jpg',
+      filename: 'vendor_iso_cert.jpg',
+      mime_type: 'image/jpeg',
+      extraction_status: 'OCR_USED',
+      ocr_used: true,
+      text: 'Apex Industrial Pvt Ltd\nGSTIN: 29AABCA1234F1Z5\nISO 9001:2015 Certificate No: QMS-99881\nValid Until: 31-Dec-2028',
+    });
+    const passRes = await runEvaluationPipeline({
+      chunks: [validIsoJpgChunk],
+      vendorProfile: { legal_name: 'Apex Industrial Pvt Ltd', gstin: '29AABCA1234F1Z5', email: 'qa@apex.test' },
+      currentDate: '2026-12-29',
+      llmRunner: async () => ({
+        model: 'mock-gemini',
+        data: {
+          vendor_identity: { identity_status: 'MATCHED', extracted_gstin: '29AABCA1234F1Z5' },
+          extracted_facts: [],
+          criteria_results: [
+            {
+              ref_id: 'M3-Q1',
+              module: 'M3',
+              raw_score: 5,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              doc_type: 'VENDOR_CERT',
+              document_id: 'doc_iso_jpg',
+              filename: 'vendor_iso_cert.jpg',
+              unit_ref: '1',
+              evidence_quote: 'ISO 9001:2015 Certificate No: QMS-99881',
+              expiry_date: '31-Dec-2028',
+            },
+          ],
+          security_flags: [],
+        },
+      }),
+    });
+    expect(passRes.identity_status).toBe('MATCHED');
+    expect(passRes.criteria_results.find((c) => c.ref_id === 'M3-Q1').weighted_score).toBe(5);
+
+    // Expired DD-MMM-YYYY and DD/MM/YYYY certs trigger EXPIRED_CERT (0 pts)
+    const expRes = await runEvaluationPipeline({
+      chunks: [validIsoJpgChunk],
+      vendorProfile: { legal_name: 'Apex Industrial Pvt Ltd', gstin: '29AABCA1234F1Z5', email: 'qa@apex.test' },
+      currentDate: '2026-12-29',
+      llmRunner: async () => ({
+        model: 'mock-gemini',
+        data: {
+          vendor_identity: { identity_status: 'MATCHED', extracted_gstin: '29AABCA1234F1Z5' },
+          extracted_facts: [],
+          criteria_results: [
+            {
+              ref_id: 'M3-Q1',
+              module: 'M3',
+              raw_score: 5,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              doc_type: 'VENDOR_CERT',
+              document_id: 'doc_iso_jpg',
+              filename: 'vendor_iso_cert.jpg',
+              unit_ref: '1',
+              evidence_quote: 'ISO 9001:2015 Certificate No: QMS-99881',
+              expiry_date: '31/12/2024',
+            },
+          ],
+          security_flags: [],
+        },
+      }),
+    });
+    const expM3Q1 = expRes.criteria_results.find((c) => c.ref_id === 'M3-Q1');
+    expect(expM3Q1.match_status).toBe('EXPIRED_CERT');
+    expect(expM3Q1.weighted_score).toBe(0);
+    expect(expRes.manual_review_required).toBe(true);
+
+    // Blurry/blank OCR_REQUIRED image still scores 0
+    const blurryRes = await runEvaluationPipeline({
+      chunks: [
+        makeChunk({
+          document_id: 'doc_blur',
+          filename: 'blurry.jpg',
+          mime_type: 'image/jpeg',
+          extraction_status: 'OCR_REQUIRED',
+          text: '',
+        }),
+      ],
+      vendorProfile: { legal_name: 'Apex Industrial Pvt Ltd', gstin: '29AABCA1234F1Z5' },
+      targetRefByDocId: { doc_blur: 'M3-Q1' },
+      restrictToTargetedCriteria: true,
+      currentDate: '2026-12-29',
+    });
+    expect(blurryRes.verified_overall_score).toBe(0);
+    expect(blurryRes.criteria_results.find((c) => c.ref_id === 'M3-Q1').match_status).toBe('OCR_REQUIRED');
+
+    // INVALID_IMAGE and IMAGE_TOO_LARGE targeted uploads score 0 with clear reason
+    for (const [status, expectedStatus] of [
+      ['INVALID_IMAGE', 'INVALID_IMAGE'],
+      ['IMAGE_TOO_LARGE', 'IMAGE_TOO_LARGE'],
+    ]) {
+      const imgErrRes = await runEvaluationPipeline({
+        chunks: [
+          makeChunk({
+            document_id: `doc_${status}`,
+            filename: 'bad.jpg',
+            mime_type: 'image/jpeg',
+            extraction_status: status,
+            text: '',
+          }),
+        ],
+        vendorProfile: { legal_name: 'Apex Industrial Pvt Ltd', gstin: '29AABCA1234F1Z5' },
+        targetRefByDocId: { [`doc_${status}`]: 'M3-Q1' },
+        restrictToTargetedCriteria: true,
+        currentDate: '2026-12-29',
+      });
+      expect(imgErrRes.criteria_results.find((c) => c.ref_id === 'M3-Q1').match_status).toBe(expectedStatus);
+      expect(imgErrRes.verified_overall_score).toBe(0);
+      expect(imgErrRes.manual_review_required).toBe(true);
+    }
+  });
 });

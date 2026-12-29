@@ -15,6 +15,7 @@ import {
   getCriterionRequiredDetails,
   getEvidenceStatusLabel,
   resolveLegacyAdvanceOptionScore,
+  validateEvaluationFilesPreFlight,
   type CriterionEvidenceResult,
   type EvaluationAnalysisRun,
   type SecurityFlagDetail,
@@ -87,6 +88,8 @@ const ZERO_SCORE_STATUSES = [
   'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
+  'INVALID_IMAGE',
+  'IMAGE_TOO_LARGE',
   'OCR_REQUIRED',
   'PARSE_ERROR',
   'EXPIRED_CERT',
@@ -101,6 +104,8 @@ const REJECTED_MATCH_STATUSES = [
   'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
+  'INVALID_IMAGE',
+  'IMAGE_TOO_LARGE',
   'OCR_REQUIRED',
   'PARSE_ERROR',
   'NOT_FOUND',
@@ -976,7 +981,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     return scores;
   };
 
-  const runRowAutoScan = (refId: string, fileObj: File, currentQState: Record<string, QuestionFormState>) => {
+  const runRowAutoScan = (
+    refId: string,
+    fileObj: File,
+    currentQState: Record<string, QuestionFormState>,
+    initialWarning?: string | null
+  ) => {
     const nextSeq = (rowScanSeqRef.current[refId] || 0) + 1;
     rowScanSeqRef.current[refId] = nextSeq;
 
@@ -984,7 +994,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       ...prev,
       [refId]: { status: 'scanning', filename: fileObj.name, file: fileObj },
     }));
-    setAnalysisError(null);
+    setAnalysisError(initialWarning ?? null);
 
     scanQueueRef.current = scanQueueRef.current
       .catch(() => {})
@@ -1034,17 +1044,30 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   };
 
   const handleFileUpload = (refId: string, filename: string, fileObj?: File) => {
+    if (fileObj) {
+      const preFlight = validateEvaluationFilesPreFlight([fileObj]);
+      if (preFlight.error) {
+        setAnalysisError(preFlight.error);
+        return;
+      }
+      const updatedQState = {
+        ...qState,
+        [refId]: { ...qState[refId], attachmentName: filename },
+      };
+      setQState(updatedQState);
+      setUploadedFiles((prev) => (prev.some((f) => f.name === fileObj.name && f.size === fileObj.size) ? prev : [...prev, fileObj]));
+      if (preFlight.warning) {
+        setAnalysisError(preFlight.warning);
+      }
+      runRowAutoScan(refId, fileObj, updatedQState, preFlight.warning);
+      return;
+    }
     const updatedQState = {
       ...qState,
       [refId]: { ...qState[refId], attachmentName: filename },
     };
     setQState(updatedQState);
-    if (fileObj) {
-      setUploadedFiles((prev) => (prev.some((f) => f.name === fileObj.name && f.size === fileObj.size) ? prev : [...prev, fileObj]));
-      runRowAutoScan(refId, fileObj, updatedQState);
-    } else {
-      showToast('File Attached', `Document "${filename}" attached to ${refId}.`, 'success');
-    }
+    showToast('File Attached', `Document "${filename}" attached to ${refId}.`, 'success');
   };
 
   const handleRemoveAttachedFile = ({ refId, fileIndex }: { refId?: string; fileIndex?: number }) => {
@@ -1208,10 +1231,15 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       setAnalysisError('Please upload at least one supporting document (PDF, TXT, CSV, DOCX, XLSX, or image) first.');
       return;
     }
+    const preFlight = validateEvaluationFilesPreFlight(filesToScan);
+    if (preFlight.error) {
+      setAnalysisError(preFlight.error);
+      return;
+    }
     const seq = topScanSeqRef.current + 1;
     topScanSeqRef.current = seq;
     setAnalyzingDocs(true);
-    setAnalysisError(null);
+    setAnalysisError(preFlight.warning);
     const runTask = async () => {
       const selfScores = buildSelfScores(qState);
       const res = await analyzeEvaluationDocuments({
@@ -1692,10 +1720,21 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       }
                     }
                     if (newlyAdded.length > 0) {
-                      const nextTotal = uploadedFiles.length + newlyAdded.length;
+                      const preFlight = validateEvaluationFilesPreFlight(newlyAdded);
+                      if (preFlight.validFiles.length === 0) {
+                        setAnalysisError(preFlight.error);
+                        return;
+                      }
+                      const accepted = preFlight.validFiles;
+                      const nextTotal = uploadedFiles.length + accepted.length;
                       setConfirmingReset(false);
-                      setUploadedFiles((prev) => [...prev, ...newlyAdded]);
-                      void handleScanAndMatchDocuments(newlyAdded, nextTotal);
+                      setUploadedFiles((prev) => [...prev, ...accepted]);
+                      if (preFlight.error) {
+                        setAnalysisError(preFlight.error);
+                      } else if (preFlight.warning) {
+                        setAnalysisError(preFlight.warning);
+                      }
+                      void handleScanAndMatchDocuments(accepted, nextTotal);
                     }
                   }
                 }}
@@ -2040,6 +2079,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 <span>{q.attachmentName ? 'Change' : 'Attach'}</span>
                                 <input
                                   type="file"
+                                  accept={ALLOWED_EVALUATION_EXTENSIONS.join(',')}
                                   className="hidden"
                                   onChange={(e) => {
                                     const file = e.target.files?.[0];

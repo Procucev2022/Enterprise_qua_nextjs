@@ -1225,15 +1225,20 @@ async function analyzeDocuments(req, res, next) {
       });
     }
 
-    // Validate all uploaded files against repo constants
+    // Validate all uploaded files against repo constants (including magic-byte sniffing for images)
     for (const file of files) {
       const validation = validateUploadFile({
         filename: file.filename,
         mimeType: file.mimeType,
         sizeBytes: file.sizeBytes ?? (file.buffer ? file.buffer.length : 0),
+        buffer: file.buffer,
       });
       if (!validation.valid) {
-        return res.status(400).json({ success: false, error: validation.error });
+        return res.status(400).json({
+          success: false,
+          ...(validation.code ? { code: validation.code } : {}),
+          error: validation.error,
+        });
       }
       file.mimeType = validation.mimeType;
     }
@@ -1311,14 +1316,17 @@ async function analyzeDocuments(req, res, next) {
       if (f.buffer && f.buffer.length > 0) {
         const storageStart = Date.now();
         try {
+          const uploadPayload = {
+            fileName: f.filename,
+            mimeType: f.mimeType,
+            content: f.buffer.toString('base64'),
+          };
           const stored = await rfqAttachmentService.saveAttachment(
-            {
-              fileName: f.filename,
-              mimeType: f.mimeType,
-              content: f.buffer.toString('base64'),
-            },
+            uploadPayload,
             evaluationEvidenceQueries.EVALUATION_DOCUMENT_STORAGE_CONFIG
           );
+          // Release R2 base64 copy immediately before OCR/parse to keep Worker RAM bounded.
+          uploadPayload.content = '';
           if (stored?.status === rfqAttachmentService.ATTACHMENT_STATUS.SAVED && stored.attachment?.id) {
             docId = stored.attachment.id;
             storageKey = stored.attachment.id;
@@ -1391,7 +1399,7 @@ async function analyzeDocuments(req, res, next) {
               text: f.text,
               authorityOverride: f.authorityOverride || null,
             },
-            { deadlineAt }
+            { deadlineAt: Math.max(Date.now(), deadlineAt - DB_RESERVE_MS) }
           );
           allChunks.push(...docChunks);
         }
