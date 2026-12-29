@@ -10,6 +10,7 @@ import {
   fetchRFQById,
   fetchRFQList,
   fetchAllRFQs,
+  fetchAllRFQsForExport,
   fetchVendorCandidates,
   fetchAllVendors,
   withVendorFetchSignal,
@@ -1247,6 +1248,111 @@ describe('rfqClient RFQ persistence', () => {
       });
       expect(clearSpy).toHaveBeenCalledWith(null, null);
       clearSpy.mockRestore();
+    });
+
+    test('sends skipCount=true and omits fabricated total/totalPages when server omits them', async () => {
+      global.fetch = reply(200, { success: true, data: [RFQ], page: 2, limit: 100 });
+
+      const res = await fetchAllRFQs({ summary: true, limit: 100, page: 2, skipCount: true });
+
+      expect(lastPath()).toBe('/api/rfqs/all?summary=true&limit=100&page=2&skipCount=true');
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.total).toBeUndefined();
+        expect(res.totalPages).toBeUndefined();
+        expect(res.page).toBe(2);
+      }
+    });
+  });
+
+  describe('fetchAllRFQsForExport', () => {
+    test('fetches all matching pages sequentially with skipCount=true and deduplicates rows', async () => {
+      const page1 = Array.from({ length: 2 }, (_, i) => ({ ...RFQ, id: `p1-${i}`, rfqNumber: `RFQ-P1-${i}` }));
+      const page2 = [
+        { ...RFQ, id: 'p1-1', rfqNumber: 'RFQ-P1-1' }, // overlapping row from live write
+        { ...RFQ, id: 'p2-0', rfqNumber: 'RFQ-P2-0' },
+      ];
+      const page3 = [{ ...RFQ, id: '', rfqNumber: '' }];
+      const fetchMock = jest.fn()
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: page1, page: 1, limit: 2 }) })
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: page2, page: 2, limit: 2 }) })
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: page3, page: 3, limit: 2 }) });
+      global.fetch = fetchMock;
+      const progress = jest.fn();
+
+      const res = await fetchAllRFQsForExport({
+        search: 'cable',
+        status: 'Quotes Pending',
+        buyer: 'Alpha Buyer',
+        startDate: '2026-11-01',
+        endDate: '2026-12-28',
+        pageSize: 2,
+        onProgress: progress,
+      });
+
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.rfqs).toHaveLength(4);
+        expect(res.rfqs.map((r) => r.id)).toEqual(['p1-0', 'p1-1', 'p2-0', '']);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(String(fetchMock.mock.calls[0][0])).toContain('summary=true&limit=2&page=1&search=cable&status=Quotes+Pending&buyer=Alpha+Buyer&startDate=2026-11-01&endDate=2026-12-28&skipCount=true');
+      expect(String(fetchMock.mock.calls[1][0])).toContain('page=2');
+      expect(String(fetchMock.mock.calls[2][0])).toContain('page=3');
+      expect(progress).toHaveBeenNthCalledWith(1, 2);
+      expect(progress).toHaveBeenNthCalledWith(2, 3);
+      expect(progress).toHaveBeenNthCalledWith(3, 4);
+    });
+
+    test('stops cleanly when totalPages is reached or repeated page adds no new rows', async () => {
+      const fetchTotal = jest.fn()
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: [{ ...RFQ, id: 't1' }, { ...RFQ, id: 't2' }], page: 1, limit: 2, total: 4, totalPages: 2 }) })
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: [{ ...RFQ, id: 't3' }, { ...RFQ, id: 't4' }], page: 2, limit: 2, total: 4, totalPages: 2 }) });
+      global.fetch = fetchTotal;
+
+      const totalRes = await fetchAllRFQsForExport({ pageSize: 2 });
+      expect(totalRes.success && totalRes.rfqs.length).toBe(4);
+      expect(fetchTotal).toHaveBeenCalledTimes(2);
+
+      const fetchDup = jest.fn()
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: [{ ...RFQ, id: 'd1' }, { ...RFQ, id: 'd2' }] }) })
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: [{ ...RFQ, id: 'd1' }, { ...RFQ, id: 'd2' }] }) });
+      global.fetch = fetchDup;
+
+      const dupRes = await fetchAllRFQsForExport({ pageSize: 2 });
+      expect(dupRes.success && dupRes.rfqs.length).toBe(2);
+      expect(fetchDup).toHaveBeenCalledTimes(2);
+    });
+
+    test('fails without partial export on request failure, abort, or maxPages exceeded', async () => {
+      global.fetch = jest.fn()
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: [{ ...RFQ, id: 'x1' }, { ...RFQ, id: 'x2' }] }) })
+        .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({ success: false, error: 'Server busy' }) });
+
+      const errRes = await fetchAllRFQsForExport({ pageSize: 2 });
+      expect(errRes).toEqual({ success: false, reason: 'SERVER', error: 'Server busy' });
+
+      const controller = new AbortController();
+      controller.abort();
+      const abortRes = await fetchAllRFQsForExport({ signal: controller.signal });
+      expect(abortRes).toEqual({ success: false, reason: 'NETWORK', error: UI_STRINGS.allRfqs.exportFailed });
+
+      global.fetch = jest.fn().mockImplementation(async (url: string) => {
+        const match = /page=(\d+)/.exec(String(url));
+        const p = match ? Number(match[1]) : 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ ...RFQ, id: `m-${p}-a` }, { ...RFQ, id: `m-${p}-b` }] }),
+        };
+      });
+      const limitRes = await fetchAllRFQsForExport({ pageSize: 2, maxPages: 2 });
+      expect(limitRes).toEqual({ success: false, reason: 'SERVER', error: UI_STRINGS.allRfqs.exportLimitExceeded });
+
+      // Default args (no options object)
+      global.fetch = reply(200, { success: true, data: [{ ...RFQ, id: '', rfqNumber: 'RFQ-NUM-ONLY' }] });
+      const defaultRes = await fetchAllRFQsForExport();
+      expect(defaultRes.success && defaultRes.rfqs).toHaveLength(1);
     });
   });
 

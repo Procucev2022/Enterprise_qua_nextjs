@@ -5,7 +5,7 @@ import CategoryManagerAllRFQsPage from '@/app/category-manager/all-rfqs/page';
 import * as rfqClient from '@/lib/rfqClient';
 import * as storeModule from '@/lib/store';
 import * as reportsClient from '@/lib/reportsClient';
-import { RFQItem } from '@/lib/types';
+import type { RFQItem, RFQListResult } from '@/lib/types';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 
 jest.mock('@/lib/rfqClient');
@@ -49,10 +49,12 @@ const ROWS: RFQItem[] = [
 ];
 
 const mockFetch = rfqClient.fetchAllRFQs as jest.Mock;
+const mockFetchForExport = rfqClient.fetchAllRFQsForExport as jest.Mock;
 const mockShowToast = jest.fn();
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockFetchForExport.mockReset();
   push.mockClear();
   mockFetch.mockResolvedValue({ success: true, rfqs: ROWS });
   (storeModule.useApp as jest.Mock).mockReturnValue({ showToast: mockShowToast });
@@ -757,6 +759,164 @@ describe('AllRFQsConsole', () => {
         expect.any(Array),
         expect.stringMatching(/all_to_2026-12-31$/)
       );
+    });
+
+    it('exports all matching RFQs across every page when server-paginated results exceed 100 rows', async () => {
+      const page1Rows = [
+        makeRfq({
+          id: 'exp-p1-1',
+          rfqNumber: 'RFQ-EXP-1',
+          title: 'Export Page 1 RFQ 1',
+          createdAt: '2026-12-20T10:00:00.000Z',
+        }),
+        makeRfq({
+          id: 'exp-p1-2',
+          rfqNumber: 'RFQ-EXP-2',
+          title: 'Export Page 1 RFQ 2',
+          createdAt: '2026-12-19T10:00:00.000Z',
+        }),
+      ];
+      const allExportRows = Array.from({ length: 250 }, (_, i) =>
+        makeRfq({
+          id: `exp-all-${i + 1}`,
+          rfqNumber: `RFQ-EXP-${i + 1}`,
+          title: `Export All RFQ ${i + 1}`,
+          createdAt: '2026-11-15T10:00:00.000Z',
+        })
+      );
+
+      mockFetch.mockResolvedValue({
+        success: true,
+        rfqs: page1Rows,
+        total: 250,
+        page: 1,
+        limit: 100,
+        totalPages: 3,
+      });
+
+      let resolveExport!: (value: RFQListResult) => void;
+      mockFetchForExport.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveExport = resolve; })
+      );
+
+      render(<AllRFQsConsole />);
+      await waitFor(() => expect(screen.getByText('Export Page 1 RFQ 1')).toBeInTheDocument());
+
+      fireEvent.change(screen.getByLabelText(S.startDateLabel), { target: { value: '2026-11-01' } });
+      fireEvent.change(screen.getByLabelText(S.endDateLabel), { target: { value: '2026-12-28' } });
+      await waitFor(() =>
+        expect(mockFetch).toHaveBeenLastCalledWith(
+          expect.objectContaining({ startDate: '2026-11-01', endDate: '2026-12-28', page: 1 })
+        )
+      );
+
+      const exportBtn = screen.getByTestId('all-rfqs-export-csv');
+      fireEvent.click(exportBtn);
+
+      expect(exportBtn).toBeDisabled();
+      expect(exportBtn).toHaveTextContent(S.exporting);
+      expect(mockFetchForExport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          search: '',
+          status: 'all',
+          buyer: 'all',
+          startDate: '2026-11-01',
+          endDate: '2026-12-28',
+        })
+      );
+
+      await act(async () => {
+        resolveExport({ success: true, rfqs: allExportRows, total: 250, page: 3, limit: 100, totalPages: 3 });
+      });
+
+      await waitFor(() => expect(reportsClient.exportReportToCsv).toHaveBeenCalledTimes(1));
+      const [exportedRows, fileName] = (reportsClient.exportReportToCsv as jest.Mock).mock.calls[0];
+      expect(exportedRows).toHaveLength(250);
+      expect(exportedRows[0][S.colRfqNumber]).toBe('RFQ-EXP-1');
+      expect(exportedRows[249][S.colRfqNumber]).toBe('RFQ-EXP-250');
+      expect(fileName).toBe(`${S.downloadFilename}_2026-11-01_to_2026-12-28`);
+      expect(exportBtn).not.toBeDisabled();
+      expect(exportBtn).toHaveTextContent(S.exportButton);
+    });
+
+    it('surfaces an error banner and skips download when multi-page export fails, returns empty, or throws', async () => {
+      const page1Rows = [makeRfq({ id: 'err-1', title: 'Error Test RFQ' })];
+      mockFetch.mockResolvedValue({
+        success: true,
+        rfqs: page1Rows,
+        total: 150,
+        page: 1,
+        limit: 100,
+        totalPages: 2,
+      });
+
+      render(<AllRFQsConsole />);
+      await waitFor(() => expect(screen.getByText('Error Test RFQ')).toBeInTheDocument());
+
+      // 1. Server error result
+      mockFetchForExport.mockResolvedValueOnce({ success: false, reason: 'SERVER', error: 'Export failed on server' });
+      fireEvent.click(screen.getByTestId('all-rfqs-export-csv'));
+      await waitFor(() => expect(screen.getByTestId('all-rfqs-export-error')).toHaveTextContent('Export failed on server'));
+      expect(reportsClient.exportReportToCsv).not.toHaveBeenCalled();
+
+      // Dismiss error
+      fireEvent.click(screen.getByRole('button', { name: S.exportErrorDismiss }));
+      expect(screen.queryByTestId('all-rfqs-export-error')).not.toBeInTheDocument();
+
+      // 2. Empty server export result
+      mockFetchForExport.mockResolvedValueOnce({ success: true, rfqs: [] });
+      fireEvent.click(screen.getByTestId('all-rfqs-export-csv'));
+      await waitFor(() => expect(screen.getByTestId('all-rfqs-export-error')).toHaveTextContent(S.noMatches));
+      expect(reportsClient.exportReportToCsv).not.toHaveBeenCalled();
+
+      // 3. Rejected promise
+      mockFetchForExport.mockRejectedValueOnce(new Error('Network dropped'));
+      fireEvent.click(screen.getByTestId('all-rfqs-export-csv'));
+      await waitFor(() => expect(screen.getByTestId('all-rfqs-export-error')).toHaveTextContent(S.exportFailed));
+      expect(reportsClient.exportReportToCsv).not.toHaveBeenCalled();
+
+      // 4. AbortError is ignored silently
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      mockFetchForExport.mockRejectedValueOnce(abortErr);
+      fireEvent.click(screen.getByTestId('all-rfqs-export-csv'));
+      await waitFor(() => expect(mockFetchForExport).toHaveBeenCalledTimes(4));
+      expect(reportsClient.exportReportToCsv).not.toHaveBeenCalled();
+    });
+
+    it('keeps UTC boundary rows returned by the server and exports single-page results without extra fetches', async () => {
+      const boundaryRow = makeRfq({
+        id: 'utc-boundary',
+        rfqNumber: 'RFQ-UTC-1',
+        title: 'Late UTC Boundary RFQ',
+        createdAt: '2026-12-28T23:30:00.000Z',
+      });
+      mockFetch.mockResolvedValue({
+        success: true,
+        rfqs: [boundaryRow],
+        total: 1,
+        page: 1,
+        limit: 100,
+        totalPages: 1,
+      });
+
+      render(<AllRFQsConsole />);
+      await waitFor(() => expect(screen.getByText('Late UTC Boundary RFQ')).toBeInTheDocument());
+
+      fireEvent.change(screen.getByLabelText(S.endDateLabel), { target: { value: '2026-12-28' } });
+      await waitFor(() =>
+        expect(mockFetch).toHaveBeenLastCalledWith(expect.objectContaining({ endDate: '2026-12-28' }))
+      );
+
+      // Must NOT be dropped by browser local timezone filtering (e.g. IST UTC+5:30 sees 2026-12-29)
+      expect(screen.getByText('Late UTC Boundary RFQ')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('all-rfqs-export-csv'));
+      await waitFor(() => expect(reportsClient.exportReportToCsv).toHaveBeenCalledTimes(1));
+      expect(mockFetchForExport).not.toHaveBeenCalled();
+      const [exportedRows] = (reportsClient.exportReportToCsv as jest.Mock).mock.calls[0];
+      expect(exportedRows).toHaveLength(1);
+      expect(exportedRows[0][S.colRfqNumber]).toBe('RFQ-UTC-1');
     });
   });
 

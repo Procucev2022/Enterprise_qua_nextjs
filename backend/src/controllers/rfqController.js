@@ -1673,6 +1673,7 @@ async function getAllRFQs(req, res, next) {
     const buyer = typeof req.query?.buyer === 'string' ? req.query.buyer : '';
     const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate : '';
     const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate : '';
+    const skipCount = Boolean(req.query && (req.query.skipCount === 'true' || req.query.skipCount === true));
 
     const pageResult = await storeService.getRFQsPage({
       page,
@@ -1682,6 +1683,7 @@ async function getAllRFQs(req, res, next) {
       buyer,
       startDate,
       endDate,
+      ...(skipCount ? { skipCount: true } : {}),
     });
 
     const summaryOnly = req.query && (req.query.summary === 'true' || req.query.summary === true);
@@ -1776,16 +1778,15 @@ async function getAllRFQs(req, res, next) {
       });
     }
 
-    logger.info('Fetching all RFQs for CM console', { count: data.length, summaryOnly, page, limit, total: pageResult.total }, 'RFQ_CONTROLLER');
+    logger.info('Fetching all RFQs for CM console', { count: data.length, summaryOnly, page, limit, total: pageResult.total, skipCount }, 'RFQ_CONTROLLER');
     res.json({
       success: true,
       source: (pool.hasStorage() || storeService.isHydratedFromDB) ? 'persisted' : 'in_memory',
       data,
       rfqs: data,
-      total: pageResult.total,
+      ...(skipCount ? {} : { total: pageResult.total, totalPages: pageResult.totalPages }),
       page: pageResult.page,
       limit: pageResult.limit,
-      totalPages: pageResult.totalPages,
     });
   } catch (err) {
     logger.error('Error fetching all RFQs', err, 'RFQ_CONTROLLER');

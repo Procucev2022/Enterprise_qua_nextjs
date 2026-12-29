@@ -3164,7 +3164,30 @@ describe('storeService comprehensive branch boost tests', () => {
       expect(resEdge.page).toBe(1);
       expect(resEdge.limit).toBe(50);
 
+      // 8. skipCount=true omits total/totalPages on in-memory path
+      const resSkipMem = await storeService.getRFQsPage({ page: 1, limit: 2, skipCount: true });
+      expect(resSkipMem.rows).toHaveLength(2);
+      expect(resSkipMem.total).toBeNull();
+      expect(resSkipMem.totalPages).toBeNull();
+
       hasStorageSpy.mockRestore();
+    });
+
+    test('getRFQsPage with skipCount=true forwards flag and returns null total/totalPages on DB path', async () => {
+      const hasStorageSpy = jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const getPageSpy = jest.spyOn(domainQueries, 'getRFQsPageFromDB').mockResolvedValue({
+        rows: [{ id: 'rfq-skip-1', rfqNumber: 'RFQ-SKIP-1' }],
+        total: null,
+      });
+
+      const res = await storeService.getRFQsPage({ page: 1, limit: 100, skipCount: true });
+      expect(getPageSpy).toHaveBeenCalledWith(expect.objectContaining({ skipCount: true }));
+      expect(res.total).toBeNull();
+      expect(res.totalPages).toBeNull();
+      expect(res.rows).toHaveLength(1);
+
+      hasStorageSpy.mockRestore();
+      getPageSpy.mockRestore();
     });
   });
 });

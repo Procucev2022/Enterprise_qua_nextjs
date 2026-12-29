@@ -153,6 +153,50 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       syncSpy.mockRestore();
       pageSpy.mockRestore();
     });
+
+    test('getAllRFQs forwards skipCount=true and omits total and totalPages', async () => {
+      const pageSpy = jest.spyOn(storeService, 'getRFQsPage').mockResolvedValue({
+        rows: [{ id: 'rfq-exp-1', rfqNumber: 'RFQ-EXP-1' }],
+        total: null,
+        page: 2,
+        limit: 100,
+        totalPages: null,
+      });
+      const res = mockRes();
+      const next = jest.fn();
+
+      await rfqController.getAllRFQs(
+        {
+          user: { role: 'admin' },
+          query: {
+            page: '2',
+            limit: '100',
+            startDate: '2026-11-01',
+            endDate: '2026-12-28',
+            skipCount: 'true',
+          },
+        },
+        res,
+        next
+      );
+
+      expect(next).not.toHaveBeenCalled();
+      expect(pageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          page: 2,
+          limit: 100,
+          startDate: '2026-11-01',
+          endDate: '2026-12-28',
+          skipCount: true,
+        })
+      );
+      expect(res.data.total).toBeUndefined();
+      expect(res.data.totalPages).toBeUndefined();
+      expect(res.data.page).toBe(2);
+      expect(res.data.limit).toBe(100);
+      expect(res.data.data).toEqual([{ id: 'rfq-exp-1', rfqNumber: 'RFQ-EXP-1' }]);
+      pageSpy.mockRestore();
+    });
   });
 
   describe('getVendorCandidates, inviteVendors, and validateVendorCategories', () => {
