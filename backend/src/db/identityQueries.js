@@ -1615,86 +1615,84 @@ async function ensureBuyerOrganization({
   // existing tenant's organization record.
   const orgUuid = crypto.randomUUID();
   const statusUuid = await resolveMasterUuid('master_status', 'status', IDENTITY_MASTER_DATA.BUYER_STATUS);
+  const pgInsertSql = `insert into organization
+       (uuid, organization_name, contact_person, email, organization_phonenumber,
+        address1, city, state, zip_code, pincode, country, gstin, pan, org_type_uuid,
+        client_status_uuid, self_client, source_type, company_id,
+        created_by, created_ts, last_modified_by, last_modified_ts)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, $16, $17, $18, now(), $18, now())`;
+  const pgInsertParams = [
+    orgUuid,
+    orgName,
+    displayName,
+    normalizedEmail,
+    normalizedPhone,
+    streetAddress,
+    addressCity,
+    addressState,
+    addressPincode,
+    addressPincode,
+    addressCountry,
+    taxGstin,
+    taxPan,
+    orgTypeUuid,
+    statusUuid || null,
+    IDENTITY_MASTER_DATA.SOURCE_TYPE_WEB,
+    buildCompanyId(orgName),
+    actorEmail,
+  ];
+  const d1InsertSql = `insert into organization
+       (uuid, organization_name, contact_person, email, organization_phonenumber,
+        address1, city, state, zip_code, pincode, country, gstin, pan, org_type_uuid,
+        created_ts, last_modified_ts)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+             strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))`;
+  const d1InsertParams = [
+    orgUuid,
+    orgName,
+    displayName,
+    normalizedEmail,
+    normalizedPhone,
+    streetAddress,
+    addressCity,
+    addressState,
+    addressPincode,
+    addressPincode,
+    addressCountry,
+    taxGstin,
+    taxPan,
+    orgTypeUuid,
+  ];
   try {
-    await pool.query(
-      `insert into organization
-         (uuid, organization_name, contact_person, email, organization_phonenumber,
-          address1, city, state, zip_code, pincode, country, gstin, pan, org_type_uuid,
-          client_status_uuid, self_client, source_type, company_id,
-          created_by, created_ts, last_modified_by, last_modified_ts)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true, $16, $17, $18, now(), $18, now())`,
-      [
-        orgUuid,
-        orgName,
-        displayName,
-        normalizedEmail,
-        normalizedPhone,
-        streetAddress,
-        addressCity,
-        addressState,
-        addressPincode,
-        addressPincode,
-        addressCountry,
-        taxGstin,
-        taxPan,
-        orgTypeUuid,
-        statusUuid || null,
-        IDENTITY_MASTER_DATA.SOURCE_TYPE_WEB,
-        buildCompanyId(orgName),
-        actorEmail,
-      ],
-      {
-        d1: true,
-        d1Text: `insert into organization
-           (uuid, organization_name, contact_person, email, organization_phonenumber,
-            address1, city, state, zip_code, pincode, country, gstin, pan, org_type_uuid,
-            created_ts, last_modified_ts)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
-        d1Params: [
-          orgUuid,
-          orgName,
-          displayName,
-          normalizedEmail,
-          normalizedPhone,
-          streetAddress,
-          addressCity,
-          addressState,
-          addressPincode,
-          addressPincode,
-          addressCountry,
-          taxGstin,
-          taxPan,
-          orgTypeUuid,
-        ],
-      }
-    );
+    await pool.query(pgInsertSql, pgInsertParams, {
+      d1: true,
+      d1Text: d1InsertSql,
+      d1Params: d1InsertParams,
+    });
   } catch (err) {
     if (!hasD1() || !isMissingD1ColumnError(err)) throw err;
-    await pool.query(
-      `insert into organization
-         (uuid, organization_name, contact_person, email, organization_phonenumber,
-          address1, city, state, zip_code, country, gstin, pan, org_type_uuid,
-          created_ts, last_modified_ts)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-               strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
-      [
-        orgUuid,
-        orgName,
-        displayName,
-        normalizedEmail,
-        normalizedPhone,
-        streetAddress,
-        addressCity,
-        addressState,
-        addressPincode,
-        addressCountry,
-        taxGstin,
-        taxPan,
-        orgTypeUuid,
-      ],
-      { d1: true }
-    );
+    const d1FallbackSql = `insert into organization
+       (uuid, organization_name, contact_person, email, organization_phonenumber,
+        address1, city, state, zip_code, country, gstin, pan, org_type_uuid,
+        created_ts, last_modified_ts)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+             strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))`;
+    const d1FallbackParams = [
+      orgUuid,
+      orgName,
+      displayName,
+      normalizedEmail,
+      normalizedPhone,
+      streetAddress,
+      addressCity,
+      addressState,
+      addressPincode,
+      addressCountry,
+      taxGstin,
+      taxPan,
+      orgTypeUuid,
+    ];
+    await pool.query(d1FallbackSql, d1FallbackParams, { d1: true });
   }
 
   await pool.query(
