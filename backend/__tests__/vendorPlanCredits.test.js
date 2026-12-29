@@ -444,7 +444,7 @@ describe('Payment Dues low-credit monitoring for subscribers', () => {
     });
   });
 
-  test('Connect plan exposes canonical rfqQuota=50 and caps stale 200-credit ledger allocations at 50', async () => {
+  test('Connect plan exposes canonical rfqQuota=50 and preserves ledger allocations without silent clamping', async () => {
     const { getSubscriptionPricingConfig } = require('../src/config/constants');
     const { reconcileCreditsSnapshotWithLedger } = require('../src/services/vendorCreditLedgerService');
 
@@ -454,13 +454,14 @@ describe('Payment Dues low-credit monitoring for subscribers', () => {
     expect(pricing.seller.select.catalogueLimit).toBe(100);
 
     const reconciled = await reconcileCreditsSnapshotWithLedger(
-      'v-connect-stale-200',
+      'v-connect-stacked',
       { subscriptionPlan: 'connect', freeCreditsAllocated: 50, freeCreditsUsed: 2, freeCreditsRemaining: 48, isSubscribed: true },
       {
         pool: { hasStorage: () => true },
         domainQueries: {
           getVendorCreditTransactionsFromDB: async () => [
-            { id: 'tx-sub-1', transaction_type: 'SUBSCRIPTION_PURCHASE', amount: 200, created_at: '2026-12-20T00:00:00Z' },
+            { id: 'tx-sub-1', transaction_type: 'SUBSCRIPTION_PURCHASE', amount: 50, created_at: '2026-12-20T00:00:00Z' },
+            { id: 'tx-sub-2', transaction_type: 'SUBSCRIPTION_UPGRADE', amount: 50, created_at: '2026-12-20T01:00:00Z' },
             { id: 'tx-dl-1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r1', amount: -1, created_at: '2026-12-21T00:00:00Z' },
             { id: 'tx-dl-2', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r2', amount: -1, created_at: '2026-12-22T00:00:00Z' },
           ],
@@ -470,9 +471,12 @@ describe('Payment Dues low-credit monitoring for subscribers', () => {
     );
 
     expect(reconciled).toMatchObject({
-      freeCreditsAllocated: 50,
+      freeCreditsAllocated: 100,
       freeCreditsUsed: 2,
-      freeCreditsRemaining: 48,
+      freeCreditsRemaining: 98,
+      totalCreditsAllocated: 100,
+      totalCreditsConsumed: 2,
+      availableCredits: 98,
     });
   });
 });

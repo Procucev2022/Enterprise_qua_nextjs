@@ -108,7 +108,7 @@ function reconcileVendorCreditLedger(transactions = []) {
     }
 
     const previousBalance = runningBalance;
-    runningBalance = Math.max(0, runningBalance + signedAmount);
+    runningBalance = runningBalance + signedAmount;
 
     return {
       raw: t,
@@ -126,7 +126,7 @@ function reconcileVendorCreditLedger(transactions = []) {
   // Sort DESC for display (created_at DESC, id DESC)
   computed.sort((a, b) => compareDesc(a.raw, b.raw));
 
-  const available = Math.max(0, totalAllocated - totalConsumed);
+  const available = totalAllocated - totalConsumed;
 
   return {
     totalCreditsAllocated: totalAllocated,
@@ -164,7 +164,7 @@ function formatCreditHistoryEntries(ledger, rfqNumberMap = new Map()) {
   });
 }
 
-async function ensureInitialAllocationIfMissing(vendorId, ledgerRows, defaultAllocated, domainQueries, { isSubscribed = false, isUnlimited = false } = {}) {
+async function ensureInitialAllocationIfMissing(vendorId, ledgerRows, defaultAllocated, _domainQueries, { isSubscribed = false, isUnlimited = false } = {}) {
   const rows = Array.isArray(ledgerRows) ? ledgerRows.slice() : [];
   if (!vendorId || rows.length === 0 || isUnlimited) return rows;
 
@@ -196,37 +196,24 @@ async function ensureInitialAllocationIfMissing(vendorId, ledgerRows, defaultAll
     created_at: seedCreatedAt,
   };
 
-  if (domainQueries && typeof domainQueries.recordCreditTransactionInDB === 'function') {
-    try {
-      await domainQueries.recordCreditTransactionInDB({
-        id: seedRow.id,
-        vendorId,
-        rfqId: null,
-        transactionType: 'INITIAL_ALLOCATION',
-        amount: alloc,
-        balanceAfter: alloc,
-        idempotencyKey: seedRow.idempotency_key,
-        createdAt: seedCreatedAt,
-      });
-    } catch {
-      // Non-fatal: still include the initial allocation in the reconciled snapshot
-    }
-  }
-
+  // Strictly read-only: never write to vendor_credit_transactions from GET/reconciliation paths.
   return [seedRow, ...rows];
 }
 
 /**
  * Reconcile a vendor credit snapshot object against `vendor_credit_transactions`
- * when database storage is active. Falls back to the provided snapshot on error
- * or when no ledger rows exist yet.
+ * when database storage is active (strictly read-only; zero DB writes).
+ * Falls back to the provided snapshot on error or when no ledger rows exist yet.
+ *
+ * Uses the exact same signed ledger calculation as `GET /api/vendors/:id/credit-history`
+ * so Header, Subscription Plans, and Billing History always agree (including legitimate
+ * renewal/upgrade stacking and bonusRfqCredits carryover).
  */
 async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = {}) {
   const info = creditsInfo ? { ...creditsInfo } : {};
   const pool = deps.pool || require('../db/pool');
   const domainQueries = deps.domainQueries || require('../db/domainQueries');
   const logger = deps.logger || require('./loggerService').logger;
-  const { VENDOR_FREE_CREDITS_LIMIT, VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
   const isUnlimited = Boolean(
     info.isUnlimited ||
     info.hasUnlimitedDownloads ||
@@ -237,36 +224,21 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
     info.hasUnlimitedDownloads = true;
     info.isSubscribed = true;
   }
-  const normalizedPlan = String(info.subscriptionPlan || '').trim().toLowerCase();
-  const enforceConnectCanonicalCap = () => {
-    if (!isUnlimited && normalizedPlan === 'connect' && VENDOR_PLAN_RFQ_QUOTA?.connect !== undefined) {
-      const canonicalCap = VENDOR_PLAN_RFQ_QUOTA.connect;
-      if (Number(info.freeCreditsAllocated) > canonicalCap) {
-        const usedCount = Math.max(0, Number(info.freeCreditsUsed) || 0);
-        info.freeCreditsAllocated = canonicalCap;
-        info.freeCreditsUsed = Math.min(usedCount, canonicalCap);
-        info.freeCreditsRemaining = Math.max(0, canonicalCap - info.freeCreditsUsed);
-      }
-    }
-  };
   if (!vendorId || !pool.hasStorage() || typeof domainQueries.getVendorCreditTransactionsFromDB !== 'function') {
-    enforceConnectCanonicalCap();
     return info;
   }
   try {
-    let ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendorId, 1000);
+    const ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendorId, 1000);
     if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
-      ledgerRows = await ensureInitialAllocationIfMissing(
-        vendorId,
-        ledgerRows,
-        info.freeCreditsAllocated ?? VENDOR_FREE_CREDITS_LIMIT,
-        domainQueries,
-        { isSubscribed: Boolean(info.isSubscribed), isUnlimited }
-      );
       const ledger = reconcileVendorCreditLedger(ledgerRows);
       info.freeCreditsAllocated = ledger.totalCreditsAllocated;
       info.freeCreditsUsed = ledger.totalCreditsConsumed;
       info.freeCreditsRemaining = ledger.availableCredits;
+      info.totalCreditsAllocated = ledger.totalCreditsAllocated;
+      info.totalCreditsConsumed = ledger.totalCreditsConsumed;
+      info.availableCredits = ledger.availableCredits;
+      info.purchasedCredits = ledger.purchasedCredits;
+      info.adjustedCredits = ledger.adjustedCredits;
     }
   } catch (ledgerErr) {
     logger.warn(
@@ -275,7 +247,6 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
       'VENDOR_CREDIT_LEDGER'
     );
   }
-  enforceConnectCanonicalCap();
   return info;
 }
 
