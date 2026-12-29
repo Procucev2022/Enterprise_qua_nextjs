@@ -1100,6 +1100,120 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       expect(pool.pool.query.mock.calls[1][0]).toContain('SELECT COUNT(*)::int AS total FROM rfqs');
     });
 
+    test('getRFQsPageFromDB with skipCount=true omits window count and fallback count query', async () => {
+      pool.pool = null;
+      expect(await domainQueries.getRFQsPageFromDB({ skipCount: true })).toEqual({ rows: [], total: null });
+
+      const startIso = new Date('2026-11-01T00:00:00').toISOString();
+      const endIso = new Date('2026-12-28T23:59:59.999').toISOString();
+      pool.pool = {
+        query: jest.fn().mockResolvedValueOnce({ rows: [] }),
+      };
+
+      const res = await domainQueries.getRFQsPageFromDB({
+        page: 3,
+        limit: 100,
+        startDate: '2026-11-01',
+        endDate: '2026-12-28',
+        skipCount: true,
+      });
+
+      expect(res).toEqual({ rows: [], total: null });
+      expect(pool.pool.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = pool.pool.query.mock.calls[0];
+      expect(sql).toContain('SELECT raw FROM rfqs');
+      expect(sql).not.toContain('COUNT(*)');
+      expect(params).toEqual([startIso, endIso, 100, 200]);
+    });
+
+    test('getRFQsPageFromDB on D1 SQLite uses idx_rfqs_created_at and matches CURRENT_TIMESTAMP rows on startDate', async () => {
+      const {
+        DatabaseSync,
+        createD1SqliteDatabase,
+        installD1Binding,
+      } = require('./fixtures/d1SqliteDatabase');
+      if (!DatabaseSync) return;
+
+      const db = createD1SqliteDatabase();
+      const prevEnv = globalThis.__CF_ENV__;
+      const statements = installD1Binding(db);
+      try {
+        const insert = db.prepare(
+          'INSERT INTO rfqs (id, rfq_number, category, status, sourcing_mode, budget, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        const seedRows = [
+          ['r-before', 'RFQ-BEFORE', 'IT', 'Quotes Pending', 'mode_1', 100, '2026-10-31 23:59:59', '2026-10-31 23:59:59'],
+          ['r-start-space', 'RFQ-START-SP', 'IT', 'Quotes Pending', 'mode_1', 100, '2026-11-01 08:30:00', '2026-11-01 08:30:00'],
+          ['r-start-iso', 'RFQ-START-ISO', 'IT', 'Quotes Pending', 'mode_1', 100, '2026-11-01T12:00:00.000Z', '2026-11-01T12:00:00.000Z'],
+          ['r-end-space', 'RFQ-END-SP', 'IT', 'Quotes Pending', 'mode_1', 100, '2026-12-28 23:59:59', '2026-12-28 23:59:59'],
+          ['r-after', 'RFQ-AFTER', 'IT', 'Quotes Pending', 'mode_1', 100, '2026-12-29 00:00:00', '2026-12-29 00:00:00'],
+        ];
+        for (const row of seedRows) {
+          insert.run(...row, JSON.stringify({ id: row[0], rfqNumber: row[1], createdAt: row[6] }));
+        }
+
+        // Wait — test exact UTC date bounds (2026-11-01 .. 2026-12-28); when running in IST dev timezone
+        // startIso shifts to 2026-10-31 18:30:00 so r-before would be inside IST window.
+        // Insert an earlier row definitely before both UTC and IST startDate too.
+        insert.run(
+          'r-way-before',
+          'RFQ-WAY-BEFORE',
+          'IT',
+          'Quotes Pending',
+          'mode_1',
+          100,
+          '2026-10-30 12:00:00',
+          '2026-10-30 12:00:00',
+          JSON.stringify({ id: 'r-way-before', rfqNumber: 'RFQ-WAY-BEFORE', createdAt: '2026-10-30 12:00:00' })
+        );
+
+        const tzOffsetMs = new Date('2026-11-01T00:00:00').getTimezoneOffset();
+        const result = await domainQueries.getRFQsPageFromDB({
+          page: 1,
+          limit: 100,
+          startDate: '2026-11-01',
+          endDate: '2026-12-28',
+          skipCount: true,
+        });
+
+        expect(result.total).toBeNull();
+        const ids = result.rows.map((r) => r.id);
+        expect(ids).toContain('r-start-space');
+        expect(ids).toContain('r-start-iso');
+        expect(ids).toContain('r-end-space');
+        expect(ids).not.toContain('r-way-before');
+        expect(ids).not.toContain('r-after');
+        if (tzOffsetMs === 0) {
+          expect(ids).not.toContain('r-before');
+        }
+
+        // Single-day filter with CURRENT_TIMESTAMP space format must match the row created on that day
+        const sameDay = await domainQueries.getRFQsPageFromDB({
+          page: 1,
+          limit: 100,
+          startDate: '2026-11-01',
+          endDate: '2026-11-01',
+          skipCount: true,
+        });
+        expect(sameDay.rows.map((r) => r.id)).toEqual(expect.arrayContaining(['r-start-space', 'r-start-iso']));
+
+        expect(statements.length).toBeGreaterThanOrEqual(2);
+        for (const stmt of statements) {
+          const planText = stmt.plan.join(' | ');
+          expect(planText).toContain('SEARCH rfqs USING INDEX idx_rfqs_created_at');
+          expect(planText).not.toContain('SCAN rfqs');
+          expect(planText).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+        }
+      } finally {
+        if (prevEnv === undefined) {
+          delete globalThis.__CF_ENV__;
+        } else {
+          globalThis.__CF_ENV__ = prevEnv;
+        }
+        db.close();
+      }
+    });
+
     test('upsertRFQInDB serializes the RFQ and returns the stored raw row', async () => {
       const rfq = {
         id: 'rfq-1',

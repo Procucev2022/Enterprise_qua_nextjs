@@ -2813,8 +2813,9 @@ async function getRFQsPageFromDB({
   buyer = '',
   startDate = '',
   endDate = '',
+  skipCount = false,
 } = {}) {
-  if (!pool.hasStorage()) return { rows: [], total: 0 };
+  if (!pool.hasStorage()) return { rows: [], total: skipCount ? null : 0 };
 
   const parsedPage = Math.max(1, parseInt(page, 10) || 1);
   const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 50, 100));
@@ -2823,10 +2824,12 @@ async function getRFQsPageFromDB({
   const pgConditions = [];
   const d1Conditions = [];
   const params = [];
+  const d1Params = [];
 
   const trimmedStatus = typeof status === 'string' ? status.trim() : '';
   if (trimmedStatus && trimmedStatus !== 'all') {
     params.push(trimmedStatus);
+    d1Params.push(trimmedStatus);
     const p = params.length;
     pgConditions.push(`(status = $${p} OR raw->>'status' = $${p})`);
     d1Conditions.push(`(status = $${p} OR json_extract(raw, '$.status') = $${p})`);
@@ -2835,6 +2838,7 @@ async function getRFQsPageFromDB({
   const trimmedBuyer = typeof buyer === 'string' ? buyer.trim() : '';
   if (trimmedBuyer && trimmedBuyer !== 'all') {
     params.push(trimmedBuyer);
+    d1Params.push(trimmedBuyer);
     const p = params.length;
     pgConditions.push(`(raw->>'buyerAccountName' = $${p} OR raw->>'buyerAccountId' = $${p} OR raw->>'buyerId' = $${p})`);
     d1Conditions.push(`(json_extract(raw, '$.buyerAccountName') = $${p} OR json_extract(raw, '$.buyerAccountId') = $${p} OR json_extract(raw, '$.buyerId') = $${p})`);
@@ -2843,6 +2847,7 @@ async function getRFQsPageFromDB({
   const trimmedSearch = typeof search === 'string' ? search.trim().toLowerCase() : '';
   if (trimmedSearch) {
     params.push(`%${trimmedSearch}%`);
+    d1Params.push(`%${trimmedSearch}%`);
     const p = params.length;
     pgConditions.push(`(
       LOWER(rfq_number) LIKE $${p}
@@ -2864,6 +2869,10 @@ async function getRFQsPageFromDB({
     try {
       const startIso = new Date(`${startDate}T00:00:00`).toISOString();
       params.push(startIso);
+      // D1 rfqs.created_at defaults to CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS').
+      // Space (ASCII 32) sorts before 'T' (ASCII 84), so a space-separated UTC lower bound
+      // matches both CURRENT_TIMESTAMP rows and ISO 'T' rows created on startDate itself.
+      d1Params.push(startIso.replace('T', ' ').slice(0, 19));
       const p = params.length;
       pgConditions.push(`created_at >= $${p}`);
       d1Conditions.push(`created_at >= $${p}`);
@@ -2876,6 +2885,7 @@ async function getRFQsPageFromDB({
     try {
       const endIso = new Date(`${endDate}T23:59:59.999`).toISOString();
       params.push(endIso);
+      d1Params.push(endIso);
       const p = params.length;
       pgConditions.push(`created_at <= $${p}`);
       d1Conditions.push(`created_at <= $${p}`);
@@ -2888,29 +2898,37 @@ async function getRFQsPageFromDB({
   const d1Where = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
 
   const dataParams = [...params, parsedLimit, offset];
+  const d1DataParams = [...d1Params, parsedLimit, offset];
   const limitIdx = dataParams.length - 1;
   const offsetIdx = dataParams.length;
 
-  const dataSql = `SELECT raw, COUNT(*) OVER()::int AS total_count FROM rfqs ${pgWhere} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
-  const d1DataSql = `SELECT raw, CAST(COUNT(*) OVER() AS INTEGER) AS total_count FROM rfqs ${d1Where} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
+  const dataSql = skipCount
+    ? `SELECT raw FROM rfqs ${pgWhere} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim()
+    : `SELECT raw, COUNT(*) OVER()::int AS total_count FROM rfqs ${pgWhere} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
+  const d1DataSql = skipCount
+    ? `SELECT raw FROM rfqs ${d1Where} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim()
+    : `SELECT raw, CAST(COUNT(*) OVER() AS INTEGER) AS total_count FROM rfqs ${d1Where} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
 
   const dataResult = await pool.query(
     dataSql,
     dataParams,
-    { d1: true, d1Text: d1DataSql }
+    { d1: true, d1Text: d1DataSql, d1Params: d1DataParams }
   );
 
   const rawRows = (dataResult && Array.isArray(dataResult.rows)) ? dataResult.rows : [];
-  let total = rawRows.length > 0 ? parseInt(rawRows[0].total_count || 0, 10) : 0;
-  if (rawRows.length === 0 && offset > 0) {
-    const countSql = `SELECT COUNT(*)::int AS total FROM rfqs ${pgWhere}`.trim();
-    const d1CountSql = `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM rfqs ${d1Where}`.trim();
-    const countResult = await pool.query(
-      countSql,
-      params,
-      { d1: true, d1Text: d1CountSql }
-    );
-    total = parseInt(countResult.rows?.[0]?.total || 0, 10);
+  let total = null;
+  if (!skipCount) {
+    total = rawRows.length > 0 ? parseInt(rawRows[0].total_count || 0, 10) : 0;
+    if (rawRows.length === 0 && offset > 0) {
+      const countSql = `SELECT COUNT(*)::int AS total FROM rfqs ${pgWhere}`.trim();
+      const d1CountSql = `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM rfqs ${d1Where}`.trim();
+      const countResult = await pool.query(
+        countSql,
+        params,
+        { d1: true, d1Text: d1CountSql, d1Params }
+      );
+      total = parseInt(countResult.rows?.[0]?.total || 0, 10);
+    }
   }
 
   const rows = rawRows.map((row) => parseRaw(row.raw));

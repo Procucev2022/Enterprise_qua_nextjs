@@ -18,7 +18,7 @@ import {
   type TableSortState,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { fetchAllRFQs } from '@/lib/rfqClient';
+import { fetchAllRFQs, fetchAllRFQsForExport } from '@/lib/rfqClient';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { exportReportToCsv } from '@/lib/reportsClient';
 import {
@@ -34,6 +34,7 @@ import {
   Download,
   Settings,
   Calendar,
+  Loader2,
 } from 'lucide-react';
 import { LoadingState, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import InviteVendorsModal from './InviteVendorsModal';
@@ -158,6 +159,8 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
   const [isServerPaginated, setIsServerPaginated] = useState<boolean>(false);
   const [allBuyerNames, setAllBuyerNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
@@ -203,11 +206,13 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
   const endDateInputRef = useRef<HTMLInputElement>(null);
   const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const exportAbortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
       abortControllerRef.current?.abort();
+      exportAbortControllerRef.current?.abort();
     };
   }, []);
 
@@ -375,7 +380,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
       if (buyerFilter !== 'all' && String(r.buyerAccountName ?? '') !== buyerFilter) return false;
 
-      if (startMs || endMs) {
+      if (!isServerPaginated && (startMs || endMs)) {
         const createdMs = r.createdAt ? new Date(r.createdAt).getTime() : 0;
         if (!createdMs) return false;
         if (startMs && createdMs < startMs) return false;
@@ -407,7 +412,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
         )
       );
     });
-  }, [rfqs, search, statusFilter, buyerFilter, startDate, endDate]);
+  }, [rfqs, search, statusFilter, buyerFilter, startDate, endDate, isServerPaginated]);
 
   // Only the first load, with no rows on screen yet, shows the loading state. A refresh, a
   // page change or a server-side filter re-query keeps the rows already on screen and shows
@@ -510,39 +515,89 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
     return pages;
   }, [effectiveTotalPages, currentPage]);
 
-  const handleExportCsv = () => {
-    const rows = filtered.map((rfq) => {
-      const invitedVendorNames = (rfq.assignedVendors || [])
-        .map((av) => invitedVendorIdentity(av).name)
-        .filter(Boolean)
-        .join('; ');
+  const formatRfqCsvRow = (rfq: RFQItem) => {
+    const invitedVendorNames = (rfq.assignedVendors || [])
+      .map((av) => invitedVendorIdentity(av).name)
+      .filter(Boolean)
+      .join('; ');
 
-      const quotedVendorNames = (rfq.quotes || [])
-        .map((q) => q.vendorName)
-        .filter(Boolean)
-        .join('; ');
+    const quotedVendorNames = (rfq.quotes || [])
+      .map((q) => q.vendorName)
+      .filter(Boolean)
+      .join('; ');
 
-      const latestQuote = latestQuoteSubmittedAt(rfq);
+    const latestQuote = latestQuoteSubmittedAt(rfq);
 
-      return {
-        [S.colRfqNumber]: rfq.rfqNumber,
-        [S.colTitle]: rfq.title,
-        [S.colCategory]: rfq.category || EMPTY_VALUE,
-        [S.colBuyer]: rfq.buyerAccountName || S.buyerUnknown,
-        [S.colStatus]: rfq.status,
-        [S.colQuotes]: rfq.quotes?.length || rfq.quotesCount || 0,
-        [S.colInvitedVendors]: invitedVendorNames || S.colInvitedVendorsNone,
-        [S.colVendors]: quotedVendorNames || S.colVendorsNone,
-        [S.colBudget]: rfq.budget > 0 ? formatCurrency(rfq.budget, rfq.currency) : S.budgetUnset,
-        [S.colCreated]: rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString() : EMPTY_VALUE,
-        [S.colLatestQuote]: latestQuote ? formatIndianDateTime(latestQuote) : S.latestQuoteNone,
-        [S.colDeliveryLocation]: rfq.deliveryLocation || EMPTY_VALUE,
-        [S.colRequiredBy]: rfq.targetDeliveryDate || EMPTY_VALUE,
-        [S.colQuoteDeadline]: rfq.deadline || EMPTY_VALUE,
-        [S.colSourcingMode]: rfq.sourcingMode || EMPTY_VALUE,
-      };
-    });
+    return {
+      [S.colRfqNumber]: rfq.rfqNumber,
+      [S.colTitle]: rfq.title,
+      [S.colCategory]: rfq.category || EMPTY_VALUE,
+      [S.colBuyer]: rfq.buyerAccountName || S.buyerUnknown,
+      [S.colStatus]: rfq.status,
+      [S.colQuotes]: rfq.quotes?.length || rfq.quotesCount || 0,
+      [S.colInvitedVendors]: invitedVendorNames || S.colInvitedVendorsNone,
+      [S.colVendors]: quotedVendorNames || S.colVendorsNone,
+      [S.colBudget]: rfq.budget > 0 ? formatCurrency(rfq.budget, rfq.currency) : S.budgetUnset,
+      [S.colCreated]: rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString() : EMPTY_VALUE,
+      [S.colLatestQuote]: latestQuote ? formatIndianDateTime(latestQuote) : S.latestQuoteNone,
+      [S.colDeliveryLocation]: rfq.deliveryLocation || EMPTY_VALUE,
+      [S.colRequiredBy]: rfq.targetDeliveryDate || EMPTY_VALUE,
+      [S.colQuoteDeadline]: rfq.deadline || EMPTY_VALUE,
+      [S.colSourcingMode]: rfq.sourcingMode || EMPTY_VALUE,
+    };
+  };
 
+  const handleExportCsv = async () => {
+    if (isExporting) return;
+    setExportError(null);
+
+    const needsFullServerFetch =
+      isServerPaginated &&
+      (effectiveTotalPages > 1 ||
+        currentPage > 1 ||
+        effectiveTotal > rfqs.length ||
+        debouncedSearch !== search);
+
+    let rfqsToExport: RFQItem[] = filtered;
+    if (needsFullServerFetch) {
+      exportAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      exportAbortControllerRef.current = controller;
+      setIsExporting(true);
+      try {
+        const result = await fetchAllRFQsForExport({
+          search,
+          status: statusFilter,
+          buyer: buyerFilter,
+          startDate,
+          endDate,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!result.success) {
+          setExportError(result.error || S.exportFailed);
+          return;
+        }
+        rfqsToExport = Array.isArray(result.rfqs) ? result.rfqs : [];
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
+        setExportError(S.exportFailed);
+        return;
+      } finally {
+        if (exportAbortControllerRef.current === controller) {
+          setIsExporting(false);
+        }
+      }
+    }
+
+    if (rfqsToExport.length === 0) {
+      setExportError(S.noMatches);
+      return;
+    }
+
+    const rows = rfqsToExport.map(formatRfqCsvRow);
     const dateSuffix = startDate || endDate
       ? `_${startDate || 'all'}_to_${endDate || 'all'}`
       : `_${new Date().toISOString().split('T')[0]}`;
@@ -696,14 +751,18 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
           {/* 5. Export button */}
           <button
             type="button"
-            onClick={handleExportCsv}
-            disabled={loading || filtered.length === 0}
+            onClick={() => void handleExportCsv()}
+            disabled={loading || isExporting || filtered.length === 0}
             aria-label={S.exportCsvAria}
             data-testid="all-rfqs-export-csv"
             className="inline-flex items-center gap-1.5 h-9 shrink-0 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 px-3.5 text-xs font-bold text-white shadow-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
-            <Download size={14} className="shrink-0" />
-            <span>Export</span>
+            {isExporting ? (
+              <Loader2 size={14} className="shrink-0 animate-spin" />
+            ) : (
+              <Download size={14} className="shrink-0" />
+            )}
+            <span>{isExporting ? S.exporting : S.exportButton}</span>
           </button>
 
           {/* 6. Gear icon button */}
@@ -734,6 +793,26 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div
+          role="alert"
+          data-testid="all-rfqs-export-error"
+          className="flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle size={14} className="shrink-0" />
+            <span>{exportError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            className="shrink-0 font-bold underline cursor-pointer"
+          >
+            {S.exportErrorDismiss}
+          </button>
+        </div>
+      )}
 
       {loading && !hasRowsOnScreen && <LoadingState message={S.loading} />}
 

@@ -1,7 +1,7 @@
 import { authClient } from './authClient';
 import { getSettledApiWrites } from './apiMutationTracker';
 import { logger } from './logger';
-import { resolveAttachmentMimeType } from './constants';
+import { ALL_RFQS_EXPORT_CONFIG, resolveAttachmentMimeType } from './constants';
 import { UI_STRINGS, formatString } from './uiStrings';
 import { VENDOR_DIRECTORY_QUERY_SCHEMA } from './validationSchemas';
 import { getPendingVendorFetchSignal, withVendorFetchSignal } from './vendorFetchSignal';
@@ -621,6 +621,7 @@ export async function fetchAllRFQs(
     buyer?: string;
     startDate?: string;
     endDate?: string;
+    skipCount?: boolean;
     signal?: AbortSignal;
   } = {}
 ): Promise<RFQListResult> {
@@ -634,6 +635,7 @@ export async function fetchAllRFQs(
   if (options.buyer && options.buyer !== 'all') params.set('buyer', options.buyer);
   if (options.startDate) params.set('startDate', options.startDate);
   if (options.endDate) params.set('endDate', options.endDate);
+  if (options.skipCount) params.set('skipCount', 'true');
   const queryStr = params.toString() ? `?${params.toString()}` : '';
 
   let res: Response;
@@ -678,18 +680,98 @@ export async function fetchAllRFQs(
   }
 
   const rfqs = rawList;
-  const total = typeof body.total === 'number' ? body.total : rfqs.length;
   const page = typeof body.page === 'number' ? body.page : (options.page || 1);
   const limit = typeof body.limit === 'number' ? body.limit : (options.limit || 100);
-  const totalPages = typeof body.totalPages === 'number' ? body.totalPages : Math.max(1, Math.ceil(total / limit));
+  const total = typeof body.total === 'number'
+    ? body.total
+    : (options.skipCount ? undefined : rfqs.length);
+  const totalPages = typeof body.totalPages === 'number'
+    ? body.totalPages
+    : (typeof total === 'number' ? Math.max(1, Math.ceil(total / limit)) : undefined);
 
   return {
     success: true,
     rfqs,
-    total,
+    ...(typeof total === 'number' ? { total } : {}),
     page,
     limit,
-    totalPages,
+    ...(typeof totalPages === 'number' ? { totalPages } : {}),
+  };
+}
+
+/**
+ * Fetch every RFQ matching the active All RFQs console filters sequentially in
+ * bounded pages (using `skipCount: true` so D1 skips expensive window counts on
+ * every chunk and never receives concurrent overload bursts). Deduplicates rows
+ * by `id || rfqNumber` so live writes during export cannot produce duplicates.
+ */
+export async function fetchAllRFQsForExport(
+  options: {
+    search?: string;
+    status?: string;
+    buyer?: string;
+    startDate?: string;
+    endDate?: string;
+    pageSize?: number;
+    maxPages?: number;
+    signal?: AbortSignal;
+    onProgress?: (loadedCount: number) => void;
+  } = {}
+): Promise<RFQListResult> {
+  const pageSize = Math.max(1, Math.min(options.pageSize ?? ALL_RFQS_EXPORT_CONFIG.PAGE_SIZE, 100));
+  const maxPages = Math.max(1, options.maxPages ?? ALL_RFQS_EXPORT_CONFIG.MAX_PAGES);
+  const collected: RFQItem[] = [];
+  const seenKeys = new Set<string>();
+
+  for (let page = 1; page <= maxPages; page += 1) {
+    if (options.signal?.aborted) {
+      return { success: false, reason: 'NETWORK', error: UI_STRINGS.allRfqs.exportFailed };
+    }
+
+    const result = await fetchAllRFQs({
+      summary: true,
+      limit: pageSize,
+      page,
+      search: options.search,
+      status: options.status,
+      buyer: options.buyer,
+      startDate: options.startDate,
+      endDate: options.endDate,
+      skipCount: true,
+      signal: options.signal,
+    });
+
+    if (!result.success) {
+      return result;
+    }
+
+    const pageRows = Array.isArray(result.rfqs) ? result.rfqs : [];
+    let addedCount = 0;
+    for (const rfq of pageRows) {
+      const dedupeKey = rfq?.id || rfq?.rfqNumber || '';
+      if (dedupeKey) {
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+      }
+      collected.push(rfq);
+      addedCount += 1;
+    }
+
+    options.onProgress?.(collected.length);
+
+    if (pageRows.length === 0 || pageRows.length < pageSize || addedCount === 0) {
+      return { success: true, rfqs: collected, total: collected.length, page, limit: pageSize, totalPages: page };
+    }
+
+    if (typeof result.totalPages === 'number' && page >= result.totalPages) {
+      return { success: true, rfqs: collected, total: collected.length, page, limit: pageSize, totalPages: result.totalPages };
+    }
+  }
+
+  return {
+    success: false,
+    reason: 'SERVER',
+    error: UI_STRINGS.allRfqs.exportLimitExceeded,
   };
 }
 

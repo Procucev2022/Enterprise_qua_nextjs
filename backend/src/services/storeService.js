@@ -5014,6 +5014,7 @@ class StoreService {
     buyer = '',
     startDate = '',
     endDate = '',
+    skipCount = false,
   } = {}) {
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
     const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 50, 100));
@@ -5027,14 +5028,15 @@ class StoreService {
         buyer,
         startDate,
         endDate,
+        ...(skipCount ? { skipCount: true } : {}),
       });
       const reconciled = rows.map((r) => this._reconcileRFQFollowUpStats(normalizeRFQForRead(r)));
       return {
         rows: reconciled,
-        total,
+        total: skipCount ? null : total,
         page: parsedPage,
         limit: parsedLimit,
-        totalPages: Math.max(1, Math.ceil(total / parsedLimit)),
+        totalPages: skipCount ? null : Math.max(1, Math.ceil(total / parsedLimit)),
       };
     }
 
@@ -5101,10 +5103,10 @@ class StoreService {
     const pageRows = filtered.slice(start, start + parsedLimit);
     return {
       rows: pageRows,
-      total,
+      total: skipCount ? null : total,
       page: parsedPage,
       limit: parsedLimit,
-      totalPages: Math.max(1, Math.ceil(total / parsedLimit)),
+      totalPages: skipCount ? null : Math.max(1, Math.ceil(total / parsedLimit)),
     };
   }
 

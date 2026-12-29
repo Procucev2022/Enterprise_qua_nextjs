@@ -11564,8 +11564,25 @@ Strict Code-Reuse & Architecture Constraints:
 ... [truncated for diff preview]
 ---
 
-### Prompt � 2026-12-29T08:37:28+05:30
+### Prompt � 2026-12-29T08:37:28+05:30
 
 ```text
 what are this files changes if not pushed to fix any issue create the or for 8 files if already mege thn discard the files
+```
+
+
+---
+
+### Prompt — 2026-12-29T10:57:46+05:30
+
+```text
+In admin or category manager in all rfq we want to export the data it is fetching and download only top 100 that page data not all the data respect that date filter please check and find  the root cause and fix the issue'
+```
+
+---
+
+### Prompt — 2026-12-29T11:24:35+05:30
+
+```text
+create the pr  and pass all the coverages and recheck any issue like that in admin or catgory manager and now it export all the details of date filter more than 100 in one sheet
 ```

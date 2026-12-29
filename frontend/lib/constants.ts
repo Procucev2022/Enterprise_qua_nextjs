@@ -4870,3 +4870,8 @@ export const BUYER_DASHBOARD_SAMPLE_SNAPSHOT = {
   aiSavedHours: 64,
 };
 
+export const ALL_RFQS_EXPORT_CONFIG = {
+  PAGE_SIZE: 100,
+  MAX_PAGES: 200,
+} as const;
+
