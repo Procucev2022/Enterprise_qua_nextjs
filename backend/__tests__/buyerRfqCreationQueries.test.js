@@ -353,4 +353,18 @@ describe('atomic buyer RFQ creation and free-credit accounting', () => {
     await expect(buyerRfqCreationQueries.createRFQWithCreditInDB({ rfq, buyerId: buyer.id }))
       .rejects.toMatchObject({ statusCode: 503, code: 'DATABASE_UNAVAILABLE' });
   });
+
+  test('rejects unentitled paid-tier sourcing mode in Postgres transaction with 403 SUBSCRIPTION_MODE_NOT_ENTITLED', async () => {
+    configurePostgres([
+      row({ raw: { ...buyer, subscriptionPlan: 'version_1', subscriptionStatus: 'active', remainingFreeRFQs: 5 } }),
+      row(null),
+      row(null),
+    ]);
+    await expect(
+      buyerRfqCreationQueries.createRFQWithCreditInDB({
+        rfq: { ...rfq, id: 'rfq-pg-unentitled', sourcingMode: 'mode_3' },
+        buyerId: buyer.id,
+      })
+    ).rejects.toMatchObject({ statusCode: 403, code: 'SUBSCRIPTION_MODE_NOT_ENTITLED' });
+  });
 });

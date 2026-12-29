@@ -3177,14 +3177,13 @@ function normalizeTrialBoundaryToIso(rawVal, isEnd = false) {
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
 }
 
-function getActiveTrialModes(account) {
+function getActiveTrialModes(account, nowMs = Date.now()) {
   const data = unwrapAccountData(account);
   if (!data || typeof data !== 'object') return [];
   const rawActive = data.trialActive ?? data.trial_active;
   if (rawActive !== true && rawActive !== 1 && rawActive !== '1' && rawActive !== 'true') {
     return [];
   }
-  const nowMs = Date.now();
   const trialStartIso = normalizeTrialBoundaryToIso(data.trialStartDate || data.trial_start_date, false);
   if (data.trialStartDate || data.trial_start_date) {
     if (!trialStartIso) return [];
@@ -3213,12 +3212,87 @@ function getActiveTrialModes(account) {
  * Check if an account has an active trial period based on canonical trialStartDate/trialEndDate,
  * strict trialActive flag (true/1 only), and optional requested sourcing mode.
  */
-function isTrialActive(account, requestedMode = null) {
-  const activeModes = getActiveTrialModes(account);
+function isTrialActive(account, requestedMode = null, nowMs = Date.now()) {
+  const activeModes = getActiveTrialModes(account, nowMs);
   if (activeModes.length === 0) return false;
   if (!requestedMode) return true;
   const normalizedRequested = normalizeSourcingMode(requestedMode);
   return Boolean(normalizedRequested && activeModes.includes(normalizedRequested));
+}
+
+function isBuyerSubscriptionExpired(account, nowMs = Date.now()) {
+  const data = unwrapAccountData(account);
+  if (!data || typeof data !== 'object') return false;
+  const status = String(data.subscriptionStatus || data.status || '').trim().toLowerCase();
+  if (status === 'expired' || status === 'inactive') return true;
+  const expiry = data.subscriptionExpiry || data.expiresAt;
+  if (expiry) {
+    const expiryMs = new Date(expiry).getTime();
+    if (Number.isFinite(expiryMs) && expiryMs <= nowMs) return true;
+  }
+  return false;
+}
+
+function canonicalPaidBuyerPlanKey(rawPlan) {
+  const normalized = String(rawPlan || '').trim().toLowerCase();
+  if (!normalized) return null;
+  if (['version_1', 'v1', 'mode_1'].includes(normalized)) return 'version_1';
+  if (['version_2', 'v2', 'mode_2'].includes(normalized)) return 'version_2';
+  if (['version_3', 'v3', 'mode_3'].includes(normalized)) return 'version_3';
+  if (normalized === 'unlimited') return 'unlimited';
+  return null;
+}
+
+function resolveActivePaidBuyerPlan(account, nowMs = Date.now()) {
+  const data = unwrapAccountData(account);
+  if (!data || typeof data !== 'object') return null;
+  if (isBuyerSubscriptionExpired(data, nowMs)) return null;
+
+  const directPlan = canonicalPaidBuyerPlanKey(data.subscriptionPlan || data.plan || data.activeSubscription);
+  if (directPlan) return directPlan;
+
+  if (Array.isArray(data.subscriptions) && data.subscriptions.length > 0) {
+    const activePlans = data.subscriptions
+      .filter((sub) => {
+        if (!sub) return false;
+        const subStatus = String(sub.status || '').trim().toLowerCase();
+        if (subStatus === 'expired' || subStatus === 'inactive' || sub.active === false) return false;
+        const subExpiry = sub.expiresAt || sub.expiryDate || sub.validUntil;
+        if (subExpiry) {
+          const ms = new Date(subExpiry).getTime();
+          if (Number.isFinite(ms) && ms <= nowMs) return false;
+        }
+        return true;
+      })
+      .map((sub) => canonicalPaidBuyerPlanKey(sub.plan || sub.subscriptionPlan || sub.id))
+      .filter(Boolean);
+
+    if (activePlans.includes('unlimited')) return 'unlimited';
+    if (activePlans.includes('version_3')) return 'version_3';
+    if (activePlans.includes('version_2')) return 'version_2';
+    if (activePlans.includes('version_1')) return 'version_1';
+  }
+  return null;
+}
+
+/**
+ * Check if a buyer account has database-configured unlimited RFQ creation access
+ * independent of time-bound trial overrides.
+ */
+function hasExplicitUnlimitedRfqAccess(account, nowMs = Date.now()) {
+  const data = unwrapAccountData(account);
+  if (!data || typeof data !== 'object') return false;
+  if (
+    data.unlimitedRfqAccess === true ||
+    data.unlimitedAccess === true ||
+    data.isUnlimited === true
+  ) {
+    return true;
+  }
+  return (
+    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited' &&
+    !isBuyerSubscriptionExpired(data, nowMs)
+  );
 }
 
 /**
@@ -3227,15 +3301,7 @@ function isTrialActive(account, requestedMode = null) {
  * Automatically grants time-based unlimited RFQ access while a trial period is active.
  */
 function hasUnlimitedRfqAccess(account) {
-  const data = unwrapAccountData(account);
-  if (!data || typeof data !== 'object') return false;
-  return Boolean(
-    data.unlimitedRfqAccess === true ||
-    data.unlimitedAccess === true ||
-    data.isUnlimited === true ||
-    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited' ||
-    isTrialActive(data)
-  );
+  return hasExplicitUnlimitedRfqAccess(account) || isTrialActive(account);
 }
 
 /**
@@ -3282,6 +3348,47 @@ const SUBSCRIPTION_MODE_ENTITLEMENTS = {
   version_3: ['mode_0', 'mode_1', 'mode_2', 'mode_3'],
   unlimited: ['mode_0', 'mode_1', 'mode_2', 'mode_3'],
 };
+
+/**
+ * Computes sourcing modes allowed during RFQ creation without mutating plan display.
+ * - Explicit unlimited / active unexpired paid plan: base paid tier union active trial modes
+ *   (leftover free credits never widen an active paid tier).
+ * - free_trial / unpaid / expired paid plan:
+ *   - remainingFreeRFQs > 0 -> all modes (mode_0..mode_3)
+ *   - remainingFreeRFQs <= 0 -> mode_0 union active trial modes
+ */
+function getEntitledRfqCreationModes(account, nowMs = Date.now()) {
+  const data = unwrapAccountData(account);
+  if (!data || typeof data !== 'object') return [RFQ_MODES.MODE_0];
+  if (hasExplicitUnlimitedRfqAccess(data, nowMs)) {
+    return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+  }
+
+  const trialModes = getActiveTrialModes(data, nowMs);
+  const activePaidPlan = resolveActivePaidBuyerPlan(data, nowMs);
+  if (activePaidPlan) {
+    const baseModes = SUBSCRIPTION_MODE_ENTITLEMENTS[activePaidPlan] || [RFQ_MODES.MODE_0];
+    return trialModes.length > 0
+      ? Array.from(new Set([...baseModes, ...trialModes]))
+      : [...baseModes];
+  }
+
+  let remaining = 0;
+  if (data.remainingFreeRFQs === undefined) {
+    const hasPaidPlanString = Boolean(
+      canonicalPaidBuyerPlanKey(data.subscriptionPlan || data.plan || data.activeSubscription)
+    );
+    remaining = hasPaidPlanString ? 0 : BUYER_FREE_TRIAL_RFQ_CREDITS;
+  } else if (data.remainingFreeRFQs !== null) {
+    const parsed = Number(data.remainingFreeRFQs);
+    remaining = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  }
+
+  if (remaining > 0) {
+    return [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3];
+  }
+  return Array.from(new Set([RFQ_MODES.MODE_0, ...trialModes]));
+}
 
 /**
  * Resolves the RFQ version / sourcing mode based upon the subscription of the buyer.
@@ -6079,6 +6186,10 @@ module.exports = {
   BUYER_SUBSCRIPTION_TO_SOURCING_MODE,
   resolveBuyerSourcingMode,
   SUBSCRIPTION_MODE_ENTITLEMENTS,
+  getEntitledRfqCreationModes,
+  resolveActivePaidBuyerPlan,
+  isBuyerSubscriptionExpired,
+  hasExplicitUnlimitedRfqAccess,
   isTrialActive,
   getActiveTrialModes,
   normalizeTrialBoundaryToIso,

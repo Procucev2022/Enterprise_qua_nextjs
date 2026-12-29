@@ -2,9 +2,16 @@ const pool = require('./pool');
 const d1Bridge = require('./d1Bridge');
 const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
-const { hasUnlimitedRfqAccess, isTrialActive, BUYER_FREE_TRIAL_RFQ_CREDITS } = require('../config/constants');
+const {
+  SUBSCRIPTION_MODE_ENTITLEMENTS,
+  getEntitledRfqCreationModes,
+  hasExplicitUnlimitedRfqAccess,
+  resolveActivePaidBuyerPlan,
+  isTrialActive,
+  normalizeSourcingMode,
+  BUYER_FREE_TRIAL_RFQ_CREDITS,
+} = require('../config/constants');
 
-const PAID_BUYER_PLANS = new Set(['version_1', 'version_2', 'version_3', 'unlimited']);
 const V0_MODES = new Set(['mode_0', 'v0', 'version_0']);
 
 function parseRaw(value) {
@@ -22,14 +29,19 @@ function parseRaw(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
 
-function creditState(account, sourcingMode) {
+function creditState(account, sourcingMode, nowMs = Date.now()) {
   const plan = String(account.subscriptionPlan || 'free_trial').toLowerCase();
-  const mode = String(sourcingMode || '').trim().toLowerCase();
-  const unlimited = hasUnlimitedRfqAccess(account) || isTrialActive(account, mode);
-  const shouldCharge = !V0_MODES.has(mode) && !PAID_BUYER_PLANS.has(plan) && !unlimited;
+  const mode = normalizeSourcingMode(sourcingMode) || String(sourcingMode || '').trim().toLowerCase();
+  const activePaidPlan = resolveActivePaidBuyerPlan(account, nowMs);
+  const isExplicitUnlimited = hasExplicitUnlimitedRfqAccess(account, nowMs);
+  const isCoveredTrial = isTrialActive(account, mode, nowMs);
+  const isCoveredPaid = Boolean(activePaidPlan && (SUBSCRIPTION_MODE_ENTITLEMENTS[activePaidPlan] || []).includes(mode));
+  const unlimited = isExplicitUnlimited || isCoveredTrial;
+  const shouldCharge = !V0_MODES.has(mode) && !activePaidPlan && !unlimited;
   const rawRemaining = Number(account.remainingFreeRFQs !== undefined ? account.remainingFreeRFQs : BUYER_FREE_TRIAL_RFQ_CREDITS);
   const remaining = Number.isFinite(rawRemaining) ? Math.max(0, rawRemaining) : 0;
-  return { shouldCharge, remaining, plan, unlimited };
+  const isEntitled = V0_MODES.has(mode) || isExplicitUnlimited || isCoveredTrial || (activePaidPlan ? isCoveredPaid : remaining > 0);
+  return { shouldCharge, remaining, plan, activePaidPlan, isEntitled, unlimited };
 }
 
 function transactionKey(buyerId, rfqId) {
@@ -47,6 +59,13 @@ function missingAccountError() {
   const error = new Error('The buyer account no longer exists in persistent storage.');
   error.statusCode = 404;
   error.code = 'BUYER_ACCOUNT_NOT_FOUND';
+  return error;
+}
+
+function modeNotEntitledError(plan, sourcingMode) {
+  const error = new Error(`Your ${plan} subscription does not include ${sourcingMode}. Upgrade to unlock it.`);
+  error.statusCode = 403;
+  error.code = 'SUBSCRIPTION_MODE_NOT_ENTITLED';
   return error;
 }
 
@@ -150,6 +169,9 @@ async function createRFQWithCreditInPostgres({ rfq, buyerId, transactionId, idem
     }
 
     const state = creditState(account, rfq.sourcingMode);
+    if (state.activePaidPlan && !state.isEntitled) {
+      throw modeNotEntitledError(state.activePaidPlan, rfq.sourcingMode);
+    }
     if (state.shouldCharge && state.remaining <= 0) return exhaustedResult(account, rfq.sourcingMode);
 
     let savedAccount = account;
@@ -208,38 +230,136 @@ async function createRFQWithCreditInPostgres({ rfq, buyerId, transactionId, idem
   });
 }
 
-function d1ChargeExpression(sourcingModeParameter, rawExpression = 'raw') {
+function d1NormalizedModeExpr(expr) {
   return `(CASE
-    WHEN lower(COALESCE($${sourcingModeParameter}, '')) IN ('mode_0', 'v0', 'version_0') THEN 0
-    WHEN lower(COALESCE(json_extract(${rawExpression}, '$.subscriptionPlan'), 'free_trial')) IN ('version_1', 'version_2', 'version_3', 'unlimited') THEN 0
-    WHEN COALESCE(json_extract(${rawExpression}, '$.unlimitedRfqAccess'), 0) = 1
-      OR COALESCE(json_extract(${rawExpression}, '$.unlimitedAccess'), 0) = 1
-      OR COALESCE(json_extract(${rawExpression}, '$.isUnlimited'), 0) = 1
+    WHEN lower(trim(COALESCE(${expr}, ''))) IN ('mode_0', 'v0', 'version_0', 'mode 0') THEN 'mode_0'
+    WHEN lower(trim(COALESCE(${expr}, ''))) IN ('mode_1', 'v1', 'version_1', 'mode 1') THEN 'mode_1'
+    WHEN lower(trim(COALESCE(${expr}, ''))) IN ('mode_2', 'v2', 'version_2', 'mode 2') THEN 'mode_2'
+    WHEN lower(trim(COALESCE(${expr}, ''))) IN ('mode_3', 'v3', 'version_3', 'mode 3') THEN 'mode_3'
+    ELSE lower(trim(COALESCE(${expr}, '')))
+  END)`;
+}
+
+function d1IsSubscriptionExpiredExpr(rawExpression = 'raw') {
+  return `(
+    lower(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionStatus'), json_extract(${rawExpression}, '$.status'), ''))) IN ('expired', 'inactive')
+    OR (
+      COALESCE(json_extract(${rawExpression}, '$.subscriptionExpiry'), json_extract(${rawExpression}, '$.expiresAt')) IS NOT NULL
+      AND datetime(COALESCE(json_extract(${rawExpression}, '$.subscriptionExpiry'), json_extract(${rawExpression}, '$.expiresAt'))) <= datetime('now')
+    )
+  )`;
+}
+
+function d1ActivePaidPlanExpr(rawExpression = 'raw') {
+  const planExpr = `lower(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionPlan'), 'free_trial')))`;
+  return `(CASE
+    WHEN ${d1IsSubscriptionExpiredExpr(rawExpression)} THEN NULL
+    WHEN ${planExpr} IN ('version_1', 'v1', 'mode_1') THEN 'version_1'
+    WHEN ${planExpr} IN ('version_2', 'v2', 'mode_2') THEN 'version_2'
+    WHEN ${planExpr} IN ('version_3', 'v3', 'mode_3') THEN 'version_3'
+    WHEN ${planExpr} = 'unlimited' THEN 'unlimited'
+    ELSE NULL
+  END)`;
+}
+
+function d1IsTrialActiveForModeExpr(sourcingModeParameter, rawExpression = 'raw') {
+  const activeExpr = `COALESCE(json_extract(${rawExpression}, '$.trialActive'), json_extract(${rawExpression}, '$.trial_active'))`;
+  const startExpr = `COALESCE(json_extract(${rawExpression}, '$.trialStartDate'), json_extract(${rawExpression}, '$.trial_start_date'))`;
+  const endExpr = `COALESCE(json_extract(${rawExpression}, '$.trialEndDate'), json_extract(${rawExpression}, '$.trial_end_date'))`;
+  const singleTrialModeExpr = `NULLIF(trim(COALESCE(
+    json_extract(${rawExpression}, '$.trialMode'),
+    json_extract(${rawExpression}, '$.trial_mode'),
+    json_extract(${rawExpression}, '$.trialTier'),
+    json_extract(${rawExpression}, '$.trial_tier'),
+    ''
+  )), '')`;
+  const targetModeExpr = d1NormalizedModeExpr(`$${sourcingModeParameter}`);
+  return `(
+    ${activeExpr} IN (1, '1', 'true', true)
+    AND ${endExpr} IS NOT NULL
+    AND (
+      CASE
+        WHEN length(trim(${endExpr})) = 10
+          THEN datetime(trim(${endExpr}) || ' 18:29:59')
+        WHEN trim(${endExpr}) GLOB '????-??-??[T ]??:??*'
+          AND substr(trim(${endExpr}), length(trim(${endExpr})), 1) != 'Z'
+          AND instr(substr(trim(${endExpr}), 11), '+') = 0
+          AND instr(substr(trim(${endExpr}), 11), '-') = 0
+          THEN datetime(replace(trim(${endExpr}), ' ', 'T'), '-5 hours', '-30 minutes')
+        ELSE datetime(${endExpr})
+      END
+    ) > datetime('now')
+    AND (
+      ${startExpr} IS NULL
       OR (
-        json_extract(${rawExpression}, '$.trialActive') IN (1, '1', 'true', true)
-        AND json_extract(${rawExpression}, '$.trialEndDate') IS NOT NULL
-        AND (
-          CASE
-            WHEN length(trim(json_extract(${rawExpression}, '$.trialEndDate'))) = 10
-              THEN datetime(trim(json_extract(${rawExpression}, '$.trialEndDate')) || ' 18:29:59')
-            ELSE datetime(json_extract(${rawExpression}, '$.trialEndDate'))
-          END
-        ) > datetime('now')
-        AND (
-          json_extract(${rawExpression}, '$.trialStartDate') IS NULL
-          OR (
-            CASE
-              WHEN length(trim(json_extract(${rawExpression}, '$.trialStartDate'))) = 10
-                THEN datetime(trim(json_extract(${rawExpression}, '$.trialStartDate')) || ' 00:00:00', '-5 hours', '-30 minutes')
-              ELSE datetime(json_extract(${rawExpression}, '$.trialStartDate'))
-            END
-          ) <= datetime('now')
-        )
-        AND (
-          json_extract(${rawExpression}, '$.trialMode') IS NULL
-          OR lower(json_extract(${rawExpression}, '$.trialMode')) = lower(COALESCE($${sourcingModeParameter}, ''))
-        )
-      ) THEN 0
+        CASE
+          WHEN length(trim(${startExpr})) = 10
+            THEN datetime(trim(${startExpr}) || ' 00:00:00', '-5 hours', '-30 minutes')
+          WHEN trim(${startExpr}) GLOB '????-??-??[T ]??:??*'
+            AND substr(trim(${startExpr}), length(trim(${startExpr})), 1) != 'Z'
+            AND instr(substr(trim(${startExpr}), 11), '+') = 0
+            AND instr(substr(trim(${startExpr}), 11), '-') = 0
+            THEN datetime(replace(trim(${startExpr}), ' ', 'T'), '-5 hours', '-30 minutes')
+          ELSE datetime(${startExpr})
+        END
+      ) <= datetime('now')
+    )
+    AND (
+      CASE
+        WHEN json_type(${rawExpression}, '$.trialModes') = 'array'
+          AND json_array_length(json_extract(${rawExpression}, '$.trialModes')) > 0
+          THEN EXISTS (
+            SELECT 1 FROM json_each(json_extract(${rawExpression}, '$.trialModes'))
+            WHERE ${d1NormalizedModeExpr('value')} = ${targetModeExpr}
+          )
+        WHEN json_type(${rawExpression}, '$.trial_modes') = 'array'
+          AND json_array_length(json_extract(${rawExpression}, '$.trial_modes')) > 0
+          THEN EXISTS (
+            SELECT 1 FROM json_each(json_extract(${rawExpression}, '$.trial_modes'))
+            WHERE ${d1NormalizedModeExpr('value')} = ${targetModeExpr}
+          )
+        WHEN ${singleTrialModeExpr} IS NOT NULL
+          THEN ${d1NormalizedModeExpr(singleTrialModeExpr)} = ${targetModeExpr}
+        ELSE 1
+      END
+    )
+  )`;
+}
+
+function d1IsExplicitUnlimitedExpr(rawExpression = 'raw') {
+  return `(
+    COALESCE(json_extract(${rawExpression}, '$.unlimitedRfqAccess'), 0) = 1
+    OR COALESCE(json_extract(${rawExpression}, '$.unlimitedAccess'), 0) = 1
+    OR COALESCE(json_extract(${rawExpression}, '$.isUnlimited'), 0) = 1
+    OR (
+      lower(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionPlan'), ''))) = 'unlimited'
+      AND NOT ${d1IsSubscriptionExpiredExpr(rawExpression)}
+    )
+  )`;
+}
+
+function d1ChargeExpression(sourcingModeParameter, rawExpression = 'raw') {
+  const normalizedTarget = d1NormalizedModeExpr(`$${sourcingModeParameter}`);
+  return `(CASE
+    WHEN ${normalizedTarget} = 'mode_0' THEN 0
+    WHEN ${d1IsExplicitUnlimitedExpr(rawExpression)} THEN 0
+    WHEN ${d1ActivePaidPlanExpr(rawExpression)} IS NOT NULL THEN 0
+    WHEN ${d1IsTrialActiveForModeExpr(sourcingModeParameter, rawExpression)} THEN 0
+    ELSE 1 END)`;
+}
+
+function d1EntitledExpression(sourcingModeParameter, rawExpression = 'raw') {
+  const normalizedTarget = d1NormalizedModeExpr(`$${sourcingModeParameter}`);
+  const activePlan = d1ActivePaidPlanExpr(rawExpression);
+  return `(CASE
+    WHEN ${normalizedTarget} = 'mode_0' THEN 1
+    WHEN ${d1IsExplicitUnlimitedExpr(rawExpression)} THEN 1
+    WHEN ${d1IsTrialActiveForModeExpr(sourcingModeParameter, rawExpression)} THEN 1
+    WHEN ${activePlan} = 'unlimited' THEN 1
+    WHEN ${activePlan} = 'version_3' AND ${normalizedTarget} IN ('mode_0', 'mode_1', 'mode_2', 'mode_3') THEN 1
+    WHEN ${activePlan} = 'version_2' AND ${normalizedTarget} IN ('mode_0', 'mode_1', 'mode_2') THEN 1
+    WHEN ${activePlan} = 'version_1' AND ${normalizedTarget} IN ('mode_0', 'mode_1') THEN 1
+    WHEN ${activePlan} IS NOT NULL THEN 0
     ELSE 1 END)`;
 }
 
@@ -259,6 +379,8 @@ function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
   ];
   const charge = d1ChargeExpression(6);
   const buyerCharge = d1ChargeExpression(6, '(SELECT raw FROM buyer_accounts WHERE id = $1)');
+  const entitled = d1EntitledExpression(6);
+  const buyerEntitled = d1EntitledExpression(6, '(SELECT raw FROM buyer_accounts WHERE id = $1)');
   const remaining = `MAX(0, COALESCE(CAST(json_extract(raw, '$.remainingFreeRFQs') AS INTEGER), ${BUYER_FREE_TRIAL_RFQ_CREDITS}))`;
   return [
     { text: 'SELECT raw FROM buyer_accounts WHERE id = $1 LIMIT 1', params },
@@ -274,6 +396,7 @@ function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
           AND NOT EXISTS (SELECT 1 FROM rfqs WHERE id = $2)
           AND NOT EXISTS (SELECT 1 FROM buyer_credit_transactions WHERE id = $9)
           AND NOT EXISTS (SELECT 1 FROM buyer_credit_transactions WHERE idempotency_key = $10)
+          AND ${entitled} = 1
           AND (${charge} = 0 OR ${remaining} > 0)
         RETURNING raw`, params,
     },
@@ -296,6 +419,7 @@ function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
         SELECT $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP
         WHERE EXISTS (SELECT 1 FROM buyer_accounts WHERE id = $1)
           AND NOT EXISTS (SELECT 1 FROM rfqs WHERE id = $2)
+          AND ${buyerEntitled} = 1
           AND (${buyerCharge} = 0 OR EXISTS (
             SELECT 1 FROM buyer_credit_transactions
             WHERE idempotency_key = $10 AND buyer_id = $1 AND rfq_id = $2
@@ -345,6 +469,9 @@ async function createRFQWithCreditInD1(options, binding) {
   const ledger = results[8]?.rows?.[0] || null;
   if (!rfqRow) {
     const state = creditState(account, options.rfq.sourcingMode);
+    if (state.activePaidPlan && !state.isEntitled) {
+      throw modeNotEntitledError(state.activePaidPlan, options.rfq.sourcingMode);
+    }
     if (state.shouldCharge && state.remaining <= 0) return exhaustedResult(account, options.rfq.sourcingMode);
     throw new Error('RFQ and buyer credit changes did not produce a durable row.');
   }

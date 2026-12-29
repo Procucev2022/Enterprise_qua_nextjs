@@ -427,4 +427,29 @@ describe('RFQ Sourcing Mode Access & UPGRADE Gating Matrix (Backend)', () => {
       expect(readBuyerRow('d1-buyer-last-credit').remainingFreeRFQs).toBe(0);
     });
   });
+
+  describe('storeService.createRFQDurably in-memory entitlement guard', () => {
+    test('rejects unentitled paid-tier sourcing mode in storeService.createRFQDurably when no storage is configured', async () => {
+      const buyer = storeService.addBuyerAccount({
+        organizationName: 'Direct Store Paid V1 Org',
+        corporateEmail: 'direct-store-v1@example.com',
+        subscriptionPlan: 'version_1',
+        subscriptionStatus: 'active',
+        remainingFreeRFQs: 5,
+      });
+
+      await expect(
+        storeService.createRFQDurably(
+          {
+            title: 'Direct Store Blocked Mode 3',
+            category: 'Engineering Spares - Mechanical',
+            budget: 15000,
+            sourcingMode: 'mode_3',
+            extractedEntities: [{ ...COMPLETE_LINE_ITEM }],
+          },
+          buyer
+        )
+      ).rejects.toMatchObject({ statusCode: 403, code: 'SUBSCRIPTION_MODE_NOT_ENTITLED' });
+    });
+  });
 });

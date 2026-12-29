@@ -11562,3 +11562,10 @@ Strict Code-Reuse & Architecture Constraints:
 ---
 
 ... [truncated for diff preview]
+---
+
+### Prompt — 2026-12-29T08:37:28+05:30
+
+```text
+what are this files changes if not pushed to fix any issue create the or for 8 files if already mege thn discard the files
+```
