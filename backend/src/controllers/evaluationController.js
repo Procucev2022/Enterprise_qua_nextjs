@@ -837,7 +837,7 @@ async function getEvaluations(req, res, next) {
                 : null;
               return {
                 ...item,
-                parameter: item.parameter || criterion?.parameter,
+                parameter: criterion?.parameter || item.parameter,
                 max_weight: item.max_weight ?? (criterion ? criterion.maxWeight : undefined),
                 storage_available: item.document_id ? Boolean(availByDocId.get(item.document_id)) : false,
                 capped_by_selection: cappedBySelection,

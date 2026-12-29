@@ -14,6 +14,7 @@ import {
   formatVerifiedMatchBadge,
   getCriterionRequiredDetails,
   getEvidenceStatusLabel,
+  resolveLegacyAdvanceOptionScore,
   type CriterionEvidenceResult,
   type EvaluationAnalysisRun,
   type SecurityFlagDetail,
@@ -540,10 +541,22 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             const candidateName = saved?.attachmentName || docsByCriteria.get(current.criteria) || ev?.filename || '';
             const activeAttachmentName =
               candidateName && activeRunFilenames.has(candidateName) ? candidateName : '';
+            const resolvedScore = resolveLegacyAdvanceOptionScore(
+              refId,
+              saved && typeof saved.score === 'number' ? saved.score : undefined,
+              ev?.selected_option
+            );
+            const nextScore = typeof resolvedScore === 'number' ? resolvedScore : current.score;
+            const nextWeighted =
+              typeof resolvedScore === 'number' && resolvedScore !== saved?.score
+                ? Math.round((nextScore / 5.0) * current.maxWeight * 100) / 100
+                : saved && typeof saved.weightedScore === 'number'
+                ? saved.weightedScore
+                : current.weightedScore;
             next[refId] = {
               ...current,
-              score: saved && typeof saved.score === 'number' ? saved.score : current.score,
-              weightedScore: saved && typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
+              score: nextScore,
+              weightedScore: nextWeighted,
               attachmentName: activeAttachmentName,
               remarks: saved?.remarks || '',
             };
@@ -746,12 +759,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     // remarks, so a genuine compliance claim requires the vendor to actually
     // make it.
     'M1-Q1': {
-      refId: 'M1-Q1', pillarId: 'M1', pillarName: 'Commercial Terms (25%)', criteria: 'Commercial Payment Terms', attachmentName: '', score: 1, weightedScore: 1.25, maxWeight: 6.25, remarks: '',
+      refId: 'M1-Q1', pillarId: 'M1', pillarName: 'Commercial Terms (25%)', criteria: 'Commercial Payment Terms', attachmentName: '', score: 0, weightedScore: 0, maxWeight: 6.25, remarks: '',
       options: [
         { label: 'Net 60+ Days (5 pts - Optimal)', value: 5 },
         { label: 'Net 30 Days (4 pts - Standard)', value: 4 },
         { label: 'Net 15 Days (2 pts)', value: 2 },
-        { label: '100% Advance Payment (1 pt)', value: 1 }
+        { label: 'Below 50% Advance Payment (1 pt)', value: 1 },
+        { label: '50-100% Advance Payment (0 pts)', value: 0 }
       ]
     },
     'M1-Q2': {
@@ -765,7 +779,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       refId: 'M1-Q3', pillarId: 'M1', pillarName: 'Commercial Terms (25%)', criteria: 'Inclusivity of Freight (DDP)', attachmentName: '', score: 1, weightedScore: 1.25, maxWeight: 6.25, remarks: '',
       options: [
         { label: 'Full DDP / Door Delivery Included (5 pts)', value: 5 },
-        { label: 'FOR Destination Only (3 pts)', value: 3 },
+        { label: 'FOR Destination Only (No Door Delivery) (3 pts)', value: 3 },
         { label: 'Ex-Works Only (Freight Extra - 1 pt)', value: 1 }
       ]
     },
@@ -811,18 +825,18 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     },
 
     'M3-Q1': {
-      refId: 'M3-Q1', pillarId: 'M3', pillarName: 'Quality & Warranty (20%)', criteria: 'ISO 9001:2015 Certification', attachmentName: '', score: 0, weightedScore: 0, maxWeight: 5.00, remarks: '',
+      refId: 'M3-Q1', pillarId: 'M3', pillarName: 'Quality & Warranty (20%)', criteria: 'ISO Certification', attachmentName: '', score: 0, weightedScore: 0, maxWeight: 5.00, remarks: '',
       options: [
-        { label: 'ISO 9001:2015 Verified Upload (5 pts)', value: 5 },
+        { label: 'ISO Certification Verified Upload (5 pts)', value: 5 },
         { label: 'No ISO Quality Certification (0 pts)', value: 0 }
       ]
     },
     'M3-Q2': {
-      refId: 'M3-Q2', pillarId: 'M3', pillarName: 'Quality & Warranty (20%)', criteria: 'Defect Rate (PPM History)', attachmentName: '', score: 1, weightedScore: 1.00, maxWeight: 5.00, remarks: '',
+      refId: 'M3-Q2', pillarId: 'M3', pillarName: 'Quality & Warranty (20%)', criteria: 'Defect Rate (%)', attachmentName: '', score: 1, weightedScore: 1.00, maxWeight: 5.00, remarks: '',
       options: [
-        { label: '< 500 PPM Defect Rate (5 pts - Six Sigma)', value: 5 },
-        { label: '500 - 1000 PPM (3 pts)', value: 3 },
-        { label: '> 1000 PPM (1 pt)', value: 1 }
+        { label: '< 0.05% Defect Rate (5 pts - Six Sigma)', value: 5 },
+        { label: '0.05% - 0.1% (3 pts)', value: 3 },
+        { label: '> 0.1% (1 pt)', value: 1 }
       ]
     },
     'M3-Q3': {
@@ -877,9 +891,9 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     'M5-Q1': {
       refId: 'M5-Q1', pillarId: 'M5', pillarName: 'Financial Stability (10%)', criteria: 'Annual Financial Turnover', attachmentName: '', score: 0, weightedScore: 0, maxWeight: 2.50, remarks: '',
       options: [
-        { label: '>= 3x turnover (5 pts)', value: 5 },
-        { label: '1.5x - 3x turnover (3 pts)', value: 3 },
-        { label: '< 1.5x turnover (0 pts)', value: 0 }
+        { label: 'More than ₹5 Cr (5 pts)', value: 5 },
+        { label: '₹1 Cr to ₹5 Cr (3 pts)', value: 3 },
+        { label: 'Less than ₹1 Cr (0 pts)', value: 0 }
       ]
     },
     'M5-Q2': {
@@ -1297,8 +1311,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     Object.values(qState).reduce((acc, q) => acc + q.weightedScore, 0)
   );
 
-  // Verified score helpers sourced strictly from the server-verified analysis run
-  // and dynamically capped against the vendor's currently selected Compliance Option.
+  // Verified score helpers sourced strictly from the server-verified analysis run,
+  // dynamically capped at the vendor's selected Compliance Option, and zeroed if no document is linked.
   const isCriterionVerified = isCriterionResultVerified;
 
   const liveAnalysisRun = React.useMemo<EvaluationAnalysisRun | null>(() => {
@@ -1313,8 +1327,9 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     const updatedItems = rawItems.map((item) => {
       const q = qState[item.ref_id];
       const maxWeight = q?.maxWeight ?? item.max_weight ?? 0;
-      const verified = isCriterionResultVerified(item);
       const hasOverride = Boolean(item.override);
+      const hasLinkedEvidence = Boolean(hasOverride || q?.attachmentName || item.filename || item.document_id);
+      const verified = hasLinkedEvidence && isCriterionResultVerified(item);
       const selfClaimed = q ? q.score : item.self_claimed_score;
       const evidenceRaw = item.evidence_raw_score ?? item.raw_score;
       const capped = verified
@@ -1327,11 +1342,18 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           })
         : null;
       const nextWeighted = capped ? capped.effectiveWeightedScore : 0;
+      const effectiveMatchStatus =
+        !hasLinkedEvidence && item.match_status === 'VERIFIED_MATCH' ? ('NOT_FOUND' as const) : item.match_status;
       const isContra = Boolean(
-        selfClaimed !== null &&
-          selfClaimed !== undefined &&
-          ((typeof evidenceRaw === 'number' && selfClaimed !== evidenceRaw) ||
-            (selfClaimed > 0 && evidenceRaw === null && ZERO_SCORE_STATUSES.includes(item.match_status)))
+        (!verified &&
+          item.is_contradiction &&
+          (item.self_claimed_score === undefined ||
+            item.self_claimed_score === null ||
+            item.self_claimed_score === selfClaimed)) ||
+          (selfClaimed !== null &&
+            selfClaimed !== undefined &&
+            ((typeof evidenceRaw === 'number' && hasLinkedEvidence && selfClaimed !== evidenceRaw) ||
+              (selfClaimed > 0 && (!hasLinkedEvidence || (evidenceRaw === null && ZERO_SCORE_STATUSES.includes(effectiveMatchStatus))))))
       );
       if (isContra) contradictionCount += 1;
       if (verified) {
@@ -1341,6 +1363,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       }
       return {
         ...item,
+        match_status: effectiveMatchStatus,
         max_weight: maxWeight > 0 ? maxWeight : item.max_weight,
         evidence_raw_score: hasOverride ? item.evidence_raw_score : (verified ? evidenceRaw : null),
         effective_score: capped ? capped.effectiveRawScore : 0,
@@ -1927,8 +1950,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       const rowScan = rowScanState[q.refId];
                       const isRowScanning = rowScan?.status === 'scanning';
                       const isRowError = rowScan?.status === 'error';
+                      const hasOverride = Boolean(ev?.override);
                       const verified = Boolean(
                         isCriterionVerified(ev) &&
+                          (hasOverride || q.attachmentName) &&
                           (!ev?.filename || !q.attachmentName || ev.filename === q.attachmentName)
                       );
                       const isDocInCurrentRun = Boolean(
@@ -1942,7 +1967,6 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           (ev.match_status !== 'NOT_FOUND' || isDocInCurrentRun) &&
                           (!ev.filename || !q.attachmentName || ev.filename === q.attachmentName)
                       );
-                      const hasOverride = Boolean(ev?.override);
                       const evidenceRaw = ev ? (hasOverride ? ev.override?.overridden_score : (ev.evidence_raw_score ?? ev.raw_score)) : null;
                       const isClaimMismatch = Boolean(
                         verified && ev && typeof evidenceRaw === 'number' && evidenceRaw !== q.score

@@ -15,9 +15,12 @@ import {
 import EvaluationDocumentPreviewModal from '@/app/components/EvaluationDocumentPreviewModal';
 import {
   EVALUATION_UI_LABELS,
+  formatEvidenceMismatchLabel,
   formatVerifiedMatchBadge,
+  formatWeightedPointsLabel,
   getEvidenceStatusLabel,
   getIdentityDisplayLabel,
+  normalizeLegacyCriterionLabel,
   type CriterionEvidenceResult,
   type EvaluationAnalysisRun,
 } from '@/lib/evaluationRubric';
@@ -441,6 +444,12 @@ export default function EvaluationEvidencePanel({
                   cappedNote: activeOverride ? null : item.capped_note,
                 })
               : null;
+            const checkDisplayScore = activeOverride ? activeOverride.overridden_score : item.raw_score;
+            const hasCheckScore = checkDisplayScore !== null && checkDisplayScore !== undefined && Number.isFinite(Number(checkDisplayScore));
+            const checkPointsSummary =
+              item.max_weight && item.max_weight > 0
+                ? `${Number(item.weighted_score ?? 0).toFixed(2)} / ${item.max_weight.toFixed(2)} pts`
+                : `${item.weighted_score} pts`;
             const badgeClass = verifiedBadge
               ? verifiedBadge.isAmber
                 ? 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
@@ -455,7 +464,11 @@ export default function EvaluationEvidencePanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono font-bold text-blue-700 dark:text-blue-300">{item.ref_id}</span>
-                    {item.parameter && <span className="font-bold text-slate-800 dark:text-gray-200">{item.parameter}</span>}
+                    {item.parameter && (
+                      <span className="font-bold text-slate-800 dark:text-gray-200">
+                        {normalizeLegacyCriterionLabel(item.parameter)}
+                      </span>
+                    )}
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeClass}`}
                       title={verifiedBadge ? verifiedBadge.tooltip : (item.reasoning || item.match_status)}
@@ -467,12 +480,17 @@ export default function EvaluationEvidencePanel({
                     )}
                     {item.is_contradiction && (
                       <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
-                        Mismatch (Your Selection: {item.self_claimed_score} vs Check: {item.raw_score})
+                        {formatEvidenceMismatchLabel({
+                          selfClaimedScore: item.self_claimed_score,
+                          rawScore: checkDisplayScore,
+                          maxWeight: item.max_weight,
+                          matchStatus: item.match_status,
+                        })}
                       </span>
                     )}
                   </div>
                   <div className="font-mono font-bold text-[11px] text-slate-800 dark:text-gray-200">
-                    AI: {item.raw_score !== null ? `${item.raw_score}/5` : 'N/A'} • {item.weighted_score} pts
+                    Check: {hasCheckScore ? (item.max_weight && item.max_weight > 0 ? formatWeightedPointsLabel(checkDisplayScore, item.max_weight) : `${checkDisplayScore}/5`) : 'Unverified'} • {checkPointsSummary}
                   </div>
                 </div>
 

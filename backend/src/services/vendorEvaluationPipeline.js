@@ -18,6 +18,11 @@ const {
   getThresholdConfig,
   resolveQualificationStatus,
   buildPromptRubricCriteria,
+  parseAdvancePaymentRawScore,
+  parseDefectRatePercent,
+  mapDefectPercentToRawScore,
+  parseTurnoverInCrores,
+  mapTurnoverCroresToRawScore,
   formatSelectionCapNote,
   appendSelectionCapNote,
 } = require('../config/evaluationRubricRegistry');
@@ -1131,6 +1136,35 @@ async function runEvaluationPipeline({
         rawScore = null;
         confidence = 'LOW';
         finalReasoning = `Vendor identity not found in document '${sourceDocFilename || 'document'}' — 0 verified pts.`;
+      }
+    }
+
+    // Gate 3b: Never award verified points when no document is attached to the criterion
+    if (rawScore !== null && !ZERO_SCORE_MATCH_STATUSES.has(matchStatus) && !finalDocId && !finalFilename) {
+      matchStatus = 'NOT_FOUND';
+      rawScore = null;
+      confidence = 'LOW';
+      finalReasoning = finalReasoning || 'No supporting document linked to this criterion.';
+    }
+
+    // Deterministic math normalization for advance %, defect rate (PPM/%), and INR turnover tiers
+    if (rawScore !== null && !ZERO_SCORE_MATCH_STATUSES.has(matchStatus)) {
+      const probe = `${raw.extracted_value || ''} ${raw.evidence_quote || ''}`;
+      if (criterion.refId === 'M1-Q1' && (rawScore === 0 || rawScore === 1)) {
+        const parsedAdvance = parseAdvancePaymentRawScore(probe);
+        if (parsedAdvance !== null) rawScore = parsedAdvance;
+      } else if (criterion.refId === 'M3-Q2') {
+        const parsedDefect = parseDefectRatePercent(probe);
+        if (parsedDefect !== null) {
+          const mappedDefectScore = mapDefectPercentToRawScore(parsedDefect.percent);
+          if (mappedDefectScore !== null && allowedScores.has(mappedDefectScore)) rawScore = mappedDefectScore;
+        }
+      } else if (criterion.refId === 'M5-Q1') {
+        const parsedTurnoverCr = parseTurnoverInCrores(probe);
+        if (parsedTurnoverCr !== null) {
+          const mappedTurnoverScore = mapTurnoverCroresToRawScore(parsedTurnoverCr);
+          if (mappedTurnoverScore !== null && allowedScores.has(mappedTurnoverScore)) rawScore = mappedTurnoverScore;
+        }
       }
     }
 

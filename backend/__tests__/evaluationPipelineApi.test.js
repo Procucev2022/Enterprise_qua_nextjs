@@ -1314,8 +1314,8 @@ describe('evaluationController — Pipeline API Endpoints', () => {
             model_id: 'gemini',
             threshold_config_version: 'v1.0',
             identity_status: 'MATCHED',
-            verified_overall_score: 2.5,
-            indicator_score_found_only: 40,
+            verified_overall_score: 5,
+            indicator_score_found_only: 80,
             evidence_coverage_pct: 4.17,
             status: 'DISQUALIFIED SUPPLIER',
             contradiction_count: 1,
@@ -1340,7 +1340,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
               effective_score: 2,
               capped_by_selection: true,
               capped_note: null,
-              weighted_score: 2.5,
+              weighted_score: 5,
               match_status: 'VERIFIED_MATCH',
               confidence: 'HIGH',
               document_id: 'doc_hyd_1',
@@ -1348,6 +1348,25 @@ describe('evaluationController — Pipeline API Endpoints', () => {
               reasoning: 'Matched Net 30',
               self_claimed_score: 2,
               is_contradiction: true,
+            },
+            {
+              run_id: 'run_hyd_1',
+              ref_id: 'M3-Q1',
+              module: 'M3',
+              parameter: 'ISO 9001:2015 Certification',
+              raw_score: null,
+              evidence_raw_score: null,
+              effective_score: 0,
+              capped_by_selection: false,
+              capped_note: null,
+              weighted_score: 0,
+              match_status: 'NOT_FOUND',
+              confidence: 'LOW',
+              document_id: null,
+              filename: null,
+              reasoning: '',
+              self_claimed_score: 0,
+              is_contradiction: false,
             },
           ],
         ],
@@ -1368,8 +1387,9 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     const res = await request(vendorApp).get('/api/evaluations?limit=20');
     expect(res.status).toBe(200);
     const run = res.body.data[0].evidenceRun;
-    expect(run.criteria_results).toHaveLength(1);
-    expect(run.evidence).toHaveLength(1);
+    expect(run.verified_overall_score).toBe(2.5);
+    expect(run.criteria_results).toHaveLength(2);
+    expect(run.evidence).toHaveLength(2);
     expect(run.criteria_results[0]).toMatchObject({
       ref_id: 'M1-Q1',
       parameter: 'Commercial Payment Terms',
@@ -1382,6 +1402,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
       storage_available: true,
       capped_note: 'Capped at your selection: 2.50 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).',
     });
+    expect(run.criteria_results[1].parameter).toBe('ISO Certification');
   });
 
   it('caps submitted evaluation scores in POST /api/evaluations and linkRunAndDocumentsToEvaluation while keeping manual overrides unrestricted', async () => {
@@ -1421,6 +1442,30 @@ describe('evaluationController — Pipeline API Endpoints', () => {
               self_claimed_score: 5,
               is_contradiction: 0,
             },
+            {
+              run_id: 'run_cap_1',
+              ref_id: 'M2-Q3',
+              module: 'M2',
+              raw_score: 5,
+              weighted_score: 3.75,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              reasoning: 'Lab',
+              self_claimed_score: 5,
+              is_contradiction: 0,
+            },
+            {
+              run_id: 'run_cap_1',
+              ref_id: 'M2-Q4',
+              module: 'M2',
+              raw_score: 5,
+              weighted_score: 3.75,
+              match_status: 'VERIFIED_MATCH',
+              confidence: 'HIGH',
+              reasoning: 'SLA',
+              self_claimed_score: 5,
+              is_contradiction: 0,
+            },
           ],
         };
       }
@@ -1431,18 +1476,18 @@ describe('evaluationController — Pipeline API Endpoints', () => {
       runId: 'run_cap_1',
       evaluationId: 'eval_cap_1',
       vendorId: 'vend_cap_1',
-      submittedSelfScores: { 'M1-Q1': 2 },
+      submittedSelfScores: { 'M1-Q1': 2, 'M2-Q3': 1, 'M2-Q4': 0 },
     });
     expect(linkRes.linked).toBe(true);
-    expect(linkRes.run.verified_overall_score).toBe(2.5);
-    expect(linkRes.run.contradiction_count).toBe(1);
+    expect(linkRes.run.verified_overall_score).toBe(3.25);
+    expect(linkRes.run.contradiction_count).toBe(3);
     const evUpdateCall = querySpy.mock.calls.find(([sql]) => /UPDATE vendor_evaluation_evidence/i.test(sql));
     expect(evUpdateCall[1][2]).toBe(2.5);
     expect(evUpdateCall[1][3]).toContain(
       'Capped at your selection: 2.50 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).'
     );
 
-    // POST /api/evaluations single-run pre-check also caps overallScore strictly at selected raw 2 (2.50)
+    // POST /api/evaluations single-run pre-check also caps overallScore strictly at selected raw scores (2.50 + 0.75 + 0 = 3.25)
     jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
       id: 'vend_cap_1',
       name: 'Cap Vendor',
@@ -1461,10 +1506,14 @@ describe('evaluationController — Pipeline API Endpoints', () => {
         run_id: 'run_cap_1',
         overallScore: 21.3,
         documents: [{ name: '01_M1-Q1.pdf', type: 'Commercial Payment Terms' }],
-        questionBreakdown: [{ refId: 'M1-Q1', score: 2, weightedScore: 2.5, attachmentName: '01_M1-Q1.pdf' }],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 2, weightedScore: 2.5, attachmentName: '01_M1-Q1.pdf' },
+          { refId: 'M2-Q3', score: 1, weightedScore: 0.75, attachmentName: 'm2.pdf' },
+          { refId: 'M2-Q4', score: 0, weightedScore: 0, attachmentName: '' },
+        ],
       });
     expect(postRes.status).toBe(201);
-    expect(persistedPayload.overallScore).toBe(2.5);
+    expect(persistedPayload.overallScore).toBe(3.25);
 
     // Admin/CM manual override via overrideEvidence stays unrestricted (raw 2 -> raw 5 = 6.25)
     jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValue({
@@ -1595,7 +1644,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     const okRes = await request(vendorApp).get('/api/evaluations?limit=20');
     expect(okRes.status).toBe(200);
     const items = okRes.body.data[0].evidenceRun.criteria_results;
-    expect(items[0]).toMatchObject({ parameter: 'Custom Param', weighted_score: 6.25, storage_available: false, capped_by_selection: false, capped_note: null });
+    expect(items[0]).toMatchObject({ parameter: 'Commercial Payment Terms', weighted_score: 6.25, storage_available: false, capped_by_selection: false, capped_note: null });
     expect(items[1]).toMatchObject({ ref_id: 'UNKNOWN-REF', weighted_score: 1.5 });
     expect(items[1].max_weight).toBeUndefined();
 

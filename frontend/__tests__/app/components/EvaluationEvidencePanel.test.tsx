@@ -201,6 +201,32 @@ describe('EvaluationEvidencePanel', () => {
     expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
     expect(screen.getAllByText('Verified · 100% Match')).toHaveLength(2);
     expect(screen.queryByText(/Differs from Answer/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Mismatch \(Your Selection: 6\.25 pts vs Check: 5\.00 pts\)/i)).toBeInTheDocument();
+
+    // Null raw_score mismatch displays Unverified instead of blank or "?"
+    render(
+      <EvaluationEvidencePanel
+        evaluationId="eval_null_check"
+        run={{
+          ...threeVerifiedRun,
+          criteria_results: [
+            {
+              ...BASE_RUN.criteria_results![1],
+              ref_id: 'M6-Q2',
+              parameter: 'ISO 14001 / ISO 45001 Certs',
+              max_weight: 2.5,
+              raw_score: null,
+              weighted_score: 0,
+              self_claimed_score: 5,
+              match_status: 'NEEDS_MANUAL_REVIEW',
+              is_contradiction: true,
+            },
+          ],
+        }}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /View All Checks \(1\)/i }));
+    expect(screen.getByText('Mismatch (Your Selection: 2.50 pts vs Check: Unverified)')).toBeInTheDocument();
   });
 
   test('opens inline View and triggers Download with authenticated blob fetch and handles errors', async () => {

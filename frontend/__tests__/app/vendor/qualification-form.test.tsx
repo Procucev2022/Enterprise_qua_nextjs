@@ -1031,7 +1031,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
 
       // Select matching Net 60+ (5) on M1-Q1 so uncapped proof (5 -> +6.25 / 6.25) is awarded
       fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '5' } });
-
       // Attach files on M1-Q1 and M1-Q2 so badges render Verified / Rejected cleanly after scan
       const fileInputs = document.querySelectorAll('input[type="file"]');
       fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF'], 'terms.pdf', { type: 'application/pdf' })] } });
@@ -1244,7 +1243,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
 
       // Select matching Net 30 (4) on M1-Q1 so verified raw 4 scores +5.00 / 6.25
       fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '4' } });
-
       const fileInputs = document.querySelectorAll('input[type="file"]');
       // Trigger first scan on M1-Q1 and wait until the request is actually in flight
       fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF'], 'blank.pdf', { type: 'application/pdf' })] } });
@@ -1418,12 +1416,12 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
           },
         }),
       });
-      // Select matching option on M1-Q3 (5) so merged top upload scores +6.25 / 6.25 (6%)
+      // Select matching option on M1-Q3 (5); unlinked top-merge criterion scores 0%
       fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '5' } });
       const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
       fireEvent.change(multiInput, { target: { files: [new File(['%PDF'], 'top.pdf', { type: 'application/pdf' })] } });
       await waitFor(() => {
-        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('6%');
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
       });
     } finally {
       global.fetch = origFetch;
@@ -1769,7 +1767,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       fireEvent.change(m1Selects[0], { target: { value: '4' } });
       fireEvent.change(m1Selects[1], { target: { value: '5' } });
       fireEvent.change(m1Selects[2], { target: { value: '5' } });
-
       const fileInputs = document.querySelectorAll('input[type="file"]');
       fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF 1'], '01_M1-Q1_Payment.pdf', { type: 'application/pdf' })] } });
       fireEvent.change(fileInputs[2], { target: { files: [new File(['%PDF 2'], '02_M1-Q2_Fixed.pdf', { type: 'application/pdf' })] } });
@@ -1951,7 +1948,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       fireEvent.change(m1Opts[1], { target: { value: '5' } });
       fireEvent.change(m1Opts[2], { target: { value: '5' } });
       fireEvent.change(m1Opts[3], { target: { value: '5' } });
-
       // Single-row <95% match triggers 10-second floating note with exact copy
       const fileInputs = document.querySelectorAll('input[type="file"]');
       await act(async () => {
@@ -2222,6 +2218,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       // Select Net 60+ (5) on M1-Q1 so proof raw 4 awards +5.00 / 6.25 (5%) AND triggers 1 Mismatch (5 vs 4)
       fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '5' } });
 
+      fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '5' } });
       // Attach verified file on M1-Q1 (triggers <95% floating note too) and failing file on M1-Q2
       const fileInputs = document.querySelectorAll('input[type="file"]');
       fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF net30'], 'payment_terms.pdf', { type: 'application/pdf' })] } });
@@ -2336,7 +2333,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       const m2Selects = screen.getAllByRole('combobox');
       fireEvent.change(m2Selects[0], { target: { value: '5' } });
       fireEvent.change(m2Selects[1], { target: { value: '5' } });
-
       const sharedFile = new File(['%PDF shared'], 'shared_m2.pdf', { type: 'application/pdf' });
       fireEvent.change(m2FileInputs[1], { target: { files: [sharedFile] } });
       await waitFor(() => {
@@ -2374,7 +2370,8 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: 'Net 60+ Days (6.25 pts - Optimal)', value: '5' },
       { text: 'Net 30 Days (5.00 pts - Standard)', value: '4' },
       { text: 'Net 15 Days (2.50 pts)', value: '2' },
-      { text: '100% Advance Payment (1.25 pts)', value: '1' },
+      { text: 'Below 50% Advance Payment (1.25 pts)', value: '1' },
+      { text: '50-100% Advance Payment (0 pts)', value: '0' },
     ]);
     expect(getOptions(1)).toEqual([
       { text: 'Yes (Fixed 12 Months - 6.25 pts)', value: '5' },
@@ -2382,7 +2379,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     ]);
     expect(getOptions(2)).toEqual([
       { text: 'Full DDP / Door Delivery Included (6.25 pts)', value: '5' },
-      { text: 'FOR Destination Only (3.75 pts)', value: '3' },
+      { text: 'FOR Destination Only (No Door Delivery) (3.75 pts)', value: '3' },
       { text: 'Ex-Works Only (Freight Extra - 1.25 pts)', value: '1' },
     ]);
     expect(getOptions(3)).toEqual([
@@ -2390,7 +2387,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: '2% - 5% Volume Discount (3.75 pts)', value: '3' },
       { text: '0% / No Volume Discount (1.25 pts)', value: '1' },
     ]);
-    expect(screen.getAllByRole('combobox')[0]).toHaveAttribute('title', '100% Advance Payment (1.25 pts)');
+    expect(screen.getAllByRole('combobox')[0]).toHaveAttribute('title', '50-100% Advance Payment (0 pts)');
 
     // M2 (3.75p) — Q1..Q4
     fireEvent.click(screen.getAllByRole('button', { name: /Technical Capabilities/i })[0]);
@@ -2414,21 +2411,27 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: 'No Post-Sales Support (0 pts)', value: '0' },
     ]);
 
-    // M3 (5.00p) & M4 (5.00p) — unchanged
+    // M3 (5.00p) & M4 (5.00p) — weighted pts via shared helper; ISO year removed & PPM converted to %
     fireEvent.click(screen.getAllByRole('button', { name: /Quality & Warranty/i })[0]);
-    expect(getOptions(0)[0]).toEqual({ text: 'ISO 9001:2015 Verified Upload (5 pts)', value: '5' });
-    expect(getOptions(1)[2]).toEqual({ text: '> 1000 PPM (1 pt)', value: '1' });
+    expect(screen.getByText('ISO Certification')).toBeInTheDocument();
+    expect(screen.getByText('Defect Rate (%)')).toBeInTheDocument();
+    expect(getOptions(0)[0]).toEqual({ text: 'ISO Certification Verified Upload (5.00 pts)', value: '5' });
+    expect(getOptions(1)).toEqual([
+      { text: '< 0.05% Defect Rate (5.00 pts - Six Sigma)', value: '5' },
+      { text: '0.05% - 0.1% (3.00 pts)', value: '3' },
+      { text: '> 0.1% (1.00 pts)', value: '1' },
+    ]);
 
     fireEvent.click(screen.getAllByRole('button', { name: /Operational Delivery/i })[0]);
-    expect(getOptions(0)[2]).toEqual({ text: '< 90% OTIF (1 pt)', value: '1' });
-    expect(getOptions(2)[0]).toEqual({ text: '60% - 85% capacity utilization (5 pts - Optimal)', value: '5' });
+    expect(getOptions(0)[2]).toEqual({ text: '< 90% OTIF (1.00 pts)', value: '1' });
+    expect(getOptions(2)[0]).toEqual({ text: '60% - 85% capacity utilization (5.00 pts - Optimal)', value: '5' });
 
-    // M5 (2.50p) — Q1..Q4
+    // M5 (2.50p) — INR Cr turnover tiers
     fireEvent.click(screen.getAllByRole('button', { name: /Financial Stability/i })[0]);
     expect(getOptions(0)).toEqual([
-      { text: '>= 3x turnover (2.50 pts)', value: '5' },
-      { text: '1.5x - 3x turnover (1.50 pts)', value: '3' },
-      { text: '< 1.5x turnover (0 pts)', value: '0' },
+      { text: 'More than ₹5 Cr (2.50 pts)', value: '5' },
+      { text: '₹1 Cr to ₹5 Cr (1.50 pts)', value: '3' },
+      { text: 'Less than ₹1 Cr (0 pts)', value: '0' },
     ]);
     expect(getOptions(1)).toEqual([
       { text: 'Investment Grade (AAA/A/BBB) (2.50 pts)', value: '5' },
@@ -2739,7 +2742,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       fireEvent.change(topMatchSelects[0], { target: { value: '4' } });
       fireEvent.change(topMatchSelects[1], { target: { value: '5' } });
       fireEvent.change(topMatchSelects[2], { target: { value: '5' } });
-
       // 3. Single-criterion top upload binds directly into M1-Q1 row Evidence cell, tab %, and banner VERIFIED SCORE
       fireEvent.change(multiInput, {
         target: { files: [new File(['%PDF pay'], '01_Payment_Terms.pdf', { type: 'application/pdf' })] },
@@ -2784,7 +2786,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     }
   });
 
-  it('hydrates saved verified evaluation after logout/login, re-caps scores when dropdown drops, scores 100% Advance only when verified, and Reset clears staged state safely', async () => {
+  it('hydrates saved verified evaluation after logout/login, re-caps scores when dropdown drops, scores Below 50% Advance only when verified, and Reset clears staged state safely', async () => {
     const origFetch = global.fetch;
 
     try {
@@ -2899,7 +2901,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       const firstRender = renderWithProvider(<QualificationFormWithSession />);
       await waitForFormLoaded();
 
-      // Hydrated saved verification state (NOT Waiting to Check / 0 / 6.25 / View All Checks (0))
       await waitFor(() => {
         expect(screen.getByText('Previously Submitted Evaluation:')).toBeInTheDocument();
         expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
@@ -2912,7 +2913,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('50%');
       expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('13%');
 
-      // Lower M1-Q1 from Net 60+ (5) to Net 15 Days (2 / 2.50 pts): immediately caps Score, badge, module tab %, and top banner
       const m1q1Select = screen.getAllByRole('combobox')[0];
       fireEvent.change(m1q1Select, { target: { value: '2' } });
       expect(screen.getByText('+2.50 / 6.25')).toBeInTheDocument();
@@ -2924,7 +2924,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('10%');
       expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('40%');
 
-      // Lower M1-Q1 to 100% Advance Payment (1 / 1.25 pts): scores 1.25 / 6.25 while verified (alongside M1-Q3's 1.25 / 6.25)
       fireEvent.change(m1q1Select, { target: { value: '1' } });
       expect(screen.getAllByText('+1.25 / 6.25')).toHaveLength(2);
       expect(screen.getAllByText('Verified · 20% Match')).toHaveLength(2);
@@ -2933,12 +2932,10 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         'Capped at your selection: 1.25 / 6.25 pts (document supports 5.00 / 6.25 pts — update Compliance Option to claim higher).'
       );
 
-      // Raising M1-Q1 above verified proof (5) stays capped at verified proof (5.00 / 6.25), never inflates to 6.25
       fireEvent.change(m1q1Select, { target: { value: '5' } });
       expect(screen.getByText('+5.00 / 6.25')).toBeInTheDocument();
       expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
 
-      // Trigger Too many files warning via multi-file batch > 10
       const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
       const batch = Array.from({ length: 11 }, (_, i) => new File([`f${i}`], `batch_${i}.pdf`, { type: 'application/pdf' }));
       fireEvent.change(multiInput, { target: { files: batch } });
@@ -2946,8 +2943,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         expect(screen.getByText(/Too many files \(11\)/i)).toBeInTheDocument();
       });
 
-      // Reset inline confirm -> Cancel keeps files; Confirm clears chips, warnings, security banner, and row evidence
-      // while preserving Previously Submitted Evaluation banner
       fireEvent.click(screen.getByTestId('reset-staged-docs'));
       expect(screen.getByText('Clear staged?')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -2967,8 +2962,6 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       expect(screen.getByTestId('reset-staged-docs')).toBeDisabled();
       firstRender.unmount();
 
-      // Hydrating a saved evaluation with NO uploaded_documents/attachmentName (evidence-only array + unknown ref_id)
-      // covers direct Reset (no confirm step when hasStagedFiles === false) and liveAnalysisRun fallback branches
       (global.fetch as jest.Mock).mockImplementation(async (url: RequestInfo | URL) => {
         if (String(url).includes('/api/evaluations?limit=')) {
           return {
@@ -3028,6 +3021,131 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       });
       fireEvent.click(screen.getByTestId('reset-staged-docs'));
       expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('zeroes unlinked verified rows (no file), re-caps M2-Q3/Q4 strictly at selection, and maps legacy 100% Advance Payment safely on hydration', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/api/evaluations?limit=')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'eval_suneel_bug',
+                overallScore: 7.5,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '2026-12-29T13:30:00Z',
+                documents: [],
+                questionBreakdown: [
+                  { refId: 'M1-Q1', score: 1, weightedScore: 1.25, attachmentName: '', remarks: '' },
+                  { refId: 'M2-Q3', score: 1, weightedScore: 0.75, attachmentName: 'lab.pdf', remarks: '' },
+                  { refId: 'M2-Q4', score: 0, weightedScore: 0, attachmentName: '', remarks: '' },
+                ],
+                evidenceRun: {
+                  run_id: 'run_suneel_1',
+                  rubric_version: 'v1.0',
+                  prompt_version: 'v2.0',
+                  model_id: 'gemini',
+                  threshold_config_version: 'v1.0',
+                  identity_status: 'MATCHED',
+                  verified_overall_score: 7.5,
+                  indicator_score_found_only: 100,
+                  evidence_coverage_pct: 8.33,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  contradiction_count: 1,
+                  conflict_count: 0,
+                  security_flags: [],
+                  manual_review_required: true,
+                  uploaded_documents: [
+                    { doc_id: 'doc_lab', filename: 'lab.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                  ],
+                  criteria_results: [
+                    {
+                      ref_id: 'M1-Q1',
+                      module: 'M1',
+                      selected_option: '100% Advance Payment',
+                      raw_score: 0,
+                      weighted_score: 0,
+                      match_status: 'NOT_FOUND',
+                      confidence: 'LOW',
+                      document_id: null,
+                      filename: null,
+                      reasoning: '',
+                      self_claimed_score: 0,
+                      is_contradiction: false,
+                    },
+                    {
+                      ref_id: 'M2-Q3',
+                      module: 'M2',
+                      max_weight: 3.75,
+                      raw_score: 5,
+                      evidence_raw_score: 5,
+                      weighted_score: 3.75,
+                      match_status: 'VERIFIED_MATCH',
+                      confidence: 'HIGH',
+                      document_id: 'doc_lab',
+                      filename: 'lab.pdf',
+                      reasoning: 'Lab cert verified',
+                      self_claimed_score: 1,
+                      is_contradiction: true,
+                    },
+                    {
+                      ref_id: 'M2-Q4',
+                      module: 'M2',
+                      max_weight: 3.75,
+                      raw_score: 5,
+                      evidence_raw_score: 5,
+                      weighted_score: 3.75,
+                      match_status: 'VERIFIED_MATCH',
+                      confidence: 'HIGH',
+                      document_id: null,
+                      filename: null,
+                      reasoning: 'Orphaned',
+                      self_claimed_score: 0,
+                      is_contradiction: true,
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      await waitFor(() => {
+        expect(screen.getAllByRole('combobox')[0]).toHaveValue('0');
+      });
+
+      fireEvent.click(screen.getAllByRole('button', { name: /Technical Capabilities/i })[0]);
+      expect(screen.getByText('+0.75 / 3.75')).toBeInTheDocument();
+      expect(screen.queryByText('+3.75 / 3.75')).not.toBeInTheDocument();
+      expect(screen.getByText('Verified · 20% Match')).toBeInTheDocument();
+      expect(screen.getByText('Verified · 20% Match')).toHaveAttribute(
+        'title',
+        'Capped at your selection: 0.75 / 3.75 pts (document supports 3.75 / 3.75 pts — update Compliance Option to claim higher).'
+      );
+      expect(screen.getByText('Verified: 0.8 / 15 pts • Your Selection: 1.5 / 15')).toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('1%');
+
+      fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '5' } });
+      expect(screen.getByText('+3.75 / 3.75')).toBeInTheDocument();
+      expect(screen.getByText('Verified · 100% Match')).toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('4%');
+
+      fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '1' } });
+      expect(screen.getByText('+0.75 / 3.75')).toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('1%');
     } finally {
       global.fetch = origFetch;
     }

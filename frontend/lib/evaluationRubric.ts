@@ -194,6 +194,26 @@ function roundTwo(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export function formatWeightedPoints(
+  rawScore: number | null | undefined,
+  maxWeight: number | null | undefined
+): string {
+  const max = Number(maxWeight ?? 0);
+  if (rawScore === null || rawScore === undefined || !Number.isFinite(Number(rawScore)) || max <= 0) {
+    return '0';
+  }
+  const weighted = roundTwo((Number(rawScore) / 5) * max);
+  return weighted === 0 ? '0' : weighted.toFixed(2);
+}
+
+export function formatWeightedPointsLabel(
+  rawScore: number | null | undefined,
+  maxWeight: number | null | undefined
+): string {
+  return `${formatWeightedPoints(rawScore, maxWeight)} pts`;
+}
+
+
 export function formatSelectionCapNote(
   effectiveWeighted: number,
   evidenceWeighted: number,
@@ -253,6 +273,82 @@ export function computeCappedCriterionScore(params: {
   };
 }
 
+export function formatEvidenceMismatchLabel(params: {
+  selfClaimedScore?: number | null;
+  rawScore?: number | null;
+  maxWeight?: number | null;
+  matchStatus?: string | null;
+}): string {
+  const max = Number(params.maxWeight ?? 0);
+  const hasSelf =
+    params.selfClaimedScore !== null && params.selfClaimedScore !== undefined && Number.isFinite(Number(params.selfClaimedScore));
+  const hasCheck =
+    params.rawScore !== null && params.rawScore !== undefined && Number.isFinite(Number(params.rawScore));
+  const selfText = hasSelf
+    ? max > 0
+      ? formatWeightedPointsLabel(params.selfClaimedScore, max)
+      : `${params.selfClaimedScore}/5`
+    : 'N/A';
+  const checkText = hasCheck
+    ? max > 0
+      ? formatWeightedPointsLabel(params.rawScore, max)
+      : `${params.rawScore}/5`
+    : params.matchStatus === 'NEEDS_MANUAL_REVIEW'
+    ? 'Unverified'
+    : 'Pending';
+  return `Mismatch (Your Selection: ${selfText} vs Check: ${checkText})`;
+}
+
+export const LEGACY_CRITERION_LABEL_ALIASES: Record<string, string> = {
+  'ISO 9001:2015 Certification': 'ISO Certification',
+  'Defect Rate (PPM History)': 'Defect Rate (%)',
+};
+
+export const LEGACY_OPTION_LABEL_ALIASES: Record<string, Record<string, string>> = {
+  'M1-Q1': {
+    '100% advance payment': '50-100% Advance Payment',
+  },
+  'M1-Q3': {
+    'for destination only': 'FOR Destination Only (No Door Delivery)',
+  },
+  'M3-Q1': {
+    'iso 9001:2015 verified upload': 'ISO Certification Verified Upload',
+  },
+  'M3-Q2': {
+    '< 500 ppm defect rate': '< 0.05% Defect Rate',
+    '500 - 1000 ppm': '0.05% - 0.1%',
+    '> 1000 ppm': '> 0.1%',
+  },
+  'M5-Q1': {
+    '>= 3x turnover': 'More than ₹5 Cr',
+    '1.5x - 3x turnover': '₹1 Cr to ₹5 Cr',
+    '< 1.5x turnover': 'Less than ₹1 Cr',
+  },
+};
+
+export function normalizeLegacyCriterionLabel(label?: string | null): string {
+  if (!label) return '';
+  return LEGACY_CRITERION_LABEL_ALIASES[label.trim()] || label;
+}
+
+export function normalizeLegacyOptionLabel(refId: string, label?: string | null): string {
+  if (!label) return '';
+  const cleaned = label.replace(/\s*\([^)]*pts?[^)]*\)\s*$/i, '').trim().toLowerCase();
+  return LEGACY_OPTION_LABEL_ALIASES[refId]?.[cleaned] || label;
+}
+
+export function resolveLegacyAdvanceOptionScore(
+  refId: string,
+  savedScore: number | undefined,
+  selectedOptionLabel?: string | null
+): number | undefined {
+  if (refId === 'M1-Q1' && typeof selectedOptionLabel === 'string' && /100%\s*advance\s*payment/i.test(selectedOptionLabel)) {
+    return 0;
+  }
+  return savedScore;
+}
+
+
 export function formatVerifiedMatchBadge(params: {
   weightedScore?: number | null;
   maxWeight?: number | null;
@@ -298,23 +394,23 @@ export const REQUIRED_EVIDENCE_UPLOAD_HINT =
   'Include related document data matching your company profile and clear supporting terms/values for each criterion.';
 
 export const CRITERION_REQUIRED_DETAILS: Record<string, string> = {
-  'M1-Q1': 'Include related document data matching your company profile and clear payment credit days/terms (e.g., Net 60, Net 30, Net 15, or 100% advance).',
+  'M1-Q1': 'Include related document data matching your company profile and clear payment credit days/terms (e.g., Net 60, Net 30, Net 15, or advance % such as 30% or 100%).',
   'M1-Q2': 'Include related document data showing fixed-price contract validity period (e.g., 12 months) or variable pricing terms.',
-  'M1-Q3': 'Include related document data specifying Incoterms / freight terms (DDP, FOR Destination, or Ex-Works).',
+  'M1-Q3': 'Include related document data specifying Incoterms / freight terms (DDP, FOR Destination (No Door Delivery), or Ex-Works).',
   'M1-Q4': 'Include related document data showing volume/tier discount percentages and qualifying order thresholds.',
   'M2-Q1': 'Include related document data with your BOQ specification compliance statement or deviation sheet.',
   'M2-Q2': 'Include related document data listing equipment/production lines (automated, CNC, robotic, or manual).',
   'M2-Q3': 'Include related document data for in-house R&D/testing lab capabilities and accreditation validity.',
   'M2-Q4': 'Include related document data showing support hours, SLA/response time, on-site/remote scope, and escalation contacts.',
-  'M3-Q1': 'Include related document data showing ISO 9001:2015 certificate number, issuer, scope, and expiry date.',
-  'M3-Q2': 'Include related document data with defect/rejection rate (PPM) history and measurement period.',
+  'M3-Q1': 'Include related document data showing ISO quality management certificate number, issuer, scope, and expiry date.',
+  'M3-Q2': 'Include related document data with defect/rejection rate (% or PPM equivalent) and measurement period.',
   'M3-Q3': 'Include related document data specifying warranty duration (months/years) and coverage terms.',
   'M3-Q4': 'Include related document data detailing batch/lot traceability process (RFID, barcode, or manual logs).',
   'M4-Q1': 'Include related document data showing verified OTIF delivery percentage and reporting period.',
   'M4-Q2': 'Include related document data specifying standard manufacturing/dispatch lead time in days (SLA).',
   'M4-Q3': 'Include related document data showing installed vs. utilized production capacity percentage.',
   'M4-Q4': 'Include related document data for your active Business Continuity / Disaster Recovery plan and last drill date.',
-  'M5-Q1': 'Include related document data showing audited annual turnover amount (INR) and financial year.',
+  'M5-Q1': 'Include related document data showing audited annual turnover amount in INR (₹ Cr / Lakhs) and financial year.',
   'M5-Q2': 'Include related document data showing credit rating agency (CRISIL/ICRA/CARE), grade, and validity date.',
   'M5-Q3': 'Include related document data showing current assets, current liabilities, and current liquidity ratio (FY).',
   'M5-Q4': 'Include related document data containing a signed declaration of active or nil litigation/arbitration/NCLT claims.',
@@ -339,9 +435,7 @@ export function formatComplianceOptionLabel(
   rawScore: number,
   maxWeight: number
 ): string {
-  if (maxWeight === 5) return label;
-  const weighted = (rawScore / 5) * maxWeight;
-  const formatted = weighted === 0 ? '0' : weighted.toFixed(2);
+  const formatted = formatWeightedPoints(rawScore, maxWeight);
   return label.replace(
     /(\([^)]*?\b)\d+(?:\.\d+)?(\s*)pts?(?=\s*(?:[)-]|$))/i,
     `$1${formatted}$2pts`
