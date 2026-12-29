@@ -86,6 +86,12 @@ export interface UploadedEvaluationDocument {
   download_url?: string | null;
 }
 
+export interface SecurityFlagDetail {
+  message: string;
+  document_id: string | null;
+  filename: string | null;
+}
+
 export interface EvaluationAnalysisRun {
   run_id: string;
   rubric_version: string;
@@ -108,6 +114,7 @@ export interface EvaluationAnalysisRun {
   contradiction_count: number;
   conflict_count: number;
   security_flags: string[];
+  security_flag_details?: SecurityFlagDetail[];
   manual_review_required: boolean;
   criteria_results?: CriterionEvidenceResult[];
   evidence?: CriterionEvidenceResult[];
@@ -195,6 +202,60 @@ export function formatVerifiedMatchBadge(params: {
     isAmber,
     tooltip,
   };
+}
+
+export const REQUIRED_EVIDENCE_UPLOAD_HINT =
+  'Each file must include company name/GSTIN matching your vendor profile and clear supporting terms/values for that criterion.';
+
+export const CRITERION_REQUIRED_DETAILS: Record<string, string> = {
+  'M1-Q1': 'Company name/GSTIN + payment credit days/terms (e.g., Net 60, Net 30, Net 15, or advance).',
+  'M1-Q2': 'Company name/GSTIN + fixed-price validity period (e.g., 12 months) or variable pricing terms.',
+  'M1-Q3': 'Company name/GSTIN + Incoterms / freight terms (DDP, FOR Destination, or Ex-Works).',
+  'M1-Q4': 'Company name/GSTIN + volume/tier discount percentages and qualifying order thresholds.',
+  'M2-Q1': 'Company name/GSTIN + BOQ specification compliance statement or deviation sheet.',
+  'M2-Q2': 'Company name/GSTIN + equipment/line list showing automated, CNC, robotic, or manual lines.',
+  'M2-Q3': 'Company name/GSTIN + in-house R&D/testing lab details and NABL/ISO 17025 certificate validity.',
+  'M2-Q4': 'Company name/GSTIN + support hours, SLA/response time, on-site/remote scope, and escalation contacts.',
+  'M3-Q1': 'Company name/GSTIN + ISO 9001:2015 certificate number, issuer, scope, and expiry date.',
+  'M3-Q2': 'Company name/GSTIN + defect/rejection rate (PPM) history and measurement period.',
+  'M3-Q3': 'Company name/GSTIN + warranty duration (months/years) and coverage terms.',
+  'M3-Q4': 'Company name/GSTIN + batch/lot traceability process (RFID, barcode, or manual logs).',
+  'M4-Q1': 'Company name/GSTIN + verified OTIF delivery percentage and reporting period.',
+  'M4-Q2': 'Company name/GSTIN + standard manufacturing/dispatch lead time in days (SLA).',
+  'M4-Q3': 'Company name/GSTIN + installed vs. utilized production capacity percentage.',
+  'M4-Q4': 'Company name/GSTIN + active Business Continuity / Disaster Recovery plan and last drill date.',
+  'M5-Q1': 'Company name/GSTIN + audited annual turnover amount (INR) and financial year.',
+  'M5-Q2': 'Company name/GSTIN + credit rating agency (CRISIL/ICRA/CARE), grade, and validity date.',
+  'M5-Q3': 'Company name/GSTIN + current assets, current liabilities, and current liquidity ratio (FY).',
+  'M5-Q4': 'Company name/GSTIN + signed declaration of active or nil litigation/arbitration/NCLT claims.',
+  'M6-Q1': 'Company name/GSTIN + PAN and statutory registration certificate details.',
+  'M6-Q2': 'Company name/GSTIN + ISO 14001 / ISO 45001 certificate numbers, issuer, and expiry dates.',
+  'M6-Q3': 'Company name/GSTIN + signed Anti-Bribery / Code of Conduct & Ethics policy with date.',
+  'M6-Q4': 'Company name/GSTIN + ISO 27001 certificate or GDPR/DPDP privacy policy and validity date.',
+};
+
+export function getCriterionRequiredDetails(refId: string): string {
+  return CRITERION_REQUIRED_DETAILS[refId] || REQUIRED_EVIDENCE_UPLOAD_HINT;
+}
+
+export function formatRejectionReasonTooltip(matchStatus?: string | null, reasoning?: string | null): string {
+  const label = getEvidenceStatusLabel(matchStatus);
+  const cleanReason = typeof reasoning === 'string' ? reasoning.trim() : '';
+  return cleanReason ? `${label}: ${cleanReason}` : label;
+}
+
+export function formatComplianceOptionLabel(
+  label: string,
+  rawScore: number,
+  maxWeight: number
+): string {
+  if (maxWeight === 5) return label;
+  const weighted = (rawScore / 5) * maxWeight;
+  const formatted = weighted === 0 ? '0' : weighted.toFixed(2);
+  return label.replace(
+    /(\([^)]*?\b)\d+(?:\.\d+)?(\s*)pts?(?=\s*(?:[)-]|$))/i,
+    `$1${formatted}$2pts`
+  );
 }
 
 export function getEvidenceStatusLabel(matchStatus?: string | null): string {

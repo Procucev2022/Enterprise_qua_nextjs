@@ -407,18 +407,70 @@ function verifyQuoteInChunk(quote, chunk) {
   return false;
 }
 
-function detectSecurityFlags(chunks = [], llmFlags = []) {
-  const flags = new Set(Array.isArray(llmFlags) ? llmFlags.filter((f) => typeof f === 'string' && f.trim()).map((f) => f.trim()) : []);
+function detectSecurityFlagEntries(chunks = [], llmFlags = []) {
+  const uniqueDocsMap = new Map();
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    const key = chunk.document_id || chunk.filename || '';
+    if (key && !uniqueDocsMap.has(key)) {
+      uniqueDocsMap.set(key, {
+        document_id: chunk.document_id || null,
+        filename: chunk.filename || null,
+      });
+    }
+  }
+  const uniqueDocs = Array.from(uniqueDocsMap.values());
+  const docsByNameDesc = uniqueDocs
+    .filter((d) => d.filename)
+    .sort((a, b) => String(b.filename).length - String(a.filename).length);
+
+  const byMessage = new Map();
+  const upsertEntry = (message, document_id, filename) => {
+    const cleanMsg = typeof message === 'string' ? message.trim() : '';
+    if (!cleanMsg) return;
+    const existing = byMessage.get(cleanMsg);
+    if (!existing || ((!existing.document_id && !existing.filename) && (document_id || filename))) {
+      byMessage.set(cleanMsg, {
+        message: cleanMsg,
+        document_id: document_id || null,
+        filename: filename || null,
+      });
+    }
+  };
+
+  for (const flag of Array.isArray(llmFlags) ? llmFlags : []) {
+    if (typeof flag !== 'string' || !flag.trim()) continue;
+    const msg = flag.trim();
+    const msgLower = msg.toLowerCase();
+    const matchedDoc = docsByNameDesc.find((d) => msgLower.includes(String(d.filename).toLowerCase()));
+    if (matchedDoc) {
+      upsertEntry(msg, matchedDoc.document_id, matchedDoc.filename);
+    } else if (uniqueDocs.length === 1) {
+      upsertEntry(msg, uniqueDocs[0].document_id, uniqueDocs[0].filename);
+    } else {
+      upsertEntry(msg, null, null);
+    }
+  }
+
   for (const chunk of chunks) {
     const text = String(chunk?.text || '');
     for (const pattern of PROMPT_INJECTION_PATTERNS) {
       const m = pattern.exec(text);
       if (m) {
-        flags.add(`Prompt injection pattern detected in ${chunk.filename} (${chunk.unit_ref}): "${m[0]}"`);
+        upsertEntry(
+          `Prompt injection pattern detected in ${chunk.filename} (${chunk.unit_ref}): "${m[0]}"`,
+          chunk.document_id || null,
+          chunk.filename || null
+        );
       }
     }
   }
-  return Array.from(flags);
+
+  return Array.from(byMessage.values());
+}
+
+function detectSecurityFlags(chunks = [], llmFlags = []) {
+  return detectSecurityFlagEntries(chunks, llmFlags).map((entry) => entry.message);
 }
 
 // ---------------------------------------------------------------------------
@@ -900,8 +952,9 @@ async function runEvaluationPipeline({
     llmPayload = buildDeterministicFallback(rubric, targetedChunks, normalizedTargetContext, fallbackReason, docTypesByDocId);
   }
 
-  // Combine security flags from deterministic scan + LLM output
-  const securityFlags = detectSecurityFlags(chunks, llmPayload.security_flags);
+  // Combine security flags from deterministic scan + LLM output (with per-document attribution)
+  const securityFlagDetails = detectSecurityFlagEntries(chunks, llmPayload.security_flags);
+  const securityFlags = securityFlagDetails.map((entry) => entry.message);
 
   // Combine deterministic identity gate (Stage A) with LLM vendor_identity conservatively
   const llmIdentity = llmPayload.vendor_identity || {};
@@ -1188,6 +1241,7 @@ async function runEvaluationPipeline({
     contradiction_count: scored.contradiction_count,
     conflict_count: scored.conflict_count,
     security_flags: scored.security_flags,
+    security_flag_details: securityFlagDetails,
     manual_review_required: manualReviewRequired,
     criteria_results: scored.criteria_results,
     extracted_facts: extractedFacts,
@@ -1207,6 +1261,7 @@ module.exports = {
   splitLongChunk,
   scoreChunkForModule,
   verifyQuoteInChunk,
+  detectSecurityFlagEntries,
   detectSecurityFlags,
   validateLlmOutput,
   scoreEvaluationRun,
