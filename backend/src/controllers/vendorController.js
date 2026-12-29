@@ -71,13 +71,19 @@ async function resolveBuyerAccountForUser(user) {
   return storeService.getBuyerAccountByEmail(user.email, { user });
 }
 
-async function buildBuyerOwnershipContext(user) {
-  const buyerAccount = await resolveBuyerAccountForUser(user);
-  const resolvedOrgId = await resolveBuyerOrgIdForScope(user, buyerAccount);
+async function buildBuyerOwnershipContext(user, precomputed = {}) {
+  const buyerAccount = precomputed.buyerAccount !== undefined
+    ? precomputed.buyerAccount
+    : await resolveBuyerAccountForUser(user);
+  const resolvedOrgId = precomputed.resolvedOrgId !== undefined
+    ? precomputed.resolvedOrgId
+    : await resolveBuyerOrgIdForScope(user, buyerAccount);
   const buyerScope = buyerScopeIdsFor(user, buyerAccount, resolvedOrgId);
   const buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
-  let canonicalOwnerIds = [];
-  if (typeof buyerDashboardQueries.resolveBuyerScope === 'function') {
+  let canonicalOwnerIds = Array.isArray(precomputed.canonicalScope?.ownerIds)
+    ? precomputed.canonicalScope.ownerIds
+    : [];
+  if (!precomputed.canonicalScope && typeof buyerDashboardQueries.resolveBuyerScope === 'function') {
     try {
       const canonicalScope = await buyerDashboardQueries.resolveBuyerScope(user, '', {
         resolveBuyerAccount: async () => buyerAccount,
@@ -206,6 +212,31 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
   }
 
   return false;
+}
+
+async function resolveOptionalBuyerContext(user, precomputed = {}, condition = true) {
+  if (!condition || !user || user.role !== 'buyer') return null;
+  return buildBuyerOwnershipContext(user, precomputed);
+}
+
+function resolveVendorCanManage(vendor, user, buyerContext = null) {
+  if (!vendor || typeof vendor !== 'object' || !user) return false;
+  if (user.role === 'buyer') {
+    const isNetworkFlagged =
+      ['true', '1'].includes(String(vendor.isProcucevNetwork).toLowerCase()) ||
+      ['false', '0'].includes(String(vendor.isBuyerUploaded).toLowerCase()) ||
+      ['procucev network', 'procucev - ai rec'].includes(String(vendor.vendorCategory || '').trim().toLowerCase());
+    if (isNetworkFlagged) return false;
+  }
+  return checkVendorOwnershipWithContext(user, vendor, buyerContext);
+}
+
+function withVendorCanManage(vendor, user, buyerContext = null) {
+  if (!vendor || typeof vendor !== 'object' || !user) return vendor;
+  return {
+    ...vendor,
+    canManage: resolveVendorCanManage(vendor, user, buyerContext),
+  };
 }
 
 async function checkVendorOwnership(user, vendorOrEmail, precomputedContext = null) {
@@ -828,9 +859,10 @@ async function getVendors(req, res, next) {
 
     const user = req.user;
     let buyerId = null;
+    let buyerAccount = null;
     if (!publicOnly) {
       if (user && user.role === 'buyer') {
-        const buyerAccount = await resolveBuyerAccountForUser(user);
+        buyerAccount = await resolveBuyerAccountForUser(user);
         buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
       } else if (cleanQuery.buyerId) {
         buyerId = cleanQuery.buyerId;
@@ -963,10 +995,16 @@ async function getVendors(req, res, next) {
             limit: pageSize,
             offset: (pageNumber - 1) * pageSize,
           });
+          const buyerContext = await resolveOptionalBuyerContext(user, {
+            buyerAccount: (scope && scope.buyerAccount) || buyerAccount,
+            canonicalScope: scope,
+          });
           return res.json({
             success: true,
             source: 'persisted',
-            data: canonicalPage.rows.map((v) => maskVendorResponseForCaller(v, user, { publicOnly: false })),
+            data: canonicalPage.rows.map((v) =>
+              withVendorCanManage(maskVendorResponseForCaller(v, user, { publicOnly: false }), user, buyerContext)
+            ),
             counts: {
               total: canonicalPage.total,
               activeCount: canonicalPage.activeCount,
@@ -1012,10 +1050,18 @@ async function getVendors(req, res, next) {
           hasNarrowingFilters,
         });
         const filteredRows = (publicOnly || activeOnly) ? rows.filter((v) => !isVendorInactive(v)) : rows;
+        const pageBuyerContext = await resolveOptionalBuyerContext(
+          user,
+          { buyerAccount },
+          !publicOnly && buyerUploadedOnly
+        );
         return res.json({
           success: true,
           source: 'persisted',
-          data: filteredRows.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
+          data: filteredRows.map((v) => {
+            const masked = maskVendorResponseForCaller(v, user, { publicOnly });
+            return pageBuyerContext ? withVendorCanManage(masked, user, pageBuyerContext) : masked;
+          }),
           pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
         });
       } catch (err) {
@@ -1124,6 +1170,11 @@ async function getVendors(req, res, next) {
     if (pincode) {
       vendors = vendors.filter((v) => String(v.pincode || '').replace(/\s+/g, '').startsWith(pincode));
     }
+    const fallbackBuyerContext = await resolveOptionalBuyerContext(
+      user,
+      { buyerAccount },
+      !publicOnly && buyerUploadedOnly
+    );
     if (page !== undefined) {
       const pageNumber = Math.max(1, parseInt(page, 10) || 1);
       const pageSize = Math.min(
@@ -1136,7 +1187,10 @@ async function getVendors(req, res, next) {
       return res.json({
         success: true,
         source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-        data: pageData.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
+        data: pageData.map((v) => {
+          const masked = maskVendorResponseForCaller(v, user, { publicOnly });
+          return fallbackBuyerContext ? withVendorCanManage(masked, user, fallbackBuyerContext) : masked;
+        }),
         pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
       });
     }
@@ -1151,7 +1205,10 @@ async function getVendors(req, res, next) {
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: vendors.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
+      data: vendors.map((v) => {
+        const masked = maskVendorResponseForCaller(v, user, { publicOnly });
+        return fallbackBuyerContext ? withVendorCanManage(masked, user, fallbackBuyerContext) : masked;
+      }),
     });
   } catch (err) {
     logger.error('Error fetching vendors', err, 'VENDOR_CONTROLLER');
@@ -1241,10 +1298,14 @@ async function getVendorById(req, res, next) {
       res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
       res.setHeader('Vary', 'Authorization');
     }
+    const buyerContext = await resolveOptionalBuyerContext(user, {
+      buyerAccount: buyerScopeObj?.buyerAccount,
+      canonicalScope: buyerScopeObj,
+    });
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: maskVendorResponseForCaller(vendor, user),
+      data: withVendorCanManage(maskVendorResponseForCaller(vendor, user), user, buyerContext),
     });
   } catch (err) {
     logger.error(`Error fetching vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
@@ -1289,6 +1350,7 @@ async function createVendor(req, res, next) {
     let body = { ...(req.body || {}) };
     delete body.rfqId;
     let buyerId = null;
+    let buyerAccount = null;
     let addedByBuyerCompany = null;
     // A vendor can only ever register themselves; the identity-DB session
     // email is authoritative, never whatever email the client body claims.
@@ -1319,7 +1381,7 @@ async function createVendor(req, res, next) {
       body.isCmCreated = true;
       clearDummyPanFields(body);
     } else if (req.user.role === 'buyer') {
-      const buyerAccount = await resolveBuyerAccountForUser(req.user);
+      buyerAccount = await resolveBuyerAccountForUser(req.user);
       if (!buyerAccount) {
         return res.status(403).json({
           success: false,
@@ -1491,7 +1553,8 @@ async function createVendor(req, res, next) {
     if (onboarding && onboarding.status && persistedVendor && !persistedVendor.onboardingEmailStatus) {
       persistedVendor.onboardingEmailStatus = onboarding.status;
     }
-    const vendor = withoutTemporaryPassword(persistedVendor);
+    const createBuyerContext = await resolveOptionalBuyerContext(req.user, { buyerAccount });
+    const vendor = withVendorCanManage(withoutTemporaryPassword(persistedVendor), req.user, createBuyerContext);
     let inviteResult = null;
     if (rfqContext.rfq) {
       inviteResult = await storeService.inviteVendorsToRFQ(
@@ -1733,11 +1796,19 @@ async function updateVendor(req, res, next) {
         buyerCompany: buyerAccount?.organizationName || req.user.orgName || 'Buyer',
         metadataHint: req.body || {},
       });
-      return res.json({ success: true, data: withoutTemporaryPassword({ ...fallbackVendor, ...updates }) });
+      const updateBuyerContext = await buildBuyerOwnershipContext(req.user, { buyerAccount, resolvedOrgId });
+      return res.json({
+        success: true,
+        data: withVendorCanManage(withoutTemporaryPassword({ ...fallbackVendor, ...updates }), req.user, updateBuyerContext),
+      });
     }
     logger.info(`Updating vendor ${id}`, { id, updatedFields: Object.keys(updates || {}) }, 'VENDOR_CONTROLLER');
     const updated = await storeService.updateVendorDurably(existing.id, updates);
-    res.json({ success: true, data: withoutTemporaryPassword(updated) });
+    const updateBuyerContext = await resolveOptionalBuyerContext(req.user);
+    res.json({
+      success: true,
+      data: withVendorCanManage(withoutTemporaryPassword(updated), req.user, updateBuyerContext),
+    });
   } catch (err) {
     logger.error(`Error updating vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
     next(err);
@@ -1961,7 +2032,7 @@ async function updateVendorStatus(req, res, next) {
       return res.json({
         success: true,
         message: isActive ? VENDOR_STATUS_MESSAGES.MARKED_ACTIVE_SUCCESS : VENDOR_STATUS_MESSAGES.MARKED_INACTIVE_SUCCESS,
-        data: withoutTemporaryPassword(resolved.vendor),
+        data: withVendorCanManage(withoutTemporaryPassword(resolved.vendor), user, buyerContext),
       });
     }
 
@@ -1984,7 +2055,7 @@ async function updateVendorStatus(req, res, next) {
     return res.json({
       success: true,
       message: isActive ? VENDOR_STATUS_MESSAGES.MARKED_ACTIVE_SUCCESS : VENDOR_STATUS_MESSAGES.MARKED_INACTIVE_SUCCESS,
-      data: withoutTemporaryPassword(updated),
+      data: withVendorCanManage(withoutTemporaryPassword(updated), user, buyerContext),
     });
   } catch (err) {
     logger.error(`Error updating vendor status ${req.params.id}`, err, 'VENDOR_CONTROLLER');
@@ -2052,7 +2123,7 @@ async function bulkUpdateVendorStatus(req, res, next) {
           id,
           promoted: true,
           vendorId: resolved.vendor.id,
-          vendor: withoutTemporaryPassword(resolved.vendor),
+          vendor: withVendorCanManage(withoutTemporaryPassword(resolved.vendor), user, buyerContext),
         };
       }
       const isOwner = user.role === 'buyer'
@@ -2083,7 +2154,7 @@ async function bulkUpdateVendorStatus(req, res, next) {
           id,
           updated: true,
           vendorId: updated.id,
-          vendor: withoutTemporaryPassword(updated),
+          vendor: withVendorCanManage(withoutTemporaryPassword(updated), user, buyerContext),
         };
       }
       return {
@@ -4252,6 +4323,9 @@ module.exports = {
   sanitizePublicVendor,
   checkVendorOwnership,
   checkVendorOwnershipWithContext,
+  buildBuyerOwnershipContext,
+  resolveVendorCanManage,
+  withVendorCanManage,
   resolveFallbackVendorRecord,
   empanelFallbackVendorForEvaluation,
   resolveOrPromoteVendorForStatusChange,

@@ -278,10 +278,15 @@ describe('buyer evaluation summary: full evaluation record', () => {
     expect(screen.queryByText(NOT_EVALUATED)).not.toBeInTheDocument();
   });
 
-  it('lists the first attachments and counts the rest against the list limit', () => {
+  it('lists the first attachments and counts the rest against the list limit on management view', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
     const documents = buildDocuments(14);
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord({ documents })} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord({ documents })} />);
 
     expect(screen.getByText(`Compliance_Doc_${VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT}.pdf`)).toBeInTheDocument();
     expect(screen.queryByText('Compliance_Doc_13.pdf')).not.toBeInTheDocument();
@@ -337,9 +342,14 @@ describe('buyer evaluation summary: criteria matrix', () => {
     expect(screen.getByText('"Confirmed Net 45 days."')).toBeInTheDocument();
   });
 
-  it('lists each pillar with its weight, and marks every score not evaluated when the record has no criteria', () => {
+  it('lists each pillar with its weight, and marks every score not evaluated when the record has no criteria (management view)', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord({ questionBreakdown: [] })} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord({ questionBreakdown: [] })} />);
 
     expect(screen.getByText(SUMMARY.matrixNoScores)).toBeInTheDocument();
     expect(screen.getByText(formatString(SUMMARY.pillarCriteriaName, { name: 'Commercial Terms', weight: 25 }))).toBeInTheDocument();
@@ -355,13 +365,18 @@ describe('buyer evaluation summary: criteria matrix', () => {
     expect(screen.queryByText(formatString(SUMMARY.pillarCriteriaName, { name: 'Commercial Terms', weight: 25 }))).not.toBeInTheDocument();
   });
 
-  it('shows the pillar score as not evaluated when the record has no module scores', () => {
+  it('shows the pillar score as not evaluated when the record has no module scores (management view)', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
     const record = buildRecord({
       questionBreakdown: [],
       moduleScores: undefined as unknown as VendorEvaluationRecord['moduleScores'],
     });
-    render(<VendorEvaluationSummary evaluationRecord={record} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={record} />);
 
     expect(screen.queryByText('24 / 25 pts')).not.toBeInTheDocument();
     expect(screen.queryByText('Fixed price for 12 months.')).not.toBeInTheDocument();
@@ -370,7 +385,12 @@ describe('buyer evaluation summary: criteria matrix', () => {
     expect(screen.getAllByText(NOT_RECORDED).length).toBeGreaterThanOrEqual(6);
   });
 
-  it('shows each criterion with a missing reference, text or score as not recorded or not evaluated', () => {
+  it('shows each criterion with a missing reference, text or score as not recorded or not evaluated (management view)', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
     const sparse = {
       refId: '',
@@ -383,14 +403,19 @@ describe('buyer evaluation summary: criteria matrix', () => {
       weightedScore: undefined,
       remarks: '   ',
     } as unknown as QuestionEvaluationItem;
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord({ questionBreakdown: [sparse] })} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord({ questionBreakdown: [sparse] })} />);
 
     expect(screen.getAllByText(NOT_RECORDED).length).toBeGreaterThanOrEqual(3);
     // Two score cells on the sparse criterion, plus one attachment status for each of M2 to M6 (no criteria).
     expect(screen.getAllByText(NOT_EVALUATED)).toHaveLength(7);
   });
 
-  it('summarises each pillar\'s attachments from the criteria the record holds', () => {
+  it('summarises each pillar\'s attachments from the criteria the record holds (management view)', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
     const questions: QuestionEvaluationItem[] = [
       { ...QUESTIONS[0], refId: 'M1-Q1', attachmentName: 'a.pdf', attachmentVerified: true },
@@ -398,7 +423,7 @@ describe('buyer evaluation summary: criteria matrix', () => {
       { ...QUESTIONS[1], refId: 'M2-Q1', attachmentName: '', attachmentVerified: false },
       { ...QUESTIONS[2], refId: 'M3-Q1', attachmentName: 'c.pdf', attachmentVerified: true },
     ];
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord({ questionBreakdown: questions })} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord({ questionBreakdown: questions })} />);
 
     expect(screen.getByText(formatString(SUMMARY.attachmentsUploaded, { uploaded: 2, total: 2 }))).toBeInTheDocument();
     expect(screen.getByText(formatString(SUMMARY.attachmentsVerified, { verified: 1, uploaded: 2 }))).toBeInTheDocument();
@@ -494,18 +519,28 @@ describe('buyer evaluation summary: values not on record', () => {
     expect(screen.getByText('94%')).toBeInTheDocument();
   });
 
-  it('shows the document area as empty when the record holds no attachments', () => {
+  it('shows the document area as empty when the record holds no attachments on management view', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord({ documents: [] })} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord({ documents: [] })} />);
 
     expect(screen.getAllByText(SUMMARY.documentsEmptyTitle)).toHaveLength(2);
     expect(screen.getByText(SUMMARY.documentsEmptyBody)).toBeInTheDocument();
   });
 
-  it('shows not recorded for attachment fields the record leaves blank', () => {
+  it('shows not recorded for attachment fields the record leaves blank on management view', () => {
+    mockedFetchEval360.mockResolvedValue({
+      records: [],
+      summary: { totalRequests: 0, completedCount: 0, pendingCount: 0, totalDocuments: 0, totalEvaluated: 0, totalPending: 0 } as any,
+    });
+    mockedFetchAllVendors.mockResolvedValue({ vendors: [], total: 0 } as any);
     mockStore();
     const blank = { id: 'doc-blank', name: '', type: '', uploadDate: '', verified: false, status: '' } as unknown as VendorEvaluationDocument;
-    render(<VendorEvaluationSummary evaluationRecord={buildRecord({ documents: [blank] })} />);
+    render(<VendorEvaluationSummary portalMode="management" evaluationRecord={buildRecord({ documents: [blank] })} />);
 
     expect(screen.getAllByText(NOT_RECORDED).length).toBeGreaterThanOrEqual(4);
   });
@@ -2134,9 +2169,13 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       });
 
       render(<VendorEvaluationSummary evaluationRecord={evalWithEvidence} />);
+      expect(screen.queryByText(/Mandatory File Attachments Audit Status/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/No compliance attachment is recorded for this supplier/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(SUMMARY.colPillarAttachments)).not.toBeInTheDocument();
       expect(screen.queryByText(/Required Mandatory Attachment/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/mandatory verified attachments/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Download/i })).not.toBeInTheDocument();
+      expect(document.querySelector('a[download]')).toBeNull();
       expect(screen.getByText('Individual question scores and AI auditor justification remarks.')).toBeInTheDocument();
 
       const viewBtns = screen.getAllByRole('button', { name: /^View$/i });
@@ -2175,6 +2214,8 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       });
       render(<VendorEvaluationSummary portalMode="management" evaluationRecord={evalMgmt} />);
       expect(screen.getByText(/Required Mandatory Attachment/i)).toBeInTheDocument();
+      expect(screen.getByText(/Mandatory File Attachments Audit Status/i)).toBeInTheDocument();
+      expect(screen.getByText(SUMMARY.colPillarAttachments)).toBeInTheDocument();
     });
   });
 });

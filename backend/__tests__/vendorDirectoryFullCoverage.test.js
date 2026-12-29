@@ -3677,5 +3677,333 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       );
       expect(crossTenantRes.status).toHaveBeenCalledWith(403);
     });
+
+    it('attaches canManage from checkVendorOwnershipWithContext across bootstrap, canonical GET, and PATCH status endpoints', async () => {
+      const buyerDashboardQueries = require('../src/db/buyerDashboardQueries');
+      const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+      const primaryBuyerAccount = {
+        id: '229ece9a-db70-4ef7-8768-36563de3d334',
+        corporateEmail: 'sudheer.kangala@procucev.com',
+        organizationName: 'Procucev',
+        organizationId: 'c627c89f-9784-4ccc-b8cd-bc965fcdc9f6',
+      };
+      const siblingBuyerAccount = {
+        id: 'sibling-buyer-acc-777',
+        corporateEmail: 'sudheer.kangala@procucev.com',
+        organizationName: 'Procucev',
+        organizationId: 'c627c89f-9784-4ccc-b8cd-bc965fcdc9f6',
+      };
+      const sudheerUser = {
+        role: 'buyer',
+        sub: '41ace983-be77-41cb-b9ec-b393e9329b73',
+        id: '41ace983-be77-41cb-b9ec-b393e9329b73',
+        email: 'sudheer.kangala@procucev.com',
+        orgId: 'c627c89f-9784-4ccc-b8cd-bc965fcdc9f6',
+        orgName: 'Procucev',
+        mobile: '+918247722944',
+      };
+
+      const crossTenantAccount = {
+        id: '96cf8f9b-f1bc-4a4d-9829-0efa014d9a1b',
+        corporateEmail: 'veerababuv2002@gmail.com',
+        organizationName: 'Veera&Chandan Solutions',
+        organizationId: 'cee15d12-dc9e-415a-b399-3af3be284658',
+      };
+      const crossTenantUser = {
+        role: 'buyer',
+        sub: crossTenantAccount.id,
+        id: crossTenantAccount.id,
+        email: 'veerababuv2002@gmail.com',
+        orgId: crossTenantAccount.organizationId,
+        orgName: crossTenantAccount.organizationName,
+        mobile: '+918984483769',
+      };
+
+      // 1. Unpromoted vendor_master_records row (with organizationId)
+      const unpromotedMasterRow = {
+        id: 'v-master-vmr-cde',
+        masterRecordId: 'vmr-cde',
+        name: 'cde',
+        email: 'cde@procucev.com',
+        source: 'vendor_master_ingestion',
+        status: 'NOT EVALUATED',
+        isActive: true,
+        disabled: false,
+        organizationId: primaryBuyerAccount.organizationId,
+        buyerId: primaryBuyerAccount.id,
+        buyerAccountId: primaryBuyerAccount.id,
+        buyerEmail: sudheerUser.email,
+        addedByBuyerCompany: 'Procucev',
+      };
+      // 2. vendors row with buyer_accounts.id (and NO organizationId) matching resolveBuyerScope
+      const buyerOwnedVendorNoOrg = {
+        id: 'v-srinu-solutions',
+        name: 'Srinu solutions',
+        email: 'procucev1@gmail.com',
+        source: 'buyer_manual',
+        status: 'PENDING EVALUATION',
+        isActive: true,
+        disabled: false,
+        buyerId: primaryBuyerAccount.id,
+        buyerAccountId: primaryBuyerAccount.id,
+        organizationId: null,
+        buyerEmail: sudheerUser.email,
+        addedByBuyerCompany: 'Procucev',
+      };
+      // 3. vendors row owned by a sibling buyer_accounts.id inside resolveBuyerScope (no organizationId)
+      const siblingOwnedVendor = {
+        id: 'v-sibling-owned',
+        name: 'Sibling Account Supplier',
+        email: 'sibling-sup@procucev.com',
+        source: 'historical_purchase_dump',
+        status: 'NOT EVALUATED',
+        isActive: true,
+        disabled: false,
+        buyerId: siblingBuyerAccount.id,
+        buyerAccountId: siblingBuyerAccount.id,
+        organizationId: null,
+        buyerEmail: sudheerUser.email,
+        addedByBuyerCompany: 'Procucev',
+      };
+      // 4. Orphaned user-... ID row (must get canManage: false & 403)
+      const orphanedUserVendor = {
+        id: 'v-orphaned-user-1',
+        name: 'Orphaned User Vendor',
+        email: 'orphan-user@procucev.com',
+        source: 'historical_purchase_dump',
+        status: 'NOT EVALUATED',
+        isActive: true,
+        disabled: false,
+        buyerId: 'user-sudheer-legacy-001',
+        buyerAccountId: 'user-sudheer-legacy-001',
+        organizationId: null,
+        buyerEmail: sudheerUser.email,
+        addedByBuyerCompany: 'Procucev',
+      };
+      // 5. Network vendor
+      const networkVendor = {
+        id: 'v-net-public-1',
+        name: 'Public Network Supplier',
+        email: 'public@network.test',
+        source: 'procucev_network',
+        isProcucevNetwork: true,
+        isBuyerUploaded: false,
+      };
+      // 6. Cross-tenant vendor sharing email (Veera solutions pvt ltd vs Veera&Chandan Solutions)
+      const veeraOwnedVendor = {
+        id: 'v-veera-owned-1',
+        name: 'Veera Only Supplier',
+        email: 'veera-sup@test.com',
+        source: 'historical_purchase_dump',
+        status: 'NOT EVALUATED',
+        isActive: true,
+        disabled: false,
+        buyerId: '9c255580-f0ae-43db-9bd5-f9f78fbab9c8',
+        buyerAccountId: '9c255580-f0ae-43db-9bd5-f9f78fbab9c8',
+        organizationId: 'a4749f35-84ba-4699-b618-a84b19fd97d9',
+        buyerEmail: 'veerababuv2002@gmail.com',
+        addedByBuyerCompany: 'Veera solutions pvt ltd',
+      };
+
+      jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockImplementation(async (usr) => {
+        if (usr?.orgId === crossTenantAccount.organizationId) return crossTenantAccount;
+        return primaryBuyerAccount;
+      });
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockImplementation(async (_email, opts) => {
+        if (opts?.user?.orgId === crossTenantAccount.organizationId) return crossTenantAccount;
+        return primaryBuyerAccount;
+      });
+      jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockImplementation(async (email) => {
+        if (String(email || '').toLowerCase() === 'veerababuv2002@gmail.com') {
+          return [
+            {
+              id: '9c255580-f0ae-43db-9bd5-f9f78fbab9c8',
+              corporateEmail: 'veerababuv2002@gmail.com',
+              organizationName: 'Veera solutions pvt ltd',
+              organizationId: 'a4749f35-84ba-4699-b618-a84b19fd97d9',
+              mobileNumber: '+919381877013',
+            },
+            { ...crossTenantAccount, mobileNumber: '+918984483769' },
+          ];
+        }
+        return [primaryBuyerAccount, siblingBuyerAccount];
+      });
+      jest.spyOn(vendorUploadHistoryQueries, 'listRecentUploadRecordEmails').mockResolvedValue([]);
+
+      jest.spyOn(storeService, 'getBootstrapData').mockResolvedValue({
+        buyerAccounts: [primaryBuyerAccount],
+        activeBuyerAccount: primaryBuyerAccount,
+        vendors: [networkVendor],
+        evaluations: [],
+        auditLogs: [],
+      });
+
+      jest.spyOn(buyerDashboardQueries, 'getCanonicalBuyerUploadedVendorsPageFromDB').mockImplementation(async (scope) => {
+        if (scope?.orgIds?.includes(crossTenantAccount.organizationId)) {
+          return { rows: [veeraOwnedVendor], total: 1, activeCount: 1, inactiveCount: 0 };
+        }
+        return {
+          rows: [unpromotedMasterRow, buyerOwnedVendorNoOrg, siblingOwnedVendor, orphanedUserVendor],
+          total: 4,
+          activeCount: 4,
+          inactiveCount: 0,
+        };
+      });
+
+      // Verify /api/bootstrap attaches exact canManage booleans
+      const bootRes = mockRes();
+      const bootNext = jest.fn();
+      await bootstrapController.getBootstrap({ user: sudheerUser, query: {} }, bootRes, bootNext);
+      expect(bootNext).not.toHaveBeenCalled();
+      expect(bootRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+      const bootPayload = bootRes.json.mock.calls[0][0];
+      const byId = Object.fromEntries(bootPayload.data.vendors.map((v) => [v.id, v]));
+      expect(byId[unpromotedMasterRow.id].canManage).toBe(true);
+      expect(byId[buyerOwnedVendorNoOrg.id].canManage).toBe(true);
+      expect(byId[siblingOwnedVendor.id].canManage).toBe(true);
+      expect(byId[orphanedUserVendor.id].canManage).toBe(false);
+      expect(byId[networkVendor.id].canManage).toBe(false);
+
+      // Cross-tenant same-email buyer (Veera&Chandan Solutions) receives canManage: false
+      const crossBootRes = mockRes();
+      const crossBootNext = jest.fn();
+      await bootstrapController.getBootstrap({ user: crossTenantUser, query: {} }, crossBootRes, crossBootNext);
+      expect(crossBootNext).not.toHaveBeenCalled();
+      expect(crossBootRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+      const crossBootPayload = crossBootRes.json.mock.calls[0][0];
+      const crossById = Object.fromEntries(crossBootPayload.data.vendors.map((v) => [v.id, v]));
+      expect(crossById[veeraOwnedVendor.id].canManage).toBe(false);
+
+      // Verify GET /api/vendors/:id also returns canManage: true for buyer_accounts.id row
+      const vendorLookupMap = {
+        [buyerOwnedVendorNoOrg.id]: { ...buyerOwnedVendorNoOrg },
+        [siblingOwnedVendor.id]: { ...siblingOwnedVendor },
+        [orphanedUserVendor.id]: { ...orphanedUserVendor },
+        [veeraOwnedVendor.id]: { ...veeraOwnedVendor },
+      };
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementation(async (id) => vendorLookupMap[id] || null);
+      jest.spyOn(storeService, 'updateVendorDurably').mockImplementation(async (id, updates) => {
+        vendorLookupMap[id] = { ...vendorLookupMap[id], ...updates };
+        return vendorLookupMap[id];
+      });
+
+      const getRes = mockRes();
+      await vendorController.getVendorById(
+        { params: { id: buyerOwnedVendorNoOrg.id }, user: sudheerUser, query: {} },
+        getRes,
+        jest.fn()
+      );
+      expect(getRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          data: expect.objectContaining({ id: buyerOwnedVendorNoOrg.id, canManage: true }),
+        })
+      );
+
+      // Verify PATCH /api/vendors/:id/status returns 200 both ways for buyer_accounts.id & sibling buyer_accounts.id
+      for (const ownedId of [buyerOwnedVendorNoOrg.id, siblingOwnedVendor.id]) {
+        const offRes = mockRes();
+        await vendorController.updateVendorStatus(
+          { params: { id: ownedId }, user: sudheerUser, body: { isActive: false } },
+          offRes,
+          jest.fn()
+        );
+        expect(offRes.status).not.toHaveBeenCalled();
+        expect(offRes.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            success: true,
+            data: expect.objectContaining({ id: ownedId, isActive: false, status: 'INACTIVE', canManage: true }),
+          })
+        );
+
+        const onRes = mockRes();
+        await vendorController.updateVendorStatus(
+          { params: { id: ownedId }, user: sudheerUser, body: { isActive: true } },
+          onRes,
+          jest.fn()
+        );
+        expect(onRes.status).not.toHaveBeenCalled();
+        expect(onRes.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            success: true,
+            data: expect.objectContaining({ id: ownedId, isActive: true, canManage: true }),
+          })
+        );
+      }
+
+      // Verify PATCH /api/vendors/:id/status returns 403 for orphaned user-... row and cross-tenant org
+      const orphanPatchRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: orphanedUserVendor.id }, user: sudheerUser, body: { isActive: false } },
+        orphanPatchRes,
+        jest.fn()
+      );
+      expect(orphanPatchRes.status).toHaveBeenCalledWith(403);
+
+      const crossPatchRes = mockRes();
+      await vendorController.updateVendorStatus(
+        { params: { id: veeraOwnedVendor.id }, user: crossTenantUser, body: { isActive: false } },
+        crossPatchRes,
+        jest.fn()
+      );
+      expect(crossPatchRes.status).toHaveBeenCalledWith(403);
+
+      // Verify helper edge cases and canonical/in-memory getVendors with buyerUploadedOnly=true
+      expect(vendorController.resolveVendorCanManage(null, sudheerUser)).toBe(false);
+      expect(vendorController.withVendorCanManage(null, sudheerUser)).toBeNull();
+      expect(vendorController.resolveVendorCanManage({ ...buyerOwnedVendorNoOrg, isBuyerUploaded: 'false' }, sudheerUser)).toBe(false);
+      expect(vendorController.resolveVendorCanManage({ ...buyerOwnedVendorNoOrg, vendorCategory: 'Procucev Network' }, sudheerUser)).toBe(false);
+
+      // Canonical paginated GET /api/vendors?buyerUploadedOnly=true&page=1 attaches canManage
+      const canonicalListRes = mockRes();
+      await vendorController.getVendors(
+        { user: sudheerUser, query: { buyerUploadedOnly: 'true', page: '1', pageSize: '10' } },
+        canonicalListRes,
+        jest.fn()
+      );
+      const canonicalListPayload = canonicalListRes.json.mock.calls[0][0];
+      expect(canonicalListPayload.success).toBe(true);
+      const canonicalMap = Object.fromEntries(canonicalListPayload.data.map((v) => [v.id, v]));
+      expect(canonicalMap[buyerOwnedVendorNoOrg.id].canManage).toBe(true);
+      expect(canonicalMap[orphanedUserVendor.id].canManage).toBe(false);
+
+      // Non-canonical DB paginated GET /api/vendors?buyerUploadedOnly=true&page=1&state=Karnataka attaches canManage
+      const pageDbSpy = jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockResolvedValueOnce({
+        rows: [buyerOwnedVendorNoOrg, orphanedUserVendor],
+        total: 2,
+      });
+      const dbPageRes = mockRes();
+      await vendorController.getVendors(
+        { user: sudheerUser, query: { buyerUploadedOnly: 'true', page: '1', pageSize: '10', state: 'Karnataka' } },
+        dbPageRes,
+        jest.fn()
+      );
+      expect(pageDbSpy).toHaveBeenCalled();
+      const dbPageData = dbPageRes.json.mock.calls[0][0].data;
+      expect(dbPageData.find((v) => v.id === buyerOwnedVendorNoOrg.id).canManage).toBe(true);
+      expect(dbPageData.find((v) => v.id === orphanedUserVendor.id).canManage).toBe(false);
+
+      // In-memory paginated & unpaginated GET /api/vendors?buyerUploadedOnly=true when pool.hasStorage() is false
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      jest.spyOn(storeService, 'getVendors').mockResolvedValue([buyerOwnedVendorNoOrg, orphanedUserVendor]);
+      const memPageRes = mockRes();
+      await vendorController.getVendors(
+        { user: sudheerUser, query: { buyerUploadedOnly: 'true', page: '1', pageSize: '10' } },
+        memPageRes,
+        jest.fn()
+      );
+      expect(memPageRes.json.mock.calls[0][0].data.find((v) => v.id === buyerOwnedVendorNoOrg.id).canManage).toBe(true);
+      expect(memPageRes.json.mock.calls[0][0].data.find((v) => v.id === orphanedUserVendor.id).canManage).toBe(false);
+
+      const memFullRes = mockRes();
+      await vendorController.getVendors(
+        { user: sudheerUser, query: { buyerUploadedOnly: 'true' } },
+        memFullRes,
+        jest.fn()
+      );
+      expect(memFullRes.json.mock.calls[0][0].data.find((v) => v.id === buyerOwnedVendorNoOrg.id).canManage).toBe(true);
+    });
   });
 });
