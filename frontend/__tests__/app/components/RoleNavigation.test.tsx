@@ -52,6 +52,12 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     render(<RoleNavigation onLogout={mockOnLogout} />);
 
     const rail = screen.getByRole('complementary', { name: NAV.navLandmarkLabel });
+    expect(rail.className).toContain('fixed');
+    expect(rail.className).toContain('top-16');
+    expect(rail.className).toContain('bottom-0');
+    expect(rail.className).toContain('z-30');
+    expect(rail.className).not.toContain('lg:sticky');
+    expect(rail.className).not.toContain('z-50');
     expect(rail.className).toContain(SIDEBAR_LAYOUT.STICKY_OFFSET_CLASS);
     expect(rail.className).toContain(SIDEBAR_LAYOUT.HEIGHT_CLASS);
     expect(rail.className).toContain(SIDEBAR_LAYOUT.WIDTH_CLASS);

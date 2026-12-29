@@ -920,7 +920,7 @@ describe('Header Session Timer and Auto Logout', () => {
     jest.useRealTimers();
   });
 
-  it('pins the header to the viewport top with non-collapsing logo and horizontal scroll wrapper', () => {
+  it('pins the header to the viewport top with opaque bg, pinned logo slot, and scrollable right controls track', () => {
     (storeModule.useApp as jest.Mock).mockReturnValue({
       isLoggedIn: true,
       currentRole: 'vendor',
@@ -945,18 +945,34 @@ describe('Header Session Timer and Auto Logout', () => {
     expect(header.className).toContain('right-0');
     expect(header.className).toContain('z-50');
     expect(header.className).toContain('h-16');
+    expect(header.className).toContain('bg-white');
+    expect(header.className).not.toContain('bg-white/95');
+    expect(header.className).not.toContain('backdrop-blur-xl');
 
-    const scrollWrapper = header.firstElementChild as HTMLElement;
-    expect(scrollWrapper.className).toContain('overflow-x-auto');
-    expect(scrollWrapper.className).toContain('overflow-y-hidden');
+    const innerRow = header.firstElementChild as HTMLElement;
+    const logoSlot = innerRow.children[0] as HTMLElement;
+    const scrollTrack = innerRow.children[1] as HTMLElement;
 
-    const logoContainer = screen.getByText('QUA AI 2.0').parentElement as HTMLElement;
-    expect(logoContainer.className).toContain('shrink-0');
-    expect(logoContainer.className).toContain('min-w-max');
+    // Logo sits in a non-scrolling shrink-0 slot completely outside the horizontal scroll track
+    expect(logoSlot.className).toContain('shrink-0');
+    expect(logoSlot.className).toContain('min-w-max');
+    const procucevLogo = screen.getByAltText('Procucev Logo');
+    expect(logoSlot.contains(procucevLogo)).toBe(true);
+    expect(scrollTrack.contains(procucevLogo)).toBe(false);
+    expect(procucevLogo.className).toContain('h-8');
+    expect(procucevLogo.className).toContain('sm:h-9');
+
+    // Right controls (starting with QUA AI 2.0) scroll horizontally without clipping the logo
+    expect(scrollTrack.className).toContain('overflow-x-auto');
+    expect(scrollTrack.className).toContain('overflow-y-hidden');
+    expect(scrollTrack.contains(screen.getByText('QUA AI 2.0'))).toBe(true);
 
     fireEvent.click(screen.getByTitle('Signed-in account details'));
     const popoverText = screen.getByText('Organization:');
-    expect(scrollWrapper.contains(popoverText)).toBe(false);
+    expect(scrollTrack.contains(popoverText)).toBe(false);
+    const popover = popoverText.closest('.fixed') as HTMLElement;
+    expect(popover).not.toBeNull();
+    expect(popover.className).toContain('z-[60]');
     fireEvent.mouseDown(popoverText);
     expect(screen.getByText('Organization:')).toBeInTheDocument();
     fireEvent.mouseDown(document.body);

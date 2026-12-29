@@ -1639,7 +1639,7 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     if (rfqLinks.length > 0) fireEvent.click(rfqLinks[0]);
   });
 
-  test('removes page header text, defaults to 10 rows per page, and uses fluid table-fixed layout without sticky Action', async () => {
+  test('removes page header text, defaults to 10 rows per page, and keeps single-line non-wrapping table rows with horizontal zoom scroll', async () => {
     const twelveFixtures: RFQFixture[] = Array.from({ length: 12 }, (_, i) => ({
       id: `rfq-def-${i + 1}`,
       rfqNumber: `RFQ-DEF-${i + 1}`,
@@ -1660,11 +1660,21 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     expect(screen.getByRole('combobox', { name: /Rows per page/i })).toHaveValue('10');
 
     const table = screen.getByRole('table');
-    expect(table.className).toContain('table-fixed');
+    expect(table.className).not.toContain('table-fixed');
     expect(table.className).toContain('w-full');
-    expect(table.parentElement?.className).not.toContain('overflow-x-auto');
+    expect(table.parentElement?.className).toContain('overflow-x-auto');
+
+    screen.getAllByRole('columnheader').forEach((headerCell) => {
+      expect(headerCell.className).toContain('whitespace-nowrap');
+    });
     const actionHeader = screen.getByRole('columnheader', { name: /^Action$/i });
     expect(actionHeader.className).not.toContain('sticky');
+
+    const viewButtons = screen.getAllByRole('button', { name: 'View Details' });
+    const actionTrack = viewButtons[0].parentElement as HTMLElement;
+    expect(actionTrack.className).toContain('flex-nowrap');
+    expect(actionTrack.className).not.toContain('flex-wrap');
+    expect(actionTrack.className).toContain('whitespace-nowrap');
   });
 
   test('filters opportunities by status dropdown', async () => {

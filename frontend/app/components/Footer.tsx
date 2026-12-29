@@ -11,8 +11,14 @@ export default function Footer() {
     return null;
   }
 
+  const hasSidebar = /^\/(buyer|vendor|category-manager|admin)(\/|$)/.test(pathname || '');
+
   return (
-    <footer className="w-full bg-white dark:bg-[#0b0f19] border-t border-slate-200 dark:border-slate-800 py-2.5 text-[11px] text-slate-600 dark:text-slate-400">
+    <footer
+      className={`w-full bg-white dark:bg-[#0b0f19] border-t border-slate-200 dark:border-slate-800 py-2.5 text-[11px] text-slate-600 dark:text-slate-400 ${
+        hasSidebar ? 'lg:pl-[262px]' : ''
+      }`}
+    >
       <div className="max-w-[1280px] mx-auto px-5 sm:px-6 lg:px-10 xl:px-16 flex flex-col sm:flex-row items-center justify-between gap-2">
         <div>
           <span className="font-extrabold text-slate-800 dark:text-slate-200 tracking-tight">

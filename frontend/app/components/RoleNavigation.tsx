@@ -189,14 +189,14 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
           type="button"
           aria-label={NAV.dismissOverlay}
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-sm animate-fade-in"
+          className="lg:hidden fixed inset-x-0 top-16 bottom-0 z-20 bg-slate-900/50 backdrop-blur-sm animate-fade-in"
         />
       )}
 
-      {/* ── Flush Full-Height Module Rail ── */}
+      {/* ── Flush Full-Height Module Rail (strictly anchored below fixed h-16 header) ── */}
       <aside
         aria-label={NAV.navLandmarkLabel}
-        className={`fixed lg:sticky top-0 ${SIDEBAR_LAYOUT.STICKY_OFFSET_CLASS} left-0 z-50 h-full ${
+        className={`fixed top-16 bottom-0 ${SIDEBAR_LAYOUT.STICKY_OFFSET_CLASS} left-0 z-30 ${
           SIDEBAR_LAYOUT.HEIGHT_CLASS
         } w-[262px] ${
           SIDEBAR_LAYOUT.WIDTH_CLASS
