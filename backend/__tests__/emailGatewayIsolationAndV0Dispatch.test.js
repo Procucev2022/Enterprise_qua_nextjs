@@ -141,7 +141,7 @@ describe('Email Gateway Mailbox Isolation, Vendor Protection & V0 Quote Dispatch
       });
       const onboardSpy = jest.spyOn(mailerService, 'sendBuyerOnboardingWithRfqEmail').mockResolvedValue({ sent: true });
       jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: true });
-      jest.spyOn(identityQueries, 'insertBuyerAccount').mockResolvedValue({
+      const insertBuyerSpy = jest.spyOn(identityQueries, 'insertBuyerAccount').mockResolvedValue({
         created: true,
         user: { id: 'buyer-new-rfq', orgId: 'org-new-rfq', role: 'buyer' },
       });
@@ -155,6 +155,10 @@ describe('Email Gateway Mailbox Isolation, Vendor Protection & V0 Quote Dispatch
 
       const outcome = await emailGatewayService.processMessage(eml, BUYER_CONFIG);
       expect(outcome.status).toBe(INGESTION_OUTCOME.INGESTED);
+      expect(insertBuyerSpy).toHaveBeenCalledWith(expect.objectContaining({
+        email: 'procurement@newclient.in',
+        isolateOrganization: true,
+      }));
       expect(storeService.buyerAccounts.some((b) => b.corporateEmail === 'procurement@newclient.in')).toBe(true);
       expect(storeService.rfqs).toHaveLength(1);
       expect(onboardSpy).toHaveBeenCalledTimes(1);

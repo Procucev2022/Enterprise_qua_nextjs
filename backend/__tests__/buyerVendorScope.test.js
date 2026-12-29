@@ -6,9 +6,9 @@ describe('buyerScopeIdsFor', () => {
     expect(buyerScopeIdsFor(undefined, null)).toEqual([]);
   });
 
-  test('lists the buyer account identifiers first, then the sign-in identifiers, in roster order', () => {
+  test('lists the buyer account identifiers first, then the sign-in identifiers, omitting stale JWT orgIds when the account has organizationId', () => {
     const ids = buyerScopeIdsFor(
-      { sub: 'sub-1', id: 'user-1', email: 'buyer@acme.test', orgId: 'org-user-9' },
+      { sub: 'sub-1', id: 'user-1', email: 'buyer@acme.test', orgId: 'org-stale-jwt', organizationId: 'org-stale-jwt-2' },
       { id: 'buyer-acc-1', corporateEmail: 'procurement@acme.test', organizationId: 'org-acc-9' }
     );
 
@@ -19,7 +19,24 @@ describe('buyerScopeIdsFor', () => {
       'sub-1',
       'user-1',
       'buyer@acme.test',
-      'org-user-9',
+    ]);
+  });
+
+  test('falls back to user orgId and organizationId when the buyer account has no organizationId', () => {
+    const ids = buyerScopeIdsFor(
+      { sub: 'sub-1', email: 'buyer@acme.test', orgId: 'org-user-1', organizationId: 'org-user-2' },
+      { id: 'buyer-acc-1', corporateEmail: 'procurement@acme.test', organizationId: null },
+      'org-extra-3'
+    );
+
+    expect(ids).toEqual([
+      'buyer-acc-1',
+      'procurement@acme.test',
+      'sub-1',
+      'buyer@acme.test',
+      'org-user-1',
+      'org-user-2',
+      'org-extra-3',
     ]);
   });
 
@@ -33,6 +50,6 @@ describe('buyerScopeIdsFor', () => {
       { id: 'buyer-acc-1', organizationId: 'org-claim-1' },
       'org-extra-2'
     );
-    expect(ids).toEqual(['buyer-acc-1', 'org-claim-1', 'sub-1', 'buyer@acme.test', 'org-claim-1', 'org-extra-2']);
+    expect(ids).toEqual(['buyer-acc-1', 'org-claim-1', 'sub-1', 'buyer@acme.test', 'org-extra-2']);
   });
 });

@@ -106,6 +106,52 @@ describe('buyerDashboardQueries unit tests', () => {
     expect(scope.orgNames).toEqual(expect.arrayContaining(['acme corp', 'acme corp india']));
   });
 
+  test('resolveBuyerScope ignores stale JWT orgId when persisted buyerAccount carries a different organizationId', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    const scope = await resolveBuyerScope(
+      {
+        role: 'buyer',
+        email: 'muralinaga826@gmail.com',
+        sub: 'user-murali',
+        orgId: 'org-sudheer-stale-jwt',
+        organizationId: 'org-sudheer-stale-jwt',
+      },
+      '',
+      {
+        resolveBuyerAccount: async () => ({
+          id: 'user-murali',
+          organizationId: 'org-murali-isolated',
+          organizationName: 'procucev',
+          corporateEmail: 'muralinaga826@gmail.com',
+          userId: 'user-murali',
+        }),
+      }
+    );
+
+    expect(scope.orgIds).toEqual(['org-murali-isolated']);
+    expect(scope.ownerIds).not.toContain('org-sudheer-stale-jwt');
+
+    // Falls back to JWT orgId when the buyer account carries no organizationId
+    const fallbackScope = await resolveBuyerScope(
+      {
+        role: 'buyer',
+        email: 'legacy@acme.com',
+        sub: 'user-legacy',
+        orgId: 'org-legacy-jwt',
+      },
+      '',
+      {
+        resolveBuyerAccount: async () => ({
+          id: 'user-legacy',
+          organizationId: null,
+          organizationName: 'Legacy Co',
+          corporateEmail: 'legacy@acme.com',
+        }),
+      }
+    );
+    expect(fallbackScope.orgIds).toEqual(['org-legacy-jwt']);
+  });
+
   test('resolveBuyerScope survives sibling buyer account lookup failures', async () => {
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
     jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockRejectedValue(new Error('lookup timeout'));

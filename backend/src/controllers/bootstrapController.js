@@ -376,8 +376,7 @@ async function getBootstrap(req, res, next) {
       ...candidateBuyerIds,
       resolvedBuyerAccount?.organizationId,
       resolvedBuyerAccount?.organizationName,
-      user?.orgId,
-      user?.organizationId,
+      ...(resolvedBuyerAccount?.organizationId ? [] : [user?.orgId, user?.organizationId]),
       user?.orgName,
     ]
       .filter(Boolean)

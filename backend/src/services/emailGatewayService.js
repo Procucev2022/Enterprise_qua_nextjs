@@ -1392,6 +1392,7 @@ async function getOrCreateBuyerAccount(email, { isStrictBuyerMailbox = false } =
         verificationStatus: 'PENDING_ONBOARDING',
         createdBy: 'email-gateway-autonomous',
         sourceType: 'Email',
+        isolateOrganization: true,
       });
     } catch (dbErr) {
       logger.error('Failed to create identity user for unregistered buyer', {
