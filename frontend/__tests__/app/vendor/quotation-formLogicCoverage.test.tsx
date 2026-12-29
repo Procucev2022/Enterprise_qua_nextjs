@@ -515,7 +515,7 @@ describe('submitted quote attribution', () => {
       vendorOpportunities: rfqs.map((item) => opportunity({ id: item.id, rfqNumber: item.rfqNumber, title: `Title ${item.rfqNumber}` })),
     });
 
-    await waitFor(() => expect(screen.getByText('Quotations Submitted').parentElement).toHaveTextContent('3 Sent'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Submitted Quotes tab' })).toHaveTextContent('3'));
     expect(within(rowFor('RFQ-ID-1')).getByText('₹1,500')).toBeInTheDocument();
     expect(within(rowFor('RFQ-ID-1')).getByText('PO Generated')).toBeInTheDocument();
     expect(within(rowFor('RFQ-EMAIL-2')).getByText('₹2,500')).toBeInTheDocument();

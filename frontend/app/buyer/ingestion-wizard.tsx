@@ -2312,7 +2312,7 @@ export default function IngestionWizard({
   };
 
   return (
-    <div className="w-full max-w-full px-4 py-3 box-border overflow-x-clip space-y-4 animate-fade-in">
+    <div className="w-full max-w-full box-border overflow-x-clip space-y-4 animate-fade-in">
       {/* Quota Exhausted Banner */}
       {isQuotaExhausted && (
         <div

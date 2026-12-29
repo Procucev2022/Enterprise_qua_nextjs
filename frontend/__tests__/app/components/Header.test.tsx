@@ -919,4 +919,47 @@ describe('Header Session Timer and Auto Logout', () => {
 
     jest.useRealTimers();
   });
+
+  it('pins the header to the viewport top with non-collapsing logo and horizontal scroll wrapper', () => {
+    (storeModule.useApp as jest.Mock).mockReturnValue({
+      isLoggedIn: true,
+      currentRole: 'vendor',
+      theme: 'light',
+      toggleTheme: jest.fn(),
+      showToast: jest.fn(),
+      addAuditLog: jest.fn(),
+      setIsLoggedIn: jest.fn(),
+      setCurrentUserSession: jest.fn(),
+      setCurrentRole: jest.fn(),
+      currentUserSession: { id: 'v1', email: 'v@test.com', name: 'Vendor', role: 'vendor', orgName: 'Acme' },
+      vendorFreeCreditsRemaining: 10,
+      vendorIsUnlimited: false,
+      vendorSubscription: 'free',
+    });
+
+    const { container } = render(<Header />);
+    const header = container.querySelector('header') as HTMLElement;
+    expect(header.className).toContain('fixed');
+    expect(header.className).toContain('top-0');
+    expect(header.className).toContain('left-0');
+    expect(header.className).toContain('right-0');
+    expect(header.className).toContain('z-50');
+    expect(header.className).toContain('h-16');
+
+    const scrollWrapper = header.firstElementChild as HTMLElement;
+    expect(scrollWrapper.className).toContain('overflow-x-auto');
+    expect(scrollWrapper.className).toContain('overflow-y-hidden');
+
+    const logoContainer = screen.getByText('QUA AI 2.0').parentElement as HTMLElement;
+    expect(logoContainer.className).toContain('shrink-0');
+    expect(logoContainer.className).toContain('min-w-max');
+
+    fireEvent.click(screen.getByTitle('Signed-in account details'));
+    const popoverText = screen.getByText('Organization:');
+    expect(scrollWrapper.contains(popoverText)).toBe(false);
+    fireEvent.mouseDown(popoverText);
+    expect(screen.getByText('Organization:')).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByText('Organization:')).not.toBeInTheDocument();
+  });
 });

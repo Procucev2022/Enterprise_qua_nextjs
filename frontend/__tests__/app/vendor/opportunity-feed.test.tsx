@@ -745,7 +745,7 @@ describe('OpportunityFeed: direct invitation filters', () => {
     fireEvent.change(selects().directMajor, { target: { value: 'Building & Infrastructure' } });
     expect(screen.getByText('HVAC Control Retrofit')).toBeInTheDocument();
     expect(within(directCatalogueToggle()).getByText(/0 Catalogue Matches/)).toBeInTheDocument();
-    const card = screen.getByText('HVAC Control Retrofit').closest('div.p-4') as HTMLElement;
+    const card = screen.getByText('HVAC Control Retrofit').closest('tr') as HTMLElement;
     expect(card).not.toHaveTextContent('Catalogue Match');
   });
 
@@ -1592,6 +1592,10 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     serveRFQs(twelveFixtures);
     await renderFeed();
 
+    const pageSizeSelects = screen.getAllByRole('combobox', { name: /Rows per page/i });
+    expect(pageSizeSelects[0]).toHaveValue('10');
+    fireEvent.change(pageSizeSelects[0], { target: { value: '5' } });
+
     const pageButtons = screen.getAllByRole('button', { name: '2' });
     if (pageButtons.length > 0) {
       fireEvent.click(pageButtons[0]);
@@ -1613,13 +1617,14 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
       fireEvent.click(firstButtons[0]);
     }
 
-    const pageSizeSelects = screen.getAllByRole('combobox', { name: /Rows per page/i });
-    if (pageSizeSelects.length > 0) {
-      fireEvent.change(pageSizeSelects[0], { target: { value: '10' } });
-    }
+    fireEvent.change(pageSizeSelects[0], { target: { value: '10' } });
 
     const publicTab = screen.getByRole('button', { name: /Public Enquiries/i });
     fireEvent.click(publicTab);
+
+    const netPageSizeSelect = screen.getByRole('combobox', { name: /Rows per page/i });
+    expect(netPageSizeSelect).toHaveValue('10');
+    fireEvent.change(netPageSizeSelect, { target: { value: '5' } });
 
     const netNextButtons = screen.getAllByRole('button', { name: /Next page|›/i });
     if (netNextButtons.length > 0) fireEvent.click(netNextButtons[0]);
@@ -1632,6 +1637,34 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
 
     const rfqLinks = screen.getAllByRole('button', { name: /^RFQ-PAGE-/i });
     if (rfqLinks.length > 0) fireEvent.click(rfqLinks[0]);
+  });
+
+  test('removes page header text, defaults to 10 rows per page, and uses fluid table-fixed layout without sticky Action', async () => {
+    const twelveFixtures: RFQFixture[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `rfq-def-${i + 1}`,
+      rfqNumber: `RFQ-DEF-${i + 1}`,
+      title: `Default RFQ ${i + 1}`,
+      sourcingMode: i % 2 === 0 ? 'mode_1' : 'mode_3',
+      budget: 10000 * (i + 1),
+      targetDeliveryDate: '2026-11-20',
+      buyerAccountName: OWN_ROSTER_BUYER,
+    }));
+    serveRFQs(twelveFixtures);
+    await renderFeed();
+
+    expect(screen.queryByRole('heading', { name: /^Opportunity Feed$/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Browse direct client invitations, open marketplace enquiries/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /All Enquiries tab/i }));
+    expect(screen.getByText('Showing 1 - 10 of 12 RFQs')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /Rows per page/i })).toHaveValue('10');
+
+    const table = screen.getByRole('table');
+    expect(table.className).toContain('table-fixed');
+    expect(table.className).toContain('w-full');
+    expect(table.parentElement?.className).not.toContain('overflow-x-auto');
+    const actionHeader = screen.getByRole('columnheader', { name: /^Action$/i });
+    expect(actionHeader.className).not.toContain('sticky');
   });
 
   test('filters opportunities by status dropdown', async () => {

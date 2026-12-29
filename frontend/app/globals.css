@@ -699,11 +699,6 @@ input[type="range"] {
   .vendor-quotation-table tbody td[data-label="Sourcing Status"] .btn {
     min-height: 36px;
   }
-
-  .vendor-quotation-page {
-    padding-right: 2px;
-    padding-left: 2px;
-  }
 }
 
 /* ═══════════════════════════════════════════════════════════════ */

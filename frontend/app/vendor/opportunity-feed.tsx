@@ -11,7 +11,6 @@ import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import { searchCategoryOptions } from '@/lib/categorySearch';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
-import PageHeader from '@/app/components/PageHeader';
 import Pagination from '@/app/components/Pagination';
 import type { RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
@@ -468,7 +467,7 @@ export default function OpportunityFeed({
   const [rfqSearchTerm, setRfqSearchTerm] = React.useState('');
   const [filterCatalogueMatches, setFilterCatalogueMatches] = React.useState(false);
   const [currentPage, setCurrentPage] = React.useState(1);
-  const [pageSize, setPageSize] = React.useState(5);
+  const [pageSize, setPageSize] = React.useState(10);
 
   const handleMinorCategoryChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     setSelectedMinorCategory(e.target.value);
@@ -1082,7 +1081,7 @@ export default function OpportunityFeed({
   }, [eligibleDirectOpportunities, eligibleNetworkOpportunities, sortByLatest]);
 
   const [currentPageNet, setCurrentPageNet] = React.useState(1);
-  const [pageSizeNet, setPageSizeNet] = React.useState(5);
+  const [pageSizeNet, setPageSizeNet] = React.useState(10);
   const paginatedNetworkOpps = React.useMemo(() => {
     const start = (currentPageNet - 1) * pageSizeNet;
     return networkOpps.slice(start, start + pageSizeNet);
@@ -1289,19 +1288,21 @@ export default function OpportunityFeed({
             : 'bg-white dark:bg-gray-900/60'
         }`}
       >
-        <td className="py-3 px-3.5 font-semibold text-slate-500 dark:text-gray-400 whitespace-nowrap">
+        <td className="py-2.5 px-2 font-semibold text-slate-500 dark:text-gray-400">
           {(currP - 1) * pSize + index + 1}
         </td>
 
-        <td className="py-3 px-3.5 whitespace-nowrap">
-          <div className="flex items-center gap-2 mb-1 flex-wrap">
+        <td className="py-2.5 px-2 min-w-0">
+          <div className="flex flex-col items-start gap-1 min-w-0">
             <button
               type="button"
               onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
-              className="text-blue-600 dark:text-blue-400 font-bold underline hover:text-blue-800 text-xs cursor-pointer"
+              className="text-blue-600 dark:text-blue-400 font-bold underline hover:text-blue-800 text-[11px] leading-tight truncate max-w-full cursor-pointer"
+              title={opp.rfqNumber}
             >
               {opp.rfqNumber}
             </button>
+            <div className="flex items-center gap-1 flex-wrap max-w-full">
             {isCategoryMatch && (
               <span className="px-1.5 py-0.25 rounded text-[8px] font-black bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300 flex items-center gap-0.5 animate-pulse shrink-0">
                 ⚡ Primary Category Match
@@ -1331,87 +1332,89 @@ export default function OpportunityFeed({
                 Client Exclusive
               </span>
             ) : (
-              <span className="badge badge-purple text-[10px]">Open Network</span>
+              <span className="badge badge-purple text-[9px] px-2 py-0.5">Open Network</span>
             )}
+            </div>
           </div>
         </td>
 
-        <td className="py-3 px-3.5 whitespace-nowrap">
-          <div className="flex items-center gap-2">
+        <td className="py-2.5 px-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             {buyerCompanyLogo ? (
               <img
                 src={buyerCompanyLogo}
                 alt={buyerCompanyName}
-                className="w-7 h-7 rounded-lg object-contain bg-slate-50 border border-slate-200 shrink-0"
+                className="w-6 h-6 rounded-lg object-contain bg-slate-50 border border-slate-200 shrink-0"
               />
             ) : (
-              <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-black shrink-0 shadow-xs">
+              <div className="w-6 h-6 rounded-lg bg-blue-600 text-white flex items-center justify-center text-[10px] font-black shrink-0 shadow-xs">
                 {buyerCompanyName.charAt(0).toUpperCase()}
               </div>
             )}
-            <span className="font-semibold text-slate-800 dark:text-gray-200 text-xs">
+            <span className="font-semibold text-slate-800 dark:text-gray-200 text-xs truncate" title={buyerCompanyName}>
               {buyerCompanyName}
             </span>
           </div>
         </td>
 
-        <td className="py-3 px-3.5 max-w-[240px]">
-          <div className="p-4 py-0 px-0">
+        <td className="py-2.5 px-2 min-w-0">
+          <div className="min-w-0">
             <h4 className="text-xs font-semibold text-slate-800 dark:text-gray-100 truncate" title={opp.title}>{opp.title}</h4>
             {!isDirect && opp.estimatedValue ? (
-              <div className="text-[10px] text-slate-500 dark:text-gray-400 mt-0.5">
+              <div className="text-[10px] text-slate-500 dark:text-gray-400 mt-0.5 truncate">
                 • Value: <span className="mono text-emerald-600 dark:text-emerald-400 font-bold">{opp.estimatedValue}</span>
               </div>
             ) : null}
           </div>
         </td>
 
-        <td className="py-3 px-3.5 whitespace-nowrap">
-          <span className="text-[11px] font-medium text-slate-700 dark:text-gray-300">
+        <td className="py-2.5 px-2 min-w-0">
+          <span className="text-[11px] font-medium text-slate-700 dark:text-gray-300 block truncate" title={categories.minor || 'General'}>
             {categories.minor || 'General'}
           </span>
         </td>
 
-        <td className="py-3 px-3.5 whitespace-nowrap">
-          <span className="text-xs text-slate-600 dark:text-gray-400 truncate max-w-[140px] block" title={opp.deliveryLocation}>
+        <td className="py-2.5 px-2 min-w-0">
+          <span className="text-xs text-slate-600 dark:text-gray-400 truncate block" title={opp.deliveryLocation}>
             {opp.deliveryLocation ? opp.deliveryLocation.split('/')[0] : '—'}
           </span>
         </td>
 
-        <td className="py-3 px-3.5 whitespace-nowrap">
-          <span className="text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5">
-            <Calendar size={13} className="text-red-500 shrink-0" /> {opp.deadline || '—'}
+        <td className="py-2.5 px-2 min-w-0">
+          <span className="text-[11px] font-semibold text-red-600 dark:text-red-400 flex items-center gap-1 min-w-0">
+            <Calendar size={12} className="text-red-500 shrink-0" />
+            <span className="truncate">{opp.deadline || '—'}</span>
           </span>
         </td>
 
-        <td className="py-3 px-3.5 whitespace-nowrap">
+        <td className="py-2.5 px-2 min-w-0">
           {opp.estimatedValue ? (
-            <span className="mono font-bold text-slate-900 dark:text-white text-xs">{opp.estimatedValue}</span>
+            <span className="mono font-bold text-slate-900 dark:text-white text-[11px] block truncate" title={opp.estimatedValue}>{opp.estimatedValue}</span>
           ) : isDirect ? (
-            <span className="text-slate-400 italic text-xs">Not Disclosed</span>
+            <span className="text-slate-400 italic text-[11px] block truncate">Not Disclosed</span>
           ) : (
-            <span className="text-slate-400 italic text-xs">—</span>
+            <span className="text-slate-400 italic text-[11px]">—</span>
           )}
         </td>
 
-        <td className="py-3 px-3.5 whitespace-nowrap">
+        <td className="py-2.5 px-2 min-w-0">
           {isSubmitted ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-              <CheckCircle2 size={12} className="text-emerald-600 shrink-0" /> Bid Submitted
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 max-w-full truncate">
+              <CheckCircle2 size={11} className="text-emerald-600 shrink-0" /> Bid Submitted
             </span>
           ) : (opp.status === 'Closed' || opp.status === 'Expired') ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400 max-w-full truncate">
               🔒 Closed
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 max-w-full truncate">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span> Open
             </span>
           )}
         </td>
 
-        <td className="sticky right-0 z-10 py-3 px-3.5 text-right whitespace-nowrap bg-white dark:bg-gray-900 border-l border-slate-100 dark:border-gray-800">
-          <div className="flex items-center justify-end gap-1.5">
+        <td className="py-2.5 px-2 text-right min-w-0">
+          <div className="flex items-center justify-end gap-1 flex-wrap">
             {opp.status === 'Closed' || opp.status === 'Expired' ? null : isLockPending ? (
               <LoadingValue
                 loading
@@ -1500,13 +1503,7 @@ export default function OpportunityFeed({
   };
 
   return (
-    <div className="space-y-6 animate-fade-in pb-10">
-      <PageHeader
-        title="Opportunity Feed"
-        subtitle="Browse direct client invitations, open marketplace enquiries, and active RFQs"
-        icon={<LayoutGrid size={20} className="text-blue-600 dark:text-blue-400" />}
-      />
-
+    <div className="space-y-4 animate-fade-in pb-10">
       {/* 4 Stat Cards Row (Total RFQs, Open RFQs, Closed RFQs, Due Today + Submit Quote Now) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 items-stretch">
         {/* Card 1: Total RFQs */}
@@ -1924,20 +1921,20 @@ export default function OpportunityFeed({
                 <span className="sr-only">No matching open network opportunities found</span>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
+              <div className="w-full">
+                <table className="table-fixed w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-50/70 dark:bg-gray-950/40 text-[11px] font-bold text-slate-700 dark:text-gray-300 border-b border-slate-200/80 dark:border-gray-800">
-                      <th className="py-3 px-3.5 whitespace-nowrap">S.No</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">RFQ ID</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Buyer</th>
-                      <th className="py-3 px-3.5">Requirement / Title</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Category</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Location</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Deadline</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Est. Value</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Status</th>
-                      <th className="sticky right-0 z-10 py-3 px-3.5 text-right whitespace-nowrap bg-slate-50 dark:bg-gray-950 border-l border-slate-200/80 dark:border-gray-800">Action</th>
+                      <th className="w-[4%] py-3 px-2">S.No</th>
+                      <th className="w-[13%] py-3 px-2">RFQ ID</th>
+                      <th className="w-[10%] py-3 px-2">Buyer</th>
+                      <th className="w-[15%] py-3 px-2">Requirement / Title</th>
+                      <th className="w-[9%] py-3 px-2">Category</th>
+                      <th className="w-[9%] py-3 px-2">Location</th>
+                      <th className="w-[9%] py-3 px-2">Deadline</th>
+                      <th className="w-[8%] py-3 px-2">Est. Value</th>
+                      <th className="w-[8%] py-3 px-2">Status</th>
+                      <th className="w-[15%] py-3 px-2 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
@@ -2215,20 +2212,20 @@ export default function OpportunityFeed({
                 No matching targeted RFQ invitations found for this selection.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
+              <div className="w-full">
+                <table className="table-fixed w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-50/70 dark:bg-gray-950/40 text-[11px] font-bold text-slate-700 dark:text-gray-300 border-b border-slate-200/80 dark:border-gray-800">
-                      <th className="py-3 px-3.5 whitespace-nowrap">S.No</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">RFQ ID</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Buyer</th>
-                      <th className="py-3 px-3.5">Requirement / Title</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Category</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Location</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Deadline</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Est. Value</th>
-                      <th className="py-3 px-3.5 whitespace-nowrap">Status</th>
-                      <th className="sticky right-0 z-10 py-3 px-3.5 text-right whitespace-nowrap bg-slate-50 dark:bg-gray-950 border-l border-slate-200/80 dark:border-gray-800">Action</th>
+                      <th className="w-[4%] py-3 px-2">S.No</th>
+                      <th className="w-[13%] py-3 px-2">RFQ ID</th>
+                      <th className="w-[10%] py-3 px-2">Buyer</th>
+                      <th className="w-[15%] py-3 px-2">Requirement / Title</th>
+                      <th className="w-[9%] py-3 px-2">Category</th>
+                      <th className="w-[9%] py-3 px-2">Location</th>
+                      <th className="w-[9%] py-3 px-2">Deadline</th>
+                      <th className="w-[8%] py-3 px-2">Est. Value</th>
+                      <th className="w-[8%] py-3 px-2">Status</th>
+                      <th className="w-[15%] py-3 px-2 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
@@ -2501,20 +2498,20 @@ export default function OpportunityFeed({
               No matching open network opportunities found for this selection.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
+            <div className="w-full">
+              <table className="table-fixed w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50/70 dark:bg-gray-950/40 text-[11px] font-bold text-slate-700 dark:text-gray-300 border-b border-slate-200/80 dark:border-gray-800">
-                    <th className="py-3 px-3.5 whitespace-nowrap">S.No</th>
-                    <th className="py-3 px-3.5 whitespace-nowrap">RFQ ID</th>
-                    <th className="py-3 px-3.5 whitespace-nowrap">Buyer</th>
-                    <th className="py-3 px-3.5">Requirement / Title</th>
-                    <th className="py-3 px-3.5 whitespace-nowrap">Category</th>
-                    <th className="py-3 px-3.5 whitespace-nowrap">Location</th>
-                    <th className="py-3 px-3.5 whitespace-nowrap">Deadline</th>
-                    <th className="py-3 px-3.5 whitespace-nowrap">Est. Value</th>
-                    <th className="py-3 px-3.5 whitespace-nowrap">Status</th>
-                    <th className="py-3 px-3.5 text-right whitespace-nowrap">Action</th>
+                    <th className="w-[4%] py-3 px-2">S.No</th>
+                    <th className="w-[13%] py-3 px-2">RFQ ID</th>
+                    <th className="w-[10%] py-3 px-2">Buyer</th>
+                    <th className="w-[15%] py-3 px-2">Requirement / Title</th>
+                    <th className="w-[9%] py-3 px-2">Category</th>
+                    <th className="w-[9%] py-3 px-2">Location</th>
+                    <th className="w-[9%] py-3 px-2">Deadline</th>
+                    <th className="w-[8%] py-3 px-2">Est. Value</th>
+                    <th className="w-[8%] py-3 px-2">Status</th>
+                    <th className="w-[15%] py-3 px-2 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-gray-800">

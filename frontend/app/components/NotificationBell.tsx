@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -72,6 +73,7 @@ export default function NotificationBell() {
     setReadFailed(false);
   }
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -116,7 +118,11 @@ export default function NotificationBell() {
   useEffect(() => {
     if (!open) return;
     const onDocClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        !containerRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
         setOpen(false);
       }
     };
@@ -223,8 +229,12 @@ export default function NotificationBell() {
         )}
       </button>
 
-      {open && (
-        <div className="absolute top-full mt-2 w-80 sm:w-96 right-0 bg-white dark:bg-gray-900/95 border border-slate-200 dark:border-gray-700 rounded-2xl shadow-2xl p-3 z-50 backdrop-blur-xl animate-fade-in max-h-96 overflow-y-auto">
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className="fixed top-[4.5rem] right-4 lg:right-6 w-80 sm:w-96 bg-white dark:bg-gray-900/95 border border-slate-200 dark:border-gray-700 rounded-2xl shadow-2xl p-3 z-[60] backdrop-blur-xl animate-fade-in max-h-96 overflow-y-auto"
+          >
           {hasInbox ? (
             <>
               <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-gray-800">
@@ -325,8 +335,9 @@ export default function NotificationBell() {
               </div>
             </>
           )}
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

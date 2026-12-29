@@ -428,4 +428,21 @@ describe('NotificationBell — non-inbox roles', () => {
     });
     await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(4));
   });
+
+  it('portals popover outside header scroll container and closes only on outside click', async () => {
+    mockStore({
+      currentRole: 'category_manager',
+      isLoggedIn: true,
+      aiFeed: [{ id: 'a-p1', title: 'Portal Event', message: 'Body', timestamp: '10:00', type: 'whatsapp' }],
+    });
+    const { container } = render(<NotificationBell />);
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+
+    const heading = screen.getByText('Vendor Follow Up Status');
+    expect(container.contains(heading)).toBe(false);
+    fireEvent.mouseDown(heading);
+    expect(screen.getByText('Vendor Follow Up Status')).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByText('Vendor Follow Up Status')).not.toBeInTheDocument();
+  });
 });
