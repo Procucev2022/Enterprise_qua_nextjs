@@ -222,22 +222,12 @@ export default function VendorSubscriptionCenter() {
     }
   });
 
-  // Download figures are the vendor's own balance from the backend credits endpoint.
-  // For Connect plan, normalize against canonical plan entitlement (`connectRfqQuota`, default 50)
-  // so banner and Connect pricing card never diverge.
-  const canonicalConnectQuota = connectRfqQuota ?? 50;
-  const effectiveCreditsAllocated =
-    vendorSubscription === 'connect' && vendorFreeCreditsAllocated !== null
-      ? Math.min(vendorFreeCreditsAllocated, canonicalConnectQuota)
-      : vendorFreeCreditsAllocated;
-  const effectiveCreditsUsed =
-    vendorFreeCreditsUsed !== null && effectiveCreditsAllocated !== null
-      ? Math.min(Math.max(0, vendorFreeCreditsUsed), effectiveCreditsAllocated)
-      : vendorFreeCreditsUsed;
-  const effectiveCreditsRemaining =
-    vendorSubscription === 'connect' && effectiveCreditsAllocated !== null && effectiveCreditsUsed !== null
-      ? Math.max(0, effectiveCreditsAllocated - effectiveCreditsUsed)
-      : vendorFreeCreditsRemaining;
+  // Download figures come directly from the shared backend credits endpoint (no UI-only clamping)
+  // so Header, Subscription Plans, and Billing & RFQ Credit History always display identical numbers
+  // including legitimate renewal/upgrade carryover (`bonusRfqCredits`).
+  const effectiveCreditsAllocated = vendorFreeCreditsAllocated;
+  const effectiveCreditsUsed = vendorFreeCreditsUsed;
+  const effectiveCreditsRemaining = vendorFreeCreditsRemaining;
 
   // A figure that has not loaded is shown as "Not available", never as a number.
   const notAvailable = UI_STRINGS.vendorWorkspace.notAvailable;

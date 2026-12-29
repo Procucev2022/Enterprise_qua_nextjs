@@ -200,12 +200,16 @@ async function unlockVendorRfqInPostgres(options) {
     if (shouldRecordLedger) {
       const ledgerBalanceAfter = persistedState.remaining;
       const shouldSeedInitial = Boolean(creditCharged && Number(vendorRow.ledger_count || 0) === 0);
-      const initialAlloc = Math.max(0, Number(state.allocated || VENDOR_FREE_CREDITS_LIMIT));
+      const initialAlloc = Math.max(0, Number(VENDOR_FREE_CREDITS_LIMIT));
       const ledgerResult = shouldSeedInitial && initialAlloc > 0
         ? await client.query(
             `WITH seed_init AS (
                INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
-               VALUES ($6, $2, NULL, 'INITIAL_ALLOCATION', $7, $7, $6, now() - interval '1 second')
+               SELECT $6, $2, NULL, 'INITIAL_ALLOCATION', $7, $7, $6,
+                 COALESCE(v.created_at, now() - interval '1 second')
+               FROM vendors v
+               WHERE v.id = $2
+                 AND NOT EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $2 AND transaction_type = 'INITIAL_ALLOCATION')
                ON CONFLICT (idempotency_key) DO NOTHING
              )
              INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
@@ -339,13 +343,14 @@ function makeD1UnlockStatements(options) {
       {
         text: `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
           SELECT 'init-' || $1, $1, NULL, 'INITIAL_ALLOCATION',
-            COALESCE(CAST(json_extract(raw, '$.freeCreditsAllocated') AS INTEGER), ${VENDOR_FREE_CREDITS_LIMIT}),
-            COALESCE(CAST(json_extract(raw, '$.freeCreditsAllocated') AS INTEGER), ${VENDOR_FREE_CREDITS_LIMIT}),
+            ${VENDOR_FREE_CREDITS_LIMIT},
+            ${VENDOR_FREE_CREDITS_LIMIT},
             'init-' || $1,
-            strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 second')
+            COALESCE(created_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 second'))
           FROM vendors
           WHERE id = $1
             AND ${D1_CHARGE} = 1
+            AND NOT ${D1_SUBSCRIBED}
             AND NOT EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $1 AND transaction_type = 'INITIAL_ALLOCATION')
             AND EXISTS (SELECT 1 FROM rfq_unlocks WHERE vendor_id = $1 AND rfq_id = $2)
           ON CONFLICT (idempotency_key) DO NOTHING`,

@@ -78,17 +78,6 @@ async function resolveVendor(id, user) {
   return vendor;
 }
 
-/**
- * Id of a ledger row the credit history seeds for a vendor with none. It is derived from the whole
- * key: the former ids kept only the first characters of the vendor and RFQ ids, which vendors
- * created close together share ("v-179620…", "v-hist-1…"), so a second vendor's seed hit the
- * primary key ("UNIQUE constraint failed: vendor_credit_transactions.id", a 500 on its credit
- * history in production, 2026-12-02). 41 characters at most, within the 64 of the Postgres column.
- */
-function seededLedgerTransactionId(kind, key) {
-  return `vtx-${kind}-${crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}`;
-}
-
 async function getCreditHistory(req, res, next) {
   try {
     const { id } = req.params;
@@ -108,46 +97,11 @@ async function getCreditHistory(req, res, next) {
       transactions = [];
     }
 
-    // The seeded allocation is the vendor's recorded allocation. No recorded allocation seeds 0.
+    // Strictly read-only: never seed or mutate vendor_credit_transactions inside a GET handler.
     const alloc = Number(creditInfo.freeCreditsAllocated ?? 0);
-    if (!transactions || transactions.length === 0) {
-      await domainQueries.recordCreditTransactionInDB({
-        id: seededLedgerTransactionId('init', vendor.id),
-        vendorId: vendor.id,
-        rfqId: null,
-        transactionType: 'INITIAL_ALLOCATION',
-        amount: alloc,
-        balanceAfter: alloc,
-        idempotencyKey: `init-${vendor.id}`,
-      });
-
-      const unlockedIds = creditInfo.unlockedRfqIds || [];
-      let runningBal = alloc;
-      for (const rfqId of unlockedIds) {
-        if (runningBal > 0) {
-          runningBal = Math.max(0, runningBal - 1);
-          try {
-            await domainQueries.recordCreditTransactionInDB({
-              id: seededLedgerTransactionId('rfq', `${vendor.id}:${rfqId}`),
-              vendorId: vendor.id,
-              rfqId: String(rfqId),
-              transactionType: 'RFQ_UNLOCK',
-              amount: -1,
-              balanceAfter: runningBal,
-              idempotencyKey: `unlock-${vendor.id}-${rfqId}`,
-            });
-          } catch (err) {
-            logger.warn('Failed to record initial unlock transaction for vendor', { vendorId: vendor.id, rfqId, error: err.message }, 'VENDOR_DOSSIER');
-          }
-        }
-      }
-
-      transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
-    }
 
     const {
       reconcileVendorCreditLedger,
-      ensureInitialAllocationIfMissing,
       formatCreditHistoryEntries,
     } = require('../services/vendorCreditLedgerService');
     const isUnlimited = Boolean(
@@ -159,13 +113,6 @@ async function getCreditHistory(req, res, next) {
       isUnlimited ||
       vendor.subscriptionPlan === 'connect' ||
       vendor.subscriptionPlan === 'select'
-    );
-    transactions = await ensureInitialAllocationIfMissing(
-      vendor.id,
-      transactions,
-      VENDOR_FREE_CREDITS_LIMIT,
-      domainQueries,
-      { isSubscribed, isUnlimited }
     );
     const ledger = reconcileVendorCreditLedger(transactions);
     const hasLedgerRows = Array.isArray(transactions) && transactions.length > 0;
@@ -187,6 +134,7 @@ async function getCreditHistory(req, res, next) {
       purchasedCredits: ledger.purchasedCredits,
       adjustedCredits: ledger.adjustedCredits,
       currentCreditBalance: availableCredits,
+      availableCredits,
       isSubscribed,
       isUnlimited,
       subscriptionPlan: creditInfo.subscriptionPlan || vendor.subscriptionPlan || 'Free Tier',
