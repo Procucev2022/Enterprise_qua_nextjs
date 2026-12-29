@@ -11,6 +11,7 @@ import { UI_STRINGS } from '@/lib/uiStrings';
 import type { UserRole } from '@/lib/types';
 import RoleNavigation from '@/app/components/RoleNavigation';
 import SupportChatWidget from '@/app/components/SupportChatWidget';
+import { LoadingState } from '@/app/components/LoadingIndicators';
 import InitialSetupModal from '@/app/buyer/initial-setup-modal';
 import BuyerProfileCompletionModal from '@/app/buyer/buyer-profile-completion-modal';
 
@@ -38,6 +39,7 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
   }, []);
   const {
     isLoggedIn,
+    hasHydrated,
     currentRole,
     currentUserSession,
     setCurrentRole,
@@ -48,6 +50,8 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
     initialSetupModalOpen,
   } = useApp();
 
+  const sessionReady = mounted && hasHydrated !== false;
+
   const mustChangeVendorPassword =
     role === 'vendor' && currentUserSession?.passwordChangeRequired === true;
   const mustCompleteBuyerOnboarding =
@@ -57,12 +61,13 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
 
   // Lazy-load data needed specifically by the active route.
   useEffect(() => {
-    if (isLoggedIn && sessionRole === role && !mustChangeVendorPassword && typeof ensureRouteData === 'function') {
+    if (sessionReady && isLoggedIn && sessionRole === role && !mustChangeVendorPassword && typeof ensureRouteData === 'function') {
       void ensureRouteData(pathname, role);
     }
-  }, [isLoggedIn, sessionRole, role, pathname, mustChangeVendorPassword, ensureRouteData]);
+  }, [sessionReady, isLoggedIn, sessionRole, role, pathname, mustChangeVendorPassword, ensureRouteData]);
 
   useEffect(() => {
+    if (!sessionReady) return;
     if (!isLoggedIn) {
       let redirectUrl = LOGIN_ROUTE;
       if (typeof window !== 'undefined') {
@@ -89,7 +94,7 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
     if (sessionRole !== role) {
       router.replace(ROLE_LANDING_ROUTE[sessionRole] || ROLE_LANDING_ROUTE.buyer);
     }
-  }, [isLoggedIn, sessionRole, role, router, mustChangeVendorPassword, mustCompleteBuyerOnboarding]);
+  }, [sessionReady, isLoggedIn, sessionRole, role, router, mustChangeVendorPassword, mustCompleteBuyerOnboarding]);
 
   useEffect(() => {
     if (!isLoggedIn || role !== 'vendor' || sessionRole !== 'vendor' || mustChangeVendorPassword) return;
@@ -115,9 +120,18 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
     router.replace(LOGIN_ROUTE);
   };
 
-  // Avoid rendering another role's screens for the frame before the redirect,
-  // and ensure server and client match during hydration before mounting.
-  if (!mounted || !isLoggedIn || sessionRole !== role || mustChangeVendorPassword || mustCompleteBuyerOnboarding) {
+  // Render a neutral loading shell until hydration and session restoration finish so
+  // server and client HTML match without flashing a false redirect message.
+  if (!sessionReady) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center">
+        <LoadingState message={UI_STRINGS.loadingStates.fetching} />
+      </div>
+    );
+  }
+
+  // Avoid rendering another role's screens for the frame before the redirect.
+  if (!isLoggedIn || sessionRole !== role || mustChangeVendorPassword || mustCompleteBuyerOnboarding) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
         <p className="text-xs text-slate-500 dark:text-gray-400">{UI_STRINGS.auth.redirecting}</p>
@@ -130,7 +144,7 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
       <RoleNavigation onLogout={handleLogout} />
 
       <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden">
-        <div className="w-full min-w-0 px-3 sm:px-4 py-2.5 sm:py-3">{children}</div>
+        <div className="w-full min-w-0 px-3 sm:px-4 py-2.5 sm:py-3 pb-24">{children}</div>
       </main>
 
       {role === 'buyer' && <InitialSetupModal />}

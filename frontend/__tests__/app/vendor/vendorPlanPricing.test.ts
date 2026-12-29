@@ -282,4 +282,39 @@ describe('vendorPlanPricing', () => {
       expect('per 100 credits').toBeTruthy();
     });
   });
+
+  describe('computeInvoiceTaxBreakdown', () => {
+    const { computeInvoiceTaxBreakdown } = require('@/app/vendor/vendorPlanPricing');
+
+    it('backs out 18% GST from GST-inclusive Connect amount (₹8,848.82) without double-taxing', () => {
+      expect(computeInvoiceTaxBreakdown(8848.82)).toEqual({
+        baseAmount: 7499,
+        gstAmount: 1349.82,
+        totalAmount: 8848.82,
+      });
+    });
+
+    it('uses explicit baseAmount and gstAmount when provided, and derives total if amount is missing', () => {
+      expect(computeInvoiceTaxBreakdown(8848.82, 7499, 1349.82)).toEqual({
+        baseAmount: 7499,
+        gstAmount: 1349.82,
+        totalAmount: 8848.82,
+      });
+      expect(computeInvoiceTaxBreakdown(null, 7499, 1349.82)).toEqual({
+        baseAmount: 7499,
+        gstAmount: 1349.82,
+        totalAmount: 8848.82,
+      });
+    });
+
+    it('returns null fields for non-positive or missing amounts and falls back on invalid gstRate', () => {
+      expect(computeInvoiceTaxBreakdown(null)).toEqual({ baseAmount: null, gstAmount: null, totalAmount: null });
+      expect(computeInvoiceTaxBreakdown(0)).toEqual({ baseAmount: null, gstAmount: null, totalAmount: null });
+      expect(computeInvoiceTaxBreakdown(118, null, null, -1)).toEqual({
+        baseAmount: 100,
+        gstAmount: 18,
+        totalAmount: 118,
+      });
+    });
+  });
 });

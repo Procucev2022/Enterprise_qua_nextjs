@@ -5,7 +5,7 @@ import { useApp } from '@/lib/store';
 import { useWorkspaceBasePath } from '@/lib/useWorkspaceBasePath';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
-import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
+import { isRfqAwardedToVendor, isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import { normalizeAttachmentBlob, parseEmlContent, readBlobAsText } from '@/lib/attachmentPreview';
 import {
   SOURCING_MODES,
@@ -1970,17 +1970,29 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     return false;
   };
 
+  const resolvedVendorId =
+    currentUserSession?.orgId ?? (currentUserSession as any)?.vendorId ?? (activeRfq as any)?.viewerVendorId ?? null;
   const isVendorQuote = (q: any) =>
     isVendorQuoteMatch(q, {
-      vendorId: currentUserSession?.orgId ?? (currentUserSession as any)?.vendorId ?? null,
+      vendorId: resolvedVendorId,
       email: currentUserSession?.email ?? null,
       names: [currentUserSession?.orgName ?? currentUserSession?.name ?? null],
     });
 
   const myQuote = (quotes || []).find(isVendorQuote);
+  const isAwardedToViewer = isRfqAwardedToVendor({
+    awardedVendorId: (activeRfq as any)?.awardedVendorId,
+    awardedVendor: activeRfq.awardedVendor,
+    quotes: myQuote ? [myQuote as any] : [],
+    vendorId: resolvedVendorId,
+    email: currentUserSession?.email,
+    vendorName: currentUserSession?.orgName ?? currentUserSession?.name,
+  });
   const { isBuyerHidden } = resolveVendorBuyerVisibility({
     buyerDetailsHidden: (activeRfq as any)?.buyerDetailsHidden,
     quotes: myQuote ? [myQuote as any] : [],
+    sourcingMode: activeRfq.sourcingMode,
+    isAwarded: isAwardedToViewer,
   });
 
   const canViewBuyerDetails = !isVendor || !isBuyerHidden;
@@ -2357,33 +2369,48 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           <Row label={DETAILS.createdLabel}>
             <span className="mono">{formatIndianDateTime(activeRfq.createdAt)}</span>
           </Row>
-          {isVendor && canViewBuyerDetails && (
-            <>
-              <Row label={DETAILS.buyerCompanyLabel}>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {String(
-                    (activeRfq as any).buyerCompany ||
-                      (activeRfq as any).buyerAccountName ||
-                      (activeRfq as any).buyerName ||
-                      ''
-                  ).trim() || DETAILS.unsetValue}
-                </span>
-              </Row>
-              <Row label={DETAILS.buyerEmailLabel}>
-                <span className="mono text-indigo-600 dark:text-indigo-400">
-                  {requestedByEmail || DETAILS.unsetValue}
-                </span>
-              </Row>
-              <Row label={DETAILS.buyerPhoneLabel}>
-                <span className="mono text-slate-800 dark:text-gray-200">
-                  {String(
-                    (activeRfq as any).buyerPhone ||
-                      (activeRfq as any).buyerContact ||
-                      ''
-                  ).trim() || DETAILS.unsetValue}
-                </span>
-              </Row>
-            </>
+          {isVendor && (
+            canViewBuyerDetails ? (
+              <>
+                <Row label={DETAILS.buyerCompanyLabel}>
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {String(
+                      (activeRfq as any).buyerCompany ||
+                        (activeRfq as any).buyerAccountName ||
+                        (activeRfq as any).buyerName ||
+                        ''
+                    ).trim() || DETAILS.unsetValue}
+                  </span>
+                </Row>
+                <Row label={DETAILS.buyerEmailLabel}>
+                  <span className="mono text-indigo-600 dark:text-indigo-400">
+                    {requestedByEmail || DETAILS.unsetValue}
+                  </span>
+                </Row>
+                <Row label={DETAILS.buyerPhoneLabel}>
+                  <span className="mono text-slate-800 dark:text-gray-200">
+                    {String(
+                      (activeRfq as any).buyerPhone ||
+                        (activeRfq as any).buyerContact ||
+                        ''
+                    ).trim() || DETAILS.unsetValue}
+                  </span>
+                </Row>
+              </>
+            ) : (
+              <>
+                <Row label={DETAILS.buyerCompanyLabel}>
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-gray-400">
+                    <Lock size={11} className="shrink-0" /> Protected
+                  </span>
+                </Row>
+                <Row label={DETAILS.buyerEmailLabel}>
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-gray-400">
+                    <Lock size={11} className="shrink-0" /> Protected
+                  </span>
+                </Row>
+              </>
+            )
           )}
         </Card>
 

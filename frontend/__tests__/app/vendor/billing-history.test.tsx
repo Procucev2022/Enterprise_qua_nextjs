@@ -70,9 +70,40 @@ describe('app/vendor/billing-history.tsx', () => {
     expect(screen.getByText('Select Model')).toBeInTheDocument();
     expect(screen.getByText('₹2.36')).toBeInTheDocument();
     expect(screen.getByText('₹5.90')).toBeInTheDocument();
-    // For status 'paid' + activated: true, the badge shows 'Active'
-    const statusBadges = screen.getAllByText('Active');
+    // For status 'paid' + activated: true, the badge shows 'Paid' (payment status, not subscription status)
+    const statusBadges = screen.getAllByText('Paid');
     expect(statusBadges.length).toBeGreaterThan(0);
+  });
+
+  it('computes 18% GST on pre-tax base amount without double-taxing ₹8,848.82 Connect invoices', async () => {
+    const connectInvoice = [
+      {
+        id: 'pl-connect-real',
+        planId: 'connect',
+        amount: 8848.82,
+        status: 'paid',
+        activated: true,
+        createdAt: '2026-12-28T06:42:00Z',
+        updatedAt: '2026-12-28T06:45:00Z',
+      },
+    ];
+    global.fetch = jest.fn((url: string) => {
+      if (/\/payment-links$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: connectInvoice }) });
+      }
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true, data: {} }) });
+    }) as any;
+
+    render(<VendorBillingHistory />);
+    await waitFor(() => expect(screen.getByText('Connect Model')).toBeInTheDocument());
+    expect(screen.getByText('₹7,499.00')).toBeInTheDocument();
+    expect(screen.getByText('₹1,349.82')).toBeInTheDocument();
+    expect(screen.getByText('₹8,848.82')).toBeInTheDocument();
+    expect(screen.getByText('Paid')).toBeInTheDocument();
+    expect(screen.queryByText('₹1,592.79')).not.toBeInTheDocument();
   });
 
   it('shows an empty state when there are no payments', async () => {

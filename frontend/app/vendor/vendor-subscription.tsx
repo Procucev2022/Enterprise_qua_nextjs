@@ -17,7 +17,8 @@ import {
   catalogueFeatureCopy,
   type PaidVendorPlanId,
 } from './vendorPlanPricing';
-import { ShieldCheck, Check, Zap, Layers, AlertCircle, Download, Package, ArrowRight, Calendar } from 'lucide-react';
+import { ShieldCheck, Check, Zap, Layers, Download, Calendar } from 'lucide-react';
+import PageHeader from '@/app/components/PageHeader';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 
@@ -222,28 +223,44 @@ export default function VendorSubscriptionCenter() {
   });
 
   // Download figures are the vendor's own balance from the backend credits endpoint.
+  // For Connect plan, normalize against canonical plan entitlement (`connectRfqQuota`, default 50)
+  // so banner and Connect pricing card never diverge.
+  const canonicalConnectQuota = connectRfqQuota ?? 50;
+  const effectiveCreditsAllocated =
+    vendorSubscription === 'connect' && vendorFreeCreditsAllocated !== null
+      ? Math.min(vendorFreeCreditsAllocated, canonicalConnectQuota)
+      : vendorFreeCreditsAllocated;
+  const effectiveCreditsUsed =
+    vendorFreeCreditsUsed !== null && effectiveCreditsAllocated !== null
+      ? Math.min(Math.max(0, vendorFreeCreditsUsed), effectiveCreditsAllocated)
+      : vendorFreeCreditsUsed;
+  const effectiveCreditsRemaining =
+    vendorSubscription === 'connect' && effectiveCreditsAllocated !== null && effectiveCreditsUsed !== null
+      ? Math.max(0, effectiveCreditsAllocated - effectiveCreditsUsed)
+      : vendorFreeCreditsRemaining;
+
   // A figure that has not loaded is shown as "Not available", never as a number.
   const notAvailable = UI_STRINGS.vendorWorkspace.notAvailable;
   const downloadsUsedText =
-    vendorFreeCreditsUsed !== null && vendorFreeCreditsAllocated !== null
+    effectiveCreditsUsed !== null && effectiveCreditsAllocated !== null
       ? formatString(UI_STRINGS.vendorWorkspace.downloadsUsedOfAllocated, {
-          used: vendorFreeCreditsUsed,
-          allocated: vendorFreeCreditsAllocated,
+          used: effectiveCreditsUsed,
+          allocated: effectiveCreditsAllocated,
         })
       : notAvailable;
   const remainingDownloadsText =
-    vendorFreeCreditsRemaining !== null
-      ? formatString(UI_STRINGS.vendorWorkspace.downloadsRemaining, { count: vendorFreeCreditsRemaining })
+    effectiveCreditsRemaining !== null
+      ? formatString(UI_STRINGS.vendorWorkspace.downloadsRemaining, { count: effectiveCreditsRemaining })
       : notAvailable;
   const downloadMeterPercent =
-    vendorFreeCreditsUsed !== null && vendorFreeCreditsAllocated !== null && vendorFreeCreditsAllocated > 0
-      ? Math.min(100, (vendorFreeCreditsUsed / vendorFreeCreditsAllocated) * 100)
+    effectiveCreditsUsed !== null && effectiveCreditsAllocated !== null && effectiveCreditsAllocated > 0
+      ? Math.min(100, (effectiveCreditsUsed / effectiveCreditsAllocated) * 100)
       : 0;
   const downloadQuotaExhausted =
-    vendorFreeCreditsUsed !== null &&
-    vendorFreeCreditsAllocated !== null &&
-    vendorFreeCreditsAllocated > 0 &&
-    vendorFreeCreditsUsed >= vendorFreeCreditsAllocated;
+    effectiveCreditsUsed !== null &&
+    effectiveCreditsAllocated !== null &&
+    effectiveCreditsAllocated > 0 &&
+    effectiveCreditsUsed >= effectiveCreditsAllocated;
   const meterLabel =
     vendorSubscription === 'connect' || vendorSubscription === 'select'
       ? UI_STRINGS.vendorWorkspace.downloadsLabelThreeMonth
@@ -316,7 +333,7 @@ export default function VendorSubscriptionCenter() {
       colorClass: 'border-purple-300 dark:border-purple-800 shadow-purple-500/10',
       features: [
         'All Free Model & Connect Model features included',
-        'Item Catalogueing: Host products (SKUs, MOQs & Specs) within the plan limit',
+        'Item Cataloging: Host products (SKUs, MOQs & Specs) within the plan limit',
         'Bidirectional Cross-Highlighting (Catalogue Match & RFQs Available)',
         'Priority category positioning in AI matching',
         'Bulk CSV/Excel Catalogue import and export tools',
@@ -327,8 +344,11 @@ export default function VendorSubscriptionCenter() {
 
   return (
     <div className="space-y-6 animate-fade-in pb-10">
-      <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-      </div>
+      <PageHeader
+        title="Subscription Plans"
+        subtitle="Manage your active plan, quarterly RFQ download quota, and catalogue entitlements"
+        icon={<ShieldCheck size={20} className="text-indigo-600 dark:text-indigo-400" />}
+      />
 
       {/* Active Subscription Status Banner */}
       <div className="p-4 rounded-2xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -404,11 +424,12 @@ export default function VendorSubscriptionCenter() {
                 }}
               />
             </div>
-            <div className="flex justify-between items-center text-[10px] text-slate-400 font-medium pt-0.5">
+            <div className="flex justify-between items-center gap-2 text-[10px] text-slate-400 font-medium pt-0.5 whitespace-nowrap">
               <Link href="/vendor/billing-history?tab=credits" className="text-indigo-650 dark:text-indigo-400 hover:underline font-bold">
                 Credit History &rarr;
               </Link>
               <span>
+                {' '}
                 <LoadingValue
                   loading={isCreditsLoading}
                   size={LOADING_INDICATOR_SIZES.syncing}
@@ -461,7 +482,7 @@ export default function VendorSubscriptionCenter() {
           return (
             <div
               key={p.id}
-              className={`rounded-3xl border bg-white dark:bg-gray-900 flex flex-col justify-between overflow-hidden transition-all shadow-md relative ${
+              className={`rounded-3xl border bg-white dark:bg-gray-900 flex flex-col h-full overflow-hidden transition-all shadow-md relative ${
                 isActive
                   ? 'border-emerald-500 ring-2 ring-emerald-500/20 scale-[1.01]'
                   : 'border-slate-200 dark:border-gray-800 hover:border-slate-400 dark:hover:border-gray-700'
@@ -475,8 +496,8 @@ export default function VendorSubscriptionCenter() {
               )}
 
               {/* Card Body */}
-              <div className="p-5 space-y-4">
-                <div className="space-y-0.5 text-center pt-1">
+              <div className="p-5 flex-1 flex flex-col gap-4">
+                <div className="space-y-0.5 text-center pt-1 min-h-[60px] flex flex-col justify-center">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block">
                     {p.subtext}
                   </span>
@@ -485,7 +506,7 @@ export default function VendorSubscriptionCenter() {
                   </h3>
                 </div>
 
-                <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                <div className="flex items-baseline justify-between gap-2 flex-wrap min-h-[44px]">
                   <div className="flex items-baseline gap-1.5 flex-wrap">
                     <span className="text-3xl font-black text-slate-900 dark:text-white">
                       <LoadingValue loading={p.id !== 'premium' && isPricingLoading} size={LOADING_INDICATOR_SIZES.block}>
@@ -507,13 +528,13 @@ export default function VendorSubscriptionCenter() {
                   )}
                 </div>
 
-                <p className="text-xs text-slate-600 dark:text-gray-400 leading-relaxed min-h-[40px]">
+                <p className="text-xs text-slate-600 dark:text-gray-400 leading-relaxed min-h-[60px]">
                   {p.description}
                 </p>
 
                 {/* Credits Granted & Validity Summary Box */}
                 <div
-                  className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                  className={`rounded-xl border px-3.5 py-2.5 min-h-[72px] flex items-center justify-between gap-2 ${
                     isActive
                       ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60'
                       : 'bg-slate-50 dark:bg-gray-800/60 border-slate-200/80 dark:border-gray-700/80'
@@ -586,6 +607,7 @@ export default function VendorSubscriptionCenter() {
               {/* Card Footer Button */}
               <div className="p-4 pt-2 mt-auto">
                 <button
+                  type="button"
                   onClick={() => handlePlanButtonClick(p.id)}
                   disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}
                   className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl ${

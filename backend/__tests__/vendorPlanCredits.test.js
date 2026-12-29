@@ -443,4 +443,36 @@ describe('Payment Dues low-credit monitoring for subscribers', () => {
       code: 'PERSISTENCE_UNAVAILABLE',
     });
   });
+
+  test('Connect plan exposes canonical rfqQuota=50 and caps stale 200-credit ledger allocations at 50', async () => {
+    const { getSubscriptionPricingConfig } = require('../src/config/constants');
+    const { reconcileCreditsSnapshotWithLedger } = require('../src/services/vendorCreditLedgerService');
+
+    const pricing = getSubscriptionPricingConfig();
+    expect(pricing.seller.connect.rfqQuota).toBe(50);
+    expect(pricing.seller.select.rfqQuota).toBe(100);
+    expect(pricing.seller.select.catalogueLimit).toBe(100);
+
+    const reconciled = await reconcileCreditsSnapshotWithLedger(
+      'v-connect-stale-200',
+      { subscriptionPlan: 'connect', freeCreditsAllocated: 50, freeCreditsUsed: 2, freeCreditsRemaining: 48, isSubscribed: true },
+      {
+        pool: { hasStorage: () => true },
+        domainQueries: {
+          getVendorCreditTransactionsFromDB: async () => [
+            { id: 'tx-sub-1', transaction_type: 'SUBSCRIPTION_PURCHASE', amount: 200, created_at: '2026-12-20T00:00:00Z' },
+            { id: 'tx-dl-1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r1', amount: -1, created_at: '2026-12-21T00:00:00Z' },
+            { id: 'tx-dl-2', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r2', amount: -1, created_at: '2026-12-22T00:00:00Z' },
+          ],
+        },
+        logger: { warn: jest.fn() },
+      }
+    );
+
+    expect(reconciled).toMatchObject({
+      freeCreditsAllocated: 50,
+      freeCreditsUsed: 2,
+      freeCreditsRemaining: 48,
+    });
+  });
 });

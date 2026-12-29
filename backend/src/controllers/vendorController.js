@@ -15,7 +15,7 @@ const eventOutboxService = require('../services/eventOutboxService');
 const { generateVendorOnboardingEmail } = require('../services/emailService');
 const zohoPaymentService = require('../services/zohoPaymentService');
 const zohoReconciliationService = require('../services/zohoReconciliationService');
-const { generateReceiptPdf } = require('../services/invoiceService');
+const { generateReceiptPdf, computeInvoiceGstBreakdown } = require('../services/invoiceService');
 const { normalizePhone } = require('../db/identityQueries');
 const { logger } = require('../services/loggerService');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
@@ -31,6 +31,7 @@ const {
   isDummyPan,
   usablePan,
   clearDummyPanFields,
+  validateGstinPanState,
 } = require('../config/validationSchemas');
 const {
   ZOHO_CONFIG,
@@ -1776,6 +1777,17 @@ async function updateVendor(req, res, next) {
       Object.assign(updates, storeService.buildVendorActiveStatusUpdates(existing, updates.isActive, req.user.email));
     }
     if (!validateAndNormalizeVendorPanUpdate(updates, res)) return;
+    if (req.user?.role === 'vendor' && (updates.gst !== undefined || updates.gstin !== undefined || updates.pan !== undefined || updates.state !== undefined)) {
+      const effectiveGst = updates.gst ?? updates.gstin ?? existing.gst ?? existing.gstin ?? '';
+      const effectivePan = updates.pan ?? updates.panNumber ?? existing.pan ?? existing.panNumber ?? '';
+      const effectiveState = updates.state ?? existing.state ?? '';
+      if (String(effectiveGst).trim()) {
+        const crossCheck = validateGstinPanState({ gstin: effectiveGst, pan: effectivePan, state: effectiveState });
+        if (!crossCheck.isValid) {
+          return res.status(400).json({ success: false, error: crossCheck.error });
+        }
+      }
+    }
     if (!sanitizeVendorCategoryUpdates(updates, callerMasterFallback?.masterRec || existing, req.user.role, res)) return;
     if (updates.email !== undefined) {
       const normalizedEmail = String(updates.email || '').trim().toLowerCase();
@@ -3254,6 +3266,8 @@ async function createSubscriptionPaymentLink(req, res, next) {
       returnUrl,
     });
 
+    const gstRate = typeof ZOHO_CONFIG.GST_RATE === 'number' && Number.isFinite(ZOHO_CONFIG.GST_RATE) ? ZOHO_CONFIG.GST_RATE : 0.18;
+    const taxBreakdown = computeInvoiceGstBreakdown({ amount }, gstRate);
     const link = await storeService.createPaymentLinkRecordDurably({
       id: linkId,
       zohoPaymentLinkId: result.zohoPaymentLinkId,
@@ -3262,6 +3276,9 @@ async function createSubscriptionPaymentLink(req, res, next) {
       planId: plan,
       billingDuration: normalizedDuration,
       amount,
+      baseAmount: taxBreakdown.baseAmount,
+      gstAmount: taxBreakdown.gstAmount,
+      totalAmount: taxBreakdown.totalAmount,
       paymentUrl: result.paymentUrl,
       status: result.status || 'CREATED',
       rawResponse: result.rawResponse,
@@ -3311,7 +3328,18 @@ async function getPaymentLinks(req, res, next) {
     if (reconciled > 0) {
       links = await storeService.getPaymentLinksForVendor(existing.id);
     }
-    res.json({ success: true, data: links });
+    const enrichedLinks = (Array.isArray(links) ? links : []).map((link) => {
+      if (!link || typeof link !== 'object') return link;
+      const gstRate = typeof ZOHO_CONFIG.GST_RATE === 'number' && Number.isFinite(ZOHO_CONFIG.GST_RATE) ? ZOHO_CONFIG.GST_RATE : 0.18;
+      const breakdown = computeInvoiceGstBreakdown(link, gstRate);
+      return {
+        ...link,
+        ...(breakdown.baseAmount !== null ? { baseAmount: breakdown.baseAmount } : {}),
+        ...(breakdown.gstAmount !== null ? { gstAmount: breakdown.gstAmount } : {}),
+        ...(breakdown.totalAmount !== null ? { totalAmount: breakdown.totalAmount } : {}),
+      };
+    });
+    res.json({ success: true, data: enrichedLinks });
   } catch (err) {
     logger.error(`Error fetching payment links for vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
     next(err);

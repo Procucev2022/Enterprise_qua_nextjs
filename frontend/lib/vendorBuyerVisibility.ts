@@ -21,6 +21,7 @@ export interface VendorQuoteLike {
   status?: string | null;
   source?: string | null;
   submissionMethod?: string | null;
+  awarded?: boolean | null;
 }
 
 export interface VendorViewerIdentity {
@@ -34,9 +35,60 @@ export interface BuyerVisibilityInput {
   buyerDetailsHidden?: boolean | null;
   quotes?: VendorQuoteLike[] | null;
   isDirectBuyer?: boolean;
+  sourcingMode?: string | null;
+  isAwarded?: boolean;
   isSubmittedOverride?: boolean;
   submittedAtOverride?: string | null;
   nowMs?: number;
+}
+
+export const PROTECTED_BUYER_LABEL = 'Protected';
+
+export function isBlindSourcingMode(sourcingMode?: string | null): boolean {
+  const mode = normalize(sourcingMode);
+  return (
+    mode === 'mode_2' ||
+    mode === 'v2' ||
+    mode === 'version_2' ||
+    mode === 'mode_3' ||
+    mode === 'v3' ||
+    mode === 'version_3'
+  );
+}
+
+/**
+ * Shared check determining whether a viewing vendor has been formally awarded the RFQ.
+ */
+export function isRfqAwardedToVendor({
+  awardedVendorId,
+  awardedVendor,
+  quotes,
+  vendorId,
+  email,
+  vendorName,
+}: {
+  awardedVendorId?: string | null;
+  awardedVendor?: string | null;
+  quotes?: VendorQuoteLike[] | null;
+  vendorId?: string | null;
+  email?: string | null;
+  vendorName?: string | null;
+}): boolean {
+  const normAwardId = normalize(awardedVendorId);
+  const normAwardName = normalize(awardedVendor);
+  const normVendorId = normalize(vendorId);
+  const normEmail = normalize(email);
+  const normName = normalize(vendorName);
+  if (
+    normAwardId &&
+    ((normVendorId && normAwardId === normVendorId) || (normEmail && normAwardId === normEmail))
+  ) {
+    return true;
+  }
+  if (normAwardName && normName && normAwardName === normName) {
+    return true;
+  }
+  return Array.isArray(quotes) && quotes.some((q) => Boolean(q?.awarded));
 }
 
 export interface BuyerVisibilityResult {
@@ -92,6 +144,8 @@ export function resolveVendorBuyerVisibility({
   buyerDetailsHidden,
   quotes,
   isDirectBuyer = false,
+  sourcingMode = null,
+  isAwarded = false,
   isSubmittedOverride = false,
   submittedAtOverride = null,
   nowMs = Date.now(),
@@ -121,9 +175,15 @@ export function resolveVendorBuyerVisibility({
   );
   const isWithin50h = Boolean(isSubmittedQuote && !hasElapsed50h);
 
+  const blindPreAward = isBlindSourcingMode(sourcingMode) && !isAwarded;
+
   let canViewBuyerDetails: boolean;
-  if (buyerDetailsHidden === true) {
+  if (blindPreAward) {
     canViewBuyerDetails = false;
+  } else if (buyerDetailsHidden === true) {
+    canViewBuyerDetails = false;
+  } else if (isAwarded) {
+    canViewBuyerDetails = true;
   } else if (isDirectBuyer) {
     canViewBuyerDetails = true;
   } else if (isSubmittedQuote && !hasElapsed50h) {

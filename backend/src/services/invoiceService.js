@@ -27,15 +27,51 @@ function formatReceiptStatus(link) {
   return String(link.status);
 }
 
+function roundCurrency(val) {
+  return Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Computes pre-tax subtotal, 18% GST, and total paid from a payment link record.
+ * `link.amount` is stored GST-inclusive (via `computeZohoPlanAmount`), so when
+ * explicit `baseAmount`/`gstAmount` fields are absent, GST is backed out rather
+ * than applied a second time.
+ */
+function computeInvoiceGstBreakdown(link, gstRate = 0.18) {
+  const totalRaw = Number(link?.totalAmount ?? link?.amount);
+  const hasExplicitBase = typeof link?.baseAmount === 'number' && Number.isFinite(link.baseAmount) && link.baseAmount >= 0;
+  const hasExplicitGst = typeof link?.gstAmount === 'number' && Number.isFinite(link.gstAmount) && link.gstAmount >= 0;
+  if (hasExplicitBase && hasExplicitGst) {
+    const baseAmount = roundCurrency(link.baseAmount);
+    const gstAmount = roundCurrency(link.gstAmount);
+    const totalAmount = Number.isFinite(totalRaw) && totalRaw > 0 ? roundCurrency(totalRaw) : roundCurrency(baseAmount + gstAmount);
+    return { baseAmount, gstAmount, totalAmount, gstPercent: Math.round(gstRate * 100) };
+  }
+  if (!Number.isFinite(totalRaw) || totalRaw <= 0) {
+    return { baseAmount: null, gstAmount: null, totalAmount: null, gstPercent: Math.round(gstRate * 100) };
+  }
+  const totalAmount = roundCurrency(totalRaw);
+  const divisor = 1 + (Number.isFinite(gstRate) && gstRate >= 0 ? gstRate : 0.18);
+  const baseAmount = roundCurrency(totalAmount / divisor);
+  const gstAmount = roundCurrency(totalAmount - baseAmount);
+  return { baseAmount, gstAmount, totalAmount, gstPercent: Math.round(gstRate * 100) };
+}
+
 function buildReceiptRows({ link, planLabel }) {
-  return [
+  const breakdown = computeInvoiceGstBreakdown(link);
+  const rows = [
     ['Payment ID', link?.id || '—'],
     ['Zoho Payment Reference', link?.zohoPaymentLinkId || '—'],
     ['Plan', planLabel || link?.planId || '—'],
-    ['Amount Paid', `Rs. ${Number(link?.amount || 0).toFixed(2)}`],
-    ['Status', formatReceiptStatus(link)],
-    ['Date', link?.updatedAt ? new Date(link.updatedAt).toLocaleString('en-IN') : '—'],
   ];
+  if (breakdown.baseAmount !== null && breakdown.gstAmount !== null) {
+    rows.push(['Subtotal (Pre-Tax)', `Rs. ${breakdown.baseAmount.toFixed(2)}`]);
+    rows.push([`GST (${breakdown.gstPercent}%)`, `Rs. ${breakdown.gstAmount.toFixed(2)}`]);
+  }
+  rows.push(['Amount Paid', `Rs. ${Number(link?.amount || 0).toFixed(2)}`]);
+  rows.push(['Status', formatReceiptStatus(link)]);
+  rows.push(['Date', link?.updatedAt ? new Date(link.updatedAt).toLocaleString('en-IN') : '—']);
+  return rows;
 }
 
 function generatePureReceiptPdf({ link = {}, payerName, payerEmail, planLabel }) {
@@ -163,4 +199,4 @@ function generateReceiptPdf({ link, payerName, payerEmail, planLabel }) {
   return Promise.resolve(generatePureReceiptPdf({ link, payerName, payerEmail, planLabel }));
 }
 
-module.exports = { generateReceiptPdf, generatePureReceiptPdf, formatReceiptStatus };
+module.exports = { generateReceiptPdf, generatePureReceiptPdf, formatReceiptStatus, computeInvoiceGstBreakdown };

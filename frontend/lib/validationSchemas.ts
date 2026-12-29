@@ -115,6 +115,177 @@ export function validateGstin(gstin: unknown): { isValid: boolean; error?: strin
 }
 
 /**
+ * Canonical Indian GST state/UT codes -> display names, plus state-name aliases -> expected codes.
+ */
+export const GST_STATE_CODE_MAP: Record<string, string> = {
+  '01': 'Jammu and Kashmir',
+  '02': 'Himachal Pradesh',
+  '03': 'Punjab',
+  '04': 'Chandigarh',
+  '05': 'Uttarakhand',
+  '06': 'Haryana',
+  '07': 'Delhi',
+  '08': 'Rajasthan',
+  '09': 'Uttar Pradesh',
+  '10': 'Bihar',
+  '11': 'Sikkim',
+  '12': 'Arunachal Pradesh',
+  '13': 'Nagaland',
+  '14': 'Manipur',
+  '15': 'Mizoram',
+  '16': 'Tripura',
+  '17': 'Meghalaya',
+  '18': 'Assam',
+  '19': 'West Bengal',
+  '20': 'Jharkhand',
+  '21': 'Odisha',
+  '22': 'Chhattisgarh',
+  '23': 'Madhya Pradesh',
+  '24': 'Gujarat',
+  '25': 'Daman and Diu',
+  '26': 'Dadra and Nagar Haveli and Daman and Diu',
+  '27': 'Maharashtra',
+  '28': 'Andhra Pradesh (Old)',
+  '29': 'Karnataka',
+  '30': 'Goa',
+  '31': 'Lakshadweep',
+  '32': 'Kerala',
+  '33': 'Tamil Nadu',
+  '34': 'Puducherry',
+  '35': 'Andaman and Nicobar Islands',
+  '36': 'Telangana',
+  '37': 'Andhra Pradesh',
+  '38': 'Ladakh',
+  '97': 'Other Territory',
+  '99': 'Centre Jurisdiction',
+};
+
+const STATE_NAME_TO_GST_CODES: Record<string, string[]> = {
+  'jammu and kashmir': ['01'],
+  'himachal pradesh': ['02'],
+  'punjab': ['03'],
+  'chandigarh': ['04'],
+  'uttarakhand': ['05'],
+  'uttaranchal': ['05'],
+  'haryana': ['06'],
+  'delhi': ['07'],
+  'new delhi': ['07'],
+  'nct of delhi': ['07'],
+  'rajasthan': ['08'],
+  'uttar pradesh': ['09'],
+  'bihar': ['10'],
+  'sikkim': ['11'],
+  'arunachal pradesh': ['12'],
+  'nagaland': ['13'],
+  'manipur': ['14'],
+  'mizoram': ['15'],
+  'tripura': ['16'],
+  'meghalaya': ['17'],
+  'assam': ['18'],
+  'west bengal': ['19'],
+  'jharkhand': ['20'],
+  'odisha': ['21'],
+  'orissa': ['21'],
+  'chhattisgarh': ['22'],
+  'madhya pradesh': ['23'],
+  'gujarat': ['24'],
+  'daman and diu': ['25', '26'],
+  'dadra and nagar haveli': ['26'],
+  'dadra and nagar haveli and daman and diu': ['26'],
+  'maharashtra': ['27'],
+  'andhra pradesh': ['37', '28'],
+  'karnataka': ['29'],
+  'goa': ['30'],
+  'lakshadweep': ['31'],
+  'kerala': ['32'],
+  'tamil nadu': ['33'],
+  'puducherry': ['34'],
+  'pondicherry': ['34'],
+  'andaman and nicobar islands': ['35'],
+  'andaman and nicobar': ['35'],
+  'telangana': ['36'],
+  'ladakh': ['38'],
+};
+
+function normalizeIndianStateKey(state: string): string {
+  return state
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/\s+/g, ' ');
+}
+
+export function resolveExpectedGstStateCodes(state: unknown): string[] | null {
+  if (typeof state !== 'string') return null;
+  const key = normalizeIndianStateKey(state);
+  if (!key) return null;
+  return STATE_NAME_TO_GST_CODES[key] ?? null;
+}
+
+export interface GstinCrossValidationResult {
+  isValid: boolean;
+  error?: string;
+  badgeLabel: string;
+}
+
+/**
+ * Cross-validates 15-char GSTIN against mandatory 10-char PAN and selected Indian State.
+ */
+export function validateGstinPanState(input: {
+  gstin: unknown;
+  pan: unknown;
+  state?: unknown;
+}): GstinCrossValidationResult {
+  const formatResult = validateGstin(input.gstin);
+  if (!formatResult.isValid) {
+    return {
+      isValid: false,
+      error: formatResult.error || 'Invalid GSTIN format',
+      badgeLabel: 'Invalid GSTIN',
+    };
+  }
+
+  const cleanGst = String(input.gstin).trim().toUpperCase().replace(/\s+/g, '');
+  const gstStateCode = cleanGst.slice(0, 2);
+  const gstPanPart = cleanGst.slice(2, 12);
+
+  const cleanPan = typeof input.pan === 'string' ? input.pan.trim().toUpperCase() : '';
+  if (!cleanPan || !PAN_PATTERN.test(cleanPan) || isDummyPan(cleanPan)) {
+    return {
+      isValid: false,
+      error: 'A valid 10-character PAN number is required to validate GSTIN.',
+      badgeLabel: 'PAN Required',
+    };
+  }
+
+  if (gstPanPart !== cleanPan) {
+    return {
+      isValid: false,
+      error: `GSTIN characters 3–12 (${gstPanPart}) must match your PAN number (${cleanPan}).`,
+      badgeLabel: 'PAN Mismatch',
+    };
+  }
+
+  const stateName = typeof input.state === 'string' ? input.state.trim() : '';
+  if (stateName) {
+    const expectedCodes = resolveExpectedGstStateCodes(stateName);
+    if (expectedCodes && !expectedCodes.includes(gstStateCode)) {
+      const actualState = GST_STATE_CODE_MAP[gstStateCode] || 'Unknown State';
+      return {
+        isValid: false,
+        error: `GSTIN state code ${gstStateCode} (${actualState}) does not match selected state ${stateName} (${expectedCodes[0]}).`,
+        badgeLabel: 'State Mismatch',
+      };
+    }
+  }
+
+  return {
+    isValid: true,
+    badgeLabel: '✓ Valid format',
+  };
+}
+
+/**
  * Quick GSTIN format check without detailed errors
  */
 export function isGstValid(gstin: unknown): boolean {

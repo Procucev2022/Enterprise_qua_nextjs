@@ -226,7 +226,7 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
   const pool = deps.pool || require('../db/pool');
   const domainQueries = deps.domainQueries || require('../db/domainQueries');
   const logger = deps.logger || require('./loggerService').logger;
-  const { VENDOR_FREE_CREDITS_LIMIT } = require('../config/constants');
+  const { VENDOR_FREE_CREDITS_LIMIT, VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
   const isUnlimited = Boolean(
     info.isUnlimited ||
     info.hasUnlimitedDownloads ||
@@ -237,7 +237,20 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
     info.hasUnlimitedDownloads = true;
     info.isSubscribed = true;
   }
+  const normalizedPlan = String(info.subscriptionPlan || '').trim().toLowerCase();
+  const enforceConnectCanonicalCap = () => {
+    if (!isUnlimited && normalizedPlan === 'connect' && VENDOR_PLAN_RFQ_QUOTA?.connect !== undefined) {
+      const canonicalCap = VENDOR_PLAN_RFQ_QUOTA.connect;
+      if (Number(info.freeCreditsAllocated) > canonicalCap) {
+        const usedCount = Math.max(0, Number(info.freeCreditsUsed) || 0);
+        info.freeCreditsAllocated = canonicalCap;
+        info.freeCreditsUsed = Math.min(usedCount, canonicalCap);
+        info.freeCreditsRemaining = Math.max(0, canonicalCap - info.freeCreditsUsed);
+      }
+    }
+  };
   if (!vendorId || !pool.hasStorage() || typeof domainQueries.getVendorCreditTransactionsFromDB !== 'function') {
+    enforceConnectCanonicalCap();
     return info;
   }
   try {
@@ -262,6 +275,7 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
       'VENDOR_CREDIT_LEDGER'
     );
   }
+  enforceConnectCanonicalCap();
   return info;
 }
 

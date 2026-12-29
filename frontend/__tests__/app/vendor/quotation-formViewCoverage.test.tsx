@@ -362,14 +362,14 @@ describe('category filter', () => {
     expect(screen.getByText('Switchgear Panel')).toBeInTheDocument();
     expect(screen.getByText('Cable Drum Bundle')).toBeInTheDocument();
     expect(screen.queryByText('Hydraulic Pump Set')).not.toBeInTheDocument();
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 2 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 2 of 3 enquiries');
     expect(screen.getByText('(Filtered by 1 category)')).toBeInTheDocument();
 
     fireEvent.change(categorySelect, { target: { value: 'all' } });
 
     expect(categorySelect).toHaveValue('all');
     expect(screen.getByText('Hydraulic Pump Set')).toBeInTheDocument();
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 3 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 3 of 3 enquiries');
     expect(screen.queryByText(/Filtered by/)).not.toBeInTheDocument();
   });
 
@@ -381,12 +381,12 @@ describe('category filter', () => {
     fireEvent.change(categorySelect, { target: { value: ELECTRICAL } });
 
     expect(categorySelect).toHaveValue(ELECTRICAL);
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 2 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 2 of 3 enquiries');
     expect(screen.getByText('(Filtered by 1 category)')).toBeInTheDocument();
 
     fireEvent.change(categorySelect, { target: { value: 'all' } });
     expect(screen.queryByText(/Filtered by/)).not.toBeInTheDocument();
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 3 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 3 of 3 enquiries');
   });
 
   test('counts an enquiry under its RFQ record category when the enquiry itself carries none', async () => {
@@ -413,7 +413,7 @@ describe('category filter', () => {
     expect(screen.getByText('Hydraulic Pump Set')).toBeInTheDocument();
     expect(screen.queryByText('Uncategorised Item')).not.toBeInTheDocument();
     expect(screen.queryByText('Switchgear Panel')).not.toBeInTheDocument();
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 1 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 1 of 3 enquiries');
   });
 
   test('shows a category-specific empty state and clears category, search and status together from it', async () => {
@@ -430,7 +430,7 @@ describe('category filter', () => {
       screen.getByText('No RFQs match the selected category filter. Try clearing or selecting different categories.'),
     ).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 0 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 0 of 3 enquiries');
 
     const searchBox = screen.getByRole('searchbox', { name: /Search enquiries/i });
     const statusSelect = screen.getByRole('combobox', { name: /Filter enquiries by status/i });
@@ -442,7 +442,7 @@ describe('category filter', () => {
     expect(searchBox).toHaveValue('');
     expect(statusSelect).toHaveValue('all');
     expect(screen.getByRole('combobox', { name: /Filter enquiries by category/i })).toHaveValue('all');
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 3 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 3 of 3 enquiries');
     expect(screen.getByText('Hydraulic Pump Set')).toBeInTheDocument();
   });
 
@@ -458,7 +458,7 @@ describe('category filter', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Clear search and filters' })).toBeInTheDocument();
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 0 of 3 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 0 of 3 enquiries');
   });
 });
 
@@ -647,8 +647,8 @@ describe('enquiry rows', () => {
     await renderForm();
 
     const row = within(rowFor('RFQ-PUB-001'));
-    // Must display "Procucev" with "P" badge, NOT "Procucev Buyer"
-    expect(row.getByText('Procucev')).toBeInTheDocument();
+    // Mode 3 pre-award masks buyer identity as Protected, NOT confidential client name
+    expect(row.getByText('Protected')).toBeInTheDocument();
     expect(row.queryByText('Procucev Buyer')).not.toBeInTheDocument();
     expect(row.queryByText('Confidential Client Ltd')).not.toBeInTheDocument();
   });
@@ -1084,27 +1084,27 @@ describe('bid form', () => {
     const plateRate = screen.getByLabelText('Rate for Mounting Base Plate');
     const pumpRow = asElement(pumpRate.closest('tr'), 'Pump rate row');
     const plateRow = asElement(plateRate.closest('tr'), 'Plate rate row');
-    const totalRow = asElement(screen.getByText('Total').closest('tr'), 'Total row');
+    const totalRow = asElement(screen.getByText('Total:').closest('tr'), 'Total row');
     expect(pumpRate).toHaveValue(null);
-    expect(within(totalRow).getByText('0')).toBeInTheDocument();
+    expect(within(totalRow).getByText('₹0')).toBeInTheDocument();
 
     fireEvent.change(pumpRate, { target: { value: '1250' } });
 
     expect(pumpRate).toHaveValue(1250);
     expect(within(pumpRow).getByText('2,500')).toBeInTheDocument();
-    expect(within(totalRow).getByText('2,500')).toBeInTheDocument();
+    expect(within(totalRow).getByText('₹2,500')).toBeInTheDocument();
 
     fireEvent.change(plateRate, { target: { value: '300' } });
 
     expect(within(plateRow).getByText('1,200')).toBeInTheDocument();
     // The plate has no unit of measure, so the UOM column shows a dash.
     expect(within(plateRow).getByText(EM_DASH)).toBeInTheDocument();
-    expect(within(totalRow).getByText('3,700')).toBeInTheDocument();
+    expect(within(totalRow).getByText('₹3,700')).toBeInTheDocument();
 
     fireEvent.change(pumpRate, { target: { value: '1000' } });
 
     expect(within(pumpRow).getByText('2,000')).toBeInTheDocument();
-    expect(within(totalRow).getByText('3,200')).toBeInTheDocument();
+    expect(within(totalRow).getByText('₹3,200')).toBeInTheDocument();
   });
 
   test('exports the line items together with the rates typed so far', async () => {
@@ -1506,38 +1506,38 @@ describe('upgrade and payment modals', () => {
       await renderForm();
 
       // Default is 10 per page: page 1 shows items 1-10
-      expect(screen.getByText(/Displaying 1 - 10 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 1 - 10 of 12 items/i)).toBeInTheDocument();
       expect(screen.getByText('RFQ-PAGE-1')).toBeInTheDocument();
 
       // Change rows per page to 5
       fireEvent.change(screen.getByRole('combobox', { name: 'Rows per page' }), { target: { value: '5' } });
-      expect(screen.getByText(/Displaying 1 - 5 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 1 - 5 of 12 items/i)).toBeInTheDocument();
       expect(screen.queryByText('RFQ-PAGE-6')).not.toBeInTheDocument();
 
       // Click Next page
       fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-      expect(screen.getByText(/Displaying 6 - 10 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 6 - 10 of 12 items/i)).toBeInTheDocument();
       expect(screen.getByText('RFQ-PAGE-6')).toBeInTheDocument();
 
       // Click Previous page
       fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
-      expect(screen.getByText(/Displaying 1 - 5 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 1 - 5 of 12 items/i)).toBeInTheDocument();
 
       // Click Last page
       fireEvent.click(screen.getByRole('button', { name: 'Last page' }));
-      expect(screen.getByText(/Displaying 11 - 12 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 11 - 12 of 12 items/i)).toBeInTheDocument();
 
       // Click First page
       fireEvent.click(screen.getByRole('button', { name: 'First page' }));
-      expect(screen.getByText(/Displaying 1 - 5 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 1 - 5 of 12 items/i)).toBeInTheDocument();
 
       // Click specific page 2
       fireEvent.click(screen.getByRole('button', { name: '2' }));
-      expect(screen.getByText(/Displaying 6 - 10 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 6 - 10 of 12 items/i)).toBeInTheDocument();
 
       // Change rows per page to 10
       fireEvent.change(screen.getByRole('combobox', { name: 'Rows per page' }), { target: { value: '10' } });
-      expect(screen.getByText(/Displaying 1 - 10 of 12 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 1 - 10 of 12 items/i)).toBeInTheDocument();
     });
 
     test('handles pagination with many pages (> 7) and ellipsis', async () => {
@@ -1556,7 +1556,7 @@ describe('upgrade and payment modals', () => {
       // Jump to page 2 and page 3
       fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
       fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-      expect(screen.getByText(/Displaying 11 - 15 of 50 items/i)).toBeInTheDocument();
+      expect(screen.getByText(/Showing 11 - 15 of 50 items/i)).toBeInTheDocument();
     });
 
     test('downloading an already unlocked public RFQ does not deduct credits', async () => {

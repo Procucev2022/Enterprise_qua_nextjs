@@ -1,6 +1,26 @@
-const { generateReceiptPdf, generatePureReceiptPdf, formatReceiptStatus } = require('../src/services/invoiceService');
+const { generateReceiptPdf, generatePureReceiptPdf, formatReceiptStatus, computeInvoiceGstBreakdown } = require('../src/services/invoiceService');
 
 describe('invoiceService', () => {
+  describe('computeInvoiceGstBreakdown', () => {
+    it('backs out 18% GST from GST-inclusive Connect amount (₹8,848.82) without double-taxing', () => {
+      expect(computeInvoiceGstBreakdown({ amount: 8848.82 }, 0.18)).toEqual({
+        baseAmount: 7499,
+        gstAmount: 1349.82,
+        gstPercent: 18,
+        totalAmount: 8848.82,
+      });
+    });
+
+    it('uses explicit baseAmount and gstAmount when already persisted', () => {
+      expect(computeInvoiceGstBreakdown({ amount: 8848.82, baseAmount: 7499, gstAmount: 1349.82 })).toEqual({
+        baseAmount: 7499,
+        gstAmount: 1349.82,
+        gstPercent: 18,
+        totalAmount: 8848.82,
+      });
+    });
+  });
+
   describe('formatReceiptStatus', () => {
     it('should return "Paid & Activated" for activated payment links', () => {
       const link = { activated: true, status: 'PAID' };

@@ -618,7 +618,7 @@ describe('enquiry filtering', () => {
 
     fireEvent.change(statusSelect(), { target: { value: 'open' } });
     expectRows(['RFQ-OPEN'], ['RFQ-CLOSED', 'RFQ-QUOTED', 'RFQ-SUBMITTED', 'RFQ-EXPIRED']);
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 1 of 5 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 1 of 5 enquiries');
 
     fireEvent.change(statusSelect(), { target: { value: 'submitted' } });
     expectRows(['RFQ-QUOTED', 'RFQ-SUBMITTED'], ['RFQ-OPEN', 'RFQ-CLOSED', 'RFQ-EXPIRED']);
@@ -627,7 +627,7 @@ describe('enquiry filtering', () => {
     expectRows(['RFQ-CLOSED', 'RFQ-EXPIRED'], ['RFQ-OPEN', 'RFQ-QUOTED', 'RFQ-SUBMITTED']);
 
     fireEvent.change(statusSelect(), { target: { value: 'all' } });
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 5 of 5 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 5 of 5 enquiries');
   });
 
   const everyCategoryRfq = ['RFQ-CAT-1', 'RFQ-CAT-2', 'RFQ-CAT-3', 'RFQ-CAT-4', 'RFQ-CAT-5', 'RFQ-CAT-6'];
@@ -665,7 +665,7 @@ describe('enquiry filtering', () => {
     fireEvent.change(categorySelect(), { target: { value: 'Electrical' } });
 
     expectRows(['RFQ-CAT-2'], ['RFQ-CAT-1', 'RFQ-CAT-3', 'RFQ-CAT-4', 'RFQ-CAT-5', 'RFQ-CAT-6']);
-    expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 1 of 6 enquiries');
+    expect(screen.getByText(/of \d+ enquiries/i)).toHaveTextContent('Showing 1 of 6 enquiries');
     expect(screen.getByText('(Filtered by 1 category)')).toBeInTheDocument();
   });
 
@@ -1168,7 +1168,7 @@ describe('quote submission', () => {
       expect(screen.getByRole('button', { name: /Export as Excel/i })).toBeInTheDocument();
 
       fillPrice('1500');
-      expect(screen.getAllByText('3,000').length).toBeGreaterThanOrEqual(2); // row amount + total
+      expect(screen.getAllByText(/3,000/).length).toBeGreaterThanOrEqual(2); // row amount + total
       fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
       fireEvent.change(screen.getByLabelText('Lead time for Centrifugal Pump'), { target: { value: '12' } });
       fireEvent.change(screen.getByLabelText('Warranty for Centrifugal Pump'), { target: { value: '2' } });

@@ -4468,6 +4468,8 @@ export const UI_STRINGS = {
     maximizeTitle: 'Maximize view',
     restoreTitle: 'Restore compact view',
     intro: 'Messages are sent to the support chat service. A reply appears here only when that service answers.',
+    welcomeTitle: 'How can we help you today?',
+    welcomeSubtitle: 'Ask a question below or pick a quick topic to get instant guidance on RFQs, quotes, and subscriptions.',
     roleBuyer: 'Buyer workspace',
     roleVendor: 'Vendor portal',
     roleCategoryManager: 'Category manager workspace',

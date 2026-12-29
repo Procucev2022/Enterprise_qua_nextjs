@@ -9,7 +9,7 @@ import { LoadingState } from '@/app/components/LoadingIndicators';
 import { useApp } from '@/lib/store';
 import RFQDetails from '@/app/buyer/rfq-details';
 import { authClient } from '@/lib/authClient';
-import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
+import { isRfqAwardedToVendor, isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import type { RFQItem } from '@/lib/types';
 
 const DETAILS = UI_STRINGS.rfqDetails;
@@ -74,9 +74,20 @@ function scopeVendorRfq(
     rfqMode === 'version_3' ||
     Boolean((rfq as any).isPublic);
 
+  const isAwarded = isRfqAwardedToVendor({
+    awardedVendorId: (rfq as any).awardedVendorId,
+    awardedVendor: (rfq as any).awardedVendor,
+    quotes: scopedQuotes as any,
+    vendorId: myVendorId,
+    email: sessionEmail,
+    vendorName: myVendorName,
+  });
+
   const { canViewBuyerDetails } = resolveVendorBuyerVisibility({
     buyerDetailsHidden: rfq.buyerDetailsHidden,
     quotes: scopedQuotes as any,
+    sourcingMode: rfq.sourcingMode,
+    isAwarded,
   });
 
   return {
@@ -89,6 +100,10 @@ function scopeVendorRfq(
     contactEmail: canViewBuyerDetails ? (rfq as any).contactEmail : undefined,
     corporateEmail: canViewBuyerDetails ? (rfq as any).corporateEmail : undefined,
     raisedByEmail: canViewBuyerDetails ? rfq.raisedByEmail : undefined,
+    raisedByName: canViewBuyerDetails ? (rfq as any).raisedByName : undefined,
+    requestedBy: canViewBuyerDetails ? (rfq as any).requestedBy : undefined,
+    contactPerson: canViewBuyerDetails ? (rfq as any).contactPerson : undefined,
+    userName: canViewBuyerDetails ? (rfq as any).userName : undefined,
     userEmail: canViewBuyerDetails ? (rfq as any).userEmail : undefined,
     buyerContact: canViewBuyerDetails ? (rfq as any).buyerContact : undefined,
     buyerPhone: canViewBuyerDetails ? (rfq as any).buyerPhone : undefined,
@@ -97,6 +112,7 @@ function scopeVendorRfq(
     sourcingMode: rfq.sourcingMode,
     isPublic: isPublic,
     quotes: scopedQuotes,
+    viewerVendorId: myVendorId || undefined,
   } as any;
 }
 

@@ -244,6 +244,67 @@ function derivePanFromGstin(gstin) {
   return usablePan(clean.slice(2, 12)) || '';
 }
 
+const GST_STATE_CODE_MAP = {
+  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
+  '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan',
+  '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh',
+  '13': 'Nagaland', '14': 'Manipur', '15': 'Mizoram', '16': 'Tripura',
+  '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand',
+  '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat',
+  '25': 'Daman and Diu', '26': 'Dadra and Nagar Haveli and Daman and Diu',
+  '27': 'Maharashtra', '28': 'Andhra Pradesh (Old)', '29': 'Karnataka', '30': 'Goa',
+  '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry',
+  '35': 'Andaman and Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh',
+  '38': 'Ladakh', '97': 'Other Territory', '99': 'Centre Jurisdiction',
+};
+
+const STATE_NAME_TO_GST_CODES = {
+  'jammu and kashmir': ['01'], 'himachal pradesh': ['02'], 'punjab': ['03'], 'chandigarh': ['04'],
+  'uttarakhand': ['05'], 'uttaranchal': ['05'], 'haryana': ['06'], 'delhi': ['07'],
+  'new delhi': ['07'], 'nct of delhi': ['07'], 'rajasthan': ['08'], 'uttar pradesh': ['09'],
+  'bihar': ['10'], 'sikkim': ['11'], 'arunachal pradesh': ['12'], 'nagaland': ['13'],
+  'manipur': ['14'], 'mizoram': ['15'], 'tripura': ['16'], 'meghalaya': ['17'],
+  'assam': ['18'], 'west bengal': ['19'], 'jharkhand': ['20'], 'odisha': ['21'],
+  'orissa': ['21'], 'chhattisgarh': ['22'], 'madhya pradesh': ['23'], 'gujarat': ['24'],
+  'daman and diu': ['25', '26'], 'dadra and nagar haveli': ['26'],
+  'dadra and nagar haveli and daman and diu': ['26'], 'maharashtra': ['27'],
+  'andhra pradesh': ['37', '28'], 'karnataka': ['29'], 'goa': ['30'],
+  'lakshadweep': ['31'], 'kerala': ['32'], 'tamil nadu': ['33'], 'puducherry': ['34'],
+  'pondicherry': ['34'], 'andaman and nicobar islands': ['35'], 'andaman and nicobar': ['35'],
+  'telangana': ['36'], 'ladakh': ['38'],
+};
+
+function validateGstinPanState({ gstin, pan, state }) {
+  const cleanGst = typeof gstin === 'string' ? gstin.trim().toUpperCase().replace(/\s+/g, '') : '';
+  if (!cleanGst || !GSTIN_REGEX.test(cleanGst)) {
+    return { isValid: false, error: GSTIN_MESSAGE };
+  }
+  const gstStateCode = cleanGst.slice(0, 2);
+  if (!GST_STATE_CODE_MAP[gstStateCode]) {
+    return { isValid: false, error: 'Please enter a valid GST state code.' };
+  }
+  const cleanPan = typeof pan === 'string' ? pan.trim().toUpperCase() : '';
+  if (!cleanPan || !PAN_REGEX.test(cleanPan) || isDummyPan(cleanPan)) {
+    return { isValid: false, error: 'A valid 10-character PAN number is required to validate GSTIN.' };
+  }
+  const gstPanPart = cleanGst.slice(2, 12);
+  if (gstPanPart !== cleanPan) {
+    return { isValid: false, error: `GSTIN characters 3–12 (${gstPanPart}) must match your PAN number (${cleanPan}).` };
+  }
+  if (typeof state === 'string' && state.trim()) {
+    const key = state.trim().toLowerCase().replace(/&/g, 'and').replace(/\s+/g, ' ');
+    const expectedCodes = STATE_NAME_TO_GST_CODES[key];
+    if (expectedCodes && !expectedCodes.includes(gstStateCode)) {
+      const actualState = GST_STATE_CODE_MAP[gstStateCode] || 'Unknown State';
+      return {
+        isValid: false,
+        error: `GSTIN state code ${gstStateCode} (${actualState}) does not match selected state ${state.trim()} (${expectedCodes[0]}).`,
+      };
+    }
+  }
+  return { isValid: true };
+}
+
 /**
  * Parse a legacy primaryPlantLocation label such as "Pune, Maharashtra (411001)"
  * into structured { city, state, pincode } fields without inventing values.
@@ -2508,6 +2569,8 @@ module.exports = {
   usablePan,
   clearDummyPanFields,
   derivePanFromGstin,
+  GST_STATE_CODE_MAP,
+  validateGstinPanState,
   parsePrimaryPlantLocation,
   CIN_REGEX,
   CIN_MESSAGE,

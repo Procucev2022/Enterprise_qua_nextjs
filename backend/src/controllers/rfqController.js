@@ -1356,12 +1356,30 @@ function isDirectBuyerRfqForVendor(rfq, vendorRecord) {
   return isBuyerMapped;
 }
 
+function isBlindPreAwardSourcingMode(rfq) {
+  return isMode2Rfq(rfq) || isMode3SourcingMode(rfq);
+}
+
+function isVendorAwardedOnRfq(rfq, vendorRecord, vendorQuotes = []) {
+  if (!rfq || !vendorRecord) return false;
+  const viewer = vendorViewerIdentity(vendorRecord);
+  const awardedVendorId = normalizeVendorIdentity(rfq.awardedVendorId);
+  const awardedVendorName = normalizeVendorIdentity(rfq.awardedVendor);
+  const quoteAwarded = Array.isArray(vendorQuotes) && vendorQuotes.some((quote) => quote && quote.awarded === true);
+  if (quoteAwarded) return true;
+  if (awardedVendorId && (awardedVendorId === viewer.id || awardedVendorId === viewer.email)) {
+    return true;
+  }
+  return Boolean(awardedVendorName && viewer.name && awardedVendorName === viewer.name);
+}
+
 /**
- * Vendor Dashboard — Two-Way Buyer Privacy (50-Hour Post-Submission Window).
- * - Direct buyer-invited RFQs (Mode 1 or Mode 2 buyer-roster vendors): buyer details remain visible.
- * - Before submitting a non-draft quote: strip buyer identity/contact fields (buyerDetailsHidden: true).
- * - Upon submission: expose buyer details (buyerDetailsHidden: false) for 50 hours from earliest submitted quote.
- * - After 50 hours have elapsed: re-strip buyer identity/contact fields (buyerDetailsHidden: true).
+ * Vendor Dashboard — Buyer Contact Privacy by Sourcing Mode & Award Status.
+ * - mode_2 (hybrid) & mode_3 (autonomous AI / double-blind): Mask BOTH Buyer Name
+ *   and Buyer Email pre-award across Open and Bid Submitted views; reveal only
+ *   after formal award to the viewing vendor.
+ * - mode_1 (private vendor roster): Buyer details remain visible.
+ * - mode_0 (direct email) & legacy modes: Preserve existing direct/50-hour rules.
  */
 function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
   const vId = vendorRecord?.id ? String(vendorRecord.id).toLowerCase() : null;
@@ -1396,12 +1414,23 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
     };
   }
 
+  const awardedToViewer = isVendorAwardedOnRfq(rfq, vendorRecord, vendorQuotes);
+  if (isBlindPreAwardSourcingMode(rfq) && !awardedToViewer) {
+    return {
+      ...rfq,
+      quotes: vendorQuotes,
+      ...STRIPPED_BUYER_FIELDS,
+      buyerDetailsHidden: true,
+      buyerDetailsHiddenReason: 'Buyer identity and contact details remain protected until formal award.',
+    };
+  }
+
   const isDirectBuyer = isDirectBuyerRfqForVendor(rfq, vendorRecord);
   const submittedQuotes = vendorQuotes.filter(
     (q) => !q.isDraft && String(q.status || '').toLowerCase().trim() !== 'draft'
   );
 
-  if (!isDirectBuyer && submittedQuotes.length === 0) {
+  if (!isDirectBuyer && !awardedToViewer && submittedQuotes.length === 0) {
     return {
       ...rfq,
       quotes: vendorQuotes,

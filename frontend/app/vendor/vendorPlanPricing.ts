@@ -148,3 +148,36 @@ export function catalogueFeatureCopy(catalogueLimit: number | null): string {
     ? formatString(copy.catalogueFeatureWithCount, { count: catalogueLimit })
     : copy.catalogueFeatureWithoutCount;
 }
+
+function roundCurrency(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Computes pre-tax subtotal, 18% GST, and grand total from a stored payment-link record.
+ * Stored `amount` values are GST-inclusive (`7499 * 1.18 = 8848.82`), so GST is backed out
+ * when explicit `baseAmount`/`gstAmount` fields are not already present.
+ */
+export function computeInvoiceTaxBreakdown(
+  amount: number | null | undefined,
+  explicitBaseAmount?: number | null,
+  explicitGstAmount?: number | null,
+  gstRate = 0.18
+): { baseAmount: number | null; gstAmount: number | null; totalAmount: number | null } {
+  const hasBase = isFiniteNumber(explicitBaseAmount) && explicitBaseAmount >= 0;
+  const hasGst = isFiniteNumber(explicitGstAmount) && explicitGstAmount >= 0;
+  if (hasBase && hasGst) {
+    const baseAmount = roundCurrency(explicitBaseAmount);
+    const gstAmount = roundCurrency(explicitGstAmount);
+    const totalAmount = isFiniteNumber(amount) && amount > 0 ? roundCurrency(amount) : roundCurrency(baseAmount + gstAmount);
+    return { baseAmount, gstAmount, totalAmount };
+  }
+  if (!isFiniteNumber(amount) || amount <= 0) {
+    return { baseAmount: null, gstAmount: null, totalAmount: null };
+  }
+  const totalAmount = roundCurrency(amount);
+  const divisor = 1 + (isFiniteNumber(gstRate) && gstRate >= 0 ? gstRate : 0.18);
+  const baseAmount = roundCurrency(totalAmount / divisor);
+  const gstAmount = roundCurrency(totalAmount - baseAmount);
+  return { baseAmount, gstAmount, totalAmount };
+}

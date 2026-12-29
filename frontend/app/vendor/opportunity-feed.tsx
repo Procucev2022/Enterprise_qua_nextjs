@@ -6,11 +6,13 @@ import { useApp } from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
-import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
+import { isRfqAwardedToVendor, isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import { searchCategoryOptions } from '@/lib/categorySearch';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
+import PageHeader from '@/app/components/PageHeader';
+import Pagination from '@/app/components/Pagination';
 import type { RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import {
@@ -27,8 +29,6 @@ import {
   AlertTriangle,
   Send,
   Building,
-  ChevronRight,
-  ChevronLeft,
   ExternalLink,
   Zap,
   Mail,
@@ -170,7 +170,7 @@ function CombinedCategoryRfqSearch({
             setOpen(false);
           }
         }}
-        className="input pl-8 pr-7 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
+        className="input has-leading-icon pl-10 pr-7 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
       />
       {displayValue && (
         <button
@@ -188,7 +188,7 @@ function CombinedCategoryRfqSearch({
         </button>
       )}
       {open && !meetsMinChars && selectedCategory === 'all' && (
-        <div className="absolute left-0 right-0 top-full z-30 mt-1 min-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500 shadow-xl dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400">
+        <div className="absolute left-0 right-0 top-full z-50 mt-1 min-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500 shadow-xl dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400">
           Type at least 3 characters to search categories or enter RFQ number
         </div>
       )}
@@ -197,7 +197,7 @@ function CombinedCategoryRfqSearch({
           id={listboxId}
           role="listbox"
           aria-label="Category"
-          className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 min-w-[220px] overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-56 min-w-[220px] overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-900"
         >
           {matches.map((cat, idx) => (
             <button
@@ -1083,19 +1083,16 @@ export default function OpportunityFeed({
 
   const [currentPageNet, setCurrentPageNet] = React.useState(1);
   const [pageSizeNet, setPageSizeNet] = React.useState(5);
-  const totalPagesNet = Math.max(1, Math.ceil(networkOpps.length / pageSizeNet));
   const paginatedNetworkOpps = React.useMemo(() => {
     const start = (currentPageNet - 1) * pageSizeNet;
     return networkOpps.slice(start, start + pageSizeNet);
   }, [networkOpps, currentPageNet, pageSizeNet]);
 
-  const totalPages = Math.max(1, Math.ceil(directInvites.length / pageSize));
   const paginatedDirectInvites = React.useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return directInvites.slice(start, start + pageSize);
   }, [directInvites, currentPage, pageSize]);
 
-  const totalPagesCombined = Math.max(1, Math.ceil(combinedOpportunities.length / pageSize));
   const paginatedCombinedOpportunities = React.useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return combinedOpportunities.slice(start, start + pageSize);
@@ -1172,6 +1169,14 @@ export default function OpportunityFeed({
         const isODirect = isOwnBuyerRfq(o) && !isOPublic;
         const oSubmitted = submittedBids.some((b) => b.rfqNumber === o.rfqNumber);
         const oQuote = (oRfq?.quotes || []).find(isMyQuote);
+        const oIsAwarded = isRfqAwardedToVendor({
+          awardedVendorId: (oRfq as any)?.awardedVendorId,
+          awardedVendor: (oRfq as any)?.awardedVendor,
+          quotes: oQuote ? [oQuote as any] : [],
+          vendorId: myVendorId,
+          email: currentUserSession?.email,
+          vendorName: myVendorName,
+        });
         const oVisibility = resolveVendorBuyerVisibility({
           buyerDetailsHidden:
             o.buyerDetailsHidden === true || (oRfq as any)?.buyerDetailsHidden === true
@@ -1181,6 +1186,8 @@ export default function OpportunityFeed({
               : undefined,
           quotes: oQuote ? [oQuote as any] : [],
           isDirectBuyer: isODirect,
+          sourcingMode: o.sourcingMode ?? (oRfq as any)?.sourcingMode,
+          isAwarded: oIsAwarded,
           isSubmittedOverride: oSubmitted,
         });
         const buyer = oVisibility.isBuyerHidden
@@ -1193,89 +1200,7 @@ export default function OpportunityFeed({
       });
     }
     return list;
-  }, [statusModalFilter, vendorOpportunities, statusModalSearch, todayIso, pendingBidOpportunities, dueTodayCount, isMyQuote, isOwnBuyerRfq, rfqs, submittedBids]);
-
-  const renderPaginationControls = (
-    currentP: number,
-    totalP: number,
-    pageS: number,
-    totalCount: number,
-    setPage: (p: number | ((prev: number) => number)) => void,
-    setPageS: (s: number) => void
-  ) => (
-    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 border-t border-slate-100 dark:border-gray-800 text-xs text-slate-500 dark:text-gray-400 bg-white dark:bg-gray-900">
-      <div>
-        <LoadingValue loading={isLoadingFeed}>
-          Showing {totalCount > 0 ? (currentP - 1) * pageS + 1 : 0} -{' '}
-          {Math.min(currentP * pageS, totalCount)} of {totalCount} RFQs
-        </LoadingValue>
-      </div>
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          onClick={() => setPage(1)}
-          disabled={currentP === 1}
-          className="px-2 py-1 rounded border border-slate-200 dark:border-gray-700 disabled:opacity-40 font-bold hover:bg-slate-100 cursor-pointer"
-        >
-          «
-        </button>
-        <button
-          type="button"
-          onClick={() => setPage((p) => Math.max(1, (p as number) - 1))}
-          disabled={currentP === 1}
-          className="px-2 py-1 rounded border border-slate-200 dark:border-gray-700 disabled:opacity-40 font-bold hover:bg-slate-100 cursor-pointer"
-        >
-          ‹
-        </button>
-        {Array.from({ length: Number.isFinite(totalP) && totalP > 0 ? Math.min(totalP, 1000) : 1 }, (_, i) => i + 1).map((pageNum) => (
-          <button
-            key={pageNum}
-            type="button"
-            onClick={() => setPage(pageNum)}
-            className={`w-7 h-7 rounded font-bold cursor-pointer ${
-              currentP === pageNum ? 'bg-blue-600 text-white' : 'border border-slate-200 dark:border-gray-700 hover:bg-slate-100 text-slate-700 dark:text-gray-300'
-            }`}
-          >
-            {pageNum}
-          </button>
-        ))}
-        <button
-          type="button"
-          onClick={() => setPage((p) => Math.min(totalP, (p as number) + 1))}
-          disabled={currentP >= totalP}
-          className="px-2 py-1 rounded border border-slate-200 dark:border-gray-700 disabled:opacity-40 font-bold hover:bg-slate-100 cursor-pointer"
-        >
-          ›
-        </button>
-        <button
-          type="button"
-          onClick={() => setPage(totalP)}
-          disabled={currentP >= totalP}
-          className="px-2 py-1 rounded border border-slate-200 dark:border-gray-700 disabled:opacity-40 font-bold hover:bg-slate-100 cursor-pointer"
-        >
-          »
-        </button>
-      </div>
-      <div className="flex items-center gap-2">
-        <span>Rows per page:</span>
-        <select
-          role="listbox"
-          aria-label="Rows per page"
-          value={pageS}
-          onChange={(e) => {
-            setPageS(Number(e.target.value));
-            setPage(1);
-          }}
-          className="select py-0.5 px-2 bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded text-xs font-semibold"
-        >
-          <option value={5}>5</option>
-          <option value={10}>10</option>
-          <option value={25}>25</option>
-          <option value={50}>50</option>
-        </select>
-      </div>
-    </div>
-  );
+  }, [statusModalFilter, vendorOpportunities, statusModalSearch, todayIso, pendingBidOpportunities, dueTodayCount, isMyQuote, isOwnBuyerRfq, rfqs, submittedBids, myVendorId, myVendorName, currentUserSession?.email]);
 
   const renderOpportunityRow = (opp: VendorOpportunity, index: number, isDirect: boolean) => {
     const categories = getOpportunityCategories(opp);
@@ -1301,6 +1226,14 @@ export default function OpportunityFeed({
     const isDirectClient = isDirect && !isPublicMode;
 
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
+    const isAwardedToViewer = isRfqAwardedToVendor({
+      awardedVendorId: (rfqRecord as any)?.awardedVendorId,
+      awardedVendor: (rfqRecord as any)?.awardedVendor,
+      quotes: quote ? [quote as any] : [],
+      vendorId: myVendorId,
+      email: currentUserSession?.email,
+      vendorName: myVendorName,
+    });
     const explicitBuyerHidden =
       opp.buyerDetailsHidden === true || (rfqRecord as any)?.buyerDetailsHidden === true
         ? true
@@ -1311,6 +1244,8 @@ export default function OpportunityFeed({
       buyerDetailsHidden: explicitBuyerHidden,
       quotes: quote ? [quote as any] : [],
       isDirectBuyer: isDirectClient,
+      sourcingMode: opp.sourcingMode ?? (rfqRecord as any)?.sourcingMode,
+      isAwarded: isAwardedToViewer,
       isSubmittedOverride: isSubmitted,
     });
 
@@ -1475,7 +1410,7 @@ export default function OpportunityFeed({
           )}
         </td>
 
-        <td className="py-3 px-3.5 text-right whitespace-nowrap">
+        <td className="sticky right-0 z-10 py-3 px-3.5 text-right whitespace-nowrap bg-white dark:bg-gray-900 border-l border-slate-100 dark:border-gray-800">
           <div className="flex items-center justify-end gap-1.5">
             {opp.status === 'Closed' || opp.status === 'Expired' ? null : isLockPending ? (
               <LoadingValue
@@ -1496,29 +1431,36 @@ export default function OpportunityFeed({
               </button>
             ) : isLocked ? (
               <button
+                type="button"
                 onClick={openUpgradeModal}
                 className="btn btn-amber btn-xs font-bold flex items-center gap-1 py-1.5 px-3 text-[11px] rounded-lg shadow-2xs cursor-pointer"
               >
                 <span>🔒 Upgrade</span>
               </button>
             ) : requiresDownload ? (
-              <button
-                type="button"
-                disabled
-                className="btn btn-primary btn-xs font-bold inline-flex items-center justify-center px-2.5 py-1 text-[11px] rounded-lg shadow-2xs opacity-50 cursor-not-allowed bg-slate-300 dark:bg-gray-800 text-slate-500 border-none"
-                title="Download RFQ specification first to unlock quote submission"
-                aria-label="Submit Quote"
-              >
-                <span>Submit Quote</span>
-              </button>
+              <div className="inline-flex flex-col items-end gap-0.5">
+                <button
+                  type="button"
+                  disabled
+                  className="btn btn-xs font-bold inline-flex items-center justify-center px-2.5 py-1 text-[11px] rounded-lg shadow-2xs cursor-not-allowed bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-600"
+                  title="Download RFQ first to unlock quoting"
+                  aria-label="Submit Quote"
+                >
+                  <span>Submit Quote</span>
+                </button>
+                <span className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                  Download RFQ first
+                </span>
+              </div>
             ) : (
               <button
+                type="button"
                 onClick={() => router.push(`/vendor/quotation-form?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
                 className="btn btn-primary btn-xs font-bold inline-flex items-center justify-center px-2.5 py-1 text-[11px] rounded-lg shadow-2xs cursor-pointer"
-                title="Submit Detailed Quotation"
-                aria-label="Submit Quote"
+                title={isSubmitted ? 'Edit or View Submitted Quotation' : 'Submit Detailed Quotation'}
+                aria-label={isSubmitted ? 'Edit / View Quote' : 'Submit Quote'}
               >
-                <span>Submit Quote</span>
+                <span>{isSubmitted ? 'Edit / View Quote' : 'Submit Quote'}</span>
               </button>
             )}
             {!mode3EvalRequired && (
@@ -1542,6 +1484,7 @@ export default function OpportunityFeed({
               </button>
             )}
             <button
+              type="button"
               onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
               className="btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 hover:bg-slate-100 rounded-lg shadow-2xs cursor-pointer"
               title="View RFQ Details"
@@ -1558,6 +1501,12 @@ export default function OpportunityFeed({
 
   return (
     <div className="space-y-6 animate-fade-in pb-10">
+      <PageHeader
+        title="Opportunity Feed"
+        subtitle="Browse direct client invitations, open marketplace enquiries, and active RFQs"
+        icon={<LayoutGrid size={20} className="text-blue-600 dark:text-blue-400" />}
+      />
+
       {/* 4 Stat Cards Row (Total RFQs, Open RFQs, Closed RFQs, Due Today + Submit Quote Now) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 items-stretch">
         {/* Card 1: Total RFQs */}
@@ -1632,7 +1581,7 @@ export default function OpportunityFeed({
           </div>
         </button>
 
-        {/* Card 4: Due Today Deadline RFQ */}
+        {/* Card 4: RFQs Due Today */}
         <button
           type="button"
           onClick={() => handleStatFilterClick('due_today')}
@@ -1647,8 +1596,8 @@ export default function OpportunityFeed({
             <Calendar size={20} />
           </div>
           <div>
-            <span className="text-xs font-semibold text-slate-500 dark:text-gray-400 block truncate" title="Due Today Deadline RFQ">
-              Due Today Deadline RFQ
+            <span className="text-xs font-semibold text-slate-500 dark:text-gray-400 block truncate" title="RFQs Due Today">
+              RFQs Due Today
             </span>
             <span className="text-2xl font-black text-slate-900 dark:text-white leading-none mt-0.5 block">
               <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.block}>
@@ -1664,7 +1613,7 @@ export default function OpportunityFeed({
             <button
               type="button"
               onClick={handleDirectReminderBid}
-              className="w-full h-full min-h-[52px] px-6 py-3.5 rounded-2xl font-bold text-white text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-pink-600 to-rose-600 hover:from-pink-700 hover:to-rose-700 active:scale-98"
+              className="w-full h-full min-h-[52px] px-6 py-3.5 rounded-2xl font-bold text-white text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 active:scale-98"
             >
               <span>{UI_STRINGS.vendorWorkspace.submitQuoteNowAction}</span>
             </button>
@@ -1865,9 +1814,13 @@ export default function OpportunityFeed({
                     >
                       <span className="truncate">
                         {selectedPincodesDirect.length === 0 ? (
-                          <>
-                            All Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodes.length}</LoadingValue>)
-                          </>
+                          isLoadingFeed ? (
+                            <>
+                              All Pincodes (<LoadingValue loading>{availablePincodes.length}</LoadingValue>)
+                            </>
+                          ) : (
+                            `All Pincodes (${availablePincodes.length})`
+                          )
                         ) : (
                           `${selectedPincodesDirect.length} PIN${selectedPincodesDirect.length > 1 ? 's' : ''}`
                         )}
@@ -1984,7 +1937,7 @@ export default function OpportunityFeed({
                       <th className="py-3 px-3.5 whitespace-nowrap">Deadline</th>
                       <th className="py-3 px-3.5 whitespace-nowrap">Est. Value</th>
                       <th className="py-3 px-3.5 whitespace-nowrap">Status</th>
-                      <th className="py-3 px-3.5 text-right whitespace-nowrap">Action</th>
+                      <th className="sticky right-0 z-10 py-3 px-3.5 text-right whitespace-nowrap bg-slate-50 dark:bg-gray-950 border-l border-slate-200/80 dark:border-gray-800">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
@@ -1997,7 +1950,18 @@ export default function OpportunityFeed({
             )}
 
             {/* Pagination Controls */}
-            {renderPaginationControls(currentPage, totalPagesCombined, pageSize, combinedOpportunities.length, setCurrentPage, setPageSize)}
+            <Pagination
+              currentPage={currentPage}
+              totalItems={combinedOpportunities.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+              itemLabel="RFQs"
+              loading={isLoadingFeed}
+            />
           </div>
         )}
         {/* ========================================================================= */}
@@ -2122,9 +2086,13 @@ export default function OpportunityFeed({
                     >
                       <span className="truncate">
                         {selectedPincodesDirect.length === 0 ? (
-                          <>
-                            All Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodesDirect.length}</LoadingValue>)
-                          </>
+                          isLoadingFeed ? (
+                            <>
+                              All Pincodes (<LoadingValue loading>{availablePincodesDirect.length}</LoadingValue>)
+                            </>
+                          ) : (
+                            `All Pincodes (${availablePincodesDirect.length})`
+                          )
                         ) : (
                           `${selectedPincodesDirect.length} PIN${selectedPincodesDirect.length > 1 ? 's' : ''}`
                         )}
@@ -2260,7 +2228,7 @@ export default function OpportunityFeed({
                       <th className="py-3 px-3.5 whitespace-nowrap">Deadline</th>
                       <th className="py-3 px-3.5 whitespace-nowrap">Est. Value</th>
                       <th className="py-3 px-3.5 whitespace-nowrap">Status</th>
-                      <th className="py-3 px-3.5 text-right whitespace-nowrap">Action</th>
+                      <th className="sticky right-0 z-10 py-3 px-3.5 text-right whitespace-nowrap bg-slate-50 dark:bg-gray-950 border-l border-slate-200/80 dark:border-gray-800">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
@@ -2271,7 +2239,18 @@ export default function OpportunityFeed({
             )}
 
             {/* Pagination Controls */}
-            {renderPaginationControls(currentPage, totalPages, pageSize, directInvites.length, setCurrentPage, setPageSize)}
+            <Pagination
+              currentPage={currentPage}
+              totalItems={directInvites.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+              itemLabel="RFQs"
+              loading={isLoadingFeed}
+            />
           </div>
         )}
 
@@ -2392,9 +2371,13 @@ export default function OpportunityFeed({
                   >
                     <span className="truncate">
                       {selectedPincodesNet.length === 0 ? (
-                        <>
-                          All Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodesNet.length}</LoadingValue>)
-                        </>
+                        isLoadingFeed ? (
+                          <>
+                            All Pincodes (<LoadingValue loading>{availablePincodesNet.length}</LoadingValue>)
+                          </>
+                        ) : (
+                          `All Pincodes (${availablePincodesNet.length})`
+                        )
                       ) : (
                         `${selectedPincodesNet.length} PIN${selectedPincodesNet.length > 1 ? 's' : ''}`
                       )}
@@ -2542,7 +2525,18 @@ export default function OpportunityFeed({
           )}
 
           {/* Pagination Controls for Network Opportunities */}
-          {renderPaginationControls(currentPageNet, totalPagesNet, pageSizeNet, networkOpps.length, setCurrentPageNet, setPageSizeNet)}
+          <Pagination
+            currentPage={currentPageNet}
+            totalItems={networkOpps.length}
+            pageSize={pageSizeNet}
+            onPageChange={setCurrentPageNet}
+            onPageSizeChange={(size) => {
+              setPageSizeNet(size);
+              setCurrentPageNet(1);
+            }}
+            itemLabel="RFQs"
+            loading={isLoadingFeed}
+          />
         </div>
         )}
 
@@ -2656,6 +2650,7 @@ export default function OpportunityFeed({
                 </p>
               </div>
               <button
+                type="button"
                 onClick={closeUpgradeModal}
                 className="text-slate-450 hover:text-slate-600 dark:hover:text-white font-extrabold text-sm border-none bg-transparent cursor-pointer"
               >
@@ -2701,6 +2696,7 @@ export default function OpportunityFeed({
                   <span className="text-[10px] font-bold text-emerald-600 bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded">Active</span>
                 ) : (
                   <button
+                    type="button"
                     data-plan="premium"
                     onClick={handleUpgradeClick}
                     className="btn btn-secondary text-[10px] font-bold py-1 px-2.5"
@@ -2724,6 +2720,7 @@ export default function OpportunityFeed({
                   <span className="text-[10px] font-bold text-indigo-600 bg-indigo-100 dark:bg-indigo-950 px-2 py-0.5 rounded">Active</span>
                 ) : (
                   <button
+                    type="button"
                     data-plan="connect"
                     onClick={handleUpgradeClick}
                     disabled={!connectPrice}
@@ -2748,6 +2745,7 @@ export default function OpportunityFeed({
                   <span className="text-[10px] font-bold text-purple-600 bg-purple-100 dark:bg-purple-950 px-2 py-0.5 rounded">Active</span>
                 ) : (
                   <button
+                    type="button"
                     data-plan="select"
                     onClick={handleUpgradeClick}
                     disabled={!selectPrice}
@@ -2761,6 +2759,7 @@ export default function OpportunityFeed({
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
               <button
+                type="button"
                 onClick={closeUpgradeModal}
                 className="btn btn-secondary btn-sm"
               >
@@ -2961,7 +2960,7 @@ export default function OpportunityFeed({
 
             {/* Quick Search inside Modal */}
             <div className="relative">
-              <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400">
+              <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400 pointer-events-none">
                 <Search size={14} />
               </span>
               <input
@@ -2969,7 +2968,7 @@ export default function OpportunityFeed({
                 placeholder="Search by RFQ number, title, buyer, or category..."
                 value={statusModalSearch}
                 onChange={(e) => setStatusModalSearch(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="has-leading-icon w-full pl-10 pr-3 py-2 bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -3031,10 +3030,27 @@ export default function OpportunityFeed({
                               const isModalDirect = isOwnBuyerRfq(opp) && !isModalPublic;
                               const isModalSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
                               const modalQuote = (modalRfq?.quotes || []).find(isMyQuote);
-                              const modalQuoteTime = modalQuote?.submittedAt || (modalQuote as any)?.createdAt;
-                              const isModalWithin48h = !isModalDirect && isModalSubmitted && modalQuoteTime && (Date.now() - new Date(modalQuoteTime).getTime() < 48 * 60 * 60 * 1000);
-                              const isModalHidden = Boolean(opp.buyerDetailsHidden) || Boolean((modalRfq as any)?.buyerDetailsHidden) || Boolean(isModalWithin48h);
-                              const canView = !isModalHidden && (isModalDirect || (isModalSubmitted && !isModalWithin48h));
+                              const mIsAwarded = isRfqAwardedToVendor({
+                                awardedVendorId: (modalRfq as any)?.awardedVendorId,
+                                awardedVendor: (modalRfq as any)?.awardedVendor,
+                                quotes: modalQuote ? [modalQuote as any] : [],
+                                vendorId: myVendorId,
+                                email: currentUserSession?.email,
+                                vendorName: myVendorName,
+                              });
+                              const { isBuyerHidden: isModalHidden, canViewBuyerDetails: canView } = resolveVendorBuyerVisibility({
+                                buyerDetailsHidden:
+                                  opp.buyerDetailsHidden === true || (modalRfq as any)?.buyerDetailsHidden === true
+                                    ? true
+                                    : opp.buyerDetailsHidden === false || (modalRfq as any)?.buyerDetailsHidden === false
+                                    ? false
+                                    : undefined,
+                                quotes: modalQuote ? [modalQuote as any] : [],
+                                isDirectBuyer: isModalDirect,
+                                sourcingMode: opp.sourcingMode ?? (modalRfq as any)?.sourcingMode,
+                                isAwarded: mIsAwarded,
+                                isSubmittedOverride: isModalSubmitted,
+                              });
                               return isModalHidden ? 'Protected' : canView ? (opp.buyer || 'Procurement Team') : 'Procucev';
                             })()}
                           </td>

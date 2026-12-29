@@ -2978,6 +2978,7 @@ export interface RegisterPayload {
 
 export type SidebarIconKey =
   | 'Building2'
+  | 'LayoutDashboard'
   | 'SlidersHorizontal'
   | 'Truck'
   | 'Cpu'

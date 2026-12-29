@@ -2836,6 +2836,7 @@ function getSubscriptionPricingConfig() {
       connect: {
         id: 'connect',
         name: 'Connect Model',
+        rfqQuota: VENDOR_PLAN_RFQ_QUOTA.connect,
         '12_months': conn_12,
         '6_months': conn_6,
         pricing: { '12_months': conn_12, '6_months': conn_6 },
@@ -2843,6 +2844,8 @@ function getSubscriptionPricingConfig() {
       select: {
         id: 'select',
         name: 'Select Model',
+        rfqQuota: VENDOR_PLAN_RFQ_QUOTA.select,
+        catalogueLimit: 100,
         '12_months': sel_12,
         '6_months': sel_6,
         pricing: { '12_months': sel_12, '6_months': sel_6 },

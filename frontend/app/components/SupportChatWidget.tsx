@@ -348,6 +348,39 @@ export default function SupportChatWidget() {
 
           {/* Messages Body */}
           <div className="flex-1 p-3.5 overflow-y-auto space-y-3 bg-slate-50/70 dark:bg-gray-950/70 text-xs">
+            {messages.length === 0 && !isSending && (
+              <div
+                data-testid="support-chat-welcome"
+                className="rounded-2xl border border-slate-200/80 dark:border-gray-800 bg-white dark:bg-gray-900/90 p-3.5 space-y-2.5 shadow-xs"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="w-7 h-7 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 flex items-center justify-center shrink-0">
+                    <Headphones size={14} />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white leading-tight">
+                      {strings.welcomeTitle}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-gray-400 leading-snug mt-0.5">
+                      {strings.welcomeSubtitle}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {(QUICK_PROMPTS_BY_ROLE[currentRole] || QUICK_PROMPTS_BY_ROLE.buyer).map((q) => (
+                    <button
+                      key={`welcome-${q.label}`}
+                      type="button"
+                      onClick={() => handleQuickPrompt(q.prompt)}
+                      className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-slate-50 dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/80 hover:text-indigo-600 dark:hover:text-indigo-300 border border-slate-200/90 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors cursor-pointer"
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {messages.map((m) => {
               const isUser = m.sender === 'user';
               const isNotice = m.sender === 'notice';
@@ -432,20 +465,22 @@ export default function SupportChatWidget() {
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Quick Prompts Strip */}
-          <div className="px-3 py-2 border-t border-slate-100 dark:border-gray-800/80 bg-slate-50/80 dark:bg-gray-900/80 backdrop-blur-xs overflow-x-auto flex items-center gap-1.5 shrink-0 scrollbar-none">
-            {(QUICK_PROMPTS_BY_ROLE[currentRole] || QUICK_PROMPTS_BY_ROLE.buyer).map((q) => (
-              <button
-                key={q.label}
-                type="button"
-                onClick={() => handleQuickPrompt(q.prompt)}
-                disabled={isSending}
-                className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/80 hover:text-indigo-600 dark:hover:text-indigo-300 border border-slate-200/90 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-600 shrink-0 transition-all duration-150 shadow-xs disabled:opacity-40"
-              >
-                {q.label}
-              </button>
-            ))}
-          </div>
+          {/* Quick Prompts Strip (only after conversation starts; welcome card shows them initially) */}
+          {messages.length > 0 && (
+            <div className="px-3 py-2 border-t border-slate-100 dark:border-gray-800/80 bg-slate-50/80 dark:bg-gray-900/80 backdrop-blur-xs overflow-x-auto flex items-center gap-1.5 shrink-0 scrollbar-none">
+              {(QUICK_PROMPTS_BY_ROLE[currentRole] || QUICK_PROMPTS_BY_ROLE.buyer).map((q) => (
+                <button
+                  key={q.label}
+                  type="button"
+                  onClick={() => handleQuickPrompt(q.prompt)}
+                  disabled={isSending}
+                  className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/80 hover:text-indigo-600 dark:hover:text-indigo-300 border border-slate-200/90 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-600 shrink-0 transition-all duration-150 shadow-xs disabled:opacity-40"
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Input Footer */}
           <div className="p-2.5 bg-white dark:bg-gray-900 border-t border-slate-200/80 dark:border-gray-800 shrink-0">

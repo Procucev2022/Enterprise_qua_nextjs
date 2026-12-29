@@ -9,6 +9,8 @@ import { fetchSubscriptionPricing } from '@/lib/subscriptionPaymentClient';
 import { getVendorCatalogueLimit } from './vendorPlanPricing';
 import { productMatchesOpportunity } from './catalogueMatching';
 import { LoadingTableRow, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
+import Pagination from '@/app/components/Pagination';
+import SearchInput from '@/app/components/SearchInput';
 import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import {
   downloadCatalogueTemplate,
@@ -20,7 +22,6 @@ import {
   Plus,
   Trash2,
   Edit2,
-  Search,
   Check,
   AlertTriangle,
   UploadCloud,
@@ -30,8 +31,6 @@ import {
   Crown,
   Sparkles,
   X,
-  ChevronLeft,
-  ChevronRight,
   Info,
 } from 'lucide-react';
 
@@ -100,6 +99,8 @@ export default function ItemCatalogue() {
   const [isLoadingCatalogue, setIsLoadingCatalogue] = useState(true);
   // Set when the catalogue could not be read. The list is then shown as unavailable, not as empty.
   const [catalogueLoadError, setCatalogueLoadError] = useState<string | null>(null);
+  const [cataloguePage, setCataloguePage] = useState(1);
+  const [cataloguePageSize, setCataloguePageSize] = useState(10);
   // The product limit is a Select plan value from the pricing API. Null when the API does not return it,
   // and then no limit is shown or enforced here (the server still enforces its own cap on save).
   const [catalogueLimit, setCatalogueLimit] = useState<number | null>(null);
@@ -504,6 +505,12 @@ export default function ItemCatalogue() {
 
     return true;
   });
+  const totalCataloguePages = Math.max(1, Math.ceil(filteredProducts.length / cataloguePageSize));
+  const safeCataloguePage = Math.min(cataloguePage, totalCataloguePages);
+  const paginatedProducts = filteredProducts.slice(
+    (safeCataloguePage - 1) * cataloguePageSize,
+    safeCataloguePage * cataloguePageSize
+  );
 
   const percentage = catalogueLimit ? Math.min(100, (currentCount / catalogueLimit) * 100) : 0;
   const capacityLabel = catalogueLimit !== null
@@ -559,7 +566,7 @@ export default function ItemCatalogue() {
           </div>
           <div>
             <h3 className="font-black text-sm text-slate-900 dark:text-white flex items-center gap-2">
-              Select Mode Subscription
+              Select Plan Subscription
             </h3>
             <p className="text-xs text-slate-600 dark:text-gray-300 mt-0.5">
               Choose a subscription mode to add or manage products in your catalogue.
@@ -576,7 +583,7 @@ export default function ItemCatalogue() {
             <LoadingValue loading={isPlanLoading} label={UI_STRINGS.loadingStates.messages.subscription}>
               {isSelectModel
                 ? 'Manage Subscription'
-                : 'Upgrade to Select Model (₹14,999)'}
+                : 'Upgrade to Select Plan (₹14,999)'}
             </LoadingValue>
           </span>
         </button>
@@ -688,18 +695,20 @@ export default function ItemCatalogue() {
               </button>
             </div>
 
-            <div className="relative text-xs w-full sm:w-60">
-              <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
-                <Search size={13} />
-              </span>
-              <input
-                type="text"
-                placeholder="Search SKU, name, specs..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="input pl-8 py-1.5 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-xs text-slate-900 dark:text-white"
-              />
-            </div>
+            <SearchInput
+              placeholder="Search SKU, name, specs..."
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setCataloguePage(1);
+              }}
+              onClear={() => {
+                setSearchTerm('');
+                setCataloguePage(1);
+              }}
+              containerClassName="text-xs w-full sm:w-64"
+              className="input h-10 py-1.5 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-xs text-slate-900 dark:text-white"
+            />
           </div>
 
           {/* Table */}
@@ -731,7 +740,7 @@ export default function ItemCatalogue() {
                     </td>
                   </tr>
                 ) : (
-                  filteredProducts.map((prod, idx) => {
+                  paginatedProducts.map((prod, idx) => {
                     const matchingRfqs = getMatchingRfqsForProduct(prod);
                     const hasRfqMatch = matchingRfqs.length > 0;
 
@@ -741,7 +750,7 @@ export default function ItemCatalogue() {
                           <input type="checkbox" aria-label={`Select ${prod.sku}`} className="rounded border-slate-300 text-blue-600 cursor-pointer" />
                         </td>
                         <td className="py-3 px-2 text-center font-bold text-slate-500 whitespace-nowrap">
-                          {idx + 1}
+                          {(safeCataloguePage - 1) * cataloguePageSize + idx + 1}
                         </td>
                         <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white uppercase whitespace-nowrap text-xs">
                           {prod.sku}
@@ -810,33 +819,21 @@ export default function ItemCatalogue() {
           </div>
 
           {/* Pagination Footer */}
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-gray-800 text-xs text-slate-500">
-            <span>
-              <LoadingValue loading={isCatalogueFirstLoad} label={UI_STRINGS.loadingStates.messages.catalogue}>
-                Showing 1 – {filteredProducts.length} of {filteredProducts.length} Items
-              </LoadingValue>
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-gray-700 flex items-center justify-center text-slate-500 hover:bg-slate-50 cursor-pointer"
-              >
-                <ChevronLeft size={13} />
-              </button>
-              <button
-                type="button"
-                className="w-7 h-7 rounded-lg bg-blue-600 text-white font-bold flex items-center justify-center text-xs shadow-xs"
-              >
-                1
-              </button>
-              <button
-                type="button"
-                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-gray-700 flex items-center justify-center text-slate-500 hover:bg-slate-50 cursor-pointer"
-              >
-                <ChevronRight size={13} />
-              </button>
-            </div>
-          </div>
+          <Pagination
+            currentPage={safeCataloguePage}
+            totalItems={filteredProducts.length}
+            pageSize={cataloguePageSize}
+            onPageChange={setCataloguePage}
+            onPageSizeChange={(size) => {
+              setCataloguePageSize(size);
+              setCataloguePage(1);
+            }}
+            itemLabel="items"
+            pageSizeOptions={[10, 25, 50, 100]}
+            loading={isCatalogueFirstLoad}
+            loadingLabel={UI_STRINGS.loadingStates.messages.catalogue}
+            className="px-0 pb-0"
+          />
         </div>
 
         {/* RIGHT COLUMN: Add Product to Catalogue Form (span 5 or 4) */}
@@ -885,7 +882,7 @@ export default function ItemCatalogue() {
                 disabled={!isSelectModel || isSavingProduct}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Centrifugal Water Pump"
-                className="input w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                className="input h-11 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                 required
               />
             </div>
@@ -893,38 +890,22 @@ export default function ItemCatalogue() {
             {/* SKU & Category */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="text-[10px] uppercase font-bold text-slate-600 dark:text-gray-400">SKU / Model *</label>
+                <div className="flex h-5 items-center justify-between">
+                  <label className="text-[10px] uppercase font-bold text-slate-600 dark:text-gray-400">SKU / Model *</label>
+                </div>
                 <input
                   type="text"
                   value={sku}
                   disabled={!isSelectModel || isSavingProduct}
                   onChange={(e) => setSku(e.target.value)}
                   placeholder="SKU-PUMP-500"
-                  className="input w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium uppercase disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="input h-11 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium uppercase disabled:opacity-60 disabled:cursor-not-allowed"
                   required
                 />
               </div>
 
               <div className="space-y-1 relative" ref={categoryContainerRef}>
-                <select
-                  className="sr-only"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                >
-                  <option value="">—</option>
-                  {category !== '' && !activeTaxonomy.some((group) => group.majorCategory === category) && <option value={category}>{category}</option>}
-                  {activeTaxonomy.map((group) => (
-                    <optgroup key={group.majorCategory} label={group.majorCategory}>
-                      <option value={group.majorCategory}>{group.majorCategory}</option>
-                      {(group.minorCategories || []).map((minor) => (
-                        <option key={`${group.majorCategory}-${minor}`} value={`${group.majorCategory} — ${minor}`}>
-                          {minor}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-                <div className="flex items-center justify-between">
+                <div className="flex h-5 items-center justify-between">
                   <label className="text-[10px] uppercase font-bold text-slate-600 dark:text-gray-400">Category *</label>
                   {category && isSelectModel && (
                     <button
@@ -954,7 +935,7 @@ export default function ItemCatalogue() {
                       }
                     }}
                     placeholder="Type 3+ characters to search..."
-                    className="input w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                    className="input h-11 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                   {category.trim().length > 0 && category.trim().length < 3 && (
                     <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1 font-medium">
@@ -1002,6 +983,25 @@ export default function ItemCatalogue() {
                     </div>
                   )}
                 </div>
+                <select
+                  className="sr-only"
+                  aria-label="Category quick select"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                >
+                  <option value="">—</option>
+                  {category !== '' && !activeTaxonomy.some((group) => group.majorCategory === category) && <option value={category}>{category}</option>}
+                  {activeTaxonomy.map((group) => (
+                    <optgroup key={group.majorCategory} label={group.majorCategory}>
+                      <option value={group.majorCategory}>{group.majorCategory}</option>
+                      {(group.minorCategories || []).map((minor) => (
+                        <option key={`${group.majorCategory}-${minor}`} value={`${group.majorCategory} — ${minor}`}>
+                          {minor}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
               </div>
             </div>
 
@@ -1015,7 +1015,7 @@ export default function ItemCatalogue() {
                   disabled={!isSelectModel || isSavingProduct}
                   onChange={(e) => setUnitPrice(e.target.value)}
                   placeholder="850"
-                  className="input w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="input h-11 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                   required
                 />
               </div>
@@ -1028,7 +1028,7 @@ export default function ItemCatalogue() {
                   disabled={!isSelectModel || isSavingProduct}
                   onChange={(e) => setLeadTimeDays(e.target.value)}
                   placeholder="5"
-                  className="input w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="input h-11 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                   required
                 />
               </div>
@@ -1041,7 +1041,7 @@ export default function ItemCatalogue() {
                   disabled={!isSelectModel || isSavingProduct}
                   onChange={(e) => setMoq(e.target.value)}
                   placeholder="10"
-                  className="input w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="input h-11 w-full bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-700 rounded-xl text-slate-900 dark:text-white text-xs font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                   required
                 />
               </div>
