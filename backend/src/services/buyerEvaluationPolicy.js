@@ -392,14 +392,12 @@ function assertBuyerOwnsVendor(buyerContextOrAccount, vendor) {
   const vBuyerEmail = normalizeLower(String(vendor.buyerEmail || vendor.buyer_email || ''));
   const vCompany = normalizeLower(String(vendor.addedByBuyerCompany || ''));
 
-  const ownerIds = [vBuyerId, vBuyerAccountId, vOwnerBuyerId, vOrgId].filter(Boolean);
+  const buyerOwnerIds = [vBuyerId, vBuyerAccountId, vOwnerBuyerId].filter(Boolean);
+  const hasExplicitBuyerId = buyerOwnerIds.length > 0;
+  const ownerIds = [...buyerOwnerIds, vOrgId].filter(Boolean);
   const hasExplicitOwnerId = ownerIds.length > 0;
   const matchesOwnerId = ownerIds.some((id) => scopeSet.has(id));
-
-  // If owned explicitly by a DIFFERENT buyer, always deny.
-  if (hasExplicitOwnerId && !matchesOwnerId) {
-    return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
-  }
+  const matchesEmail = Boolean(vBuyerEmail && (vBuyerEmail === buyerEmail || scopeSet.has(vBuyerEmail)));
 
   // Strictly block network/platform vendors unless explicitly owned by this buyer's org.
   const isNetworkVendor =
@@ -414,10 +412,20 @@ function assertBuyerOwnsVendor(buyerContextOrAccount, vendor) {
     return { ok: true };
   }
 
+  // Allow vendors attributed by buyerEmail when no conflicting buyerId/buyerAccountId is set
+  // (matches canonical buyer directory scoping in buyerDashboardQueries.js).
+  if (!isNetworkVendor && !hasExplicitBuyerId && matchesEmail) {
+    return { ok: true };
+  }
+
+  // If owned explicitly by a DIFFERENT buyer, always deny.
+  if (hasExplicitOwnerId && !matchesOwnerId) {
+    return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
+  }
+
   if (!hasExplicitOwnerId) {
-    const matchesEmail = Boolean(vBuyerEmail && (vBuyerEmail === buyerEmail || scopeSet.has(vBuyerEmail)));
     const matchesCompany = Boolean(vCompany && buyerCompany && vCompany === buyerCompany);
-    if (matchesEmail || matchesCompany) {
+    if (matchesCompany) {
       return { ok: true };
     }
     if (vBuyerEmail && buyerEmail && vBuyerEmail !== buyerEmail) {

@@ -1833,6 +1833,24 @@ describe('lib/store.tsx - AppProvider and useApp', () => {
       error: 'Active subscription required',
     });
 
+    // fetchVendorEvaluation: 403 VENDOR_NOT_OWNED does NOT poison global evaluationAccessError
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        success: false,
+        code: 'VENDOR_NOT_OWNED',
+        error: 'You can only evaluate vendors belonging to your organization.',
+      }),
+    });
+    await act(async () => {
+      expect(await contextValue.fetchVendorEvaluation('v-other-org')).toBeNull();
+    });
+    expect(contextValue.evaluationAccessError).toEqual({
+      code: 'SUBSCRIPTION_REQUIRED',
+      error: 'Active subscription required',
+    });
+
     // fetchVendorEvaluation: 200 with quota clears evaluationAccessError
     mockFetch.mockResolvedValueOnce({
       ok: true,
