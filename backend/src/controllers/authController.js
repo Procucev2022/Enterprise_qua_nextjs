@@ -500,7 +500,14 @@ async function logout(req, res, next) {
  */
 async function changePassword(req, res, next) {
   try {
-    const { currentPassword, newPassword, code, verificationCode, resetToken } = req.body || {};
+    const rawBody = req.body || {};
+    const currentPassword = typeof rawBody.currentPassword === 'string'
+      ? rawBody.currentPassword.trim()
+      : rawBody.currentPassword;
+    const newPassword = typeof rawBody.newPassword === 'string'
+      ? rawBody.newPassword.trim()
+      : rawBody.newPassword;
+    const { code, verificationCode, resetToken } = rawBody;
     const effectiveCode = code || verificationCode;
     const ipAddress = getClientIp(req);
 
@@ -549,12 +556,22 @@ async function changePassword(req, res, next) {
 async function completeBuyerOnboarding(req, res, next) {
   try {
     const ipAddress = getClientIp(req);
-    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.completeBuyerOnboarding, req.body);
+    const rawBody = req.body || {};
+    const normalizedBody = {
+      ...rawBody,
+      currentPassword: typeof rawBody.currentPassword === 'string'
+        ? rawBody.currentPassword.trim()
+        : rawBody.currentPassword,
+      newPassword: typeof rawBody.newPassword === 'string'
+        ? rawBody.newPassword.trim()
+        : rawBody.newPassword,
+    };
+    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.completeBuyerOnboarding, normalizedBody);
     if (!isValid) {
       return res.status(400).json({ success: false, error: Object.values(errors)[0] });
     }
 
-    const result = await authService.completeBuyerOnboarding(req.user, req.body, ipAddress);
+    const result = await authService.completeBuyerOnboarding(req.user, normalizedBody, ipAddress);
     return res.json(result);
   } catch (err) {
     logger.warn(

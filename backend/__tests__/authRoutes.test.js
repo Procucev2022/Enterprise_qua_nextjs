@@ -1770,6 +1770,31 @@ describe('Changing your own password', () => {
 
       expect(res.status).toBe(400);
     });
+
+    test('trims leading and trailing whitespace from newPassword so login always matches', async () => {
+      const res = await request(app)
+        .post('/api/auth/change-password')
+        .set(authHeader('buyer'))
+        .send({ currentPassword: `  ${CURRENT}  `, newPassword: `  ${NEXT}  ` });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(identityQueries.updateUserPasswordByUuid).toHaveBeenCalledWith(
+        UUID,
+        NEXT,
+        'buyer@procucev.com'
+      );
+    });
+
+    test('rejects whitespace-only newPassword after trimming', async () => {
+      const res = await request(app)
+        .post('/api/auth/change-password')
+        .set(authHeader('buyer'))
+        .send({ currentPassword: CURRENT, newPassword: '        ' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
   });
 
   describe('Composite email + mobile account identification', () => {

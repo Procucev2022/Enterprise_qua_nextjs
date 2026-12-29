@@ -233,8 +233,9 @@ class AuthClient {
       return { success: false, error: UI_STRINGS.auth.sessionExpired };
     }
 
+    const trimmedNewPassword = newPassword.trim();
     const payload: { newPassword: string; currentPassword?: string; code?: string; resetToken?: string } = {
-      newPassword,
+      newPassword: trimmedNewPassword,
     };
     if (typeof codeOrOptions === 'string') {
       payload.code = codeOrOptions;

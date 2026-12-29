@@ -280,15 +280,18 @@ function BuyerFirstLoginContent() {
       setError('Enter the 6-digit SMS verification code sent to your phone.');
       return;
     }
-    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+    const trimmedCurrentPassword = currentPassword.trim();
+    const trimmedNewPassword = newPassword.trim();
+    const trimmedConfirmPassword = confirmPassword.trim();
+    if (trimmedNewPassword.length < PASSWORD_MIN_LENGTH) {
       setError(UI_STRINGS.auth.passwordTooShort);
       return;
     }
-    if (newPassword !== confirmPassword) {
+    if (trimmedNewPassword !== trimmedConfirmPassword) {
       setError(UI_STRINGS.auth.buyerOnboarding.passwordMismatch);
       return;
     }
-    if (currentPassword === newPassword) {
+    if (trimmedCurrentPassword === trimmedNewPassword) {
       setError('Choose a new password that is different from your temporary password.');
       return;
     }
@@ -331,8 +334,8 @@ function BuyerFirstLoginContent() {
         emailOtp: emailOtp.trim(),
         mobile: cleaned,
         mobileOtp: mobileOtp.trim(),
-        currentPassword,
-        newPassword,
+        currentPassword: trimmedCurrentPassword,
+        newPassword: trimmedNewPassword,
         companyName: companyName.trim(),
         contactName: contactName.trim() || undefined,
         city: city.trim(),
