@@ -8,10 +8,15 @@ import { UI_STRINGS } from '@/lib/uiStrings';
 import {
   ALLOWED_EVALUATION_EXTENSIONS,
   EVALUATION_UI_LABELS,
+  REQUIRED_EVIDENCE_UPLOAD_HINT,
+  formatComplianceOptionLabel,
+  formatRejectionReasonTooltip,
   formatVerifiedMatchBadge,
+  getCriterionRequiredDetails,
   getEvidenceStatusLabel,
   type CriterionEvidenceResult,
   type EvaluationAnalysisRun,
+  type SecurityFlagDetail,
 } from '@/lib/evaluationRubric';
 import { analyzeEvaluationDocuments, fetchEvaluationDocumentBlob } from '@/lib/vendorEvaluation360Client';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
@@ -121,6 +126,53 @@ function isCriterionResultVerified(c: CriterionEvidenceResult | undefined): bool
   return Boolean(c && (c.override || (typeof c.raw_score === 'number' && !ZERO_SCORE_STATUSES.includes(c.match_status))));
 }
 
+function upsertSecurityFlagDetail(
+  byMessage: Map<string, SecurityFlagDetail>,
+  message: string,
+  document_id: string | null,
+  filename: string | null
+) {
+  const clean = message.trim();
+  if (!clean) return;
+  const prev = byMessage.get(clean);
+  if (!prev || (!prev.document_id && !prev.filename && (document_id || filename))) {
+    byMessage.set(clean, { message: clean, document_id, filename });
+  }
+}
+
+function normalizeSecurityFlagDetails(run: EvaluationAnalysisRun): SecurityFlagDetail[] {
+  const docs = run.uploaded_documents || [];
+  const docsByNameDesc = docs
+    .filter((d) => Boolean(d.filename))
+    .sort((a, b) => b.filename.length - a.filename.length);
+  const singleDoc = docs.length === 1 ? docs[0] : null;
+  const byMessage = new Map<string, SecurityFlagDetail>();
+
+  for (const d of run.security_flag_details || []) {
+    upsertSecurityFlagDetail(byMessage, d.message, d.document_id || null, d.filename || null);
+  }
+  for (const msg of run.security_flags || []) {
+    const lower = msg.toLowerCase();
+    const matchedDoc = docsByNameDesc.find((d) => lower.includes(d.filename.toLowerCase()));
+    const targetDoc = matchedDoc || singleDoc;
+    upsertSecurityFlagDetail(
+      byMessage,
+      msg,
+      targetDoc ? targetDoc.doc_id || targetDoc.document_id || null : null,
+      targetDoc ? targetDoc.filename : null
+    );
+  }
+  return Array.from(byMessage.values());
+}
+
+function mergeSecurityFlagDetails(a: SecurityFlagDetail[], b: SecurityFlagDetail[]): SecurityFlagDetail[] {
+  const byMessage = new Map<string, SecurityFlagDetail>();
+  for (const entry of [...a, ...b]) {
+    upsertSecurityFlagDetail(byMessage, entry.message, entry.document_id, entry.filename);
+  }
+  return Array.from(byMessage.values());
+}
+
 function mergeAnalysisRuns(
   prev: EvaluationAnalysisRun | null,
   incoming: EvaluationAnalysisRun,
@@ -178,6 +230,12 @@ function mergeAnalysisRuns(
     docsMap.set(d.doc_id || d.document_id || d.filename, d);
   }
 
+  const mergedFlagDetails = mergeSecurityFlagDetails(
+    normalizeSecurityFlagDetails(prev),
+    normalizeSecurityFlagDetails(incoming)
+  );
+  const mergedSecurityFlags = mergedFlagDetails.map((d) => d.message);
+
   return {
     ...incoming,
     identity_status: mergedIdentityStatus,
@@ -193,9 +251,146 @@ function mergeAnalysisRuns(
     verified_overall_score: totalWeighted,
     indicator_score_found_only: indicatorFoundOnly,
     evidence_coverage_pct: coveragePct,
-    manual_review_required: Boolean(prev.manual_review_required || incoming.manual_review_required),
+    manual_review_required: Boolean(prev.manual_review_required || incoming.manual_review_required || mergedSecurityFlags.length > 0),
     contradiction_count: mergedCriteria.filter((c) => c.is_contradiction).length,
-    security_flags: Array.from(new Set([...(prev.security_flags || []), ...(incoming.security_flags || [])])),
+    security_flags: mergedSecurityFlags,
+    security_flag_details: mergedFlagDetails,
+  };
+}
+
+function recomputeAnalysisRunAfterRemoval(
+  prev: EvaluationAnalysisRun,
+  removedRefIds: Set<string>,
+  removedFilenames: Set<string>,
+  removedDocIds: Set<string>,
+  remainingFilesCount: number,
+  remainingRowAttachmentsCount: number
+): EvaluationAnalysisRun | null {
+  const updatedCriteria = (prev.criteria_results || []).map((c) => {
+    const shouldClear =
+      removedRefIds.has(c.ref_id) ||
+      Boolean(c.filename && removedFilenames.has(c.filename)) ||
+      Boolean(c.document_id && removedDocIds.has(c.document_id));
+    if (!shouldClear) return c;
+    return {
+      ...c,
+      raw_score: null,
+      effective_score: 0,
+      weighted_score: 0,
+      selected_option: null,
+      extracted_value: null,
+      match_status: 'NOT_FOUND' as const,
+      confidence: 'LOW' as const,
+      doc_authority: null,
+      document_id: null,
+      filename: null,
+      unit_type: null,
+      unit_ref: null,
+      evidence_quote: null,
+      quote_verified: false,
+      storage_available: false,
+      expiry_date: null,
+      conflict_notes: null,
+      reasoning: '',
+      is_contradiction: false,
+      override: null,
+    };
+  });
+
+  const stillReferencedFilenames = new Set(
+    updatedCriteria.map((c) => c.filename).filter(Boolean) as string[]
+  );
+  const remainingDocs = (prev.uploaded_documents || []).filter((d) => {
+    const docId = d.doc_id || d.document_id || '';
+    const isRemovedById = Boolean(docId && removedDocIds.has(docId));
+    const isRemovedByName = removedFilenames.has(d.filename);
+    return !(isRemovedById || isRemovedByName) || stillReferencedFilenames.has(d.filename);
+  });
+  const remainingDocIds = new Set(
+    remainingDocs.map((d) => d.doc_id || d.document_id).filter(Boolean) as string[]
+  );
+
+  const nextDocTypes = Object.fromEntries(
+    Object.entries(prev.doc_types || {}).filter(([docId]) => remainingDocIds.has(docId))
+  );
+  const nextIdentityByDocId = Object.fromEntries(
+    Object.entries(prev.identity_by_doc_id || {}).filter(([docId]) => remainingDocIds.has(docId))
+  ) as Record<string, EvaluationAnalysisRun['identity_status']>;
+  const nextIdentityStatus = Object.values(nextIdentityByDocId).reduce(
+    (best, cur) => ((IDENTITY_AGGREGATE_PRIORITY[cur] || 0) > (IDENTITY_AGGREGATE_PRIORITY[best] || 0) ? cur : best),
+    'NOT_FOUND_IN_DOC' as EvaluationAnalysisRun['identity_status']
+  );
+
+  const verifiedItems = updatedCriteria.filter(isCriterionResultVerified);
+  if (
+    remainingFilesCount === 0 &&
+    remainingRowAttachmentsCount === 0
+  ) {
+    return null;
+  }
+
+  const normalizedFlags = normalizeSecurityFlagDetails(prev);
+  const removedNamesLower = Array.from(removedFilenames).map((n) => n.toLowerCase());
+  const remainingFlagDetails =
+    remainingDocs.length === 0 && remainingFilesCount === 0
+      ? []
+      : normalizedFlags.filter((entry) => {
+          const removedById = Boolean(
+            entry.document_id && removedDocIds.has(entry.document_id) && !remainingDocIds.has(entry.document_id)
+          );
+          const removedByName = Boolean(
+            entry.filename && removedFilenames.has(entry.filename) && !stillReferencedFilenames.has(entry.filename)
+          );
+          const removedByText =
+            !entry.document_id &&
+            !entry.filename &&
+            removedNamesLower.some((name) => entry.message.toLowerCase().includes(name));
+          return !removedById && !removedByName && !removedByText;
+        });
+  const remainingSecurityFlags = remainingFlagDetails.map((d) => d.message);
+
+  const totalWeighted = Math.round(verifiedItems.reduce((acc, c) => acc + c.weighted_score, 0) * 100) / 100;
+  const coveragePct = updatedCriteria.length > 0
+    ? Math.round((verifiedItems.length / updatedCriteria.length) * 10000) / 100
+    : 0;
+  const verifiedMaxWeight = verifiedItems.reduce((acc, c) => acc + (c.max_weight ?? 0), 0);
+  const indicatorFoundOnly =
+    verifiedItems.length > 0 && verifiedMaxWeight > 0
+      ? Math.round((totalWeighted / verifiedMaxWeight) * 1000) / 10
+      : null;
+
+  const conflictCount = updatedCriteria.filter((c) => c.match_status === 'CONFLICTING_DOCS').length;
+  const contradictionCount = updatedCriteria.filter((c) => c.is_contradiction).length;
+  const hasOcrRequired = updatedCriteria.some((c) => c.match_status === 'OCR_REQUIRED');
+  const hasReviewStatus = updatedCriteria.some(
+    (c) =>
+      c.is_contradiction ||
+      (c.match_status !== 'NOT_FOUND' && REJECTED_MATCH_STATUSES.includes(c.match_status))
+  );
+
+  return {
+    ...prev,
+    identity_status: nextIdentityStatus,
+    doc_types: nextDocTypes,
+    identity_by_doc_id: nextIdentityByDocId,
+    has_ocr_required: hasOcrRequired,
+    criteria_results: updatedCriteria,
+    uploaded_documents: remainingDocs,
+    verified_overall_score: totalWeighted,
+    indicator_score_found_only: indicatorFoundOnly,
+    evidence_coverage_pct: coveragePct,
+    contradiction_count: contradictionCount,
+    conflict_count: conflictCount,
+    security_flags: remainingSecurityFlags,
+    security_flag_details: remainingFlagDetails,
+    manual_review_required: Boolean(
+      nextIdentityStatus === 'MISMATCH' ||
+        hasOcrRequired ||
+        conflictCount > 0 ||
+        contradictionCount > 0 ||
+        hasReviewStatus ||
+        remainingSecurityFlags.length > 0
+    ),
   };
 }
 
@@ -381,6 +576,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const [lowMatchRefs, setLowMatchRefs] = useState<Record<string, number>>({});
   const lowMatchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const rowScanSeqRef = React.useRef<Record<string, number>>({});
+  const rowRunIdRef = React.useRef<Record<string, string>>({});
   const topScanSeqRef = React.useRef(0);
   const scanQueueRef = React.useRef<Promise<void>>(Promise.resolve());
 
@@ -786,7 +982,15 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         }
         const scanData = res.data;
         if (scanData.run_id) {
-          setScannedRunIds((prev) => (prev.includes(scanData.run_id) ? prev : [...prev, scanData.run_id]));
+          const prevRowRunId = rowRunIdRef.current[refId];
+          rowRunIdRef.current[refId] = scanData.run_id;
+          setScannedRunIds((prev) => {
+            const filtered =
+              prevRowRunId && prevRowRunId !== scanData.run_id
+                ? prev.filter((id) => id !== prevRowRunId)
+                : prev;
+            return filtered.includes(scanData.run_id) ? filtered : [...filtered, scanData.run_id];
+          });
         }
         setAnalysisRun((prev) => mergeAnalysisRuns(prev, scanData, refId));
         const matched = (scanData.criteria_results || []).find((c) => c.ref_id === refId);
@@ -817,6 +1021,126 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     }
   };
 
+  const handleRemoveAttachedFile = ({ refId, fileIndex }: { refId?: string; fileIndex?: number }) => {
+    const targetFile = typeof fileIndex === 'number' ? uploadedFiles[fileIndex] : undefined;
+    const targetFilename = targetFile?.name || (refId ? qState[refId]?.attachmentName || '' : '');
+    const boundAffectedRefs = refId
+      ? [refId]
+      : Object.values(qState)
+          .filter((q) => q.attachmentName === targetFilename)
+          .map((q) => q.refId);
+    const affectedRefSet = new Set(boundAffectedRefs);
+    const sharedByOtherRow =
+      Boolean(refId) &&
+      Object.values(qState).some((q) => q.refId !== refId && q.attachmentName === targetFilename);
+    const shouldDropFile = typeof fileIndex === 'number' || !sharedByOtherRow;
+
+    const removedFilenames = new Set<string>(shouldDropFile && targetFilename ? [targetFilename] : []);
+    const removedDocIds = new Set<string>();
+    if (shouldDropFile && targetFilename) {
+      for (const d of analysisRun?.uploaded_documents || []) {
+        if (d.filename === targetFilename) {
+          const docId = d.doc_id || d.document_id;
+          if (docId) removedDocIds.add(docId);
+        }
+      }
+      for (const c of analysisRun?.criteria_results || []) {
+        if (c.filename === targetFilename || (c.document_id && removedDocIds.has(c.document_id))) {
+          affectedRefSet.add(c.ref_id);
+        }
+      }
+    }
+    const affectedRefs = Array.from(affectedRefSet);
+
+    const removedRunIds = new Set<string>();
+    const erroredMessages: string[] = [];
+    for (const rid of affectedRefs) {
+      rowScanSeqRef.current[rid] = (rowScanSeqRef.current[rid] || 0) + 1;
+      const runId = rowRunIdRef.current[rid];
+      if (runId) {
+        removedRunIds.add(runId);
+        delete rowRunIdRef.current[rid];
+      }
+      const scanEntry = rowScanState[rid];
+      if (scanEntry?.status === 'error' && scanEntry.error) {
+        erroredMessages.push(scanEntry.error);
+      }
+    }
+
+    const nextUploadedFiles = shouldDropFile
+      ? typeof fileIndex === 'number'
+        ? uploadedFiles.filter((_, i) => i !== fileIndex)
+        : uploadedFiles.filter((f) => f.name !== targetFilename)
+      : uploadedFiles;
+    const remainingRowAttachmentsCount = Object.values(qState).filter(
+      (q) => !affectedRefSet.has(q.refId) && Boolean(q.attachmentName)
+    ).length;
+
+    if (shouldDropFile) {
+      const filesToRevoke = targetFile
+        ? [targetFile]
+        : uploadedFiles.filter((f) => f.name === targetFilename);
+      filesToRevoke.forEach((f) => revokeFilePreviewUrl(`${f.name}::${f.size}`));
+      setUploadedFiles(nextUploadedFiles);
+    }
+
+    if (affectedRefs.length > 0) {
+      setQState((prev) => {
+        const next = { ...prev };
+        for (const rid of affectedRefs) {
+          next[rid] = { ...next[rid], attachmentName: '' };
+        }
+        return next;
+      });
+      setRowScanState((prev) => {
+        const next = { ...prev };
+        for (const rid of affectedRefs) delete next[rid];
+        return next;
+      });
+      setLowMatchRefs((prev) => {
+        const next = { ...prev };
+        for (const rid of affectedRefs) delete next[rid];
+        return next;
+      });
+      setLowMatchNote((prev) => {
+        if (!prev) return null;
+        const remaining = prev.items.filter((item) => !affectedRefSet.has(item.refId));
+        if (remaining.length === 0) {
+          if (lowMatchTimerRef.current) {
+            clearTimeout(lowMatchTimerRef.current);
+            lowMatchTimerRef.current = null;
+          }
+          return null;
+        }
+        return { ...prev, items: remaining };
+      });
+      if (erroredMessages.length > 0) {
+        setAnalysisError((prev) => (prev && erroredMessages.includes(prev) ? null : prev));
+      }
+    }
+
+    const activeRunIds = new Set(Object.values(rowRunIdRef.current));
+    if (nextUploadedFiles.length === 0 && remainingRowAttachmentsCount === 0) {
+      setScannedRunIds([]);
+      setAnalysisError(null);
+    } else if (removedRunIds.size > 0) {
+      setScannedRunIds((prev) => prev.filter((id) => !removedRunIds.has(id) || activeRunIds.has(id)));
+    }
+
+    setAnalysisRun((prev) =>
+      prev
+        ? recomputeAnalysisRunAfterRemoval(
+            prev,
+            affectedRefSet,
+            removedFilenames,
+            removedDocIds,
+            nextUploadedFiles.length,
+            remainingRowAttachmentsCount
+          )
+        : prev
+    );
+  };
+
   const handleScanAndMatchDocuments = async (filesOverride?: File[]) => {
     const filesToScan = filesOverride && filesOverride.length > 0 ? filesOverride : uploadedFiles;
     if (filesToScan.length === 0) {
@@ -840,10 +1164,53 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         return;
       }
       const scanData = res.data;
+      const normalizedScanData: EvaluationAnalysisRun = {
+        ...scanData,
+        security_flag_details: normalizeSecurityFlagDetails(scanData),
+      };
       if (scanData.run_id) {
         setScannedRunIds((prev) => (prev.includes(scanData.run_id) ? prev : [...prev, scanData.run_id]));
       }
-      setAnalysisRun((prev) => (filesOverride ? mergeAnalysisRuns(prev, scanData) : scanData));
+      setAnalysisRun((prev) => (filesOverride ? mergeAnalysisRuns(prev, normalizedScanData) : normalizedScanData));
+
+      // Bind verified top-uploaded documents directly into every matched row's Evidence cell
+      const docFilenameById = new Map<string, string>();
+      for (const d of scanData.uploaded_documents || []) {
+        const docId = d.doc_id || d.document_id;
+        if (docId && d.filename) docFilenameById.set(docId, d.filename);
+      }
+      const matchedBindings: Record<string, string> = {};
+      for (const c of scanData.criteria_results || []) {
+        if (!isCriterionResultVerified(c)) continue;
+        const boundName = c.filename || (c.document_id ? docFilenameById.get(c.document_id) : undefined);
+        if (boundName && qState[c.ref_id]) {
+          matchedBindings[c.ref_id] = boundName;
+        }
+      }
+      const matchedRefIds = Object.keys(matchedBindings);
+      if (matchedRefIds.length > 0) {
+        if (scanData.run_id) {
+          for (const rid of matchedRefIds) {
+            rowRunIdRef.current[rid] = scanData.run_id;
+          }
+        }
+        setQState((prev) => {
+          const next = { ...prev };
+          for (const [rid, boundName] of Object.entries(matchedBindings)) {
+            next[rid] = { ...next[rid], attachmentName: boundName };
+          }
+          return next;
+        });
+        setRowScanState((prev) => {
+          const next = { ...prev };
+          for (const [rid, boundName] of Object.entries(matchedBindings)) {
+            const localFile = filesToScan.find((f) => f.name === boundName);
+            next[rid] = { status: 'verified', filename: boundName, file: localFile };
+          }
+          return next;
+        });
+      }
+
       triggerLowMatchNoteFromResults(scanData.criteria_results, qState);
       showToast(
         'Document Scan Complete',
@@ -1148,8 +1515,15 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <UploadCloud size={15} className="text-blue-600 shrink-0" />
               Upload Supporting Documents &amp; Run Evidence Match
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-gray-400 truncate" title={`Accepted formats: ${ALLOWED_EVALUATION_EXTENSIONS.join(', ')} (max 25 MB per file). Verify vendor identity and extract verbatim evidence quotes before submitting.`}>
+            <p className="text-[11px] text-slate-500 dark:text-gray-400 truncate" title={`Accepted formats: ${ALLOWED_EVALUATION_EXTENSIONS.join(', ')} (max 25 MB per file). ${REQUIRED_EVIDENCE_UPLOAD_HINT}`}>
               Accepted formats: {ALLOWED_EVALUATION_EXTENSIONS.join(', ')} (max 25 MB per file). Verify vendor identity and extract verbatim evidence quotes before submitting.
+            </p>
+            <p
+              data-testid="upload-required-details-hint"
+              className="text-[10.5px] font-medium text-blue-700 dark:text-blue-300 truncate"
+              title={REQUIRED_EVIDENCE_UPLOAD_HINT}
+            >
+              Required details: {REQUIRED_EVIDENCE_UPLOAD_HINT}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1197,11 +1571,24 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         {uploadedFiles.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {uploadedFiles.map((file, idx) => {
-              const rowRef =
-                Object.values(qState).find((q) => q.attachmentName === file.name)?.refId ||
-                (analysisRun?.criteria_results || []).find((c) => c.filename === file.name)?.ref_id ||
-                null;
-              const chipLabel = rowRef ? `📄 ${rowRef}` : `📄 File ${idx + 1}`;
+              const boundRefs = Object.values(qState)
+                .filter((q) => q.attachmentName === file.name)
+                .map((q) => q.refId);
+              const verifiedRefs = (analysisRun?.criteria_results || [])
+                .filter((c) => c.filename === file.name && isCriterionResultVerified(c))
+                .map((c) => c.ref_id);
+              const chipRefs = Array.from(new Set([...boundRefs, ...verifiedRefs]));
+              const chipLabel = chipRefs.length > 0 ? `📄 ${chipRefs.join(', ')}` : `📄 File ${idx + 1}`;
+              const rejectedMatch = (analysisRun?.criteria_results || []).find(
+                (c) =>
+                  c.filename === file.name &&
+                  c.match_status !== 'NOT_FOUND' &&
+                  REJECTED_MATCH_STATUSES.includes(c.match_status)
+              );
+              const chipTooltip =
+                chipRefs.length === 0 && rejectedMatch
+                  ? `${file.name} — ${formatRejectionReasonTooltip(rejectedMatch.match_status, rejectedMatch.reasoning)}`
+                  : file.name;
               const storedDoc = (analysisRun?.uploaded_documents || []).find(
                 (d) => d.filename === file.name && d.storage_available === true && d.storage_provider !== 'unavailable'
               );
@@ -1209,7 +1596,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               return (
                 <span
                   key={`${file.name}-${idx}`}
-                  title={file.name}
+                  title={chipTooltip}
                   aria-label={file.name}
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-gray-800 text-[11px] font-mono text-slate-700 dark:text-gray-300"
                 >
@@ -1236,12 +1623,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      revokeFilePreviewUrl(`${file.name}::${file.size}`);
-                      setUploadedFiles((prev) => prev.filter((_, i) => i !== idx));
-                    }}
+                    onClick={() => handleRemoveAttachedFile({ fileIndex: idx })}
                     className="text-slate-400 hover:text-rose-600 cursor-pointer"
                     aria-label={`Remove ${file.name}`}
+                    title="Remove file"
                   >
                     <X size={11} />
                   </button>
@@ -1409,6 +1794,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                             (d) => d.filename === q.attachmentName && d.storage_available
                           ));
                       const maxWeightLabel = q.maxWeight.toFixed(2);
+                      const requiredDetails = getCriterionRequiredDetails(q.refId);
+                      const selectedOpt = q.options.find((o) => o.value === q.score);
+                      const selectedOptLabel = selectedOpt
+                        ? formatComplianceOptionLabel(selectedOpt.label, selectedOpt.value, q.maxWeight)
+                        : undefined;
                       return (
                         <tr
                           key={q.refId}
@@ -1423,28 +1813,41 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                             </span>
                           </td>
                           <td
-                            className="px-2 py-1.5 align-middle whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800"
-                            title={`${q.criteria} (Max ${q.maxWeight} pts)`}
+                            className="px-2 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800"
+                            title={`${q.criteria} (Max ${q.maxWeight} pts) — Required: ${requiredDetails}`}
                           >
-                            <span className="font-bold text-slate-900 dark:text-white text-[11px]">{q.criteria}</span>
-                            <span className="text-[10px] text-slate-400 font-mono font-normal ml-1">· {q.maxWeight}p</span>
+                            <div className="flex items-center gap-1 min-w-0 whitespace-nowrap overflow-hidden">
+                              <span className="truncate min-w-0">
+                                <span className="font-bold text-slate-900 dark:text-white text-[11px]">{q.criteria}</span>
+                                <span className="text-[10px] text-slate-400 font-mono font-normal ml-1">· {q.maxWeight}p</span>
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`required-details-${q.refId}`}
+                                aria-label={`Required details for ${q.refId}: ${requiredDetails}`}
+                                title={`Required details: ${requiredDetails}`}
+                                className="inline-flex items-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 shrink-0 cursor-help"
+                              >
+                                <HelpCircle size={12} />
+                              </button>
+                            </div>
                           </td>
                           <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             <select
                               value={q.score}
                               onChange={(e) => updateQuestionScore(q.refId, Number(e.target.value))}
-                              title={q.options.find((o) => o.value === q.score)?.label}
+                              title={selectedOptLabel}
                               className="h-8 w-full min-w-0 truncate text-[11px] font-semibold px-2 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 focus:ring-2 focus:ring-blue-500/20"
                             >
                               {q.options.map((opt, oIdx) => (
                                 <option key={oIdx} value={opt.value}>
-                                  {opt.label}
+                                  {formatComplianceOptionLabel(opt.label, opt.value, q.maxWeight)}
                                 </option>
                               ))}
                             </select>
                           </td>
                           <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
-                            <div className="flex items-center gap-1.5 flex-nowrap overflow-hidden min-w-0 w-full">
+                            <div className="flex items-center gap-1 flex-nowrap overflow-hidden min-w-0 w-full">
                               <label className="h-7 px-2 inline-flex items-center gap-1 text-[11px] font-bold rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 cursor-pointer whitespace-nowrap shrink-0">
                                 <UploadCloud size={11} className="shrink-0" />
                                 <span>{q.attachmentName ? 'Change' : 'Attach'}</span>
@@ -1480,6 +1883,15 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                       <span aria-hidden="true">👁</span>
                                     </button>
                                   )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveAttachedFile({ refId: q.refId })}
+                                    className="inline-flex items-center text-slate-400 hover:text-rose-600 cursor-pointer shrink-0 whitespace-nowrap"
+                                    aria-label={`Remove file for ${q.refId}`}
+                                    title="Remove file"
+                                  >
+                                    <X size={11} />
+                                  </button>
                                   {isRowScanning ? (
                                     <span
                                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 shrink-0 whitespace-nowrap"
@@ -1513,7 +1925,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                   ) : rejected && ev ? (
                                     <span
                                       className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 shrink-0 whitespace-nowrap"
-                                      title={ev.reasoning || ev.match_status}
+                                      title={formatRejectionReasonTooltip(ev.match_status, ev.reasoning)}
                                     >
                                       {getEvidenceStatusLabel(ev.match_status)}
                                     </span>

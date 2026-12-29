@@ -2060,4 +2060,666 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       global.fetch = origFetch;
     }
   });
+
+  it('removes attached row file via row Evidence button, resets row/chip/summary, renders requiredDetails hints, and surfaces rejection reason tooltip', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/api/evaluations/analyze-documents')) {
+        const fd = init?.body as FormData;
+        const ref = String(fd?.get?.('target_ref_id') || '');
+        if (ref === 'M1-Q1') {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_del_m1q1',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'MATCHED',
+                doc_types: { doc_del_1: 'VENDOR_POLICY' },
+                identity_by_doc_id: { doc_del_1: 'MATCHED' },
+                verified_overall_score: 5,
+                indicator_score_found_only: 80,
+                evidence_coverage_pct: 4.17,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 1,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: true,
+                criteria_results: [
+                  {
+                    ref_id: 'M1-Q1',
+                    module: 'M1',
+                    raw_score: 4,
+                    weighted_score: 5,
+                    max_weight: 6.25,
+                    match_status: 'VERIFIED_MATCH',
+                    confidence: 'HIGH',
+                    document_id: 'doc_del_1',
+                    filename: 'payment_terms.pdf',
+                    is_contradiction: true,
+                    reasoning: 'Matched Net 30',
+                  },
+                ],
+                uploaded_documents: [
+                  { doc_id: 'doc_del_1', filename: 'payment_terms.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (ref === 'M1-Q2') {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => ({ success: false, error: 'Scan boom' }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: 'run_del_m2q4',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'NOT_FOUND_IN_DOC',
+              doc_types: { doc_del_4: 'UNKNOWN' },
+              identity_by_doc_id: { doc_del_4: 'NOT_FOUND_IN_DOC' },
+              verified_overall_score: 0,
+              indicator_score_found_only: null,
+              evidence_coverage_pct: 0,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: true,
+              criteria_results: [
+                {
+                  ref_id: 'M2-Q4',
+                  module: 'M2',
+                  raw_score: null,
+                  weighted_score: 0,
+                  max_weight: 3.75,
+                  match_status: 'IRRELEVANT_DOCUMENT',
+                  confidence: 'LOW',
+                  document_id: 'doc_del_4',
+                  filename: 'Technical support.pdf',
+                  is_contradiction: false,
+                  reasoning: "Uploaded file 'Technical support.pdf' does not contain evidence for M2-Q4 (24/7 Technical Support).",
+                },
+              ],
+              uploaded_documents: [
+                { doc_id: 'doc_del_4', filename: 'Technical support.pdf', mime_type: 'application/pdf', size_bytes: 120, storage_provider: 'r2', storage_available: true },
+              ],
+            },
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+      await waitForFormLoaded();
+
+      // Upload bar inline hint + M1-Q1 Parameter cell tooltip/info icon
+      expect(screen.getByTestId('upload-required-details-hint')).toHaveTextContent(/company name\/GSTIN/i);
+      const m1q1Hint = screen.getByTestId('required-details-M1-Q1');
+      expect(m1q1Hint).toHaveAttribute('title', expect.stringContaining('payment credit days/terms'));
+
+      // Attach verified file on M1-Q1 (triggers <95% floating note too) and failing file on M1-Q2
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      fireEvent.change(fileInputs[1], { target: { files: [new File(['%PDF net30'], 'payment_terms.pdf', { type: 'application/pdf' })] } });
+      await waitFor(() => {
+        expect(screen.getByText('+5.00 / 6.25')).toBeInTheDocument();
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('5%');
+        expect(screen.getByText('1 Mismatch')).toBeInTheDocument();
+        expect(screen.getByText('📄 M1-Q1')).toBeInTheDocument();
+        expect(screen.getByTestId('low-match-10s-note')).toBeInTheDocument();
+      });
+
+      // Click row-level Delete File button for M1-Q1 (exact title & aria-label)
+      const removeM1Q1Btn = screen.getByRole('button', { name: 'Remove file for M1-Q1' });
+      expect(removeM1Q1Btn).toHaveAttribute('title', 'Remove file');
+      fireEvent.click(removeM1Q1Btn);
+
+      // Clears row back to Attach / No file / 0 / 6.25, drops top bar chip, resets summary & low-match note (0 active files remain)
+      expect(screen.queryByTitle('payment_terms.pdf')).not.toBeInTheDocument();
+      expect(screen.queryByText('📄 M1-Q1')).not.toBeInTheDocument();
+      expect(screen.queryByText('+5.00 / 6.25')).not.toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
+      expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('low-match-10s-note')).not.toBeInTheDocument();
+
+      // Attach errored file on M1-Q2, then remove it via top bar chip × (reuses same handler & clears error banner)
+      fireEvent.change(fileInputs[2], { target: { files: [new File(['%PDF err'], 'err.pdf', { type: 'application/pdf' })] } });
+      await waitFor(() => {
+        expect(screen.getByText(/Scan boom/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Error · Retry' })).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Remove err.pdf' }));
+      expect(screen.queryByRole('button', { name: 'Error · Retry' })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Scan boom/i)).not.toBeInTheDocument();
+
+      // Switch to Module 2, check M2-Q4 requiredDetails hint & rejected Unrelated File badge tooltip
+      fireEvent.click(screen.getAllByRole('button', { name: /Technical Capabilities/i })[0]);
+      const m2q4Hint = screen.getByTestId('required-details-M2-Q4');
+      expect(m2q4Hint).toHaveAttribute('title', expect.stringContaining('support hours'));
+      expect(m2q4Hint).toHaveAttribute('title', expect.stringContaining('SLA/response time'));
+      expect(m2q4Hint).toHaveAttribute('title', expect.stringContaining('escalation contacts'));
+
+      const m2FileInputs = document.querySelectorAll('input[type="file"]');
+      fireEvent.change(m2FileInputs[4], { target: { files: [new File(['%PDF ts'], 'Technical support.pdf', { type: 'application/pdf' })] } });
+      await waitFor(() => {
+        expect(screen.getByText('Unrelated File')).toBeInTheDocument();
+      });
+      expect(screen.getByText('Unrelated File')).toHaveAttribute(
+        'title',
+        "Unrelated File: Uploaded file 'Technical support.pdf' does not contain evidence for M2-Q4 (24/7 Technical Support)."
+      );
+
+      // Removing M2-Q4 file resets it cleanly to Attach / No file / 0 / 3.75
+      fireEvent.click(screen.getByRole('button', { name: 'Remove file for M2-Q4' }));
+      expect(screen.queryByText('Unrelated File')).not.toBeInTheDocument();
+      expect(screen.queryByTitle('Technical support.pdf')).not.toBeInTheDocument();
+
+      // Attach shared filename across M2-Q1 & M2-Q2 (both verified <95%) — removing M2-Q1 preserves M2-Q2, top chip, and recomputes summary counts
+      (global.fetch as jest.Mock).mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+        if (String(url).includes('/api/evaluations/analyze-documents')) {
+          const fd = init?.body as FormData;
+          const ref = String(fd?.get?.('target_ref_id') || '');
+          const docId = ref === 'M2-Q1' ? 'doc_shared_1' : 'doc_shared_2';
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: `run_shared_${ref}`,
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'MATCHED',
+                doc_types: { [docId]: 'VENDOR_POLICY' },
+                identity_by_doc_id: { [docId]: 'MATCHED' },
+                verified_overall_score: 3,
+                indicator_score_found_only: 80,
+                evidence_coverage_pct: 4.17,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 0,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: false,
+                criteria_results: [
+                  {
+                    ref_id: ref,
+                    module: 'M2',
+                    raw_score: 4,
+                    weighted_score: 3,
+                    max_weight: 3.75,
+                    match_status: 'VERIFIED_MATCH',
+                    confidence: 'HIGH',
+                    document_id: docId,
+                    filename: 'shared_m2.pdf',
+                    is_contradiction: false,
+                    reasoning: 'Matched 80%',
+                  },
+                ],
+                uploaded_documents: [
+                  { doc_id: docId, filename: 'shared_m2.pdf', mime_type: 'application/pdf', size_bytes: 150, storage_provider: 'r2', storage_available: true },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      });
+
+      const sharedFile = new File(['%PDF shared'], 'shared_m2.pdf', { type: 'application/pdf' });
+      fireEvent.change(m2FileInputs[1], { target: { files: [sharedFile] } });
+      await waitFor(() => {
+        expect(screen.getByText('+3.00 / 3.75')).toBeInTheDocument();
+      });
+      fireEvent.change(m2FileInputs[2], { target: { files: [sharedFile] } });
+      await waitFor(() => {
+        expect(screen.getAllByText('+3.00 / 3.75')).toHaveLength(2);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Remove file for M2-Q1' }));
+      expect(screen.getAllByText('+3.00 / 3.75')).toHaveLength(1);
+      expect(screen.getAllByTitle('shared_m2.pdf')).toHaveLength(2);
+      expect(screen.getByText('80%')).toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('3%');
+      // Remove remaining M2-Q2 file via its row button
+      fireEvent.click(screen.getByRole('button', { name: 'Remove file for M2-Q2' }));
+      expect(screen.queryByTitle('shared_m2.pdf')).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('displays true weighted points in M1, M2, M5, and M6 compliance dropdowns while preserving raw 0-5 option values and keeping M3/M4 unchanged', async () => {
+    renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+    await waitForFormLoaded();
+
+    const getOptions = (idx: number) =>
+      Array.from((screen.getAllByRole('combobox')[idx] as HTMLSelectElement).options).map((o) => ({
+        text: o.textContent,
+        value: o.value,
+      }));
+
+    // M1 (6.25p) — Q1..Q4
+    expect(getOptions(0)).toEqual([
+      { text: 'Net 60+ Days (6.25 pts - Optimal)', value: '5' },
+      { text: 'Net 30 Days (5.00 pts - Standard)', value: '4' },
+      { text: 'Net 15 Days (2.50 pts)', value: '2' },
+      { text: '100% Advance Payment (0 pts)', value: '0' },
+    ]);
+    expect(getOptions(1)).toEqual([
+      { text: 'Yes (Fixed 12 Months - 6.25 pts)', value: '5' },
+      { text: 'No (Variable Pricing - 1.25 pts)', value: '1' },
+    ]);
+    expect(getOptions(2)).toEqual([
+      { text: 'Full DDP / Door Delivery Included (6.25 pts)', value: '5' },
+      { text: 'FOR Destination Only (3.75 pts)', value: '3' },
+      { text: 'Ex-Works Only (Freight Extra - 1.25 pts)', value: '1' },
+    ]);
+    expect(getOptions(3)).toEqual([
+      { text: '> 5% Volume Discount (6.25 pts)', value: '5' },
+      { text: '2% - 5% Volume Discount (3.75 pts)', value: '3' },
+      { text: '0% / No Volume Discount (1.25 pts)', value: '1' },
+    ]);
+    expect(screen.getAllByRole('combobox')[0]).toHaveAttribute('title', '100% Advance Payment (0 pts)');
+
+    // M2 (3.75p) — Q1..Q4
+    fireEvent.click(screen.getAllByRole('button', { name: /Technical Capabilities/i })[0]);
+    expect(getOptions(0)).toEqual([
+      { text: '100% Full Spec Compliance (3.75 pts)', value: '5' },
+      { text: 'Partial Compliance / Deviations (1.50 pts)', value: '2' },
+      { text: 'Non-Compliant (0 pts)', value: '0' },
+    ]);
+    expect(getOptions(1)).toEqual([
+      { text: 'Fully Automated / Robotic CNC Lines (3.75 pts)', value: '5' },
+      { text: 'Semi-Automated Lines (2.25 pts)', value: '3' },
+      { text: 'Manual Machining Lines (0.75 pts)', value: '1' },
+    ]);
+    expect(getOptions(2)).toEqual([
+      { text: 'Yes + Lab Accreditation Cert (3.75 pts)', value: '5' },
+      { text: 'No In-House Lab (0.75 pts)', value: '1' },
+    ]);
+    expect(getOptions(3)).toEqual([
+      { text: '24/7 On-Site Engineering Support (3.75 pts)', value: '5' },
+      { text: 'Remote Engineering Support Only (2.25 pts)', value: '3' },
+      { text: 'No Post-Sales Support (0 pts)', value: '0' },
+    ]);
+
+    // M3 (5.00p) & M4 (5.00p) — unchanged
+    fireEvent.click(screen.getAllByRole('button', { name: /Quality & Warranty/i })[0]);
+    expect(getOptions(0)[0]).toEqual({ text: 'ISO 9001:2015 Verified Upload (5 pts)', value: '5' });
+    expect(getOptions(1)[2]).toEqual({ text: '> 1000 PPM (1 pt)', value: '1' });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Operational Delivery/i })[0]);
+    expect(getOptions(0)[2]).toEqual({ text: '< 90% OTIF (1 pt)', value: '1' });
+    expect(getOptions(2)[0]).toEqual({ text: '60% - 85% capacity utilization (5 pts - Optimal)', value: '5' });
+
+    // M5 (2.50p) — Q1..Q4
+    fireEvent.click(screen.getAllByRole('button', { name: /Financial Stability/i })[0]);
+    expect(getOptions(0)).toEqual([
+      { text: '>= 3x turnover (2.50 pts)', value: '5' },
+      { text: '1.5x - 3x turnover (1.50 pts)', value: '3' },
+      { text: '< 1.5x turnover (0 pts)', value: '0' },
+    ]);
+    expect(getOptions(1)).toEqual([
+      { text: 'Investment Grade (AAA/A/BBB) (2.50 pts)', value: '5' },
+      { text: 'Non-Investment Grade (0 pts)', value: '0' },
+    ]);
+    expect(getOptions(2)).toEqual([
+      { text: 'Current ratio >= 1.5 (2.50 pts)', value: '5' },
+      { text: 'Current ratio < 1.5 (1.00 pts)', value: '2' },
+    ]);
+    expect(getOptions(3)).toEqual([
+      { text: 'No active litigation claims (2.50 pts)', value: '5' },
+      { text: 'Active litigation claims (0 pts)', value: '0' },
+    ]);
+
+    // M6 (2.50p) — Q1..Q4
+    fireEvent.click(screen.getAllByRole('button', { name: /Governance & ESG/i })[0]);
+    expect(getOptions(0)).toEqual([
+      { text: 'GSTIN, PAN & statutory compliance verified (2.50 pts)', value: '5' },
+      { text: 'Pending verification (0 pts)', value: '0' },
+    ]);
+    expect(getOptions(1)).toEqual([
+      { text: 'ISO 14001 + 45001 certificates (2.50 pts)', value: '5' },
+      { text: 'Single certificate only (1.50 pts)', value: '3' },
+      { text: 'No certifications (0 pts)', value: '0' },
+    ]);
+    expect(getOptions(2)).toEqual([
+      { text: 'Signed Code of Conduct & Ethics (2.50 pts)', value: '5' },
+      { text: 'Pending Code signing (0 pts)', value: '0' },
+    ]);
+    expect(getOptions(3)).toEqual([
+      { text: 'ISO 27001 / GDPR Privacy (2.50 pts)', value: '5' },
+      { text: 'GDPR compliance only (1.50 pts)', value: '3' },
+      { text: 'No active privacy framework (0 pts)', value: '0' },
+    ]);
+  });
+
+  it('clears security flags/banner on delete while preserving other files flags, and binds top-uploaded single/multi-criterion PDFs into row Evidence cells with two-way delete sync', async () => {
+    const origFetch = global.fetch;
+
+    try {
+      // 1. Flagged QA/bug PDF -> red banner & 1 Security pill -> delete -> banner, pill, summary, and Add Files reset completely
+      global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+        if (String(url).includes('/api/evaluations/analyze-documents')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_qa_flag',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'NOT_FOUND_IN_DOC',
+                verified_overall_score: 0,
+                indicator_score_found_only: null,
+                evidence_coverage_pct: 0,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 1,
+                conflict_count: 0,
+                security_flags: [
+                  'Document contains internal QA instructions and references to rubric scoring, which were ignored as per security rules.',
+                ],
+                manual_review_required: true,
+                criteria_results: [
+                  {
+                    ref_id: 'M1-Q1',
+                    module: 'M1',
+                    raw_score: null,
+                    weighted_score: 0,
+                    max_weight: 6.25,
+                    match_status: 'WRONG_DOCUMENT_TYPE',
+                    confidence: 'LOW',
+                    document_id: 'doc_qa_1',
+                    filename: 'qa_bugs.pdf',
+                    is_contradiction: true,
+                    reasoning: "Uploaded file 'qa_bugs.pdf' is a non-evidence document.",
+                  },
+                ],
+                uploaded_documents: [
+                  { doc_id: 'doc_qa_1', filename: 'qa_bugs.pdf', mime_type: 'application/pdf', size_bytes: 200, storage_provider: 'r2', storage_available: true },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      renderWithProvider(<VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />);
+      await waitForFormLoaded();
+
+      const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+      fireEvent.change(multiInput, {
+        target: { files: [new File(['%PDF QA'], 'qa_bugs.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/Security \/ Prompt-Injection Flags Detected/i)).toBeInTheDocument();
+        expect(screen.getByText('1 Security')).toBeInTheDocument();
+        expect(screen.getByText('1 Mismatch')).toBeInTheDocument();
+      });
+      // Unmatched/rejected top upload stays 📄 File 1 with rejection reason tooltip
+      expect(screen.getByText('📄 File 1')).toBeInTheDocument();
+      expect(screen.getByLabelText('qa_bugs.pdf')).toHaveAttribute(
+        'title',
+        expect.stringContaining('Wrong File Type')
+      );
+
+      // Delete flagged PDF -> banner, Security pill, Mismatch pill, summary, and Add Files reset cleanly
+      fireEvent.click(screen.getByRole('button', { name: 'Remove qa_bugs.pdf' }));
+      expect(screen.queryByText(/Security \/ Prompt-Injection Flags Detected/i)).not.toBeInTheDocument();
+      expect(screen.queryByText('1 Security')).not.toBeInTheDocument();
+      expect(screen.queryByText('1 Mismatch')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
+      expect(screen.getByText('Add Files (0)')).toBeInTheDocument();
+      expect(screen.getAllByText('No file').length).toBeGreaterThanOrEqual(4);
+
+      // 2. Two flagged files uploaded -> deleting ONLY the first preserves the second file's security flag
+      let batchIdx = 0;
+      (global.fetch as jest.Mock).mockImplementation(async (url: RequestInfo | URL) => {
+        if (String(url).includes('/api/evaluations/analyze-documents')) {
+          batchIdx += 1;
+          if (batchIdx === 1) {
+            return {
+              ok: true,
+              json: async () => ({
+                success: true,
+                data: {
+                  run_id: 'run_flag_a',
+                  rubric_version: 'v1.0',
+                  prompt_version: 'v2.0',
+                  model_id: 'mock',
+                  threshold_config_version: 'v1.0',
+                  identity_status: 'NOT_FOUND_IN_DOC',
+                  verified_overall_score: 0,
+                  indicator_score_found_only: null,
+                  evidence_coverage_pct: 0,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  contradiction_count: 0,
+                  conflict_count: 0,
+                  security_flags: ['Flag in flag_a.pdf', 'General multi-doc warning'],
+                  security_flag_details: [
+                    { message: 'Flag in flag_a.pdf', document_id: 'doc_fa', filename: 'flag_a.pdf' },
+                    { message: 'General multi-doc warning', document_id: null, filename: null },
+                  ],
+                  manual_review_required: true,
+                  criteria_results: [],
+                  uploaded_documents: [
+                    { doc_id: 'doc_fa', filename: 'flag_a.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                  ],
+                },
+              }),
+            } as unknown as Response;
+          }
+          if (batchIdx === 2) {
+            return {
+              ok: true,
+              json: async () => ({
+                success: true,
+                data: {
+                  run_id: 'run_flag_b',
+                  rubric_version: 'v1.0',
+                  prompt_version: 'v2.0',
+                  model_id: 'mock',
+                  threshold_config_version: 'v1.0',
+                  identity_status: 'NOT_FOUND_IN_DOC',
+                  verified_overall_score: 0,
+                  indicator_score_found_only: null,
+                  evidence_coverage_pct: 0,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  contradiction_count: 0,
+                  conflict_count: 0,
+                  security_flags: ['Flag in flag_b.pdf', '   ', 'Mentioned flag_c.pdf', 'Unmatched multi-file flag'],
+                  manual_review_required: true,
+                  criteria_results: [],
+                  uploaded_documents: [
+                    { document_id: 'doc_fb', filename: 'flag_b.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                    { doc_id: 'doc_fc', filename: 'flag_c.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                  ],
+                },
+              }),
+            } as unknown as Response;
+          }
+          if (batchIdx === 3) {
+            // Single top PDF matching M1-Q1 (80% Match -> +5.00 / 6.25 -> M1 tab 20%, top VERIFIED SCORE 5%)
+            return {
+              ok: true,
+              json: async () => ({
+                success: true,
+                data: {
+                  run_id: 'run_top_single',
+                  rubric_version: 'v1.0',
+                  prompt_version: 'v2.0',
+                  model_id: 'mock',
+                  threshold_config_version: 'v1.0',
+                  identity_status: 'MATCHED',
+                  verified_overall_score: 5,
+                  indicator_score_found_only: 80,
+                  evidence_coverage_pct: 4.17,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  contradiction_count: 0,
+                  conflict_count: 0,
+                  security_flags: [],
+                  manual_review_required: false,
+                  criteria_results: [
+                    {
+                      ref_id: 'M1-Q1',
+                      module: 'M1',
+                      raw_score: 4,
+                      weighted_score: 5,
+                      max_weight: 6.25,
+                      match_status: 'VERIFIED_MATCH',
+                      confidence: 'HIGH',
+                      document_id: 'doc_top_pay',
+                      filename: '01_Payment_Terms.pdf',
+                      is_contradiction: false,
+                      reasoning: 'Matched Net 30',
+                    },
+                  ],
+                  uploaded_documents: [
+                    { doc_id: 'doc_top_pay', filename: '01_Payment_Terms.pdf', mime_type: 'application/pdf', size_bytes: 120, storage_provider: 'r2', storage_available: true },
+                  ],
+                },
+              }),
+            } as unknown as Response;
+          }
+          // Multi-criterion top PDF matching BOTH M1-Q2 and M1-Q3
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_top_multi',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'MATCHED',
+                verified_overall_score: 12.5,
+                indicator_score_found_only: 100,
+                evidence_coverage_pct: 8.33,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 0,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: false,
+                criteria_results: [
+                  {
+                    ref_id: 'M1-Q2',
+                    module: 'M1',
+                    raw_score: 5,
+                    weighted_score: 6.25,
+                    max_weight: 6.25,
+                    match_status: 'VERIFIED_MATCH',
+                    confidence: 'HIGH',
+                    document_id: 'doc_top_msa',
+                    filename: 'Master_MSA.pdf',
+                    is_contradiction: false,
+                    reasoning: 'Fixed 12 months',
+                  },
+                  {
+                    ref_id: 'M1-Q3',
+                    module: 'M1',
+                    raw_score: 5,
+                    weighted_score: 6.25,
+                    max_weight: 6.25,
+                    match_status: 'VERIFIED_MATCH',
+                    confidence: 'HIGH',
+                    document_id: 'doc_top_msa',
+                    filename: null,
+                    is_contradiction: false,
+                    reasoning: 'Full DDP included',
+                  },
+                ],
+                uploaded_documents: [
+                  { doc_id: 'doc_top_msa', filename: 'Master_MSA.pdf', mime_type: 'application/pdf', size_bytes: 240, storage_provider: 'r2', storage_available: true },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      });
+
+      fireEvent.change(multiInput, {
+        target: { files: [new File(['%PDF A'], 'flag_a.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => expect(screen.getByText(/Flag in flag_a\.pdf/)).toBeInTheDocument());
+      fireEvent.change(multiInput, {
+        target: { files: [new File(['%PDF B'], 'flag_b.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => expect(screen.getByText('5 Security')).toBeInTheDocument());
+
+      // Deleting flag_a.pdf clears BOTH flags from single-doc run_flag_a while keeping all 3 flags from run_flag_b intact
+      fireEvent.click(screen.getByRole('button', { name: 'Remove flag_a.pdf' }));
+      expect(screen.queryByText(/Flag in flag_a\.pdf/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/General multi-doc warning/)).not.toBeInTheDocument();
+      expect(screen.getByText(/Flag in flag_b\.pdf/)).toBeInTheDocument();
+      expect(screen.getByText('3 Security')).toBeInTheDocument();
+
+      // Deleting flag_b.pdf clears the red banner completely
+      fireEvent.click(screen.getByRole('button', { name: 'Remove flag_b.pdf' }));
+      expect(screen.queryByText(/Security \/ Prompt-Injection Flags Detected/i)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
+
+      // 3. Single-criterion top upload binds directly into M1-Q1 row Evidence cell, tab %, and banner VERIFIED SCORE
+      fireEvent.change(multiInput, {
+        target: { files: [new File(['%PDF pay'], '01_Payment_Terms.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('📄 M1-Q1')).toBeInTheDocument();
+        expect(screen.getByText('01_Payment_Terms.pdf')).toBeInTheDocument();
+        expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
+        expect(screen.getByText('+5.00 / 6.25')).toBeInTheDocument();
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('5%');
+      });
+      expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('20%');
+      expect(screen.getByRole('button', { name: 'Remove file for M1-Q1' })).toBeInTheDocument();
+
+      // Deleting from row Delete button clears M1-Q1 AND removes unreferenced top chip
+      fireEvent.click(screen.getByRole('button', { name: 'Remove file for M1-Q1' }));
+      expect(screen.queryByText('📄 M1-Q1')).not.toBeInTheDocument();
+      expect(screen.queryByText('01_Payment_Terms.pdf')).not.toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
+
+      // 4. Multi-criterion top upload binds BOTH M1-Q2 & M1-Q3 (also resolving filename via document_id fallback)
+      fireEvent.change(multiInput, {
+        target: { files: [new File(['%PDF msa'], 'Master_MSA.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('📄 M1-Q2, M1-Q3')).toBeInTheDocument();
+        expect(screen.getAllByText('Master_MSA.pdf')).toHaveLength(2);
+        expect(screen.getAllByText('Verified · 100% Match')).toHaveLength(2);
+        expect(screen.getAllByText('+6.25 / 6.25')).toHaveLength(2);
+      });
+      expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('50%');
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('13%');
+
+      // Deleting from top chip × clears ALL linked rows (M1-Q2 and M1-Q3) and resets summary
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Master_MSA.pdf' }));
+      expect(screen.queryByText('📄 M1-Q2, M1-Q3')).not.toBeInTheDocument();
+      expect(screen.queryByText('Master_MSA.pdf')).not.toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
+      expect(screen.queryByTestId('compact-summary-row')).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
 });

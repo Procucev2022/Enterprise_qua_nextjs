@@ -11586,3 +11586,240 @@ In admin or category manager in all rfq we want to export the data it is fetchin
 ```text
 create the pr  and pass all the coverages and recheck any issue like that in admin or catgory manager and now it export all the details of date filter more than 100 in one sheet
 ```
+
+
+---
+
+### Prompt — 2026-12-29T11:36:36+05:30
+
+```text
+Make three minimal, targeted updates on `/vendor/qualification-form` (and the evaluation matching prompt only if diagnosis confirms a false positive). Reuse existing handlers/helpers, create NO worktree, make NO DB migrations/writes, leave unrelated files untouched, and do NOT push or deploy.
+
+1. Add Delete File inside the table `Evidence` column (`qualification-form.tsx`):
+   - Add a compact trash/`×` button next to the filename/preview icon inside each row's `Evidence` cell whenever a file is attached (reusing the exact same remove handler as the top upload bar chip `×`, with `title="Remove file"` and `aria-label="Remove file for <REF_ID>"`).
+   - Removing a file clears that row's file, resets it to `Attach` / `No file` / `0 / <maxWeight>`, removes its chip from the top bar, and updates summary counts cleanly. Keep the row single-line inside `table-fixed` borders without clipping.
+
+2. Add brief "Required Details" guidance per question (`qualification-form.tsx` + `evaluationRubric.ts`):
+   - Add one compact, reusable `requiredDetails` hint per criterion (e.g., tooltip/info icon on each `Parameter` cell + one concise inline hint in the upload bar):
+     * Must include company name/GSTIN matching the vendor profile and clear supporting terms/values for that specific criterion (e.g., for `M2-Q4` 24/7 Technical Support: support hours, SLA/response time, escalation contacts; for `M1-Q1`: payment credit days/terms).
+   - Keep it minimal (no tall multi-line text blocks or table bloat).
+
+3. Diagnose & fix false `Unrelated File` on genuinely related uploads:
+   - Inspect why a related technical-support file (`Technical s...` uploaded on `M2-Q4` for `prajwal Solutions`, with `No Post-Sales Support` selected) was classified as `Unrelated File` (and briefly note why `M2-Q2` `The_Role_of_...` hit `Error · Retry`).
+   - Report the exact returned `status`, `reason`, `gate`, and matched snippet first.
+   - If the matcher is falsely marking a relevant document as `Unrelated File` (e.g., overly strict keyword rules, ignoring filenames/headings, or conflating a selected `0 pt` dropdown option with topic relevance), apply a minimal targeted fix in the classifier/prompt and keep genuine rejections intact (`rfq_03_4items_diff_cat.pdf` -> `Wrong File Type`, blank PDFs -> `No Readable Text`, unrelated notices -> `Unrelated File`, wrong company -> `Wrong Company`).
+   - Also surface the short exact rejection reason in the badge `title` tooltip so vendors can see why a file was flagged.
+
+4. Verify & report:
+   - Add focused tests for row-level `Delete` (resets row + top chip + summary), `requiredDetails` hint rendering, and the `Unrelated File` fix/regression checks (RFQ/blank/unrelated still return `0`).
+   - Run affected frontend & backend evaluation tests sequentially, `tsc --noEmit`, and isolated `next build` (cleaning `.next-verify-gate` afterward).
+   - Report root cause of `M2-Q4` `Unrelated File`, files changed, test/build results, and `git status --short`.
+```
+
+---
+
+### Prompt — 2026-12-29T12:21:20+05:30
+
+```text
+Update Compliance Option dropdown labels in ALL questions (Q1–Q4) of M1, M2, M5, and M6 so every option displays its true weighted points instead of hardcoded raw `(5 pts)` / `(4 pts)` / `(3 pts)` / `(2 pts)` / `(1 pt)` text. Leave M3 and M4 labels unchanged (their max weight per question is already 5.00).
+
+HARD CONSTRAINTS:
+- Keep raw `0–5` numeric `value`s internally unchanged across frontend state, API payloads, scoring math, and DB (zero backend/schema/migration changes).
+- Do NOT create any git worktree or new branch, do NOT duplicate logic, and leave unrelated dirty files untouched. Do NOT push or deploy.
+
+1. Add ONE shared helper in `evaluationRubric.ts` (and reuse it wherever compliance options are rendered in `qualification-form.tsx` — check `EvaluationEvidencePanel.tsx` / modals too if they render option labels):
+   - Input: `(label: string, rawScore: number, maxWeight: number)`.
+   - If `maxWeight === 5` (M3 & M4), return `label` unchanged.
+   - Otherwise compute `weighted = (rawScore / 5) * maxWeight`.
+   - Format `weighted` cleanly: `0` when zero, otherwise `weighted.toFixed(2)` (e.g., `6.25`, `5.00`, `3.75`, `2.50`, `2.25`, `2.00`, `1.50`, `1.25`, `1.00`, `0.75`, `0.50`).
+   - Replace ONLY the raw point number inside the parenthetical label (matching `/\(\s*\d+(?:\.\d+)?\s*pts?(?=\s*(?:[)-]|$))/i`), preserving any suffix such as `- Optimal` or `- Standard` and proper singular/plural (`pts`):
+     * M1 (`6.25p`): `Net 60+ Days (6.25 pts - Optimal)`, `Net 30 Days (5.00 pts - Standard)`, `Net 15 Days (2.50 pts)`, `100% Advance Payment (0 pts)`
+     * M2 (`3.75p`): `100% Full Spec Compliance (3.75 pts)`, `Partial Compliance / Deviations (1.50 pts)`, `Non-Compliant (0 pts)`
+     * M5 (`2.50p`): `>= 3x turnover (2.50 pts)`, `1.5x - 3x turnover (1.50 pts)`, `< 1.5x turnover (0 pts)`
+     * M6 (`2.50p`): `GSTIN, PAN & statutory compliance verified (2.50 pts)`, `Pending verification (0 pts)`
+   - Ensure ALL 16 questions across M1, M2, M5, and M6 use this helper (not just Q1).
+
+2. Tests & verification (in-place, sequential):
+   - Add unit tests in `evaluationRubric.test.ts` covering M1 (`6.25` / `5.00` / `3.75` / `2.50` / `1.25` / `0`), M2 (`3.75` / `3.00` / `2.25` / `1.50` / `0.75` / `0`), M3/M4 (unchanged), M5 & M6 (`2.50` / `1.50` / `1.00` / `0`), and suffixes (`- Optimal`, `- Standard`).
+   - Update any affected label assertions in `qualification-form.test.tsx` (assert M1/M2/M5/M6 dropdown options render weighted pts while keeping raw `0–5` option `value`s intact).
+   - Run `evaluationRubric.test.ts`, `qualification-form.test.tsx` (keeping >= 90% coverage), `node frontend/node_modules/typescript/bin/tsc --noEmit -p frontend/tsconfig.json --incremental false`, and `NEXT_DIST_DIR=.next-verify-gate npm.cmd run build --prefix frontend` (remove `.next-verify-gate` & restore `frontend/tsconfig.json` if touched).
+   - Report files changed, exact test/tsc/build output, and `git status --short`.
+```
+
+---
+
+### Prompt — 2026-12-29T12:34:37+05:30
+
+```text
+Fix two state-synchronization issues on `/vendor/qualification-form` (and minimal response metadata in the backend only if security flags lack a document reference). Apply in place — NO git worktree, NO new branch, NO code duplication, NO DB migrations/writes, and do NOT push or deploy.
+
+HARD CONSTRAINTS:
+- Keep Gate 1/2/3 scanning & matching rules, `< 60s` scan budget, scoring math, R2 RBAC, buyer view-only summary, buyer subscription quotas (`mode_0`=0, `mode_1`=10, `mode_2`=25, `mode_3`=50), tenant isolation (`isolateOrganization: true`), and unrelated dirty working-tree files untouched.
+- Reuse existing remove/preview/badge helpers (`formatVerifiedMatchBadge`, existing remove handler, `EvaluationEvidencePanel.tsx`) — do NOT duplicate state or rendering logic.
+
+1. Deleting a file must immediately close/clear its Security Flags, Mismatches & Stale Row Results:
+   - Inspect how the remove handler (`×` on top upload chip bar AND row-level Delete button in `Evidence` cell) updates `analysisRun` (`security_flags` / `prompt_injection_flags`, `uploaded_documents`, `checks`, `summary`, `questionBreakdown`, and row attachment state).
+   - Trace why deleting a QA/bug-report PDF cleared `Add Files` to `0` while leaving:
+     * the red `Security / Prompt-Injection Flags Detected` banner and `N Security` pill visible,
+     * `N Mismatches` / `View All Checks (24)` stale, and
+     * `No Proof Found` + old filenames still shown inside table rows.
+   - Fix cleanly so deleting a file:
+     * removes its chip from the top upload bar,
+     * removes any `security_flags` / `prompt_injection_flags` produced by that deleted file (inspect whether backend flags currently include `document_id` or `file_name`; if missing, add minimal backward-compatible attribution in the scan response without changing DB schema or scanning logic),
+     * clears that file's row `Evidence` cell back to `Attach` / `No file` / `0 / <maxWeight>` (for any row matched strictly to that deleted file),
+     * recomputes `Document Check Summary` from the remaining active files/checks (`Verified Score`, `Avg. on Matched Files`, `Proof Added`, `N Mismatches`, `N Security`, `View All Checks`),
+     * and completely hides the red `Security / Prompt-Injection Flags Detected` banner and `N Security` pill once no remaining active file has a security flag (if 0 active files remain, reset the active check summary cleanly rather than leaving stale deleted-file errors).
+
+2. Top `Upload Supporting Documents & Run Evidence Match` uploads must bind directly into matched row `Evidence` cells:
+   - When a file uploaded via the top `Add Files` / `Scan & Match Documents` section matches one (or more) of the 24 criteria:
+     * Update the top chip label from generic `File N` to the matched criterion ID(s) (e.g., `M1-Q1`, keeping full filename in `title`/`aria-label`, plus `👁`, download when stored, and `×`).
+     * Automatically populate the matched row's `Evidence` cell identically to a direct row upload:
+       - `Change` button
+       - truncated actual filename (`title`/`aria-label` = full filename)
+       - `👁` preview button + compact Delete button (reusing the same remove handler as the top chip `×`)
+       - `Verified · <pct>% Match` badge (green/amber per existing `formatVerifiedMatchBadge` rules, tooltip with weighted points + exact reason)
+     * Update that row's `Score` column immediately (e.g., `+5.00 / 6.25`), the module tab percentage (e.g., `1. Commercial Terms 20%`), the module subtotal pill, and the top `VERIFIED SCORE`.
+     * If one uploaded PDF matches multiple criteria (e.g., both `M1-Q1` and `M1-Q3`), bind it to every matched row with each row's own verified badge and score.
+     * Keep unmatched/rejected files (e.g., `Wrong File Type` / `Unrelated File`) visible in the top chip bar as `File N` with their rejection reason tooltip so the user can review and delete them cleanly.
+   - Two-way delete sync:
+     * Clicking `×` in the top upload bar removes the file and resets every row linked to it (plus clears its security flags & summary entries).
+     * Clicking Delete inside a row's `Evidence` cell resets that row, and removes the file chip (and its security flags) from the top bar when no other remaining row/check references that file.
+
+3. Focused regression tests & sequential verification:
+   - `qualification-form.test.tsx` (keep >= 90% coverage across metrics):
+     * Upload a flagged/bug PDF -> `Security / Prompt-Injection Flags Detected` banner & `Security` pill appear -> delete that file -> banner disappears, `Security` count resets to `0`, `Add Files (0)`, and affected rows reset to `Attach` / `No file` / `0 / <maxWeight>`.
+     * Upload one PDF via the top `Add Files` section that matches `M1-Q1` (and test a multi-criterion PDF matching two rows) -> top chip shows `M1-Q1`, row `Evidence` cell shows `Change` + actual filename + `👁` + Delete + `Verified · 80% Match` + `+5.00 / 6.25`, module tab % and top `VERIFIED SCORE` update.
+     * Deleting from the row's Delete button clears the row AND removes the unreferenced top chip (and deleting from top chip clears all linked rows).
+     * Keep unrelated/empty/wrong-file uploads failing at `0` pts and leaving non-deleted files' flags intact when deleting only one of two uploaded files.
+   - Backend tests: run only if you added per-flag `document_id`/`file_name` attribution (verify flags stay tied to the right file without altering scoring/Gate 1–3 logic).
+   - Run sequentially:
+     * Affected frontend tests (`qualification-form.test.tsx`, `EvaluationEvidencePanel.test.tsx`, `vendor-screens.test.tsx`) + affected backend evaluation tests if touched
+     * `node frontend/node_modules/typescript/bin/tsc --noEmit -p frontend/tsconfig.json --incremental false`
+     * `NEXT_DIST_DIR=.next-verify-gate npm.cmd run build --prefix frontend` (remove `.next-verify-gate` & restore `frontend/tsconfig.json` if touched)
+     * `node node_modules/wrangler/bin/wrangler.js deploy --dry-run -e test` (from `backend`, if any backend file changed)
+   - Report: exact root cause of why security flags stayed after deleting the file, files changed, exact test/tsc/build/dry-run results, and `git status --short`. Do NOT push or deploy.
+
+
+create the one pr for all this issue and pass all the coverages and ready to merge
+```
+
+---
+
+### Prompt — 2026-12-29T12:54:05+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt — 2026-12-29T13:21:11+05:30
+
+```text
+i want the pr for all entire these files changes
+```
+
+---
+
+### Prompt — 2026-12-29T13:24:18+05:30
+
+```text
+how much time it take to auto loginout for buyer/vendor
+```
+
+
+---
+
+### Prompt — 2026-12-29T13:22:38+05:30
+
+```text
+You are fixing specific UI, layout, spacing, scrolling, zoom, text removal, and card reorganizing bugs on the Vendor Dashboard (`/vendor/opportunity-feed`) and Bid Quotes page (`/vendor/quotation-form`). Make surgical, production-ready edits—do NOT rewrite components from scratch, and do NOT break any existing functionality.
+
+### Core Architecture & Shared Layout (All Roles)
+1. **Fixed Header & Procucev Logo:**
+   - Fix the top navigation header at the very top of the viewport (`position: fixed; top: 0; left: 0; right: 0; z-index: 50; h-16`).
+   - Ensure the `[P] PROCUCEV` logo in the top-left (and the adjacent QUA AI 2.0 pill) is pinned in a non-collapsing, non-scrolling container (`flex-shrink: 0; min-width: max-content;`). It must remain 100% visible and unclipped during vertical scrolling across Vendor, Buyer, and all other roles.
+   - On browser zoom in/out or narrow viewports, allow the header to shift/scroll horizontally (`overflow-x: auto; overflow-y: hidden;`) rather than squeezing, overlapping, or hiding the logo.
+   - Ensure only the sidebar navigation links scroll vertically (`overflow-y: auto`), leaving the logo header stationary.
+
+---
+
+### Bid Quotes Page (`/vendor/quotation-form`) — Updated
+
+1. **Card Cleanups & Reordering (Remove "Total Enquiries" Box):**
+   - REMOVE the separate `Total Enquiries` box/card completely.
+   - Combine the key metrics and filter tabs into a SINGLE horizontal row directly beneath the `← Back to Dashboard` bar, in this exact sequence:
+     `[All RFQs 85]` (active dark blue badge) | `[My Enquiries 13]` | `[Public Enquiries 72]` | `[Pending Quotes 37]` | `[Submitted Quotes 9]`
+   - Style all 5 items horizontally with equal heights, compact margins, and balanced padding on a single row.
+
+2. **Heading & Text Removals:**
+   - REMOVE the page-header text:
+     - `"Bid Quotes"`
+     - `"Track active enquiries, submit itemized quotations, and manage buyer clarifications"`
+   - Inside the main container, REMOVE the section header text:
+     - `"Active sourcing enquiries"`
+     - `"All sourcing enquiries from your buyers and open marketplace combined, newest first."`
+     - The small text on the right: `"Buyer information becomes available for eligible enquiries"`.
+   - Tighten vertical spacing: Pull the search bar row (`Search by RFQ Number, Title, or Item...`, dropdowns, `Showing 85 of 85 enquiries`) directly up beneath the 5-box row with tight padding (16px–20px max). Eliminate all dead white space.
+
+3. **Table Scrolling & Layout:**
+   - Put the horizontal scrollbar at the TOP of the table container (directly above the table header row `S.NO`, `RFQ NUMBER`...), NOT at the bottom.
+   - Add a clearly visible light-gray horizontal scrollbar track with a rounded darker gray draggable thumb above `<thead>`.
+   - Ensure vertical scrolling is supported inside the container (`overflow-y: auto`) with a sticky table header (`sticky top-0`).
+   - Set explicit minimum widths on all columns to stop text merging when zoomed:
+     `S.NO` (min-w-12), `RFQ NUMBER` (min-w-36), `REQUIREMENT / TITLE` (min-w-72), `BUYER` (min-w-28), `CATEGORY` (min-w-32), `DEADLINE` (min-w-32), `YOUR BID` (min-w-28), `CLARIFICATIONS` (min-w-36), `STATUS` (min-w-24), `VIEW` (min-w-24), `DOWNLOAD RFQ` (min-w-28), `ACTION` (min-w-36).
+   - Ensure `DOWNLOAD RFQ` (with download icon + text) is 100% visible and unclipped.
+   - Keep the `ACTION` column sticky on the right with a solid background and left border so horizontal scrolling passes smoothly beneath it.
+
+---
+
+### Vendor Dashboard (`/vendor/opportunity-feed`) — Updated
+
+1. **Heading & Text Removals:**
+   - REMOVE:
+     - `"Opportunity Feed"`
+     - `"Browse direct client invitations, open marketplace enquiries, and active RFQs"`
+   - Reclaim the blank vertical space so the KPI cards sit directly beneath the top navigation bar.
+
+2. **Default Rows to 10:**
+   - Change the default rows-per-page from `5` to `10` (update state, table initialization, and API pagination limit default to `10`).
+   - Pagination text must default to `"Showing 1 - 10 of 85 RFQs"`, with `Rows per page: 10` initially selected.
+
+3. **Table Layout (No Scrollbars):**
+   - Ensure no horizontal or vertical scrollbar appears inside the Dashboard table container.
+   - Remove sticky overlapping styles on `Action` that previously masked `Status` and `Est. Value`. Use fluid `table-fixed w-full` with proportional percentage widths.
+
+---
+
+### Verification Checklist
+- [ ] Header does not move vertically; `[P] PROCUCEV` logo never clips or hides on zoom or scroll.
+- [ ] Dashboard text removed; default rows = 10; 10 columns fully visible with no overlap.
+- [ ] Bid Quotes cards = 5 inline items in exact order: All RFQs, My Enquiries, Public Enquiries, Pending Quotes, Submitted Quotes.
+- [ ] Active sourcing text removed; tight compact vertical spacing above search bar.
+- [ ] Bid Quotes horizontal scrollbar sits directly above table header row; bottom has no scrollbar.
+```
+
+---
+
+### Prompt — 2026-12-29T13:28:57+05:30
+
+```text
+change the time auto logout for buyer / vendor to 10 min and catgeory manager and admin to 3 hours and don't show the session time 30 min to admin
+```
+
+---
+
+### Prompt — 2026-12-29T13:33:05+05:30
+
+```text
+create the pr and pass all the coverages ready to merge
+```
+
+
+---
+
+### Prompt — 2026-12-29T13:31:25+05:30
+
+```text
+create the pr and pa ss all the coverages and ready to merge in test-v3
+```
