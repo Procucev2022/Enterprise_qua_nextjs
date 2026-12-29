@@ -1591,7 +1591,9 @@ export default function VendorEvaluationSummary({
                 <th className="py-2 px-2.5 text-center">{SUMMARY.colPillarWeight}</th>
                 <th className="py-2 px-2.5 text-center">{SUMMARY.colPillarScore}</th>
                 <th className="py-2 px-2.5 min-w-[120px]">{SUMMARY.colPillarBar}</th>
-                <th className="py-2 px-2.5 min-w-[140px]">{SUMMARY.colPillarAttachments}</th>
+                {isManagementMode && (
+                  <th className="py-2 px-2.5 min-w-[140px]">{SUMMARY.colPillarAttachments}</th>
+                )}
                 <th className="py-2 px-2.5 min-w-[180px]">{SUMMARY.colPillarRemarks}</th>
               </tr>
             </thead>
@@ -1627,12 +1629,14 @@ export default function VendorEvaluationSummary({
                         <div className={`${pillar.accent.bar} h-full rounded-full`} style={{ width: `${barPercent}%` }} />
                       </div>
                     </td>
-                    <td className="py-2 px-2.5 text-[10px] min-w-[120px]">
-                      <div className="flex flex-col">
-                        <span className="text-slate-500">{attachment.label}</span>
-                        <span className={attachment.statusClass}>{attachment.statusLabel}</span>
-                      </div>
-                    </td>
+                    {isManagementMode && (
+                      <td className="py-2 px-2.5 text-[10px] min-w-[120px]">
+                        <div className="flex flex-col">
+                          <span className="text-slate-500">{attachment.label}</span>
+                          <span className={attachment.statusClass}>{attachment.statusLabel}</span>
+                        </div>
+                      </td>
+                    )}
                     <td className="py-2 px-2.5 text-[10px] min-w-[160px] max-w-[280px]">
                       <div className={`p-1.5 rounded break-words ${pillar.accent.remarksBox}`}>
                         <div className={`font-bold mb-0.5 ${pillar.accent.remarksTitle}`}>
@@ -2040,77 +2044,79 @@ export default function VendorEvaluationSummary({
         </div>
       )}
 
-      {/* Mandatory Compliance Documents Table */}
-      <div className="glass-panel p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900 shadow-sm space-y-2 min-w-0 max-w-full overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-gray-200 flex items-center gap-2">
-            <Paperclip size={15} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>{formatString(SUMMARY.documentsHeading, { count: documents.length })}</span>
-          </h3>
-          {documents.length === 0 ? (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40 whitespace-nowrap">
-              {SUMMARY.documentsEmptyTitle}
-            </span>
-          ) : (
-            <span className="badge badge-emerald whitespace-nowrap">
-              {formatString(SUMMARY.documentsBadgeVerified, { verified: verifiedDocumentCount, total: documents.length })}
-            </span>
-          )}
-        </div>
-
-        {documents.length === 0 ? (
-          <div className="py-6 px-4 rounded-lg border border-dashed border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 text-center">
-            <Clock size={28} className="mx-auto mb-2 text-amber-600 dark:text-amber-400 opacity-80" />
-            <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 mb-1">
-              {SUMMARY.documentsEmptyTitle}
-            </h4>
-            <p className="text-[11px] text-slate-600 dark:text-gray-400 max-w-md mx-auto">
-              {SUMMARY.documentsEmptyBody}
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto w-full max-w-full">
-            <table className="w-full text-left text-xs min-w-[450px]">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-gray-800 text-slate-400 dark:text-gray-500 uppercase tracking-wider text-[10px]">
-                  <th className="py-2 px-2">{SUMMARY.docColTitle}</th>
-                  <th className="py-2 px-2">{SUMMARY.docColType}</th>
-                  <th className="py-2 px-2">{SUMMARY.docColUploaded}</th>
-                  <th className="py-2 px-2">{SUMMARY.docColStatus}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                {visibleDocuments.map((doc) => (
-                  <tr key={doc.id} className="hover:bg-slate-50 dark:hover:bg-gray-800/40">
-                    <td className="py-2 px-2 font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
-                      <FileText size={14} className="text-indigo-500 shrink-0" />
-                      <span>{toText(doc.name) ?? NOT_RECORDED}</span>
-                    </td>
-                    <td className="py-2 px-2 text-slate-600 dark:text-gray-400">{toText(doc.type) ?? NOT_RECORDED}</td>
-                    <td className="py-2 px-2 text-slate-400 dark:text-gray-500 mono">{toText(doc.uploadDate) ?? NOT_RECORDED}</td>
-                    <td className="py-2 px-2">
-                      {doc.status === 'Verified' ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
-                          {SUMMARY.docStatusVerified}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-500/30">
-                          {toText(doc.status) ?? NOT_RECORDED}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {documents.length > VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT && (
-              <div className="text-center py-2 text-xs text-indigo-600 font-bold">
-                {formatString(SUMMARY.docMoreCount, { count: documents.length - VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT })}
-              </div>
+      {/* Mandatory Compliance Documents Table (Admin & Category Manager only) */}
+      {isManagementMode && (
+        <div className="glass-panel p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900 shadow-sm space-y-2 min-w-0 max-w-full overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-gray-200 flex items-center gap-2">
+              <Paperclip size={15} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span>{formatString(SUMMARY.documentsHeading, { count: documents.length })}</span>
+            </h3>
+            {documents.length === 0 ? (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40 whitespace-nowrap">
+                {SUMMARY.documentsEmptyTitle}
+              </span>
+            ) : (
+              <span className="badge badge-emerald whitespace-nowrap">
+                {formatString(SUMMARY.documentsBadgeVerified, { verified: verifiedDocumentCount, total: documents.length })}
+              </span>
             )}
           </div>
-        )}
-      </div>
+
+          {documents.length === 0 ? (
+            <div className="py-6 px-4 rounded-lg border border-dashed border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 text-center">
+              <Clock size={28} className="mx-auto mb-2 text-amber-600 dark:text-amber-400 opacity-80" />
+              <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 mb-1">
+                {SUMMARY.documentsEmptyTitle}
+              </h4>
+              <p className="text-[11px] text-slate-600 dark:text-gray-400 max-w-md mx-auto">
+                {SUMMARY.documentsEmptyBody}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto w-full max-w-full">
+              <table className="w-full text-left text-xs min-w-[450px]">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-gray-800 text-slate-400 dark:text-gray-500 uppercase tracking-wider text-[10px]">
+                    <th className="py-2 px-2">{SUMMARY.docColTitle}</th>
+                    <th className="py-2 px-2">{SUMMARY.docColType}</th>
+                    <th className="py-2 px-2">{SUMMARY.docColUploaded}</th>
+                    <th className="py-2 px-2">{SUMMARY.docColStatus}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                  {visibleDocuments.map((doc) => (
+                    <tr key={doc.id} className="hover:bg-slate-50 dark:hover:bg-gray-800/40">
+                      <td className="py-2 px-2 font-semibold text-slate-800 dark:text-gray-200 flex items-center gap-2">
+                        <FileText size={14} className="text-indigo-500 shrink-0" />
+                        <span>{toText(doc.name) ?? NOT_RECORDED}</span>
+                      </td>
+                      <td className="py-2 px-2 text-slate-600 dark:text-gray-400">{toText(doc.type) ?? NOT_RECORDED}</td>
+                      <td className="py-2 px-2 text-slate-400 dark:text-gray-500 mono">{toText(doc.uploadDate) ?? NOT_RECORDED}</td>
+                      <td className="py-2 px-2">
+                        {doc.status === 'Verified' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
+                            {SUMMARY.docStatusVerified}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-500/30">
+                            {toText(doc.status) ?? NOT_RECORDED}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {documents.length > VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT && (
+                <div className="text-center py-2 text-xs text-indigo-600 font-bold">
+                  {formatString(SUMMARY.docMoreCount, { count: documents.length - VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <EvaluationDocumentPreviewModal
         isOpen={buyerDocPreview.isOpen}
         onClose={closeBuyerDocPreview}

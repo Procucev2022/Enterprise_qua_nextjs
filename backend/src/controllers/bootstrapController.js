@@ -1,6 +1,10 @@
 const storeService = require('../services/storeService');
 const { logger } = require('../services/loggerService');
-const { sanitizePublicVendor } = require('./vendorController');
+const {
+  sanitizePublicVendor,
+  buildBuyerOwnershipContext,
+  withVendorCanManage,
+} = require('./vendorController');
 const { isRetryableD1Error } = require('../db/d1Bridge');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
 const vendorIngestionQueries = require('../db/vendorIngestionQueries');
@@ -301,6 +305,7 @@ async function getBootstrap(req, res, next) {
     const sessionEmail = user && String(user.email || '').toLowerCase();
     const existingVendors = Array.isArray(data.vendors) ? data.vendors : [];
     const hasConfiguredStorage = typeof pool.hasStorage === 'function' && pool.hasStorage();
+    let canonicalScope = null;
     let canonicalBuyerRows = null;
     if (
       isBuyer &&
@@ -309,7 +314,7 @@ async function getBootstrap(req, res, next) {
       typeof buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB === 'function'
     ) {
       try {
-        const canonicalScope = await buyerDashboardQueries.resolveBuyerScope(user, buyerId, {
+        canonicalScope = await buyerDashboardQueries.resolveBuyerScope(user, buyerId, {
           resolveBuyerAccount: async () => resolvedBuyerAccount,
         });
         const canonicalPage = await buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB(
@@ -516,6 +521,12 @@ async function getBootstrap(req, res, next) {
       'private_roster',
       'manual_buyer_upload',
     ]);
+    const buyerOwnershipContext = isBuyer
+      ? await buildBuyerOwnershipContext(user, {
+          buyerAccount: resolvedBuyerAccount,
+          canonicalScope,
+        })
+      : null;
     const vendors = effectiveRawVendors.map((vendor) => {
       const isOwnVendor = sessionEmail && String(vendor.email || '').toLowerCase() === sessionEmail;
       const vEmailLower = String(vendor.email || '').trim().toLowerCase();
@@ -553,7 +564,8 @@ async function getBootstrap(req, res, next) {
       if (isBuyer && !isOwnVendor && !isCanonicalBuyerRow && belongsToOtherBuyerOrg(vendor)) {
         return null;
       }
-      return canUnmaskPublic || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
+      const scopedVendor = canUnmaskPublic || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
+      return isBuyer ? withVendorCanManage(scopedVendor, user, buyerOwnershipContext) : scopedVendor;
     }).filter(Boolean);
 
     const scopedData = {
