@@ -278,6 +278,7 @@ export default function Header() {
               </Link>
             )}
             <button
+              type="button"
               onClick={toggleTheme}
               className="px-2.5 sm:px-3 py-1 rounded-xl bg-white dark:bg-gray-800 border border-slate-300 dark:border-gray-700 text-[#0B1B3D] dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 transition-all text-xs font-semibold shadow-xs"
               title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
@@ -303,10 +304,10 @@ export default function Header() {
       <div className="max-w-[1600px] mx-auto px-4 lg:px-6 h-16 flex items-center justify-between gap-4">
         {/* Brand & Logo */}
         <div className="flex items-center gap-3 py-1">
-          <div className="bg-white dark:bg-white/95 px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-gray-700 shadow-sm flex items-center gap-3">
-            <img src="/procucev-logo.png" alt="Procucev Logo" className="h-10 sm:h-11 w-auto object-contain shrink-0" />
-            <div className="h-7 w-[1px] bg-slate-200 shrink-0" />
-            <img src="/qua-ai-logo.jpeg" alt="Qua AI Logo" className="h-10 sm:h-11 w-auto object-contain rounded shrink-0" />
+          <div className="bg-transparent dark:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm flex items-center gap-3">
+            <img src="/procucev-logo.png" alt="Procucev Logo" className="h-10 sm:h-11 w-auto object-contain shrink-0 dark:brightness-110" />
+            <div className="h-7 w-[1px] bg-slate-200 dark:bg-slate-700 shrink-0" />
+            <img src="/qua-ai-logo.jpeg" alt="Qua AI Logo" className="h-10 sm:h-11 w-auto object-contain rounded shrink-0 dark:brightness-110" />
           </div>
           <span className="px-2.5 py-1 text-[11px] font-bold rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 shrink-0 self-center hidden sm:inline-block">
             QUA AI 2.0
@@ -561,6 +562,7 @@ export default function Header() {
 
           {/* Theme Toggle (Light / Dark) */}
           <button
+            type="button"
             onClick={toggleTheme}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-gray-800 border border-slate-300 dark:border-gray-700 text-slate-700 dark:text-gray-200 hover:bg-slate-200 dark:hover:bg-gray-700 transition-all text-xs font-semibold shadow-sm"
             title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
@@ -586,6 +588,7 @@ export default function Header() {
           {/* ═══════════════════════════════════════════════════════════════ */}
           <div ref={userProfileDropdownRef} className="relative pl-1 border-l border-slate-200 dark:border-gray-800">
             <button
+              type="button"
               onClick={() => setUserProfileDropdownOpen(!userProfileDropdownOpen)}
               className="flex items-center gap-2.5 p-1.5 pr-2.5 rounded-2xl hover:bg-slate-100 dark:hover:bg-gray-800/80 transition-all border border-slate-200/80 dark:border-gray-700/60 bg-slate-50/50 dark:bg-gray-900/50 shadow-xs text-left group"
               title="Signed-in account details"
@@ -630,7 +633,7 @@ export default function Header() {
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <h4 className="text-xs font-black text-slate-900 dark:text-white truncate">
+                          <h4 className="text-xs font-black text-slate-900 dark:text-white break-words leading-snug">
                             {sessionName || sessionEmail}
                           </h4>
                           <span

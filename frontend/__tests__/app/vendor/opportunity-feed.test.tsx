@@ -1323,7 +1323,7 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     // Find Submit Quote button for this RFQ - must be disabled initially
     const submitBtn = screen.getByRole('button', { name: /^Submit Quote$/i });
     expect(submitBtn).toBeDisabled();
-    expect(submitBtn).toHaveAttribute('title', 'Download RFQ specification first to unlock quote submission');
+    expect(submitBtn).toHaveAttribute('title', 'Download RFQ first to unlock quoting');
 
     // Find Download RFQ button and click it
     const downloadBtn = screen.getByRole('button', { name: /Download RFQ/i });
@@ -1596,24 +1596,24 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     if (pageButtons.length > 0) {
       fireEvent.click(pageButtons[0]);
     }
-    const nextButtons = screen.getAllByRole('button', { name: '›' });
+    const nextButtons = screen.getAllByRole('button', { name: /Next page|›/i });
     if (nextButtons.length > 0) {
       fireEvent.click(nextButtons[0]);
     }
-    const prevButtons = screen.getAllByRole('button', { name: '‹' });
+    const prevButtons = screen.getAllByRole('button', { name: /Previous page|‹/i });
     if (prevButtons.length > 0) {
       fireEvent.click(prevButtons[0]);
     }
-    const lastButtons = screen.getAllByRole('button', { name: '»' });
+    const lastButtons = screen.getAllByRole('button', { name: /Last page|»/i });
     if (lastButtons.length > 0) {
       fireEvent.click(lastButtons[0]);
     }
-    const firstButtons = screen.getAllByRole('button', { name: '«' });
+    const firstButtons = screen.getAllByRole('button', { name: /First page|«/i });
     if (firstButtons.length > 0) {
       fireEvent.click(firstButtons[0]);
     }
 
-    const pageSizeSelects = screen.getAllByRole('listbox', { name: /Rows per page/i });
+    const pageSizeSelects = screen.getAllByRole('combobox', { name: /Rows per page/i });
     if (pageSizeSelects.length > 0) {
       fireEvent.change(pageSizeSelects[0], { target: { value: '10' } });
     }
@@ -1621,13 +1621,13 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     const publicTab = screen.getByRole('button', { name: /Public Enquiries/i });
     fireEvent.click(publicTab);
 
-    const netNextButtons = screen.getAllByRole('button', { name: '›' });
+    const netNextButtons = screen.getAllByRole('button', { name: /Next page|›/i });
     if (netNextButtons.length > 0) fireEvent.click(netNextButtons[0]);
-    const netPrevButtons = screen.getAllByRole('button', { name: '‹' });
+    const netPrevButtons = screen.getAllByRole('button', { name: /Previous page|‹/i });
     if (netPrevButtons.length > 0) fireEvent.click(netPrevButtons[0]);
-    const netLastButtons = screen.getAllByRole('button', { name: '»' });
+    const netLastButtons = screen.getAllByRole('button', { name: /Last page|»/i });
     if (netLastButtons.length > 0) fireEvent.click(netLastButtons[0]);
-    const netFirstButtons = screen.getAllByRole('button', { name: '«' });
+    const netFirstButtons = screen.getAllByRole('button', { name: /First page|«/i });
     if (netFirstButtons.length > 0) fireEvent.click(netFirstButtons[0]);
 
     const rfqLinks = screen.getAllByRole('button', { name: /^RFQ-PAGE-/i });
@@ -1731,11 +1731,11 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     await renderFeed();
 
     // Direct table pagination next
-    const nextBtns = screen.getAllByRole('button', { name: '›' });
+    const nextBtns = screen.getAllByRole('button', { name: /Next page|›/i });
     if (nextBtns.length > 0) fireEvent.click(nextBtns[0]);
 
     // PageSize changes
-    const rowsPerPageSelects = screen.getAllByRole('listbox', { name: /Rows per page/i });
+    const rowsPerPageSelects = screen.getAllByRole('combobox', { name: /Rows per page/i });
     if (rowsPerPageSelects.length > 0) {
       fireEvent.change(rowsPerPageSelects[0], { target: { value: '10' } });
     }
@@ -2044,8 +2044,8 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     fireEvent.click(modalBackdrop);
     expect(screen.queryByRole('dialog', { name: /Total RFQs/i })).not.toBeInTheDocument();
 
-    // 4. Click Due Today Deadline RFQ card
-    const dueTodayCard = screen.getByRole('button', { name: /Due Today Deadline RFQ/i });
+    // 4. Click RFQs Due Today card
+    const dueTodayCard = screen.getByRole('button', { name: /RFQs Due Today/i });
     fireEvent.click(dueTodayCard);
     const dueTodayDialog = screen.getByRole('dialog', { name: /Due Today Deadline RFQs/i });
     expect(dueTodayDialog).toBeInTheDocument();
@@ -2338,8 +2338,8 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     expect(screen.getByText('No pincodes available')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Network Pincode Filter' }));
 
-    // Click Due Today Deadline RFQ stat card
-    const dueTodayCard = screen.getByText(/Due Today Deadline RFQ/i).closest('div');
+    // Click RFQs Due Today stat card
+    const dueTodayCard = screen.getByText(/RFQs Due Today/i).closest('div');
     if (dueTodayCard) {
       fireEvent.click(dueTodayCard);
       const closeStatBtns = screen.queryAllByRole('button', { name: /Close|✕/i });
@@ -2500,7 +2500,7 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     if (rfqNumBtn) fireEvent.click(rfqNumBtn);
     const downloadBtns = screen.queryAllByRole('button', { name: 'Download RFQ' });
     if (downloadBtns.length > 0) fireEvent.click(downloadBtns[0]);
-    const submitQuoteBtns = screen.queryAllByRole('button', { name: 'Submit Quote' });
+    const submitQuoteBtns = screen.queryAllByRole('button', { name: /Submit Quote|Edit \/ View Quote/ });
     if (submitQuoteBtns.length > 0) fireEvent.click(submitQuoteBtns[0]);
 
     // Reset button
@@ -2513,18 +2513,18 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     fireEvent.click(resetBtn);
 
     // Pagination controls in combined view
-    const rowsPerPageSelects = screen.getAllByRole('listbox', { name: 'Rows per page' });
+    const rowsPerPageSelects = screen.getAllByRole('combobox', { name: 'Rows per page' });
     const allRowsSelect = rowsPerPageSelects[rowsPerPageSelects.length - 1];
     fireEvent.change(allRowsSelect, { target: { value: '10' } });
 
     // Test pagination page navigation buttons
-    const prevPageBtns = screen.queryAllByRole('button', { name: '‹' });
+    const prevPageBtns = screen.queryAllByRole('button', { name: /Previous page|‹/i });
     if (prevPageBtns.length > 0) fireEvent.click(prevPageBtns[prevPageBtns.length - 1]);
-    const firstPageBtns = screen.queryAllByRole('button', { name: '«' });
+    const firstPageBtns = screen.queryAllByRole('button', { name: /First page|«/i });
     if (firstPageBtns.length > 0) fireEvent.click(firstPageBtns[firstPageBtns.length - 1]);
-    const nextPageBtns = screen.queryAllByRole('button', { name: '›' });
+    const nextPageBtns = screen.queryAllByRole('button', { name: /Next page|›/i });
     if (nextPageBtns.length > 0) fireEvent.click(nextPageBtns[nextPageBtns.length - 1]);
-    const lastPageBtns = screen.queryAllByRole('button', { name: '»' });
+    const lastPageBtns = screen.queryAllByRole('button', { name: /Last page|»/i });
     if (lastPageBtns.length > 0) fireEvent.click(lastPageBtns[lastPageBtns.length - 1]);
 
     // Upgrade modal interaction if present
@@ -2559,9 +2559,9 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     // Quoted RFQ (DIRECT_HVAC_QUOTED) reveals buyer name for 50 hours post-submission
     expect(screen.getAllByText('Tata Motors Ltd.').length).toBeGreaterThan(0);
 
-    // Instead, unsubmitted open network RFQs remain shielded under Procucev
-    const procucevBadges = screen.getAllByText('Procucev');
-    expect(procucevBadges.length).toBeGreaterThan(0);
+    // Instead, unsubmitted open network RFQs (mode_3) remain shielded as Protected
+    const protectedBadges = screen.getAllByText('Protected');
+    expect(protectedBadges.length).toBeGreaterThan(0);
 
     // Direct own-roster RFQ displays the real buyer name
     expect(screen.getByText(OWN_ROSTER_BUYER)).toBeInTheDocument();

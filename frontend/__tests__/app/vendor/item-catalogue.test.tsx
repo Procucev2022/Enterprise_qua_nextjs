@@ -879,13 +879,14 @@ describe('ItemCatalogue Comprehensive Suite', () => {
 
     // Upgrade CTA banner must be visible
     expect(screen.getByText(/Select Model Plan Required \(₹14,999 \/ yr\)/i)).toBeInTheDocument();
+    expect(screen.getByText('Showing 0 items')).toBeInTheDocument();
   });
 
-  test('redirects to subscription plans page with upgrade=select when clicking Upgrade to Select Model', async () => {
+  test('redirects to subscription plans page with upgrade=select when clicking Upgrade to Select Plan', async () => {
     mockRouterPush.mockClear();
     renderWithProvider(<ItemCatalogue />, 'premium');
 
-    const upgradeBtn = await screen.findByRole('button', { name: /Upgrade to Select Model \(₹14,999\)/i });
+    const upgradeBtn = await screen.findByRole('button', { name: /Upgrade to Select Plan \(₹14,999\)/i });
     await act(async () => {
       fireEvent.click(upgradeBtn);
     });

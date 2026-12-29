@@ -2563,6 +2563,92 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
           next
         );
         expect(resAutoProv.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        // VND-003: vendor self-edit GSTIN / PAN / State cross-validation (reject mismatch, accept valid match, allow cleared GST)
+        const existingVendorForGst = {
+          id: 'v-gst-check-1',
+          email: 'gstcheck@vendor.test',
+          name: 'GST Vendor',
+          gst: '29AAMCP4349L1ZO',
+          pan: 'AAMCP4349L',
+          state: 'Karnataka',
+        };
+        jest.spyOn(storeService, 'getVendorById').mockReturnValue(existingVendorForGst);
+        jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValue({ ...existingVendorForGst, state: 'Karnataka' });
+
+        const resBadState = mockRes();
+        await vendorController.updateVendor(
+          {
+            user: { role: 'vendor', id: 'u-gst', email: 'gstcheck@vendor.test' },
+            params: { id: 'v-gst-check-1' },
+            body: { gst: '29AAMCP4349L1ZO', pan: 'AAMCP4349L', state: 'Andhra Pradesh' },
+          },
+          resBadState,
+          next
+        );
+        expect(resBadState.status).toHaveBeenCalledWith(400);
+
+        const resGoodGst = mockRes();
+        await vendorController.updateVendor(
+          {
+            user: { role: 'vendor', id: 'u-gst', email: 'gstcheck@vendor.test' },
+            params: { id: 'v-gst-check-1' },
+            body: { gstin: '29AAMCP4349L1ZO', pan: 'AAMCP4349L', state: 'Karnataka' },
+          },
+          resGoodGst,
+          next
+        );
+        expect(resGoodGst.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        const resBlankGst = mockRes();
+        await vendorController.updateVendor(
+          {
+            user: { role: 'vendor', id: 'u-gst', email: 'gstcheck@vendor.test' },
+            params: { id: 'v-gst-check-1' },
+            body: { gst: '', pan: 'AAMCP4349L' },
+          },
+          resBlankGst,
+          next
+        );
+        expect(resBlankGst.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        // Cover fallback branches when existing vendor stores gstin/panNumber/no state
+        jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce({
+          id: 'v-gst-check-2',
+          email: 'gstcheck@vendor.test',
+          name: 'Legacy GSTIN Vendor',
+          gstin: '29AAMCP4349L1ZO',
+          panNumber: 'AAMCP4349L',
+        });
+        jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValueOnce({ id: 'v-gst-check-2', state: 'Karnataka' });
+        const resStateOnlyFallback = mockRes();
+        await vendorController.updateVendor(
+          {
+            user: { role: 'vendor', id: 'u-gst', email: 'gstcheck@vendor.test' },
+            params: { id: 'v-gst-check-2' },
+            body: { state: 'Karnataka' },
+          },
+          resStateOnlyFallback,
+          next
+        );
+        expect(resStateOnlyFallback.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce({
+          id: 'v-gst-check-3',
+          email: 'gstcheck@vendor.test',
+          name: 'Empty Fields Vendor',
+        });
+        const resMissingPanState = mockRes();
+        await vendorController.updateVendor(
+          {
+            user: { role: 'vendor', id: 'u-gst', email: 'gstcheck@vendor.test' },
+            params: { id: 'v-gst-check-3' },
+            body: { gst: '29AAMCP4349L1ZO' },
+          },
+          resMissingPanState,
+          next
+        );
+        expect(resMissingPanState.status).toHaveBeenCalledWith(400);
       });
     });
   });

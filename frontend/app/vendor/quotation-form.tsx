@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
-import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
+import { isRfqAwardedToVendor, isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import {
   createBackdropClickHandler,
   formatCurrency,
@@ -24,6 +24,8 @@ import { submitRFQInquiry } from '@/lib/rfqClient';
 import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
+import PageHeader from '@/app/components/PageHeader';
+import Pagination from '@/app/components/Pagination';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import DualExcelDownloadMenu from '@/app/components/DualExcelDownloadMenu';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -61,10 +63,6 @@ import {
   Globe,
   CheckCircle2,
   RefreshCw,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
   Tag,
   Filter,
   MapPin,
@@ -914,8 +912,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   }, [effectiveTab, opportunitySearch, opportunityStatusFilter, selectedCategories, selectedPincodes, pageSize]);
 
   const totalFilteredCount = filteredOpportunities.length;
-  const totalPages = Math.max(1, Math.ceil(totalFilteredCount / pageSize));
-  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const safeCurrentPage = Math.min(currentPage, Math.max(1, Math.ceil(totalFilteredCount / pageSize)));
   const startIdx = (safeCurrentPage - 1) * pageSize;
   const endIdx = Math.min(startIdx + pageSize, totalFilteredCount);
   const paginatedOpportunities = useMemo(() => {
@@ -1597,10 +1594,16 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         </div>
       </div>
 
+      <PageHeader
+        title="Bid Quotes"
+        subtitle="Track active enquiries, submit itemized quotations, and manage buyer clarifications"
+        icon={<FileText size={20} className="text-indigo-600 dark:text-indigo-400" />}
+      />
+
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* VENDOR SOURCING SUMMARY CARDS (Top 3 Cards) */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <div className="grid grid-cols-1 gap-3 text-xs font-medium sm:grid-cols-2 xl:grid-cols-3 sm:gap-4">
+      <div className="grid grid-cols-1 gap-3 text-xs font-medium md:grid-cols-3 sm:gap-4">
         <div className="flex min-h-[104px] items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-gray-900/80 sm:p-5">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-[0.1em] text-slate-500 dark:text-gray-400">
@@ -1630,7 +1633,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           </div>
         </div>
 
-        <div className="flex min-h-[104px] items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-gray-900/80 sm:col-span-2 sm:p-5 xl:col-span-1">
+        <div className="flex min-h-[104px] items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-gray-900/80 sm:p-5">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-[0.1em] text-slate-500 dark:text-gray-400">
               Submitted Quotes
@@ -1972,7 +1975,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     <th className="py-3 px-3 text-center">Status</th>
                     <th className="py-3 px-3 text-center">View</th>
                     <th className="py-3 px-3 text-center">Download RFQ</th>
-                    <th className="py-3 px-3 text-right">Action</th>
+                    <th className="sticky right-0 z-10 py-3 px-3 text-right whitespace-nowrap bg-slate-50 dark:bg-gray-950 border-l border-slate-200/80 dark:border-gray-800">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-[11px]">
@@ -2007,6 +2010,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     
                     const isQuoteSubmitted = !!quote || opp.status === 'submitted';
                     const quoteSubmittedAt = quote?.submittedAt || null;
+                    const isAwardedToViewer = isRfqAwardedToVendor({
+                      awardedVendorId: (rfqRecord as any)?.awardedVendorId,
+                      awardedVendor: (rfqRecord as any)?.awardedVendor,
+                      quotes: quote ? [quote as any] : [],
+                      vendorId: myVendorId,
+                      email: currentUserSession?.email,
+                      vendorName: myVendorName,
+                    });
                     const explicitBuyerHidden =
                       opp.buyerDetailsHidden === true ||
                       (rfqRecord as { buyerDetailsHidden?: boolean } | undefined)?.buyerDetailsHidden === true
@@ -2019,11 +2030,13 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                       buyerDetailsHidden: explicitBuyerHidden,
                       quotes: quote ? [quote] : [],
                       isDirectBuyer,
+                      sourcingMode: opp.sourcingMode ?? rfqRecord?.sourcingMode,
+                      isAwarded: isAwardedToViewer,
                       isSubmittedOverride: isQuoteSubmitted,
                       submittedAtOverride: quoteSubmittedAt,
                     });
                     const isBuyerProtected =
-                      explicitBuyerHidden === true || buyerVisibility.hasElapsed50h;
+                      explicitBuyerHidden === true || buyerVisibility.hasElapsed50h || buyerVisibility.isBuyerHidden;
                     const canViewBuyerDetails = buyerVisibility.canViewBuyerDetails;
 
                     const buyerCompanyName = (rfqRecord as any)?.buyerCompany || (rfqRecord as any)?.buyerAccountName || opp.buyer || parentCompany || 'Inviting Buyer';
@@ -2287,7 +2300,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 13. Action */}
-                        <td data-label="Action" className="py-3 px-3 text-right">
+                        <td data-label="Action" className="sticky right-0 z-10 py-3 px-3 text-right whitespace-nowrap bg-white dark:bg-gray-900 border-l border-slate-100 dark:border-gray-800">
                           {(opp.status === 'Closed' || opp.status === 'Expired') ? (
                             <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-gray-800 text-slate-500 border border-slate-200 dark:border-gray-700">
                               🔒 RFQ Closed
@@ -2370,97 +2383,17 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
             {/* ═══════════════════════════════════════════════════════════════ */}
             {/* TABLE PAGINATION BAR */}
             {/* ═══════════════════════════════════════════════════════════════ */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-gray-400">
-              <div className="font-semibold text-slate-600 dark:text-gray-300">
-                Displaying {totalFilteredCount > 0 ? `${startIdx + 1} - ${endIdx} of ${totalFilteredCount}` : '0 of 0'} items
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setCurrentPage(1)}
-                  disabled={safeCurrentPage <= 1}
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-gray-800 transition"
-                  title="First Page"
-                  aria-label="First page"
-                >
-                  <ChevronsLeft size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  disabled={safeCurrentPage <= 1}
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-gray-800 transition"
-                  title="Previous Page"
-                  aria-label="Previous page"
-                >
-                  <ChevronLeft size={14} />
-                </button>
-
-                {Array.from({ length: totalPages }, (_, i) => i + 1)
-                  .filter((page) => {
-                    if (totalPages <= 7) return true;
-                    if (page === 1 || page === totalPages) return true;
-                    return Math.abs(page - safeCurrentPage) <= 1;
-                  })
-                  .map((page, index, arr) => {
-                    const prev = arr[index - 1];
-                    const showEllipsis = prev && page - prev > 1;
-                    return (
-                      <React.Fragment key={page}>
-                        {showEllipsis && <span className="px-1 text-slate-400">...</span>}
-                        <button
-                          type="button"
-                          onClick={() => setCurrentPage(page)}
-                          className={`min-w-8 h-8 rounded-lg text-xs font-bold transition ${
-                            page === safeCurrentPage
-                              ? 'bg-blue-600 text-white shadow-sm'
-                              : 'text-slate-700 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-gray-800 border border-slate-200 dark:border-slate-700'
-                          }`}
-                        >
-                          {page}
-                        </button>
-                      </React.Fragment>
-                    );
-                  })}
-
-                <button
-                  type="button"
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={safeCurrentPage >= totalPages}
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-gray-800 transition"
-                  title="Next Page"
-                  aria-label="Next page"
-                >
-                  <ChevronRight size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCurrentPage(totalPages)}
-                  disabled={safeCurrentPage >= totalPages}
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-gray-800 transition"
-                  title="Last Page"
-                  aria-label="Last page"
-                >
-                  <ChevronsRight size={14} />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-500">Rows per page:</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => setPageSize(Number(e.target.value))}
-                  className="rounded-lg border border-slate-200 bg-white py-1 px-2 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-gray-900 dark:text-gray-200"
-                  aria-label="Rows per page"
-                >
-                  <option value={5}>5</option>
-                  <option value={10}>10</option>
-                  <option value={25}>25</option>
-                  <option value={50}>50</option>
-                </select>
-              </div>
-            </div>
+            <Pagination
+              currentPage={safeCurrentPage}
+              totalItems={totalFilteredCount}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+              itemLabel="items"
+            />
           </div>
         )}
       </section>
@@ -2485,6 +2418,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setInquiryModal(null)}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white"
               >
@@ -2607,10 +2541,11 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
               })()}
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
-                <button onClick={() => setInquiryModal(null)} className="btn btn-ghost btn-sm">
+                <button type="button" onClick={() => setInquiryModal(null)} className="btn btn-ghost btn-sm">
                   Close
                 </button>
                 <button
+                  type="button"
                   onClick={handleSendInquiry}
                   disabled={isInquiring || !inquiryMessage.trim()}
                   className="btn btn-primary btn-sm px-4 font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
@@ -2646,6 +2581,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                 </div>
               </div>
               <button
+                type="button"
                 onClick={closeBidForm}
                 title="Close"
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
@@ -2823,7 +2759,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                   </th>
                                 </>
                               )}
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold text-right min-w-[6.5rem]">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold text-right min-w-[9.5rem] whitespace-nowrap">
                                 {formatString(UI_STRINGS.vendorQuotationPage.colAmount, {
                                   tag: getCurrencyHeaderTag(biddingOn.currency, biddingOn.currencyName),
                                 })}
@@ -3023,10 +2959,10 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                   )}
                                   <tr className="border-t-2 border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950/60">
                                     <td colSpan={summaryColSpan} className="px-2.5 py-2 text-right font-bold text-slate-700 dark:text-gray-300">
-                                      Total
+                                      Total:
                                     </td>
-                                    <td className="px-2.5 py-2 text-right mono font-black text-slate-900 dark:text-white">
-                                      {formatCurrencyNumber(grandTotal, biddingOn.currency, { maximumFractionDigits: 2 })}
+                                    <td className="px-2.5 py-2 text-right mono font-black text-slate-900 dark:text-white whitespace-nowrap">
+                                      {formatCurrencyValue(grandTotal, biddingOn.currency, { maximumFractionDigits: 2 })}
                                     </td>
                                   </tr>
                                 </>
@@ -3319,10 +3255,11 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                 </div>
 
                 <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-gray-800">
-                  <button onClick={closeBidForm} disabled={isSubmittingQuote} className="btn btn-ghost btn-sm">
+                  <button type="button" onClick={closeBidForm} disabled={isSubmittingQuote} className="btn btn-ghost btn-sm">
                     Cancel
                   </button>
                   <button
+                    type="button"
                     onClick={handleSubmitQuote}
                     disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
                     className="btn btn-primary btn-sm px-4 text-xs font-bold disabled:opacity-50"
@@ -3343,6 +3280,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                   {UI_STRINGS.vendorSubscriptionModal?.upgradeTitle || '🔒 Upgrade Plan to Submit Quotations'}
                 </h3>
                 <button
+                  type="button"
                   onClick={() => setShowUpgradeModal(false)}
                   className="text-slate-400 hover:text-slate-600 dark:hover:text-white font-extrabold text-sm border-none bg-transparent cursor-pointer"
                 >
@@ -3388,6 +3326,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     </span>
                   ) : (
                     <button
+                      type="button"
                       data-plan="connect"
                       onClick={handleUpgradeClick}
                       className="btn btn-primary text-[10px] font-bold py-1 px-2.5 bg-indigo-600 hover:bg-indigo-700"
@@ -3415,6 +3354,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     </span>
                   ) : (
                     <button
+                      type="button"
                       data-plan="select"
                       onClick={handleUpgradeClick}
                       className="btn btn-primary text-[10px] font-bold py-1 px-2.5 bg-purple-600 hover:bg-purple-700"
@@ -3427,6 +3367,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
                 <button
+                  type="button"
                   onClick={() => setShowUpgradeModal(false)}
                   className="btn btn-secondary btn-sm"
                 >

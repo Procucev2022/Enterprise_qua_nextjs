@@ -2488,11 +2488,11 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       await rfqController.getRFQById(reqV0Sig, resV0Sig, next);
       expect(resV0Sig.statusCode).toBe(200);
 
-      // Line 268: applyVendorBuyerPrivacy when bidSubmittedAt is > 48h ago -> remains visible
+      // Line 268: applyVendorBuyerPrivacy on mode_0 when bidSubmittedAt is > 48h ago -> remains visible
       const oldTime = new Date(Date.now() - 50 * 3600 * 1000).toISOString();
       const rfqOldQuote = {
         id: 'rfq-old-quote',
-        sourcingMode: 'mode_2',
+        sourcingMode: 'mode_0',
         buyerAccountId: 'b-old',
         quotes: [{ id: 'q-old', vendorId: 'v-sig', submittedAt: oldTime }],
       };

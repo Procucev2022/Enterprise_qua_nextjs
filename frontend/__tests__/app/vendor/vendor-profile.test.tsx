@@ -132,6 +132,11 @@ describe('VendorProfilePage Comprehensive Suite', () => {
     fireEvent.change(orgSelect, { target: { value: 'Sole Proprietorship' } });
     fireEvent.change(orgSelect, { target: { value: 'Private Limited' } });
 
+    // Check GSTIN valid format initially while PAN still matches AAACA9876K
+    const gstInput = screen.getByDisplayValue('27AAACA9876K1Z9');
+    const gstBlock = screen.getByText('GSTIN / GST Number *').parentElement as HTMLElement;
+    expect(within(gstBlock).getByText('✓ Valid format')).toBeInTheDocument();
+
     // PAN validation
     const panInput = screen.getByDisplayValue('AAACA9876K');
     const panBlock = screen.getByText('PAN Number *').parentElement as HTMLElement;
@@ -141,14 +146,32 @@ describe('VendorProfilePage Comprehensive Suite', () => {
     fireEvent.change(panInput, { target: { value: 'BGLPK1234M' } });
     expect(within(panBlock).getByText(UI_STRINGS.vendorProfile.panValidFormat)).toBeInTheDocument();
 
-    // GSTIN validation
-    const gstInput = screen.getByDisplayValue('27AAACA9876K1Z9');
-    const gstBlock = screen.getByText('GSTIN / GST Number *').parentElement as HTMLElement;
-    expect(within(gstBlock).getByText('✓ Valid format')).toBeInTheDocument();
+    // GSTIN / PAN / State cross-validation
     fireEvent.change(gstInput, { target: { value: 'INVALIDGSTIN' } });
     expect(within(gstBlock).getByText('Invalid GSTIN')).toBeInTheDocument();
+
+    // Mismatched PAN (BGLPK1234M vs 27ABCDE1234F1Z5) fails cross-check
     fireEvent.change(gstInput, { target: { value: '27ABCDE1234F1Z5' } });
+    expect(within(gstBlock).getByText('PAN Mismatch')).toBeInTheDocument();
+
+    // Matching PAN + matching Maharashtra state (27) passes cross-check
+    fireEvent.change(panInput, { target: { value: 'ABCDE1234F' } });
     expect(within(gstBlock).getByText('✓ Valid format')).toBeInTheDocument();
+
+    // Karnataka GSTIN (29AAMCP4349L1ZO) against Andhra Pradesh (37) must fail state cross-check
+    const stateInput = screen.getByDisplayValue('Maharashtra');
+    fireEvent.change(stateInput, { target: { value: 'Andhra Pradesh' } });
+    fireEvent.change(panInput, { target: { value: 'AAMCP4349L' } });
+    fireEvent.change(gstInput, { target: { value: '29AAMCP4349L1ZO' } });
+    expect(within(gstBlock).getByText('State Mismatch')).toBeInTheDocument();
+
+    // Matching Karnataka state + matching PAN passes
+    fireEvent.change(stateInput, { target: { value: 'Karnataka' } });
+    expect(within(gstBlock).getByText('✓ Valid format')).toBeInTheDocument();
+
+    // Reset back to Gujarat with matching GSTIN (24) & PAN for remaining save test
+    fireEvent.change(panInput, { target: { value: 'BGLPK1234M' } });
+    fireEvent.change(gstInput, { target: { value: '24BGLPK1234M1Z5' } });
 
     const msmeInput = screen.getByDisplayValue('UDYAM-MH-03-0048291');
     fireEvent.change(msmeInput, { target: { value: 'UDYAM-MH-03-9999999' } });
@@ -166,7 +189,6 @@ describe('VendorProfilePage Comprehensive Suite', () => {
     const cityInput = screen.getByDisplayValue('Mumbai');
     fireEvent.change(cityInput, { target: { value: 'Navi Mumbai' } });
 
-    const stateInput = screen.getByDisplayValue('Maharashtra');
     fireEvent.change(stateInput, { target: { value: 'Gujarat' } });
 
     const pinInput = screen.getByDisplayValue('400604');

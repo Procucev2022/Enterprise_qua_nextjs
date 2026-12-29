@@ -113,7 +113,7 @@ describe('RoleNavigation Sidebar Dashboard', () => {
         mockPathname = item.route;
         mockStore({ currentRole: role });
         const { unmount } = render(<RoleNavigation onLogout={mockOnLogout} />);
-        const accessibleName = item.screenTag ? `${item.screenTag}: ${item.label}` : item.label;
+        const accessibleName = role === 'vendor' || !item.screenTag ? item.label : `${item.screenTag}: ${item.label}`;
         expect(screen.getByRole('link', { name: accessibleName })).toHaveAttribute(
           'aria-current',
           'page'
@@ -128,7 +128,7 @@ describe('RoleNavigation Sidebar Dashboard', () => {
       render(<RoleNavigation onLogout={mockOnLogout} />);
 
       items.forEach((item) => {
-        const accessibleName = item.screenTag ? `${item.screenTag}: ${item.label}` : item.label;
+        const accessibleName = role === 'vendor' || !item.screenTag ? item.label : `${item.screenTag}: ${item.label}`;
         const link = screen.getByRole('link', { name: accessibleName });
         expect(link).toHaveAttribute('href', item.route);
         expect(link).not.toHaveAttribute('aria-current');
@@ -141,7 +141,7 @@ describe('RoleNavigation Sidebar Dashboard', () => {
   it('opens the mobile drawer and closes it via the overlay, close button and navigation', () => {
     mockStore();
 
-    render(<RoleNavigation onLogout={mockOnLogout} />);
+    const { rerender } = render(<RoleNavigation onLogout={mockOnLogout} />);
 
     const openBtn = screen.getByRole('button', { name: NAV.openMenu });
     expect(openBtn).toHaveAttribute('aria-expanded', 'false');
@@ -158,9 +158,12 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     fireEvent.click(screen.getByRole('button', { name: NAV.closeMenu }));
     expect(screen.getByRole('button', { name: NAV.openMenu })).toHaveAttribute('aria-expanded', 'false');
 
-    // Open -> auto-dismiss after selecting a module
+    // Open -> clicking a link keeps navigation uninterrupted and drawer closes when pathname changes
     fireEvent.click(screen.getByRole('button', { name: NAV.openMenu }));
     fireEvent.click(screen.getByRole('link', { name: /Screen 1\.4/ }));
+    expect(screen.getByRole('button', { name: NAV.openMenu })).toHaveAttribute('aria-expanded', 'true');
+    mockPathname = '/buyer/rfq-inbox';
+    rerender(<RoleNavigation onLogout={mockOnLogout} />);
     expect(screen.getByRole('button', { name: NAV.openMenu })).toHaveAttribute('aria-expanded', 'false');
   });
 

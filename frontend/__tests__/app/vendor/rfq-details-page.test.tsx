@@ -401,4 +401,67 @@ describe('Vendor RFQ Details page', () => {
     expect(screen.queryByText('+91 90000 00000')).not.toBeInTheDocument();
     expect(screen.queryByText('My Vendor Co')).not.toBeInTheDocument();
   });
+
+  test('masks buyer name and email as Protected pre-award in mode_2/mode_3 even on Bid Submitted', async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    mockedFetchRFQById.mockResolvedValueOnce({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        sourcingMode: 'mode_3',
+        buyerCompany: 'Secret Buyer Ltd',
+        buyerAccountName: 'Secret Buyer Ltd',
+        buyerEmail: 'secret@buyer.com',
+        quotes: [
+          {
+            vendorId: 'v-me',
+            vendorName: 'My Vendor Co',
+            submittedByEmail: 'me@vendor.com',
+            submittedAt: twoHoursAgo,
+            unitPrice: 22000,
+            totalPrice: 11000000,
+          } as any,
+        ],
+      },
+    });
+
+    render(<VendorRFQDetailsPage />);
+
+    await waitFor(() =>
+      expect(screen.getAllByText('Protected').length).toBeGreaterThanOrEqual(2),
+    );
+    expect(screen.queryByText('Secret Buyer Ltd')).not.toBeInTheDocument();
+    expect(screen.queryByText('secret@buyer.com')).not.toBeInTheDocument();
+  });
+
+  test('reveals buyer name and email in mode_2/mode_3 after formal award to the vendor', async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    mockSearchParamsValue = 'rfq-awarded';
+    mockedFetchRFQById.mockResolvedValueOnce({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        id: 'rfq-awarded',
+        sourcingMode: 'mode_2',
+        awardedVendorId: 'v-me',
+        buyerCompany: 'Awarded Buyer Corp',
+        buyerAccountName: 'Awarded Buyer Corp',
+        buyerEmail: 'awarded@buyer.com',
+        quotes: [
+          {
+            vendorId: 'v-me',
+            awarded: true,
+            submittedAt: twoHoursAgo,
+          } as any,
+        ],
+      },
+    });
+
+    render(<VendorRFQDetailsPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText('Awarded Buyer Corp')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('awarded@buyer.com')).toBeInTheDocument();
+  });
 });

@@ -4551,6 +4551,7 @@ function makeInquiry(overrides: any = {}): any {
         buildRFQ({
           id: 'rfq-vendor-visible-buyer',
           rfqNumber: 'RFQ-VIS-01',
+          sourcingMode: 'mode_0',
           buyerDetailsHidden: false,
           buyerCompany: 'Procucev Enterprise Solutions',
           buyerEmail: 'procurement@procucev.com',
@@ -4608,7 +4609,7 @@ function makeInquiry(overrides: any = {}): any {
       expect(screen.getByRole('button', { name: 'emailed_bid.pdf' })).toBeInTheDocument();
     });
 
-    it('renders nothing below Raised On in Submission Detail when buyerDetailsHidden is true', () => {
+    it('renders Protected buyer company and email rows in Submission Detail when buyerDetailsHidden is true', () => {
       (useApp as unknown as jest.Mock).mockReturnValue({
         showToast: mockShowToast,
         refreshFromDB: jest.fn().mockResolvedValue(undefined),
@@ -4627,8 +4628,9 @@ function makeInquiry(overrides: any = {}): any {
         { isVendorView: true }
       );
 
-      expect(screen.queryByText(DETAILS.buyerCompanyLabel)).not.toBeInTheDocument();
-      expect(screen.queryByText(DETAILS.buyerEmailLabel)).not.toBeInTheDocument();
+      expect(screen.getByText(DETAILS.buyerCompanyLabel)).toBeInTheDocument();
+      expect(screen.getByText(DETAILS.buyerEmailLabel)).toBeInTheDocument();
+      expect(screen.getAllByText('Protected')).toHaveLength(2);
       expect(screen.queryByText(DETAILS.buyerPhoneLabel)).not.toBeInTheDocument();
     });
 

@@ -7,8 +7,11 @@ import { authClient } from '@/lib/authClient';
 import { fetchSupplierCreditHistory } from '@/lib/supplierProfileClient';
 import type { SupplierCreditSummary, SupplierCreditTransaction } from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
-import { LOADING_INDICATOR_SIZES, PAYMENT_STATUS, PAYMENT_STATUS_BADGE_STYLES } from '@/lib/constants';
+import { formatCurrencyValue, LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
+import { computeInvoiceTaxBreakdown } from './vendorPlanPricing';
+import PageHeader from '@/app/components/PageHeader';
+import SearchInput from '@/app/components/SearchInput';
 import {
   Receipt,
   Download,
@@ -27,6 +30,9 @@ interface PaymentLinkRecord {
   id: string;
   planId: string;
   amount: number | null;
+  baseAmount?: number | null;
+  gstAmount?: number | null;
+  totalAmount?: number | null;
   status: string;
   activated: boolean;
   createdAt: string;
@@ -54,13 +60,14 @@ export default function VendorBillingHistory() {
     isLoadingVendors,
   } = useApp();
 
-  // Tab state: default to 'invoices' unless URL explicitly specifies 'credits'
-  const [activeTab, setActiveTab] = useState<'credits' | 'invoices'>(() => {
+  // Tab state: initialize identically on SSR and client hydration, then sync ?tab=credits on mount.
+  const [activeTab, setActiveTab] = useState<'credits' | 'invoices'>('invoices');
+
+  useEffect(() => {
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'credits') {
-      return 'credits';
+      setActiveTab('credits');
     }
-    return 'invoices';
-  });
+  }, []);
 
   // Invoice Payment Links State
   const [links, setLinks] = useState<PaymentLinkRecord[]>([]);
@@ -308,20 +315,14 @@ export default function VendorBillingHistory() {
   const isInvoicesFirstLoad = loading && links.length === 0;
 
   return (
-    <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-5">
+    <div className="max-w-5xl mx-auto p-4 sm:p-5 space-y-4">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
-            <Coins size={22} />
-          </div>
-          <div>
-            <h1 className="text-base font-extrabold text-slate-900 dark:text-white">Billing & RFQ Credit History</h1>
-            <p className="text-xs text-slate-500 dark:text-gray-400">
-              Track your RFQ credit balance, unlock transactions, quotation history, and subscription receipts
-            </p>
-          </div>
-        </div>
+        <PageHeader
+          title="Billing & RFQ Credit History"
+          subtitle="Track your RFQ credit balance, unlock transactions, quotation history, and subscription receipts"
+          icon={<Coins size={20} className="text-emerald-600 dark:text-emerald-400" />}
+        />
 
         {/* Plan Upgrade CTA */}
         {isExhausted && (
@@ -492,14 +493,14 @@ export default function VendorBillingHistory() {
           {/* Ledger Search & Actions Bar */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
             <div className="flex items-center gap-2 flex-1">
-              <div className="relative flex-1 max-w-sm">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
+              <div className="flex-1 max-w-sm">
+                <SearchInput
                   placeholder="Search by RFQ, transaction ID, or note…"
                   value={creditSearch}
                   onChange={(e) => setCreditSearch(e.target.value)}
-                  className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
+                  onClear={() => setCreditSearch('')}
+                  aria-label="Search credit transactions"
+                  className="py-1.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                 />
               </div>
 
@@ -569,13 +570,13 @@ export default function VendorBillingHistory() {
                 <table className="min-w-full text-xs" data-testid="vendor-credit-ledger-table">
                   <thead className="bg-slate-50 dark:bg-gray-800/60 text-slate-500 dark:text-gray-400 uppercase tracking-wider text-[10px] font-bold border-b border-slate-200 dark:border-gray-800">
                     <tr>
-                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap">Date & Time</th>
-                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap min-w-[140px]">Transaction ID</th>
-                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap">RFQ Reference</th>
-                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap min-w-[180px]">Activity / Action</th>
-                      <th className="text-right font-bold px-4 py-3 whitespace-nowrap">Credit Impact</th>
-                      <th className="text-right font-bold px-4 py-3 whitespace-nowrap">Balance After</th>
-                      <th className="text-center font-bold px-4 py-3 whitespace-nowrap">Status</th>
+                      <th className="text-left font-bold px-3 py-2.5 whitespace-nowrap">Date & Time</th>
+                      <th className="text-left font-bold px-3 py-2.5 whitespace-nowrap">Transaction ID</th>
+                      <th className="text-left font-bold px-3 py-2.5 whitespace-nowrap">RFQ Reference</th>
+                      <th className="text-left font-bold px-3 py-2.5 whitespace-nowrap min-w-[150px]">Activity / Action</th>
+                      <th className="text-right font-bold px-3 py-2.5 whitespace-nowrap">Credit Impact</th>
+                      <th className="text-right font-bold px-3 py-2.5 whitespace-nowrap">Balance After</th>
+                      <th className="sticky right-0 z-10 bg-slate-50 dark:bg-gray-900 text-center font-bold px-3 py-2.5 whitespace-nowrap border-l border-slate-200 dark:border-gray-800 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)]">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
@@ -589,14 +590,14 @@ export default function VendorBillingHistory() {
                       const activityLabel = tx.description || tx.transactionType;
 
                       return (
-                        <tr key={tx.id || tx.transactionId} className="hover:bg-slate-50/60 dark:hover:bg-gray-850/40 transition-colors">
-                          <td className="px-4 py-3 text-slate-600 dark:text-gray-300 whitespace-nowrap font-medium">
+                        <tr key={tx.id || tx.transactionId} className="group hover:bg-slate-50/60 dark:hover:bg-gray-850/40 transition-colors">
+                          <td className="px-3 py-2.5 text-slate-600 dark:text-gray-300 whitespace-nowrap font-medium">
                             {dateFormatted}
                           </td>
-                          <td className="px-4 py-3 font-mono text-[11px] font-semibold text-slate-700 dark:text-gray-300 whitespace-nowrap min-w-[140px]">
+                          <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-gray-300 whitespace-nowrap">
                             {tx.transactionId || tx.id}
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-3 py-2.5 whitespace-nowrap">
                             {tx.relatedRfqId ? (
                               <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
                                 {tx.relatedRfqId}
@@ -605,10 +606,10 @@ export default function VendorBillingHistory() {
                               <span className="text-slate-400">—</span>
                             )}
                           </td>
-                          <td className="px-4 py-3 font-semibold text-slate-800 dark:text-gray-200 min-w-[180px]">
+                          <td className="px-3 py-2.5 font-semibold text-slate-800 dark:text-gray-200 min-w-[150px]">
                             {activityLabel}
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap font-bold">
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap font-bold">
                             {isDeduction ? (
                               <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
                                 <ArrowDownLeft size={12} /> -{absImpact} {absImpact === 1 ? 'Credit' : 'Credits'}
@@ -623,10 +624,10 @@ export default function VendorBillingHistory() {
                               </span>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
                             {tx.updatedBalance != null ? `${tx.updatedBalance} Credits` : '—'}
                           </td>
-                          <td className="px-4 py-3 text-center whitespace-nowrap">
+                          <td className="sticky right-0 z-10 bg-white dark:bg-gray-900 group-hover:bg-slate-50 dark:group-hover:bg-gray-800/90 px-3 py-2.5 text-center whitespace-nowrap border-l border-slate-100 dark:border-gray-800 shadow-[-4px_0_8px_-4px_rgba(0,0,0,0.08)]">
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
                               {tx.status || 'COMPLETED'}
                             </span>
@@ -677,39 +678,48 @@ export default function VendorBillingHistory() {
                 <table className="w-full text-xs">
                   <thead className="bg-slate-50 dark:bg-gray-800/60 text-slate-500 dark:text-gray-400 uppercase tracking-wider text-[10px] font-bold border-b border-slate-200 dark:border-gray-800">
                     <tr>
-                      <th className="text-left font-bold px-4 py-3">Payment Date</th>
-                      <th className="text-left font-bold px-4 py-3">Transaction ID</th>
-                      <th className="text-left font-bold px-4 py-3">Plan Name</th>
-                      <th className="text-right font-bold px-4 py-3">Amount</th>
-                      <th className="text-right font-bold px-4 py-3">GST (18%)</th>
-                      <th className="text-center font-bold px-4 py-3">Payment Status</th>
-                      <th className="text-right font-bold px-4 py-3">Receipt</th>
+                      <th className="text-left font-bold px-3.5 py-2.5">Payment Date</th>
+                      <th className="text-left font-bold px-3.5 py-2.5">Transaction ID</th>
+                      <th className="text-left font-bold px-3.5 py-2.5">Plan Name</th>
+                      <th className="text-right font-bold px-3.5 py-2.5">Subtotal</th>
+                      <th className="text-right font-bold px-3.5 py-2.5">GST (18%)</th>
+                      <th className="text-right font-bold px-3.5 py-2.5">Total Paid</th>
+                      <th className="text-center font-bold px-3.5 py-2.5">Payment Status</th>
+                      <th className="text-right font-bold px-3.5 py-2.5">Receipt</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                     {links.map((link) => {
-                      const baseAmount = typeof link.amount === 'number' && Number.isFinite(link.amount) ? link.amount : null;
-                      const gstAmount = baseAmount !== null ? baseAmount * 0.18 : null;
+                      const { baseAmount, gstAmount, totalAmount } = computeInvoiceTaxBreakdown(
+                        link.amount,
+                        link.baseAmount,
+                        link.gstAmount
+                      );
                       const dateStr = link.createdAt || link.updatedAt;
+                      const fmtInr = (val: number | null) =>
+                        val !== null ? formatCurrencyValue(val, 'INR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 
                       return (
                         <tr key={link.id} className="hover:bg-slate-50/60 dark:hover:bg-gray-850/40 transition-colors">
-                          <td className="px-4 py-3 text-slate-600 dark:text-gray-300 whitespace-nowrap">
+                          <td className="px-3.5 py-2.5 text-slate-600 dark:text-gray-300 whitespace-nowrap">
                             {dateStr ? new Date(dateStr).toLocaleDateString('en-IN') : '—'}
                           </td>
-                          <td className="px-4 py-3 font-mono text-[11px] font-semibold text-slate-800 dark:text-gray-200 whitespace-nowrap">
+                          <td className="px-3.5 py-2.5 font-mono text-[11px] font-semibold text-slate-800 dark:text-gray-200 whitespace-nowrap">
                             {link.id}
                           </td>
-                          <td className="px-4 py-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          <td className="px-3.5 py-2.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
                             {PLAN_LABEL[link.planId] || link.planId}
                           </td>
-                          <td className="px-4 py-3 text-right font-semibold text-slate-800 dark:text-gray-200 whitespace-nowrap">
-                            {baseAmount !== null ? `₹${baseAmount.toFixed(2)}` : '—'}
+                          <td className="px-3.5 py-2.5 text-right font-medium text-slate-700 dark:text-gray-300 whitespace-nowrap">
+                            {fmtInr(baseAmount)}
                           </td>
-                          <td className="px-4 py-3 text-right text-slate-500 dark:text-gray-400 whitespace-nowrap">
-                            {gstAmount !== null ? `₹${gstAmount.toFixed(2)}` : '—'}
+                          <td className="px-3.5 py-2.5 text-right text-slate-500 dark:text-gray-400 whitespace-nowrap">
+                            {fmtInr(gstAmount)}
                           </td>
-                          <td className="px-4 py-3 text-center whitespace-nowrap">
+                          <td className="px-3.5 py-2.5 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                            {fmtInr(totalAmount)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
                             {(() => {
                               const rawStatus = String(link.status || '').toLowerCase();
                               const isCancelled = rawStatus === 'canceled' || rawStatus === 'cancelled';
@@ -719,7 +729,7 @@ export default function VendorBillingHistory() {
                               const isUnpaidPending = !link.activated && (rawStatus === 'active' || rawStatus === 'created' || rawStatus === 'pending' || !rawStatus);
 
                               const label = isPaid
-                                ? 'Active'
+                                ? 'Paid'
                                 : isCancelled
                                   ? 'Cancelled'
                                   : isExpired
@@ -745,7 +755,7 @@ export default function VendorBillingHistory() {
                               );
                             })()}
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => void handleDownload(link)}

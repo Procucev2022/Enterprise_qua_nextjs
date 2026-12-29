@@ -27,7 +27,7 @@ jest.mock('@/app/components/Modals', () => ({ SubscriptionPaymentModal: () => nu
 const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
 
-const STAT_CARD_NAMES = [/Total RFQs/, /Open RFQs/, /Closed RFQs/, /Due Today Deadline RFQ/];
+const STAT_CARD_NAMES = [/Total RFQs/, /Open RFQs/, /Closed RFQs/, /RFQs Due Today/];
 const LOADING = UI_STRINGS.loadingStates;
 
 const makeOpportunity = (overrides: Partial<VendorOpportunity> = {}): VendorOpportunity => ({

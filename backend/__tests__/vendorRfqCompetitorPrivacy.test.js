@@ -294,6 +294,7 @@ describe('applyVendorBuyerPrivacy', () => {
 
   test('a buyer author keeps its name once the vendor may see buyer details; the email never shows', () => {
     const rfq = buildRfq({
+      sourcingMode: 'mode_0',
       quotes: [{ id: 'q-own', vendorId: VIEWER.id, status: 'submitted', submittedAt: new Date().toISOString(), totalPrice: 5 }],
       broadcasts: [{ ...BROADCASTS[0] }, { id: 'b-legacy', authorName: 'Legacy Buyer', authorEmail: 'legacy@buyercorp.test' }, null],
     });
@@ -309,6 +310,20 @@ describe('applyVendorBuyerPrivacy', () => {
     // A broadcast with no recorded role was written by a buyer (addBroadcast's default).
     const hidden = applyVendorBuyerPrivacy(buildRfq({ broadcasts: [{ id: 'b-legacy', authorName: 'Legacy Buyer' }] }), VIEWER);
     expect(hidden.broadcasts).toEqual([{ id: 'b-legacy', authorName: '' }]);
+
+    // Mode 2 / Mode 3 keep buyer details hidden even after quote submission until formal award.
+    const mode2Quoted = applyVendorBuyerPrivacy(
+      buildRfq({
+        sourcingMode: 'mode_2',
+        buyerEmail: 'buyer@buyercorp.test',
+        quotes: [{ id: 'q-own', vendorId: VIEWER.id, status: 'submitted', submittedAt: new Date().toISOString(), totalPrice: 5 }],
+        broadcasts: [{ ...BROADCASTS[0] }],
+      }),
+      VIEWER
+    );
+    expect(mode2Quoted.buyerDetailsHidden).toBe(true);
+    expect(mode2Quoted.buyerEmail).toBe('');
+    expect(mode2Quoted.broadcasts).toEqual([{ id: 'b-buyer', authorRole: 'buyer', authorName: '', message: 'Drawing revision C attached.' }]);
   });
 
   test('with no vendor record nothing is the viewer\'s: no quote, buyer detail or other vendor', () => {

@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
-import { createBackdropClickHandler } from '@/lib/constants';
+import { createBackdropClickHandler, formatIndianDateTime } from '@/lib/constants';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import {
   ALLOWED_EVALUATION_EXTENSIONS,
@@ -1051,7 +1051,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               Loading your latest saved evaluation...
             </p>
           </div>
-          <button onClick={onBack} className="btn btn-secondary btn-sm self-start sm:self-auto cursor-pointer">
+          <button type="button" onClick={onBack} className="btn btn-secondary btn-sm self-start sm:self-auto cursor-pointer">
             ← Back to Workspace
           </button>
         </div>
@@ -1075,7 +1075,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             Multi-Section Assessment
           </span>
         </div>
-        <button onClick={onBack} className="btn btn-secondary btn-sm shrink-0 cursor-pointer">
+        <button type="button" onClick={onBack} className="btn btn-secondary btn-sm shrink-0 cursor-pointer">
           ← Back to Workspace
         </button>
       </div>
@@ -1086,7 +1086,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span className="min-w-0">
             <strong>Previously Submitted Evaluation:</strong> Score <strong>{previousSubmission.overallScore}%</strong> ({previousSubmission.status})
-            {previousSubmission.submissionDate ? ` on ${previousSubmission.submissionDate}` : ''}. You can review, update your responses, and resubmit.
+            {previousSubmission.submissionDate ? ` on ${formatIndianDateTime(previousSubmission.submissionDate)}` : ''}. You can review, update your responses, and resubmit.
           </span>
         </div>
       )}
@@ -1267,8 +1267,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         />
       )}
 
-      {/* ── MODULE TABS BAR — all 6 tabs on ONE horizontal row at 1280px–1920px ── */}
-      <div className="flex items-center gap-1 overflow-x-auto lg:overflow-x-visible p-1 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-xs">
+      {/* ── MODULE TABS BAR — scrollable pills on narrow viewports, full readable labels ── */}
+      <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap p-1.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-xs">
         <button
           type="button"
           onClick={() => setViewAllModules(!viewAllModules)}
@@ -1293,13 +1293,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                 setViewAllModules(false);
                 setActiveTab(tab.id);
               }}
-              className={`flex-1 min-w-0 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer ${
+              className={`shrink-0 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer ${
                 isSelected
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'bg-slate-50 dark:bg-gray-850/60 text-slate-700 dark:text-gray-300 border border-slate-200/80 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800'
               }`}
             >
-              <span className="truncate">{idx + 1}. {tab.name}</span>
+              <span className="whitespace-nowrap">{idx + 1}. {tab.name}</span>
               <span className={`text-[10px] font-bold px-1 py-0.5 rounded shrink-0 ${
                 isSelected
                   ? 'bg-blue-700/80 text-white'
@@ -1353,17 +1353,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <div className="w-full overflow-hidden rounded-lg border border-slate-200 dark:border-gray-800">
                 <table className="w-full table-fixed text-left text-xs border-collapse">
                   <colgroup>
-                    <col className="w-[4%]" />
+                    <col className="w-[5.5%] min-w-[52px]" />
                     <col className="w-[7%]" />
                     <col className="w-[22%]" />
                     <col className="w-[18%]" />
-                    <col className="w-[26%]" />
+                    <col className="w-[24.5%]" />
                     <col className="w-[13%]" />
                     <col className="w-[10%]" />
                   </colgroup>
                   <thead>
                     <tr className="bg-slate-100/80 dark:bg-gray-950 text-[11px] font-bold text-slate-700 dark:text-gray-300">
-                      <th className="px-1.5 py-2 text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="S.No">S.No</th>
+                      <th className="px-2 py-2 text-center whitespace-nowrap border-b border-r border-slate-200 dark:border-gray-800" title="S.No">S.No</th>
                       <th className="px-1.5 py-2 text-center whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="ID">ID</th>
                       <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Parameter">Parameter</th>
                       <th className="px-2 py-2 whitespace-nowrap truncate overflow-hidden min-w-0 border-b border-r border-slate-200 dark:border-gray-800" title="Compliance Option">Compliance Option</th>
@@ -1556,7 +1556,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                       placeholder={
                                         isLowMatchHighlighted
                                           ? 'Add details & justification for Admin/CM review to reach 100%'
-                                          : 'Add remarks...'
+                                          : 'Add remark...'
                                       }
                                       className={`h-8 w-full min-w-0 truncate px-2 text-[11px] font-medium rounded-md border bg-white dark:bg-gray-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
                                         isLowMatchHighlighted

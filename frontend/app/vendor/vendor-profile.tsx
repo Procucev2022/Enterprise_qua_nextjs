@@ -15,7 +15,6 @@ import {
   User,
   Mail,
   Phone,
-  Search,
   ChevronDown,
   ChevronRight,
   Save,
@@ -33,7 +32,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import AccountSecurityPanel from '@/app/components/AccountSecurityPanel';
-import { validatePincode, PostOfficeDetail, PINCODE_PATTERN, isDummyPincode, isDummyPan, usablePan, validateGstin, isGstValid } from '@/lib/validationSchemas';
+import PageHeader from '@/app/components/PageHeader';
+import SearchInput from '@/app/components/SearchInput';
+import { validatePincode, PostOfficeDetail, PINCODE_PATTERN, isDummyPincode, isDummyPan, usablePan, validateGstinPanState } from '@/lib/validationSchemas';
 
 export default function VendorProfilePage() {
   const {
@@ -172,6 +173,7 @@ export default function VendorProfilePage() {
   const [loadedClientCats, setLoadedClientCats] = useState<string[]>([]);
   const [isLoadingProfile, setIsLoadingProfile] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   // Set when the saved profile could not be read. The form then stays blocked, because
   // saving a blank form would create a second vendor record instead of updating this one.
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
@@ -232,7 +234,15 @@ export default function VendorProfilePage() {
         });
         if (res.status === 404) {
           // No backend record yet for this vendor — first-time profile, blank form.
-          if (!cancelled) setContactEmail(email);
+          if (!cancelled) {
+            setContactEmail(email);
+            setSavedSnapshot(JSON.stringify({
+              companyName: '', brandName: '', orgType: '', panNumber: '', gstNumber: '',
+              msmeNumber: '', website: '', annualTurnover: '', factoryAddress: '', city: '',
+              state: '', pincode: '', country: '', contactName: '', contactDesignation: '',
+              contactPhone: '', categories: [],
+            }));
+          }
           return;
         }
         const data = await res.json();
@@ -251,7 +261,8 @@ export default function VendorProfilePage() {
         setCompanyName(v.name || '');
         setBrandName(v.brandName || '');
         if (v.orgType) setOrgType(v.orgType);
-        setPanNumber(usablePan(v.pan || v.panNumber) || '');
+        const loadedPan = usablePan(v.pan || v.panNumber) || '';
+        setPanNumber(loadedPan);
         setGstNumber(v.gst || v.gstin || '');
         setMsmeNumber(v.msme || '');
         setWebsite(v.website || '');
@@ -271,6 +282,25 @@ export default function VendorProfilePage() {
         setSelectedMajor(majors);
         setSelectedMinor(minorMap);
         setExpandedMajor(Object.fromEntries(majors.map((m) => [m, true])));
+        setSavedSnapshot(JSON.stringify({
+          companyName: v.name || '',
+          brandName: v.brandName || '',
+          orgType: v.orgType || '',
+          panNumber: loadedPan,
+          gstNumber: v.gst || v.gstin || '',
+          msmeNumber: v.msme || '',
+          website: v.website || '',
+          annualTurnover: v.annualTurnover || '',
+          factoryAddress: v.factoryAddress || v.address || '',
+          city: v.city || '',
+          state: v.state || '',
+          pincode: v.pincode || '',
+          country: v.country || '',
+          contactName: v.contactPerson || '',
+          contactDesignation: v.contactDesignation || '',
+          contactPhone: v.phone || v.mobile || '',
+          categories: Object.values(minorMap).flat(),
+        }));
       } catch {
         // Network failure: the form stays blank and the error is shown above it, so a
         // blank form is never read as a profile that does not exist yet.
@@ -292,12 +322,32 @@ export default function VendorProfilePage() {
   // Calculate totals
   const totalSelectedMinorCount = Object.values(selectedMinor).reduce((acc, curr) => acc + curr.length, 0);
 
-  // PAN Validation Helper
+  // PAN & GSTIN Cross-Validation Helpers
   const isPanValid = (pan: string) => Boolean(usablePan(pan));
-  // No longer need local isGstValid - using imported comprehensive validation
+  const gstValidation = validateGstinPanState({ gstin: gstNumber, pan: panNumber, state });
 
   const clientCats: string[] = loadedClientCats;
   const flatSelectedCategories = Object.values(selectedMinor).flat();
+  const currentSnapshot = JSON.stringify({
+    companyName,
+    brandName,
+    orgType,
+    panNumber,
+    gstNumber,
+    msmeNumber,
+    website,
+    annualTurnover,
+    factoryAddress,
+    city,
+    state,
+    pincode,
+    country,
+    contactName,
+    contactDesignation,
+    contactPhone,
+    categories: flatSelectedCategories,
+  });
+  const isDirty = Boolean(savedSnapshot !== null && currentSnapshot !== savedSnapshot);
   const clientLower = clientCats.map((c: string) => c.toLowerCase().trim());
   const vendorLower = flatSelectedCategories.map((c) => c.toLowerCase().trim());
 
@@ -556,8 +606,8 @@ export default function VendorProfilePage() {
       showToast(UI_STRINGS.vendorProfile.validationErrorTitle, UI_STRINGS.vendorProfile.panInvalidToastMessage, 'warning');
       return;
     }
-    if (!isGstValid(gstNumber)) {
-      showToast('Validation Error', 'GSTIN format is invalid.', 'warning');
+    if (!gstValidation.isValid) {
+      showToast('Validation Error', gstValidation.error || 'GSTIN validation failed.', 'warning');
       return;
     }
     if (flatSelectedCategories.length === 0) {
@@ -656,6 +706,7 @@ export default function VendorProfilePage() {
       if (saveVendorProfileCategories) {
         saveVendorProfileCategories(contactEmail, clientCats, flatSelectedCategories);
       }
+      setSavedSnapshot(currentSnapshot);
       addAuditLog(`Updated Vendor Supplier Profile & Manufacturing Capabilities for ${companyName}`);
       showToast('Profile Saved', 'Supplier details and manufacturing categories updated successfully.', 'success');
     } catch (err: unknown) {
@@ -671,8 +722,10 @@ export default function VendorProfilePage() {
 
   return (
     <div className="space-y-6 animate-fade-in pb-4">
-      <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-        <div className="space-y-1">
+      <PageHeader
+        title="Vendor Profile"
+        subtitle="Manage company registration, PAN/GSTIN compliance, and define your manufacturing / supply categories for direct buyer RFQs."
+        badge={
           <span className="badge badge-emerald font-mono uppercase">
             <LoadingValue
               loading={isPlanLoading}
@@ -683,27 +736,27 @@ export default function VendorProfilePage() {
             </LoadingValue>{' '}
             Tier Supplier
           </span>
-          <p className="max-w-3xl text-xs leading-relaxed text-slate-500 dark:text-gray-400">
-            Manage company registration, PAN/GSTIN compliance, and define your manufacturing / supply categories for direct buyer RFQs.
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5">
-          <a
-            href="#account-security"
-            className="btn btn-secondary btn-md font-bold flex items-center gap-1.5 shadow-xs"
-          >
-            <KeyRound size={16} className="text-emerald-600 dark:text-emerald-400" />
-            <span>Update Password</span>
-          </a>
-          <button
-            onClick={handleSaveProfile}
-            disabled={isLoadingProfile || isSaving || Boolean(profileLoadError)}
-            className="btn btn-emerald btn-md shadow-lg shadow-emerald-600/20 font-bold flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            <Save size={16} /> {isSaving ? 'Saving...' : 'Save Supplier Profile'}
-          </button>
-        </div>
-      </div>
+        }
+        actions={
+          <div className="flex items-center gap-2.5">
+            <a
+              href="#account-security"
+              className="btn btn-secondary btn-md font-bold flex items-center gap-1.5 shadow-xs"
+            >
+              <KeyRound size={16} className="text-emerald-600 dark:text-emerald-400" />
+              <span>Update Password</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleSaveProfile}
+              disabled={isLoadingProfile || isSaving || Boolean(profileLoadError)}
+              className="btn btn-emerald btn-md shadow-lg shadow-emerald-600/20 font-bold flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <Save size={16} /> {isSaving ? 'Saving...' : 'Save Supplier Profile'}
+            </button>
+          </div>
+        }
+      />
 
       {isLoadingProfile && (
         <p className="text-xs text-slate-500 dark:text-gray-400 -mt-2">Loading your supplier profile…</p>
@@ -728,7 +781,7 @@ export default function VendorProfilePage() {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* Company Name */}
             <div>
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1 min-h-[20px]">
                 Vendor Legal Entity Name *
               </label>
               <input
@@ -736,32 +789,32 @@ export default function VendorProfilePage() {
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
                 required
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
               />
             </div>
 
             {/* Trade Name */}
             <div>
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1 min-h-[20px]">
                 Trade Name / Brand
               </label>
               <input
                 type="text"
                 value={brandName}
                 onChange={(e) => setBrandName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
               />
             </div>
 
             {/* Org Type */}
             <div>
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1 min-h-[20px]">
                 Business Constitution *
               </label>
               <select
                 value={orgType}
                 onChange={(e) => setOrgType(e.target.value as typeof orgType)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
               >
                 <option value="" disabled>—</option>
                 <option value="Private Limited">Private Limited Company</option>
@@ -774,7 +827,7 @@ export default function VendorProfilePage() {
 
             {/* PAN Number */}
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center justify-between mb-1 min-h-[20px]">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
                   PAN Number *
                 </label>
@@ -792,7 +845,9 @@ export default function VendorProfilePage() {
                       {UI_STRINGS.vendorProfile.panInvalidBadge}
                     </span>
                   )
-                ) : null}
+                ) : (
+                  <span className="text-[10px] font-bold text-rose-500">Required</span>
+                )}
               </div>
               <input
                 type="text"
@@ -801,7 +856,7 @@ export default function VendorProfilePage() {
                 maxLength={10}
                 required
                 placeholder={UI_STRINGS.vendorProfile.panPlaceholderHint}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
+                className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
               />
               {panNumber.trim() && isDummyPan(panNumber) && (
                 <p className="text-[10px] text-rose-500 font-medium mt-1">
@@ -817,14 +872,14 @@ export default function VendorProfilePage() {
 
             {/* GST Number */}
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center justify-between mb-1 min-h-[20px]">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
                   GSTIN / GST Number *
                 </label>
-                {isGstValid(gstNumber) ? (
-                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">✓ Valid format</span>
+                {gstValidation.isValid ? (
+                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">{gstValidation.badgeLabel}</span>
                 ) : (
-                  <span className="text-[10px] font-bold text-rose-500">Invalid GSTIN</span>
+                  <span className="text-[10px] font-bold text-rose-500">{gstValidation.badgeLabel}</span>
                 )}
               </div>
               <input
@@ -833,54 +888,54 @@ export default function VendorProfilePage() {
                 onChange={(e) => setGstNumber(e.target.value.toUpperCase())}
                 maxLength={15}
                 required
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
+                className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
               />
-              {gstNumber.trim() && !isGstValid(gstNumber) && (
+              {gstNumber.trim() && !gstValidation.isValid && (
                 <p className="text-[10px] text-rose-500 font-medium mt-1">
-                  Invalid GSTIN format (15 characters alphanumeric, e.g. 29AAAAA0000A1Z5)
+                  {gstValidation.error}
                 </p>
               )}
             </div>
 
             {/* MSME / Udyam Number */}
             <div>
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1 min-h-[20px]">
                 MSME / Udyam Registration
               </label>
               <input
                 type="text"
                 value={msmeNumber}
                 onChange={(e) => setMsmeNumber(e.target.value.toUpperCase())}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase"
+                className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase"
               />
             </div>
 
             {/* Website */}
             <div>
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1 min-h-[20px]">
                 Company Website
               </label>
               <div className="relative">
-                <Globe size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                <Globe size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="url"
                   value={website}
                   onChange={(e) => setWebsite(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                  className="has-leading-icon h-11 w-full pl-10 pr-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                 />
               </div>
             </div>
 
             {/* Annual Turnover */}
             <div>
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1 min-h-[20px]">
                 Annual Turnover
               </label>
               <input
                 type="text"
                 value={annualTurnover}
                 onChange={(e) => setAnnualTurnover(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
               />
             </div>
           </div>
@@ -895,37 +950,37 @@ export default function VendorProfilePage() {
             </h2>
             <div className="space-y-3">
               <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Street / Industrial Area</label>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-h-[20px]">Street / Industrial Area</label>
                 <input
                   type="text"
                   value={factoryAddress}
                   onChange={(e) => setFactoryAddress(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                  className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">City</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-h-[20px]">City</label>
                   <input
                     type="text"
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">State</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-h-[20px]">State</label>
                   <input
                     type="text"
                     value={state}
                     onChange={(e) => setState(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 items-start">
                 <div>
-                  <div className="flex items-center justify-between mb-0.5">
+                  <div className="flex items-center justify-between min-h-[20px] mb-0.5">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">PIN Code</label>
                     {pincodeValidating && (
                       <span className="text-[10px] text-indigo-500 font-bold flex items-center gap-1">
@@ -948,7 +1003,7 @@ export default function VendorProfilePage() {
                     value={pincode}
                     maxLength={6}
                     onChange={(e) => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className={`w-full px-3 py-2 rounded-xl border text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5 ${
+                    className={`h-11 w-full px-3 rounded-xl border text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white ${
                       pincodeError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-800'
                     }`}
                   />
@@ -958,12 +1013,14 @@ export default function VendorProfilePage() {
                   <PincodeNotice message={pincodeError ? null : pincodeNotice} />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Country</label>
+                  <div className="flex items-center min-h-[20px] mb-0.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Country</label>
+                  </div>
                   <input
                     type="text"
                     value={country}
                     onChange={(e) => setCountry(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                   />
                 </div>
               </div>
@@ -977,41 +1034,41 @@ export default function VendorProfilePage() {
             </h2>
             <div className="space-y-3">
               <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Full Name</label>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-h-[20px]">Full Name</label>
                 <input
                   type="text"
                   value={contactName}
                   onChange={(e) => setContactName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                  className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                 />
               </div>
               <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Designation</label>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-h-[20px]">Designation</label>
                 <input
                   type="text"
                   value={contactDesignation}
                   onChange={(e) => setContactDesignation(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                  className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email Address</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-h-[20px]">Email Address</label>
                   <input
                     type="email"
                     value={contactEmail}
                     disabled
                     title="This is your account login email and can't be changed here."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-100 dark:bg-gray-900 text-slate-500 dark:text-gray-400 mt-0.5 cursor-not-allowed"
+                    className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-100 dark:bg-gray-900 text-slate-500 dark:text-gray-400 mt-0.5 cursor-not-allowed"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Mobile Number</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-h-[20px]">Mobile Number</label>
                   <input
                     type="text"
                     value={contactPhone}
                     onChange={(e) => setContactPhone(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    className="h-11 w-full px-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                   />
                 </div>
               </div>
@@ -1354,25 +1411,22 @@ export default function VendorProfilePage() {
                 type="button"
                 onClick={handleAddCustomCategory}
                 disabled={!customCategoryInput.trim()}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer shadow-xs whitespace-nowrap self-start"
+                className="h-11 px-4 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer shadow-xs whitespace-nowrap self-start"
               >
-                <Plus size={14} />
                 <span>{UI_STRINGS.vendorProfile.addCategoryButton}</span>
               </button>
             </div>
           </div>
 
           {/* Search Bar */}
-          <div className="relative">
-            <Search size={16} className="absolute left-3.5 top-3 text-slate-400" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search supply categories (e.g. Valves, Bearings, Motors, Cables, Fasteners)..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            onClear={() => setSearchTerm('')}
+            placeholder="Search supply categories (e.g. Valves, Bearings, Motors, Cables, Fasteners)..."
+            aria-label="Search supply categories"
+            className="h-11 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+          />
 
           {/* Categories Selector Grid */}
           <div className="space-y-3 pt-1">
@@ -1507,12 +1561,24 @@ export default function VendorProfilePage() {
           </div>
         </div>
 
-        {/* Submit */}
-        <div className="flex justify-end pt-2">
+        {/* Submit (sticky footer bar when dirty, with clearance above Support Chat) */}
+        <div
+          className={
+            isDirty
+              ? 'sticky bottom-4 z-30 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md px-4 py-3 shadow-2xl'
+              : 'flex justify-end pt-2'
+          }
+          data-testid="vendor-profile-save-bar"
+        >
+          {isDirty && (
+            <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+              Unsaved changes ready to save
+            </span>
+          )}
           <button
             type="submit"
             disabled={isLoadingProfile || isSaving || Boolean(profileLoadError)}
-            className="btn btn-emerald btn-lg shadow-xl shadow-emerald-600/20 font-bold flex items-center gap-2 px-8 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="btn btn-emerald btn-lg shadow-xl shadow-emerald-600/20 font-bold flex items-center gap-2 px-8 disabled:opacity-60 disabled:cursor-not-allowed ml-auto"
           >
             <Save size={18} /> {isSaving ? 'Saving...' : 'Save & Reconcile Vendor Profile'}
           </button>

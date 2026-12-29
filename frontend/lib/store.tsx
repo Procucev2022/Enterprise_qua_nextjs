@@ -225,6 +225,7 @@ interface AppContextType {
   currentRole: UserRole;
   setCurrentRole: (role: UserRole) => void;
   isLoggedIn: boolean;
+  hasHydrated?: boolean;
   setIsLoggedIn: (loggedIn: boolean) => void;
   currentUserSession: UserSession | null;
   setCurrentUserSession: (session: UserSession | null) => void;
@@ -580,19 +581,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // API writes had settled by then. ensureRouteData reuses a collection while it is fresh (isRouteDataFresh).
   const routeDataLoadsRef = useRef<Partial<Record<RouteDataKey, RouteDataLoad>>>({});
   const activeBuyerAccountRequestGenerationRef = useRef(0);
-  // Session bootstrap. The only source of truth is the token + session that
-  // authClient persisted after a verified sign-in, so a page refresh on a deep
-  // route keeps the user signed in and nobody is ever signed in by default.
-  const restoredSession = authClient.getSessionUser();
-  const hasValidToken = !!authClient.getToken();
-
-  const [currentUserSession, setCurrentUserSession] = useState<UserSession | null>(
-    hasValidToken ? restoredSession : null
-  );
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(hasValidToken && !!restoredSession);
-  const [currentRole, setCurrentRole] = useState<UserRole>(
-    hasValidToken && restoredSession ? restoredSession.role : 'buyer'
-  );
+  // Session bootstrap. Start unauthenticated identically on SSR and first client
+  // hydration render so Header and WorkspaceShell never mismatch server HTML, then
+  // restore any persisted authClient session immediately after mount.
+  const [hasHydrated, setHasHydrated] = useState<boolean>(false);
+  const manualSessionSetRef = useRef<boolean>(false);
+  const [currentUserSession, setCurrentUserSession] = useState<UserSession | null>(null);
+  const handleSetCurrentUserSession = useCallback((session: UserSession | null) => {
+    manualSessionSetRef.current = true;
+    setCurrentUserSession(session);
+  }, []);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
+  const [currentRole, setCurrentRole] = useState<UserRole>('buyer');
   const [currentMode, setCurrentMode] = useState<SourcingMode>('mode_2');
   const [activeTab, setActiveTab] = useState<string>('command_center');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -741,7 +741,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Re-validate session against the live backend identity database on startup so
   // user profile, role, orgName, and onboarding flags never drift across browsers/PCs.
   useEffect(() => {
-    if (process.env.NODE_ENV === 'test' || !hasValidToken) return;
+    const restored = authClient.getSessionUser();
+    const tokenPresent = !!authClient.getToken();
+    const isAuthenticated = tokenPresent && !!restored;
+    if (isAuthenticated && restored && !manualSessionSetRef.current) {
+      setCurrentUserSession(restored);
+      setCurrentRole(restored.role);
+      setIsLoggedIn(true);
+      setIsLoadingActiveBuyerAccount(restored.role === 'buyer');
+      setIsLoadingVendorCredits(restored.role === 'vendor');
+    }
+    setHasHydrated(true);
+
+    if (process.env.NODE_ENV === 'test' || !tokenPresent) return;
     let cancelled = false;
     void authClient.getSession().then((liveSession) => {
       if (cancelled) return;
@@ -810,11 +822,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [buyerVendors, setBuyerVendors] = useState<VendorEntry[]>(initialVendors);
   const [buyerAccounts, setBuyerAccounts] = useState<BuyerAccount[]>([]);
   const [activeBuyerAccount, setActiveBuyerAccount] = useState<BuyerAccount | null>(initialActiveBuyer);
-  // A restored buyer session fetches its account on mount, so it starts as loading. Without this the
-  // header showed an unknown credit balance for the frames before that request started.
-  const [isLoadingActiveBuyerAccount, setIsLoadingActiveBuyerAccount] = useState<boolean>(
-    hasValidToken && restoredSession?.role === 'buyer'
-  );
+  // A restored buyer session fetches its account after hydration, so it starts false
+  // on SSR and flips true during post-mount session restoration.
+  const [isLoadingActiveBuyerAccount, setIsLoadingActiveBuyerAccount] = useState<boolean>(false);
   const [selectedEmailForModal, setSelectedEmailForModal] = useState<StandardRFQEmailPayload | null>(null);
   const [emailModalOpen, setEmailModalOpen] = useState<boolean>(false);
 
@@ -860,11 +870,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [vendorFreeCreditsUsed, setVendorFreeCreditsUsed] = useState<number | null>(null);
   const [vendorIsUnlimited, setVendorIsUnlimited] = useState<boolean>(false);
   const [vendorUnlockedRfqIds, setVendorUnlockedRfqIds] = useState<string[]>([]);
-  // A restored vendor session fetches its balance on mount, so it starts as loading. Set again only
-  // while no balance has loaded in this session, so a refresh keeps the figure on screen.
-  const [isLoadingVendorCredits, setIsLoadingVendorCredits] = useState<boolean>(
-    hasValidToken && restoredSession?.role === 'vendor'
-  );
+  // A restored vendor session fetches its balance after hydration, so it starts false
+  // on SSR and flips true during post-mount session restoration.
+  const [isLoadingVendorCredits, setIsLoadingVendorCredits] = useState<boolean>(false);
 
   // Balances are copied from the server response. A failed read clears them to null, so the header
   // shows "not loaded" instead of the last figure or a plan default.
@@ -1765,7 +1773,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // In unit test environment without browser routing shell, hydrate test fixtures:
     if (process.env.NODE_ENV === 'test') {
       void dataLoadersRef.current.refreshFromDB();
-      if (currentRole === 'buyer') {
+      const restored = authClient.getSessionUser();
+      const resolvedTestRole = authClient.getToken() && restored ? restored.role : currentRole;
+      if (resolvedTestRole === 'buyer') {
         void dataLoadersRef.current.refreshActiveBuyerAccount();
       }
       void dataLoadersRef.current.refreshCategoryTaxonomy();
@@ -1777,6 +1787,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Sync state when session identity changes.
   useEffect(() => {
+    if (!hasHydrated) return;
     const loaders = dataLoadersRef.current;
     if (!isLoggedIn) {
       activeBuyerAccountRequestGenerationRef.current += 1;
@@ -1853,7 +1864,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       void loaders.refreshVendorCredits();
       void loaders.refreshAIFeed();
     }
-  }, [isLoggedIn, currentUserSession?.id, currentUserSession?.passwordChangeRequired, currentUserSession?.onboardingRequired, currentRole]);
+  }, [hasHydrated, isLoggedIn, currentUserSession?.id, currentUserSession?.passwordChangeRequired, currentUserSession?.onboardingRequired, currentRole]);
 
   // activeSubscription/remainingFreeRFQs used to be pure local state, defaulted
   // to free_trial/5 and never read back from anywhere real — a page refresh or
@@ -4313,9 +4324,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         currentRole,
         setCurrentRole,
         isLoggedIn,
+        hasHydrated,
         setIsLoggedIn,
         currentUserSession,
-        setCurrentUserSession,
+        setCurrentUserSession: handleSetCurrentUserSession,
         currentMode,
         setCurrentMode,
         activeTab,

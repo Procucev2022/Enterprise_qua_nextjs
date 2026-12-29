@@ -316,13 +316,13 @@ describe("QuotationForm Comprehensive Suite", () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByText(/Showing/)).toHaveTextContent("Showing 2 of 2 enquiries"),
+      expect(screen.getByText(/of 2 enquiries/i)).toHaveTextContent("Showing 2 of 2 enquiries"),
     );
     fireEvent.change(screen.getByRole("searchbox", { name: /Search enquiries/i }), {
       target: { value: "00501" },
     });
 
-    expect(screen.getByText(/Showing/)).toHaveTextContent("Showing 1 of 2 enquiries");
+    expect(screen.getByText(/of 2 enquiries/i)).toHaveTextContent("Showing 1 of 2 enquiries");
     expect(screen.getByText("Opportunity RFQ-2026-00501")).toBeInTheDocument();
     expect(screen.queryByText("Opportunity RFQ-2026-00421")).not.toBeInTheDocument();
 
@@ -332,7 +332,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("No matching enquiries")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Clear search and filters/i }));
-    expect(screen.getByText(/Showing/)).toHaveTextContent("Showing 2 of 2 enquiries");
+    expect(screen.getByText(/of 2 enquiries/i)).toHaveTextContent("Showing 2 of 2 enquiries");
   });
 
   test("View Details navigates to the vendor RFQ details route for the clicked row", async () => {
@@ -762,7 +762,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     // Amount per row and the running Total recompute live as rates are typed.
     expect(screen.getByText("2,000")).toBeInTheDocument(); // 1000 * qty 2
     expect(screen.getByText("800")).toBeInTheDocument(); // 200 * qty 4
-    expect(screen.getByText("2,800")).toBeInTheDocument(); // Total
+    expect(screen.getByText("₹2,800")).toBeInTheDocument(); // Total formatted with ₹
 
     // Standalone bottom Warranty/Lead Time inputs are removed for line-item RFQs
     expect(screen.queryByText(/^Warranty \(Years\)$/i)).not.toBeInTheDocument();
@@ -890,7 +890,7 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     const rateInput = screen.getByLabelText(/Rate for Business Laptops/i);
     fireEvent.change(rateInput, { target: { value: "50000" } });
-    expect(screen.getAllByText("5,00,000").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/5,00,000/).length).toBeGreaterThanOrEqual(2);
 
     // Default Single-Line Mode collects Lead Time (Days) and Warranty (Years) below the 7-column table
     expect(screen.queryByLabelText("Lead time for Business Laptops")).not.toBeInTheDocument();

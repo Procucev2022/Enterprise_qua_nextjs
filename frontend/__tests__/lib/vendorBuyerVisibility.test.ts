@@ -1,6 +1,8 @@
 import {
   VENDOR_BUYER_VISIBILITY_WINDOW_MS,
+  isBlindSourcingMode,
   isNonDraftSubmittedQuote,
+  isRfqAwardedToVendor,
   isVendorQuoteMatch,
   resolveVendorBuyerVisibility,
 } from '@/lib/vendorBuyerVisibility';
@@ -173,6 +175,66 @@ describe('vendorBuyerVisibility', () => {
       expect(result.firstSubmittedAtMs).toBe(0);
       expect(result.hasElapsed50h).toBe(false);
       expect(result.canViewBuyerDetails).toBe(true);
+    });
+
+    test('enforces Decision 1A: masks mode_2 and mode_3 pre-award across Open & Bid Submitted, exposes on award, preserves mode_0/mode_1', () => {
+      expect(isBlindSourcingMode('mode_2')).toBe(true);
+      expect(isBlindSourcingMode('mode_3')).toBe(true);
+      expect(isBlindSourcingMode('mode_0')).toBe(false);
+      expect(isBlindSourcingMode('mode_1')).toBe(false);
+
+      for (const blindMode of ['mode_2', 'mode_3']) {
+        const preAwardSubmitted = resolveVendorBuyerVisibility({
+          sourcingMode: blindMode,
+          isDirectBuyer: true,
+          isSubmittedOverride: true,
+          quotes: [{ submittedAt: new Date(BASE_NOW).toISOString() }],
+          nowMs: BASE_NOW,
+        });
+        expect(preAwardSubmitted.canViewBuyerDetails).toBe(false);
+        expect(preAwardSubmitted.isBuyerHidden).toBe(true);
+
+        const postAward = resolveVendorBuyerVisibility({
+          sourcingMode: blindMode,
+          isAwarded: true,
+          isSubmittedOverride: true,
+          nowMs: BASE_NOW,
+        });
+        expect(postAward.canViewBuyerDetails).toBe(true);
+        expect(postAward.isBuyerHidden).toBe(false);
+      }
+
+      expect(
+        resolveVendorBuyerVisibility({
+          sourcingMode: 'mode_1',
+          isDirectBuyer: true,
+          nowMs: BASE_NOW,
+        }).canViewBuyerDetails
+      ).toBe(true);
+
+      expect(
+        resolveVendorBuyerVisibility({
+          sourcingMode: 'mode_0',
+          isSubmittedOverride: true,
+          submittedAtOverride: new Date(BASE_NOW).toISOString(),
+          nowMs: BASE_NOW,
+        }).canViewBuyerDetails
+      ).toBe(true);
+    });
+  });
+
+  describe('isRfqAwardedToVendor', () => {
+    test('returns true when awardedVendorId matches vendorId or email', () => {
+      expect(isRfqAwardedToVendor({ awardedVendorId: 'V-1', vendorId: 'v-1' })).toBe(true);
+      expect(isRfqAwardedToVendor({ awardedVendorId: 'Me@Vendor.com', email: 'me@vendor.com' })).toBe(true);
+      expect(isRfqAwardedToVendor({ awardedVendorId: 'v-other', vendorId: 'v-1', email: 'me@vendor.com' })).toBe(false);
+    });
+
+    test('returns true when awardedVendor matches vendorName or quote.awarded is true', () => {
+      expect(isRfqAwardedToVendor({ awardedVendor: 'Acme Co', vendorName: 'acme co' })).toBe(true);
+      expect(isRfqAwardedToVendor({ quotes: [{ awarded: false }, { awarded: true }] })).toBe(true);
+      expect(isRfqAwardedToVendor({ awardedVendor: 'Other Co', vendorName: 'Acme Co', quotes: [{}] })).toBe(false);
+      expect(isRfqAwardedToVendor({})).toBe(false);
     });
   });
 });

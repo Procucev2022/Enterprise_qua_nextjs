@@ -248,7 +248,7 @@ describe('Buyer-Mapped Vendor Access & Unlimited Quotation in QuotationForm', ()
     });
 
     // Live computed Amount/Total (120000 * qty 2 = 2,40,000)
-    expect(screen.getAllByText('2,40,000').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/2,40,000/).length).toBeGreaterThanOrEqual(2);
 
     // Submit Quotation button in modal
     const modalButtons = screen.getAllByRole('button', { name: /Submit Quotation/i });

@@ -210,7 +210,7 @@ describe('Vendor Screens Comprehensive Suite', () => {
       await waitFor(() => expect(screen.getByText(/SKU-CRYO-900/i)).toBeInTheDocument());
 
       // Category filter dropdown
-      const categorySelect = screen.getByRole('combobox');
+      const categorySelect = screen.getAllByRole('combobox')[0];
       fireEvent.change(categorySelect, { target: { value: 'Valves' } });
       fireEvent.change(categorySelect, { target: { value: 'All' } });
 

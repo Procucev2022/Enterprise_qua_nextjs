@@ -136,7 +136,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     });
 
     // Change question remarks via reused ExpandableCellInput popover
-    const remarksInputs = screen.getAllByPlaceholderText(/Add remarks/i);
+    const remarksInputs = screen.getAllByPlaceholderText(/Add remark/i);
     if (remarksInputs.length > 0) {
       fireEvent.change(remarksInputs[0], { target: { value: 'Updated payment remarks for Net 60 compliance.' } });
     }
@@ -1015,7 +1015,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       await waitForFormLoaded();
 
       // Open reused ExpandableCellInput popover for M1-Q1 Remarks
-      const remarkInputs = screen.getAllByPlaceholderText('Add remarks...');
+      const remarkInputs = screen.getAllByPlaceholderText('Add remark...');
       fireEvent.click(remarkInputs[0]);
       const expandedTextarea = screen.getByRole('textbox', { name: 'JUSTIFICATION REMARKS (expanded)' });
       fireEvent.change(expandedTextarea, { target: { value: 'Line 1: Net 60\nLine 2: Signed addendum' } });

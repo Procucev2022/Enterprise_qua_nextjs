@@ -954,5 +954,21 @@ describe('Ticket and batch chaser schema contract', () => {
       expect(formatCurrencyAmount(25000)).toBe('25,000');
       expect(formatCurrencyAmount('invalid')).toBe('0');
     });
+
+    test('validates GSTIN / PAN / State cross-checks accurately', () => {
+      const { validateGstinPanState } = require('../src/config/validationSchemas');
+
+      expect(validateGstinPanState({ gstin: '', pan: 'AAMCP4349L', state: 'Karnataka' }).isValid).toBe(false);
+      expect(validateGstinPanState({ gstin: '99AAMCP4349L1ZO', pan: 'AAMCP4349L', state: 'Karnataka' }).isValid).toBe(false);
+      expect(validateGstinPanState({ gstin: '29AAMCP4349L1ZO', pan: '', state: 'Karnataka' }).isValid).toBe(false);
+      expect(validateGstinPanState({ gstin: '29AAMCP4349L1ZO', pan: 'ZZZZZ9999Z', state: 'Karnataka' }).isValid).toBe(false);
+      expect(validateGstinPanState({ gstin: '29AAMCP4349L1ZO', pan: 'AAMCP4349L', state: 'Andhra Pradesh' })).toEqual({
+        isValid: false,
+        error: expect.stringContaining('29 (Karnataka) does not match selected state Andhra Pradesh (37)'),
+      });
+      expect(validateGstinPanState({ gstin: '29AAMCP4349L1ZO', pan: 'AAMCP4349L', state: 'Karnataka' })).toEqual({
+        isValid: true,
+      });
+    });
   });
 });

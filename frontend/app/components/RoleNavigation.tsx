@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useApp } from '@/lib/store';
@@ -14,6 +14,7 @@ import type {
 } from '@/lib/types';
 import {
   Building2,
+  LayoutDashboard,
   SlidersHorizontal,
   Truck,
   Cpu,
@@ -41,6 +42,7 @@ import {
 /** Icon registry resolving pure-data icon keys from constants to components. */
 const SIDEBAR_ICONS: Record<SidebarIconKey, LucideIcon> = {
   Building2,
+  LayoutDashboard,
   SlidersHorizontal,
   Truck,
   Cpu,
@@ -79,6 +81,12 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
 
+  // Close off-canvas drawer after Next.js route completion rather than on <Link> click
+  // so Link navigation from qualification-form / item-catalogue is never cancelled.
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname]);
+
   const toggleSection = (groupName: string) => {
     setCollapsedSections((prev) => ({
       ...prev,
@@ -114,13 +122,14 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
     // The URL is the single source of truth for which module is
     // active, so deep links and browser back/forward stay in sync.
     const isActive = pathname === item.route;
+    const accessibleLabel =
+      role === 'vendor' || !item.screenTag ? item.label : `${item.screenTag}: ${item.label}`;
 
     return (
       <Link
         key={item.id}
         href={item.route}
-        onClick={() => setMobileOpen(false)}
-        aria-label={item.screenTag ? `${item.screenTag}: ${item.label}` : item.label}
+        aria-label={accessibleLabel}
         aria-current={isActive ? 'page' : undefined}
         title={item.description}
         className={`group w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border transition-all text-left ${

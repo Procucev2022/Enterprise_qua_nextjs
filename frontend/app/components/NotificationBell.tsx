@@ -195,6 +195,7 @@ export default function NotificationBell() {
   return (
     <div className="relative" ref={containerRef}>
       <button
+        type="button"
         onClick={toggle}
         className="relative p-2 rounded-xl bg-slate-100 dark:bg-gray-800/70 border border-slate-300 dark:border-gray-700 hover:bg-slate-200 dark:hover:bg-gray-700 text-slate-700 dark:text-gray-300 transition-all shadow-sm"
         aria-label={bellLabel}

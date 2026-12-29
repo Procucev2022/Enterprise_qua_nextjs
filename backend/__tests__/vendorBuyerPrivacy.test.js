@@ -35,7 +35,7 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     buyerContact: '+91 98111 22233',
     buyerPhone: '+91 98111 22233',
     status: 'Quotes Pending',
-    sourcingMode: 'mode_2',
+    sourcingMode: 'mode_0',
     budget: 500000,
     extractedEntities: [
       { itemName: 'Centrifugal Pump 150 m3/hr', quantity: 2, unit: 'Nos', minorCategory: 'Centrifugal Pumps' },
@@ -200,5 +200,67 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(singleRes.status).toBe(200);
     expect(singleRes.body.data.buyerDetailsHidden).toBe(false);
     expect(singleRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
+  });
+
+  test('mode_2 and mode_3 mask BOTH buyer name and email pre-award across Open and Bid Submitted, revealing only after formal award', async () => {
+    for (const blindMode of ['mode_2', 'mode_3']) {
+      storeService.rfqs[0] = {
+        ...JSON.parse(JSON.stringify(sampleRfq)),
+        sourcingMode: blindMode,
+        isPublic: blindMode === 'mode_3',
+        quotes: [],
+      };
+
+      const openRes = await request(app)
+        .get(`/api/rfqs/${sampleRfq.id}`)
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(openRes.status).toBe(200);
+      expect(openRes.body.data.buyerDetailsHidden).toBe(true);
+      expect(openRes.body.data.buyerName).toBe('');
+      expect(openRes.body.data.buyerCompany).toBe('');
+      expect(openRes.body.data.buyerEmail).toBe('');
+
+      // Bid Submitted pre-award remains masked in mode_2 and mode_3
+      storeService.rfqs[0].quotes = [
+        {
+          vendorId: vendorRecord.id,
+          vendorName: vendorRecord.name,
+          vendorEmail: vendorRecord.email,
+          status: 'submitted',
+          unitPrice: 240000,
+          totalPrice: 480000,
+          submittedAt: new Date().toISOString(),
+        },
+      ];
+      const bidRes = await request(app)
+        .get(`/api/rfqs/${sampleRfq.id}`)
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(bidRes.status).toBe(200);
+      expect(bidRes.body.data.buyerDetailsHidden).toBe(true);
+      expect(bidRes.body.data.buyerName).toBe('');
+      expect(bidRes.body.data.buyerCompany).toBe('');
+      expect(bidRes.body.data.buyerEmail).toBe('');
+
+      // Formal award via quote.awarded=true OR awardedVendor name match reveals buyer identity
+      storeService.rfqs[0].awardedVendorId = undefined;
+      storeService.rfqs[0].awardedVendor = vendorRecord.name;
+      const awardNameRes = await request(app)
+        .get(`/api/rfqs/${sampleRfq.id}`)
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(awardNameRes.status).toBe(200);
+      expect(awardNameRes.body.data.buyerDetailsHidden).toBe(false);
+
+      // Formal award via awardedVendorId reveals buyer identity
+      storeService.rfqs[0].awardedVendor = undefined;
+      storeService.rfqs[0].awardedVendorId = vendorRecord.id;
+      storeService.rfqs[0].status = 'PO Generated';
+      const awardRes = await request(app)
+        .get(`/api/rfqs/${sampleRfq.id}`)
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(awardRes.status).toBe(200);
+      expect(awardRes.body.data.buyerDetailsHidden).toBe(false);
+      expect(awardRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
+      expect(awardRes.body.data.buyerEmail).toBe(sampleRfq.buyerEmail);
+    }
   });
 });
