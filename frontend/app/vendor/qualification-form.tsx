@@ -60,7 +60,7 @@ import {
 
 interface VendorQualificationFormProps {
   onBack: () => void;
-  onSuccess: (evaluationRecord: VendorEvaluationRecord) => void;
+  onSuccess?: (evaluationRecord: VendorEvaluationRecord) => void;
 }
 
 interface QuestionFormState {
@@ -458,7 +458,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     };
   }, []);
   const [isLoadingEvaluation, setIsLoadingEvaluation] = useState<boolean>(Boolean(currentUserSession?.email));
-  const fetchLatestEvaluation = React.useCallback(async (isCancelled: () => boolean = () => false) => {
+  const fetchLatestEvaluation = React.useCallback(async (isCancelled: () => boolean = () => false, options?: { replace?: boolean }) => {
     const email = currentUserSession?.email;
     if (!email) {
       if (isMountedRef.current) setIsLoadingEvaluation(false);
@@ -492,13 +492,36 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         overallScore: Number(latest.overallScore) || 0,
         status: latest.status,
       });
+      const excludedRefSet = new Set(latest.excluded_ref_ids || []);
+      const retainedRefSet = Array.isArray(latest.retained_ref_ids) ? new Set(latest.retained_ref_ids) : null;
       if (latest.evidenceRun) {
-        const hydratedCriteria = latest.evidenceRun.criteria_results || latest.evidenceRun.evidence || [];
+        const rawHydratedCriteria = latest.evidenceRun.criteria_results || latest.evidenceRun.evidence || [];
+        const hydratedCriteria = rawHydratedCriteria.map((c) => {
+          const isExcluded = excludedRefSet.has(c.ref_id) || (retainedRefSet !== null && !retainedRefSet.has(c.ref_id));
+          if (!isExcluded) return c;
+          return {
+            ...c,
+            raw_score: null,
+            effective_score: 0,
+            weighted_score: 0,
+            match_status: 'NOT_FOUND' as const,
+            document_id: null,
+            filename: null,
+            evidence_quote: null,
+            quote_verified: false,
+            storage_available: false,
+            reasoning: '',
+            is_contradiction: false,
+            override: null,
+          };
+        });
         const normalizedHydratedRun: EvaluationAnalysisRun = {
           ...latest.evidenceRun,
           criteria_results: hydratedCriteria,
         };
-        setAnalysisRun((prev) => prev || normalizedHydratedRun);
+        setAnalysisRun((prev) => (options?.replace ? normalizedHydratedRun : prev || normalizedHydratedRun));
+      } else if (options?.replace) {
+        setAnalysisRun(null);
       }
       if (latest.criterionReviews && typeof latest.criterionReviews === 'object') {
         setCriterionReviews(latest.criterionReviews);
@@ -524,6 +547,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           }
         }
         setCriterionReviews(derived);
+      } else if (options?.replace) {
+        setCriterionReviews({});
       }
 
       if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
@@ -533,7 +558,9 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         const activeRunFilenames = new Set(
           [
             ...(latest.evidenceRun?.uploaded_documents || []).map((d) => d.filename),
-            ...hydratedCriteria.map((c) => c.filename),
+            ...hydratedCriteria
+              .filter((c) => !excludedRefSet.has(c.ref_id) && (retainedRefSet === null || retainedRefSet.has(c.ref_id)))
+              .map((c) => c.filename),
           ].filter(Boolean) as string[]
         );
         const docsByCriteria = new Map(
@@ -545,7 +572,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             const saved = byRef.get(refId);
             const ev = criteriaByRef.get(refId);
             if (!saved && !ev) continue;
-            const candidateName = saved?.attachmentName || docsByCriteria.get(current.criteria) || ev?.filename || '';
+            const isExcluded = excludedRefSet.has(refId) || (retainedRefSet !== null && !retainedRefSet.has(refId));
+            // Never fall back to stale evidenceRun filename when the submitted breakdown recorded an empty attachmentName
+            const candidateName = isExcluded
+              ? ''
+              : saved !== undefined
+              ? saved.attachmentName || ''
+              : docsByCriteria.get(current.criteria) || ev?.filename || '';
             const activeAttachmentName =
               candidateName && activeRunFilenames.has(candidateName) ? candidateName : '';
             const resolvedScore = resolveLegacyAdvanceOptionScore(
@@ -1415,26 +1448,111 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const isCriterionVerified = isCriterionResultVerified;
 
   const liveAnalysisRun = React.useMemo<EvaluationAnalysisRun | null>(() => {
-    if (!analysisRun) return null;
-    const rawItems = analysisRun.criteria_results || analysisRun.evidence || [];
-    if (rawItems.length === 0) return analysisRun;
+    const reviewEntriesWithOverride = Object.values(criterionReviews).filter(
+      (r) =>
+        r &&
+        r.manual_override_raw_score !== null &&
+        r.manual_override_raw_score !== undefined &&
+        Number.isFinite(Number(r.manual_override_raw_score))
+    );
+    const hasReviewOverrides = reviewEntriesWithOverride.length > 0;
+    if (!analysisRun && !hasReviewOverrides) return null;
+
+    const baseItems: CriterionEvidenceResult[] = analysisRun
+      ? analysisRun.criteria_results || analysisRun.evidence || []
+      : [];
+    const seenRefs = new Set(baseItems.map((i) => i.ref_id));
+    const mergedSourceItems: CriterionEvidenceResult[] = [...baseItems];
+    if (hasReviewOverrides) {
+      for (const rev of reviewEntriesWithOverride) {
+        if (seenRefs.has(rev.ref_id)) continue;
+        const q = qState[rev.ref_id];
+        const rawVal = Number(rev.manual_override_raw_score);
+        const maxW = q?.maxWeight ?? 0;
+        const weightedVal =
+          rev.manual_override_weighted_score !== null &&
+          rev.manual_override_weighted_score !== undefined &&
+          Number.isFinite(Number(rev.manual_override_weighted_score))
+            ? Number(rev.manual_override_weighted_score)
+            : maxW > 0
+            ? Math.round((rawVal / 5) * maxW * 100) / 100
+            : 0;
+        mergedSourceItems.push({
+          ref_id: rev.ref_id,
+          module: q?.pillarId || 'M1',
+          parameter: q?.criteria || rev.ref_id,
+          max_weight: maxW,
+          raw_score: rawVal,
+          effective_score: rawVal,
+          weighted_score: weightedVal,
+          selected_option: null,
+          extracted_value: null,
+          match_status: 'VERIFIED_MATCH',
+          confidence: 'HIGH',
+          doc_authority: null,
+          document_id: null,
+          filename: null,
+          unit_type: null,
+          unit_ref: null,
+          evidence_quote: null,
+          quote_verified: false,
+          expiry_date: null,
+          conflict_notes: null,
+          reasoning: rev.reviewer_note || 'Approved by reviewer',
+          self_claimed_score: q?.score ?? null,
+          is_contradiction: false,
+          override: {
+            overridden_score: rawVal,
+            overridden_by: rev.reviewed_by_name || rev.reviewed_by_role || 'reviewer',
+            override_reason: rev.reviewer_note || 'Approved by reviewer',
+            overridden_at: rev.reviewed_at || '',
+          },
+        });
+      }
+    }
+
+    if (mergedSourceItems.length === 0) return analysisRun;
     let totalWeighted = 0;
     let matchedMaxWeight = 0;
     let matchedWeighted = 0;
     let contradictionCount = 0;
 
-    const updatedItems = rawItems.map((item) => {
+    const updatedItems = mergedSourceItems.map((item) => {
       const q = qState[item.ref_id];
       const maxWeight = q?.maxWeight ?? item.max_weight ?? 0;
-      const hasOverride = Boolean(item.override);
+      const rev = criterionReviews[item.ref_id];
+      const hasReviewOverride = Boolean(
+        rev &&
+          rev.manual_override_raw_score !== null &&
+          rev.manual_override_raw_score !== undefined &&
+          Number.isFinite(Number(rev.manual_override_raw_score))
+      );
+      const effectiveOverride = hasReviewOverride
+        ? {
+            overridden_score: Number(rev.manual_override_raw_score),
+            overridden_by: rev.reviewed_by_name || rev.reviewed_by_role || 'reviewer',
+            override_reason: rev.reviewer_note || 'Approved by reviewer',
+            overridden_at: rev.reviewed_at || '',
+          }
+        : item.override || null;
+      const hasOverride = Boolean(effectiveOverride);
       const hasLinkedEvidence = Boolean(hasOverride || q?.attachmentName || item.filename || item.document_id);
-      const verified = hasLinkedEvidence && isCriterionResultVerified(item);
+      const verified = hasOverride || (hasLinkedEvidence && isCriterionResultVerified(item));
       const selfClaimed = q ? q.score : item.self_claimed_score;
       const evidenceRaw = item.evidence_raw_score ?? item.raw_score;
+      const overrideWeighted =
+        hasReviewOverride &&
+        rev.manual_override_weighted_score !== null &&
+        rev.manual_override_weighted_score !== undefined &&
+        Number.isFinite(Number(rev.manual_override_weighted_score))
+          ? Number(rev.manual_override_weighted_score)
+          : hasOverride && effectiveOverride && maxWeight > 0
+          ? Math.round((effectiveOverride.overridden_score / 5) * maxWeight * 100) / 100
+          : item.weighted_score;
       const capped = verified
         ? computeCappedCriterionScore({
-            evidenceRawScore: hasOverride ? item.override?.overridden_score : evidenceRaw,
-            weightedScore: item.weighted_score,
+            evidenceRawScore: hasOverride && effectiveOverride ? effectiveOverride.overridden_score : evidenceRaw,
+            weightedScore: overrideWeighted,
             maxWeight,
             selfClaimedScore: selfClaimed,
             hasOverride,
@@ -1444,15 +1562,16 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       const effectiveMatchStatus =
         !hasLinkedEvidence && item.match_status === 'VERIFIED_MATCH' ? ('NOT_FOUND' as const) : item.match_status;
       const isContra = Boolean(
-        (!verified &&
-          item.is_contradiction &&
-          (item.self_claimed_score === undefined ||
-            item.self_claimed_score === null ||
-            item.self_claimed_score === selfClaimed)) ||
-          (selfClaimed !== null &&
-            selfClaimed !== undefined &&
-            ((typeof evidenceRaw === 'number' && hasLinkedEvidence && selfClaimed !== evidenceRaw) ||
-              (selfClaimed > 0 && (!hasLinkedEvidence || (evidenceRaw === null && ZERO_SCORE_STATUSES.includes(effectiveMatchStatus))))))
+        !hasOverride &&
+          ((!verified &&
+            item.is_contradiction &&
+            (item.self_claimed_score === undefined ||
+              item.self_claimed_score === null ||
+              item.self_claimed_score === selfClaimed)) ||
+            (selfClaimed !== null &&
+              selfClaimed !== undefined &&
+              ((typeof evidenceRaw === 'number' && hasLinkedEvidence && selfClaimed !== evidenceRaw) ||
+                (selfClaimed > 0 && (!hasLinkedEvidence || (evidenceRaw === null && ZERO_SCORE_STATUSES.includes(effectiveMatchStatus)))))))
       );
       if (isContra) contradictionCount += 1;
       if (verified) {
@@ -1462,6 +1581,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       }
       return {
         ...item,
+        override: effectiveOverride,
         match_status: effectiveMatchStatus,
         max_weight: maxWeight > 0 ? maxWeight : item.max_weight,
         evidence_raw_score: hasOverride ? item.evidence_raw_score : (verified ? evidenceRaw : null),
@@ -1480,6 +1600,33 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         ? Math.round(((matchedWeighted / matchedMaxWeight) * 100 + Number.EPSILON) * 10) / 10
         : null;
 
+    if (!analysisRun) {
+      const verifiedCount = updatedItems.filter((c) => isCriterionResultVerified(c)).length;
+      return {
+        run_id: `reviewed-${existingEvalId || 'eval'}`,
+        rubric_version: 'v1.0',
+        prompt_version: 'v1.0',
+        model_id: 'manual-review',
+        threshold_config_version: 'v1.0',
+        identity_status: 'NOT_FOUND_IN_DOC',
+        verified_overall_score: verifiedOverall,
+        indicator_score_found_only: foundOnly,
+        evidence_coverage_pct: Math.round((verifiedCount / 24) * 10000) / 100,
+        status:
+          verifiedOverall >= 80
+            ? 'PREFERRED ENTERPRISE SUPPLIER'
+            : verifiedOverall >= 65
+            ? 'CONDITIONAL / UNDER REVIEW'
+            : 'DISQUALIFIED SUPPLIER',
+        contradiction_count: contradictionCount,
+        conflict_count: 0,
+        security_flags: [],
+        manual_review_required: false,
+        criteria_results: updatedItems,
+        evidence: updatedItems,
+      };
+    }
+
     return {
       ...analysisRun,
       criteria_results: updatedItems,
@@ -1488,7 +1635,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       indicator_score_found_only: foundOnly,
       contradiction_count: contradictionCount,
     };
-  }, [analysisRun, qState]);
+  }, [analysisRun, qState, criterionReviews, existingEvalId]);
 
   const getCriterionEvidence = (refId: string) =>
     liveAnalysisRun?.criteria_results?.find((c) => c.ref_id === refId);
@@ -1535,7 +1682,24 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     // Do not block submission because of missing documents or unanswered optional fields.
     setSubmitting(true);
 
-    const questionItems: QuestionEvaluationItem[] = Object.values(qState).map((q) => ({
+    const allQuestions = Object.values(qState);
+    const retainedRefIds = allQuestions.filter((q) => Boolean(q.attachmentName)).map((q) => q.refId);
+    const removedRefIds = allQuestions.filter((q) => !q.attachmentName).map((q) => q.refId);
+    const hasRetainedAttachments = retainedRefIds.length > 0;
+    const retainedRunIdsFromRows = Array.from(
+      new Set(retainedRefIds.map((rid) => rowRunIdRef.current[rid]).filter(Boolean))
+    );
+    const activeRunIds = !hasRetainedAttachments
+      ? []
+      : retainedRunIdsFromRows.length > 0
+      ? retainedRunIdsFromRows
+      : scannedRunIds.length > 0
+      ? scannedRunIds
+      : analysisRun?.run_id && !analysisRun.run_id.startsWith('reviewed-')
+      ? [analysisRun.run_id]
+      : [];
+
+    const questionItems: QuestionEvaluationItem[] = allQuestions.map((q) => ({
       refId: q.refId,
       pillarId: q.pillarId,
       pillarName: q.pillarName,
@@ -1548,15 +1712,17 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       vendor_remarks: q.remarks || '',
     }));
 
+    const newEvalId = `eval-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const submittedAt = new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
     const record: VendorEvaluationRecord = {
-      id: existingEvalId || `eval-${Date.now()}`,
+      id: newEvalId,
       vendorId: myVendorRecord?.id || '',
       vendorName: myVendorRecord?.name || currentUserSession?.orgName || currentUserSession?.name || 'Vendor',
       contactPerson: myVendorRecord?.contactPerson || currentUserSession?.name || '',
       email: currentUserSession?.email || myVendorRecord?.email || '',
       phone: myVendorRecord?.phone || '',
       category: myVendorRecord?.majorCategory || '',
-      submissionDate: new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC',
+      submissionDate: submittedAt,
       status: currentStatus,
       overallScore: totalScorePercent,
       systemAction: SELF_ASSESSMENT_SYSTEM_ACTION,
@@ -1568,7 +1734,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         financial: { score: getPillarTotal('M5').avg, maxScore: 5, weight: 10, weightedScore: getPillarTotal('M5').weighted, remarks: qState['M5-Q1']?.remarks || '' },
         governance: { score: getPillarTotal('M6').avg, maxScore: 5, weight: 10, weightedScore: getPillarTotal('M6').weighted, remarks: qState['M6-Q1']?.remarks || '' },
       },
-      documents: Object.values(qState)
+      documents: allQuestions
         .filter((q) => Boolean(q.attachmentName))
         .map((q) => ({
           id: `doc-${q.refId}`,
@@ -1579,10 +1745,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           status: 'Pending Review' as const,
         })),
       questionBreakdown: questionItems,
-      ...(scannedRunIds.length > 0
-        ? { run_id: scannedRunIds[scannedRunIds.length - 1], run_ids: scannedRunIds }
-        : analysisRun?.run_id
-        ? { run_id: analysisRun.run_id }
+      retained_ref_ids: retainedRefIds,
+      removed_ref_ids: removedRefIds,
+      ...(existingEvalId ? { previous_evaluation_id: existingEvalId } : {}),
+      ...(activeRunIds.length > 0
+        ? { run_id: activeRunIds[activeRunIds.length - 1], run_ids: activeRunIds }
         : {}),
     };
     // Preserve backward compatibility with POST /api/evaluations non-empty document gate
@@ -1601,9 +1768,16 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     // that call confirms the save. The server stores the record as sent and does not
     // dispatch RFQs, so no dispatch is reported here.
     let submitErrorMessage = 'Could not save your qualification evaluation. Please try again.';
-    const saved = await addVendorEvaluation(record, (msg) => {
-      if (msg) submitErrorMessage = msg;
-    });
+    let savedRecordFromServer: VendorEvaluationRecord | null = null;
+    const saved = await addVendorEvaluation(
+      record,
+      (msg) => {
+        if (msg) submitErrorMessage = msg;
+      },
+      (savedRec) => {
+        savedRecordFromServer = savedRec;
+      }
+    );
     setSubmitting(false);
     if (!saved) {
       showToast(
@@ -1614,35 +1788,82 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       return;
     }
 
+    const finalRecord: VendorEvaluationRecord = savedRecordFromServer || record;
+    const nextEvalId = finalRecord.id || record.id;
+    const nextSubmissionDate = finalRecord.submissionDate || record.submissionDate;
+    const nextVerifiedScore =
+      typeof finalRecord.overallScore === 'number' && Number.isFinite(finalRecord.overallScore)
+        ? finalRecord.overallScore
+        : 0;
+    const nextEvidenceRun: EvaluationAnalysisRun | null =
+      finalRecord.evidenceRun
+        ? {
+            ...finalRecord.evidenceRun,
+            criteria_results: finalRecord.evidenceRun.criteria_results || finalRecord.evidenceRun.evidence || [],
+          }
+        : null;
+    const nextReviews: Record<string, CriterionReviewRecord> =
+      finalRecord.criterionReviews && typeof finalRecord.criterionReviews === 'object'
+        ? finalRecord.criterionReviews
+        : {};
+
+    // Clear all previous submission/draft transient state and replace strictly with the new submission snapshot
+    for (const rid of Object.keys(rowScanSeqRef.current)) {
+      rowScanSeqRef.current[rid] = (rowScanSeqRef.current[rid] || 0) + 1;
+    }
+    topScanSeqRef.current += 1;
+    rowRunIdRef.current = {};
+    localPreviewUrlsRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore revoke errors during cleanup
+      }
+    });
+    localPreviewUrlsRef.current.clear();
+    setUploadedFiles([]);
+    setRowScanState({});
+    setScannedRunIds([]);
+    setLowMatchRefs({});
+    dismissLowMatchNote();
+    setAnalysisError(null);
+    setConfirmingReset(false);
+    setDraftRescannedRefs([]);
+    setManualReviewAttempts({});
+    if (manualReviewScopeKey) {
+      writeManualReviewAttempts(manualReviewScopeKey, {});
+    }
+
     addAuditLog(
-      `Mode 3 Vendor Qualification Survey submitted by ${record.vendorName}. Score: ${totalScorePercent}% (${currentStatus})`
+      `Mode 3 Vendor Qualification Survey submitted by ${record.vendorName}. Self-selection: ${totalScorePercent}%, Verified: ${nextVerifiedScore}%`
     );
 
     void addFeedItem(
-      `Mode 3 Qualification Score: ${totalScorePercent}%`,
-      `${record.vendorName} scored ${totalScorePercent}% in Mode 3 AI Evaluation. Status: ${currentStatus}.`,
+      `Mode 3 Qualification Submitted (${nextVerifiedScore}%)`,
+      `${record.vendorName} submitted a 360° evaluation. Once verified, the score will be updated.`,
       'scoring',
       undefined,
       record.vendorName
     );
 
     setVendorSelfEvaluationCompleted(true);
-    setVendorSelfEvaluationScore(totalScorePercent);
-    setExistingEvalId(record.id);
-    setDraftRescannedRefs([]);
+    setVendorSelfEvaluationScore(nextVerifiedScore);
+    setExistingEvalId(nextEvalId);
     setPreviousSubmission({
-      submissionDate: record.submissionDate,
-      overallScore: totalScorePercent,
-      status: currentStatus,
+      submissionDate: nextSubmissionDate,
+      overallScore: nextVerifiedScore,
+      status: finalRecord.status || record.status,
     });
-    setEvaluationResult(record);
-    void fetchLatestEvaluation();
-    onSuccess(record);
+    setCriterionReviews(nextReviews);
+    setAnalysisRun(nextEvidenceRun);
+    setEvaluationResult(finalRecord);
+    setShowDetailedReportModal(true);
+    onSuccess?.(finalRecord);
 
     showToast(
-      `AI Evaluation Complete (${totalScorePercent}%)`,
-      `Your evaluation was saved. Status: ${currentStatus}.`,
-      totalScorePercent >= 80 ? 'success' : 'warning'
+      'Evaluation Submitted',
+      'Once your data has been verified, your score will be updated.',
+      'success'
     );
   };
 
@@ -1697,18 +1918,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         </button>
       </div>
 
-      {/* Previously Submitted Notice */}
-      {previousSubmission && (
-        <div className="px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
-          <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span className="min-w-0">
-            <strong>Previously Submitted Evaluation:</strong> Score <strong>{previousSubmission.overallScore}%</strong> ({previousSubmission.status})
-            {previousSubmission.submissionDate ? ` on ${formatIndianDateTime(previousSubmission.submissionDate)}` : ''}. You can review, update your responses, and resubmit.
-          </span>
-        </div>
-      )}
-
-      {/* Compact Executive Score Bar — Verified Score primary, Self-Claim secondary */}
+      {/* Compact Executive Score Bar — Verified Score primary, Self-Claim secondary, submission timestamp */}
       <div className="px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-gray-950 text-white shadow-md border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-blue-600/30 border border-blue-400/40 text-blue-300 font-black text-[11px] flex items-center justify-center shrink-0 shadow-inner">
@@ -1722,28 +1932,38 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         </div>
 
         <div className="flex items-center gap-3 shrink-0 self-end md:self-auto">
-          <div className="text-right flex items-center gap-2.5">
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">
-                Verified Score:
-              </span>
+          <div className="text-right flex flex-col items-end">
+            <div className="flex items-center gap-2.5">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">
+                  Verified Score:
+                </span>
+                <span
+                  data-testid="banner-verified-score"
+                  className={`text-lg font-black mono ${
+                    verifiedScorePercent >= 80
+                      ? 'text-emerald-400'
+                      : 'text-amber-400'
+                  }`}
+                >
+                  {verifiedScorePercent}%
+                </span>
+              </div>
               <span
-                data-testid="banner-verified-score"
-                className={`text-lg font-black mono ${
-                  verifiedScorePercent >= 80
-                    ? 'text-emerald-400'
-                    : 'text-amber-400'
-                }`}
+                data-testid="banner-self-claim-score"
+                className="text-[11px] text-slate-400 font-medium whitespace-nowrap"
               >
-                {verifiedScorePercent}%
+                {EVALUATION_UI_LABELS.yourSelection(totalScorePercent)}
               </span>
             </div>
-            <span
-              data-testid="banner-self-claim-score"
-              className="text-[11px] text-slate-400 font-medium whitespace-nowrap"
-            >
-              {EVALUATION_UI_LABELS.yourSelection(totalScorePercent)}
-            </span>
+            {previousSubmission?.submissionDate && (
+              <span
+                data-testid="banner-submission-timestamp"
+                className="text-[10px] text-slate-400 font-medium whitespace-nowrap leading-tight"
+              >
+                {formatIndianDateTime(previousSubmission.submissionDate)}
+              </span>
+            )}
           </div>
 
           <button
@@ -2447,13 +2667,25 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <div>
                 <span className="text-[10px] text-slate-400 uppercase font-bold block">Vendor Organization</span>
                 <span className="text-base font-extrabold text-white">{vendorName}</span>
-                <span className="block text-xs text-blue-300 font-semibold mt-0.5">{currentStatus}</span>
+                {previousSubmission?.submissionDate && (
+                  <span className="block text-[11px] text-slate-300 font-medium mt-0.5">
+                    {formatIndianDateTime(previousSubmission.submissionDate)}
+                  </span>
+                )}
               </div>
               <div className="text-right">
                 <span className="text-[10px] text-slate-400 uppercase font-bold block">Verified Score</span>
                 <span className="text-3xl font-black text-emerald-400 mono">{verifiedScorePercent}%</span>
                 <span className="block text-[10px] text-slate-400 mt-0.5">{EVALUATION_UI_LABELS.yourSelection(totalScorePercent)}</span>
               </div>
+            </div>
+
+            <div
+              data-testid="detailed-report-verification-notice"
+              className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/70 text-xs font-semibold text-blue-900 dark:text-blue-200 flex items-center gap-2"
+            >
+              <Clock size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>Once your data has been verified, your score will be updated.</span>
             </div>
 
             <div className="space-y-2">
@@ -2482,39 +2714,92 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               </div>
             </div>
 
-            {Object.values(criterionReviews).some((r) => r.remark_status === 'APPROVED' || r.remark_status === 'REJECTED') && (
-              <div className="space-y-2" data-testid="detailed-report-reviews">
-                <h4 className="text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider">Reviewer Decisions</h4>
-                <div className="space-y-1.5">
-                  {Object.values(criterionReviews)
-                    .filter((r) => r.remark_status === 'APPROVED' || r.remark_status === 'REJECTED')
-                    .map((r) => (
-                      <div
-                        key={r.ref_id}
-                        className="p-2.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-850/50 text-xs flex flex-col gap-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono font-bold text-blue-700 dark:text-blue-300">{r.ref_id}</span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              r.remark_status === 'APPROVED'
-                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                            }`}
-                          >
-                            {r.remark_status === 'APPROVED' ? 'Approved' : 'Rejected'}
-                          </span>
-                        </div>
-                        {r.reviewer_note && (
-                          <div className="text-[11px] text-slate-600 dark:text-gray-300">
-                            Reviewer note: {r.reviewer_note}
+            {(() => {
+              const remarkEntries = Object.values(qState)
+                .map((q) => {
+                  const rev = criterionReviews[q.refId];
+                  const vendorRemark = (q.remarks || rev?.vendor_remarks || '').trim();
+                  const reviewerNote = (rev?.reviewer_note || '').trim();
+                  const rawStatus = rev?.remark_status;
+                  const statusLabel =
+                    rawStatus === 'APPROVED'
+                      ? 'Approved'
+                      : rawStatus === 'REJECTED'
+                      ? 'Rejected'
+                      : vendorRemark || rawStatus === 'PENDING_REVIEW'
+                      ? 'Pending'
+                      : null;
+                  if (!vendorRemark && !reviewerNote && !statusLabel) return null;
+                  const ev = getCriterionEvidence(q.refId);
+                  const hasScore = Boolean(ev && (ev.override || isCriterionVerified(ev)));
+                  const scoreVal = hasScore && ev ? Number(ev.weighted_score || 0) : 0;
+                  return {
+                    refId: q.refId,
+                    criteria: q.criteria,
+                    vendorRemark,
+                    reviewerNote,
+                    statusLabel,
+                    scoreVal,
+                    maxWeight: q.maxWeight,
+                  };
+                })
+                .filter((x): x is NonNullable<typeof x> => x !== null);
+
+              return (
+                <div className="space-y-2" data-testid="detailed-report-reviews">
+                  <h4 className="text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider">Remarks</h4>
+                  {remarkEntries.length === 0 ? (
+                    <div className="p-3 rounded-lg border border-dashed border-slate-200 dark:border-gray-800 text-xs text-slate-500 dark:text-gray-400">
+                      No remarks added for this submission.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {remarkEntries.map((entry) => (
+                        <div
+                          key={entry.refId}
+                          className="p-2.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-850/50 text-xs flex flex-col gap-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono font-bold text-blue-700 dark:text-blue-300 shrink-0">{entry.refId}</span>
+                              <span className="font-semibold text-slate-800 dark:text-gray-200 truncate">{entry.criteria}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono text-[10px] font-bold text-slate-600 dark:text-gray-300">
+                                {entry.scoreVal.toFixed(2)} / {entry.maxWeight.toFixed(2)} pts
+                              </span>
+                              {entry.statusLabel && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                    entry.statusLabel === 'Approved'
+                                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : entry.statusLabel === 'Rejected'
+                                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {entry.statusLabel}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        )}
-                      </div>
-                    ))}
+                          {entry.vendorRemark && (
+                            <div className="text-[11px] text-slate-700 dark:text-gray-200 italic break-words">
+                              &ldquo;{entry.vendorRemark}&rdquo;
+                            </div>
+                          )}
+                          {entry.reviewerNote && (
+                            <div className="text-[11px] text-slate-600 dark:text-gray-300 break-words">
+                              Reviewer note: {entry.reviewerNote}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-gray-800">
               <button

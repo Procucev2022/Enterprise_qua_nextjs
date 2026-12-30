@@ -1264,6 +1264,10 @@ export interface VendorEvaluationRecord {
   promptVersion?: string | null;
   run_id?: string;
   run_ids?: string[];
+  retained_ref_ids?: string[];
+  removed_ref_ids?: string[];
+  excluded_ref_ids?: string[];
+  previous_evaluation_id?: string;
 }
 
 /** Server-enforced monthly vendor evaluation quota & subscription entitlement. */
