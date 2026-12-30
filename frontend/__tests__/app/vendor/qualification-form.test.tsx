@@ -3283,4 +3283,541 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       global.fetch = origFetch;
     }
   });
+
+  it('tracks 3 NEEDS_MANUAL_REVIEW attempts across replace/delete, resets on VERIFIED_MATCH, and flips to Category Manager handoff on submit', async () => {
+    window.localStorage.clear();
+    const origFetch = global.fetch;
+    let scanMode: 'manual' | 'verified' = 'manual';
+    let scanCounter = 0;
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/analyze-documents')) {
+        scanCounter += 1;
+        const isManual = scanMode === 'manual';
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: `run_att_${scanCounter}`,
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: isManual ? 'NOT_FOUND_IN_DOC' : 'MATCHED',
+              verified_overall_score: isManual ? 0 : 6.25,
+              indicator_score_found_only: isManual ? null : 100,
+              evidence_coverage_pct: isManual ? 0 : 4.17,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: isManual,
+              criteria_results: [
+                {
+                  ref_id: 'M1-Q1',
+                  module: 'M1',
+                  parameter: 'Commercial Payment Terms',
+                  max_weight: 6.25,
+                  raw_score: isManual ? null : 5,
+                  weighted_score: isManual ? 0 : 6.25,
+                  match_status: isManual ? 'NEEDS_MANUAL_REVIEW' : 'VERIFIED_MATCH',
+                  confidence: isManual ? 'LOW' : 'HIGH',
+                  document_id: `doc_att_${scanCounter}`,
+                  filename: `terms_${scanCounter}.pdf`,
+                  reasoning: isManual ? 'Unclear scan quality.' : 'Verified Net 60.',
+                  is_contradiction: false,
+                },
+              ],
+              uploaded_documents: [
+                {
+                  document_id: `doc_att_${scanCounter}`,
+                  filename: `terms_${scanCounter}.pdf`,
+                  mime_type: 'application/pdf',
+                  size_bytes: 100,
+                  storage_provider: 'r2',
+                  storage_available: true,
+                },
+              ],
+            },
+          }),
+        } as unknown as Response;
+      }
+      if (target.includes('/api/evaluations') && init?.method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({ success: true, data: { id: 'ev_submitted_1', overallScore: 0, status: 'DISQUALIFIED SUPPLIER' } }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      const { unmount } = renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      const rowInput = document.querySelectorAll('input[type="file"]:not([multiple])')[0] as HTMLInputElement;
+
+      // Attempt 1
+      fireEvent.change(rowInput, {
+        target: { files: [new File(['%PDF-1.4'], 'terms_1.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('Please check your document and upload it again.')).toBeInTheDocument();
+      });
+      expect(screen.getByText('Please check your document and upload it again.')).toHaveAttribute(
+        'title',
+        'Unclear scan quality. (Attempt 1 of 3.)'
+      );
+      expect(screen.queryByText('This file will be reviewed by a Category Manager.')).not.toBeInTheDocument();
+
+      // Replace file (Change) -> Attempt 2 (count must NOT reset on delete/change)
+      fireEvent.change(rowInput, {
+        target: { files: [new File(['%PDF-1.4'], 'terms_2.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('Please check your document and upload it again.')).toHaveAttribute(
+          'title',
+          'Unclear scan quality. (Attempt 2 of 3.)'
+        );
+      });
+      expect(screen.queryByText('This file will be reviewed by a Category Manager.')).not.toBeInTheDocument();
+
+      // Attempt 3 -> automatically switches to Category Manager handoff
+      fireEvent.change(rowInput, {
+        target: { files: [new File(['%PDF-1.4'], 'terms_3.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('This file will be reviewed by a Category Manager.')).toBeInTheDocument();
+      });
+      expect(screen.queryByText('Please check your document and upload it again.')).not.toBeInTheDocument();
+
+      // Verified match resets attempt count back to 0
+      scanMode = 'verified';
+      fireEvent.change(rowInput, {
+        target: { files: [new File(['%PDF-1.4'], 'terms_4.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.queryByText('This file will be reviewed by a Category Manager.')).not.toBeInTheDocument();
+      });
+
+      // Next manual review after reset starts fresh at Attempt 1
+      scanMode = 'manual';
+      fireEvent.change(rowInput, {
+        target: { files: [new File(['%PDF-1.4'], 'terms_5.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('Please check your document and upload it again.')).toHaveAttribute(
+          'title',
+          'Unclear scan quality. (Attempt 1 of 3.)'
+        );
+      });
+
+      // Unmount and re-mount simulating reload with submitted evaluation -> must show CM handoff (never retry copy)
+      unmount();
+      global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+        if (String(url).includes('/api/evaluations?limit=')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'ev_submitted_1',
+                  overallScore: 0,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-30 10:00:00 UTC',
+                  questionBreakdown: [
+                    { refId: 'M1-Q1', score: 0, weightedScore: 0, attachmentName: 'terms_5.pdf', remarks: '' },
+                  ],
+                  documents: [{ id: 'doc_sub', type: 'Commercial Payment Terms', name: 'terms_5.pdf', uploadDate: '2026-12-30', verified: false, status: 'Pending' }],
+                  evidenceRun: {
+                    run_id: 'run_sub_1',
+                    rubric_version: 'v1.0',
+                    prompt_version: 'v2.0',
+                    model_id: 'mock',
+                    threshold_config_version: 'v1.0',
+                    identity_status: 'NOT_FOUND_IN_DOC',
+                    verified_overall_score: 0,
+                    indicator_score_found_only: null,
+                    evidence_coverage_pct: 0,
+                    status: 'DISQUALIFIED SUPPLIER',
+                    contradiction_count: 0,
+                    conflict_count: 0,
+                    security_flags: [],
+                    manual_review_required: true,
+                    criteria_results: [
+                      {
+                        ref_id: 'M1-Q1',
+                        module: 'M1',
+                        parameter: 'Commercial Payment Terms',
+                        max_weight: 6.25,
+                        raw_score: null,
+                        weighted_score: 0,
+                        match_status: 'NEEDS_MANUAL_REVIEW',
+                        confidence: 'LOW',
+                        filename: 'terms_5.pdf',
+                        reasoning: 'Unclear scan quality.',
+                        is_contradiction: false,
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+      await waitFor(() => {
+        expect(screen.getByText('This file will be reviewed by a Category Manager.')).toBeInTheDocument();
+      });
+      expect(screen.queryByText('Please check your document and upload it again.')).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+      window.localStorage.clear();
+    }
+  });
+
+  it('covers all 7 edge cases: key stability, failed submit, submitted re-scan/resubmit, delete, cross-row isolation, hard error, and expanded panel parity', async () => {
+    window.localStorage.clear();
+    const origFetch = global.fetch;
+
+    // Part A: race window (myVendorRecord delayed), delete between Attempt 1 & 2,
+    // cross-row isolation (M1-Q2), hard error (INVALID_IMAGE) not incrementing counter,
+    // failed POST /api/evaluations keeping retry copy, and expanded panel parity.
+    let resolveVendorFetch: ((res: Response) => void) | null = null;
+    let nextScanStatus: 'NEEDS_MANUAL_REVIEW' | 'INVALID_IMAGE' = 'NEEDS_MANUAL_REVIEW';
+    let scanSeq = 0;
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/api/vendors')) {
+        return new Promise<Response>((resolve) => {
+          resolveVendorFetch = resolve;
+        });
+      }
+      if (target.includes('/analyze-documents')) {
+        scanSeq += 1;
+        const formData = init?.body as FormData | undefined;
+        const refId = (formData?.get('target_ref_id') as string) || 'M1-Q1';
+        const isManual = nextScanStatus === 'NEEDS_MANUAL_REVIEW';
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              run_id: `run_edge_${scanSeq}`,
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'NOT_FOUND_IN_DOC',
+              verified_overall_score: 0,
+              indicator_score_found_only: null,
+              evidence_coverage_pct: 0,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: true,
+              criteria_results: [
+                {
+                  ref_id: refId,
+                  module: 'M1',
+                  parameter: refId === 'M1-Q1' ? 'Commercial Payment Terms' : 'Fixed Price Contract (12 Mo)',
+                  max_weight: 6.25,
+                  raw_score: null,
+                  weighted_score: 0,
+                  match_status: nextScanStatus,
+                  confidence: 'LOW',
+                  document_id: `doc_edge_${scanSeq}`,
+                  filename: `edge_${scanSeq}.pdf`,
+                  reasoning: isManual ? 'Unclear scan.' : 'File is not a valid JPG, PNG, or WebP image.',
+                  is_contradiction: false,
+                },
+              ],
+              uploaded_documents: [
+                {
+                  document_id: `doc_edge_${scanSeq}`,
+                  filename: `edge_${scanSeq}.pdf`,
+                  mime_type: 'application/pdf',
+                  size_bytes: 100,
+                  storage_provider: 'r2',
+                  storage_available: true,
+                },
+              ],
+            },
+          }),
+        } as unknown as Response;
+      }
+      if (target.includes('/api/evaluations') && init?.method === 'POST') {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => ({ success: false, error: 'Server temporarily unavailable' }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+    }) as jest.Mock;
+
+    try {
+      const { unmount } = renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      const rowInputs = Array.from(document.querySelectorAll('input[type="file"]:not([multiple])')) as HTMLInputElement[];
+      const q1Input = rowInputs[0];
+      const q2Input = rowInputs[1];
+
+      // 1. Attempt 1 while myVendorRecord is still unresolved
+      fireEvent.change(q1Input, {
+        target: { files: [new File(['%PDF-1.4'], 'edge_1.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('Please check your document and upload it again.')).toHaveAttribute(
+          'title',
+          'Unclear scan. (Attempt 1 of 3.)'
+        );
+      });
+
+      // Resolve myVendorRecord.id now — key must NOT change or reset Attempt 1
+      if (resolveVendorFetch) {
+        (resolveVendorFetch as (res: Response) => void)({
+          ok: true,
+          json: async () => ({ success: true, data: [{ id: 'vendor-resolved-999', name: 'Test Vendor Co', email: 'vendor@example.com' }] }),
+        } as unknown as Response);
+      }
+
+      // 2. Expanded Document Check Summary panel parity on Attempt 1
+      fireEvent.click(screen.getByRole('button', { name: /View All Checks/i }));
+      await waitFor(() => {
+        expect(screen.getAllByText('Please check your document and upload it again.')).toHaveLength(2);
+      });
+
+      // 3. Failed POST /api/evaluations keeps retry copy (must NOT flip to CM handoff)
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(screen.queryByText('This file will be reviewed by a Category Manager.')).not.toBeInTheDocument();
+        expect(screen.getAllByText('Please check your document and upload it again.')).toHaveLength(2);
+      });
+
+      // 4. Hard error (INVALID_IMAGE) after Attempt 1 shows specific error and does NOT increment counter
+      nextScanStatus = 'INVALID_IMAGE';
+      fireEvent.change(q1Input, {
+        target: { files: [new File(['%PDF-1.4'], 'edge_2.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getAllByText('Invalid Image').length).toBeGreaterThan(0);
+      });
+      expect(screen.queryByText('Please check your document and upload it again.')).not.toBeInTheDocument();
+
+      // 5. Explicit Delete (×) on M1-Q1 does NOT reset counter -> next NEEDS_MANUAL_REVIEW is Attempt 2
+      nextScanStatus = 'NEEDS_MANUAL_REVIEW';
+      fireEvent.click(screen.getByRole('button', { name: /Remove edge_2\.pdf/i }));
+      fireEvent.change(q1Input, {
+        target: { files: [new File(['%PDF-1.4'], 'edge_3.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        const retryNodes = screen.getAllByText('Please check your document and upload it again.');
+        expect(retryNodes).toHaveLength(2);
+        retryNodes.forEach((node) => {
+          expect(node).toHaveAttribute('title', 'Unclear scan. (Attempt 2 of 3.)');
+        });
+      });
+
+      // 6. Cross-row isolation: scanning M1-Q2 becomes Attempt 1, M1-Q1 stays Attempt 2
+      fireEvent.change(q2Input, {
+        target: { files: [new File(['%PDF-1.4'], 'edge_4.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        const titles = screen
+          .getAllByText('Please check your document and upload it again.')
+          .map((n) => n.getAttribute('title'));
+        expect(titles).toContain('Unclear scan. (Attempt 2 of 3.)');
+        expect(titles).toContain('Unclear scan. (Attempt 1 of 3.)');
+      });
+
+      // 7. Attempt 3 on M1-Q1 flips both row and expanded panel to CM handoff
+      fireEvent.change(q1Input, {
+        target: { files: [new File(['%PDF-1.4'], 'edge_5.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getAllByText('This file will be reviewed by a Category Manager.')).toHaveLength(2);
+      });
+
+      unmount();
+
+      // Part B: Already-submitted evaluation with M1-Q1 & M1-Q2 in NEEDS_MANUAL_REVIEW:
+      // re-scan ONLY M1-Q1 -> M1-Q1 shows retry copy, M1-Q2 stays on CM handoff;
+      // resubmit succeeds -> M1-Q1 flips back to CM handoff (both row & expanded panel).
+      window.localStorage.clear();
+      let resubmitted = false;
+      global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('/api/evaluations?limit=')) {
+          const q1File = resubmitted ? 'q1_new.pdf' : 'q1.pdf';
+          const q1Reason = resubmitted ? 'Still unclear.' : 'Unclear q1.';
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'ev_resub_1',
+                  overallScore: 0,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-30 10:00:00 UTC',
+                  questionBreakdown: [
+                    { refId: 'M1-Q1', score: 0, weightedScore: 0, attachmentName: q1File, remarks: '' },
+                    { refId: 'M1-Q2', score: 0, weightedScore: 0, attachmentName: 'q2.pdf', remarks: '' },
+                  ],
+                  documents: [
+                    { id: 'd1', type: 'Commercial Payment Terms', name: q1File, uploadDate: '2026-12-30', verified: false, status: 'Pending' },
+                    { id: 'd2', type: 'Fixed Price Contract (12 Mo)', name: 'q2.pdf', uploadDate: '2026-12-30', verified: false, status: 'Pending' },
+                  ],
+                  evidenceRun: {
+                    run_id: resubmitted ? 'run_resub_q1' : 'run_resub_0',
+                    rubric_version: 'v1.0',
+                    prompt_version: 'v2.0',
+                    model_id: 'mock',
+                    threshold_config_version: 'v1.0',
+                    identity_status: 'NOT_FOUND_IN_DOC',
+                    verified_overall_score: 0,
+                    indicator_score_found_only: null,
+                    evidence_coverage_pct: 0,
+                    status: 'DISQUALIFIED SUPPLIER',
+                    contradiction_count: 0,
+                    conflict_count: 0,
+                    security_flags: [],
+                    manual_review_required: true,
+                    criteria_results: [
+                      {
+                        ref_id: 'M1-Q1',
+                        module: 'M1',
+                        parameter: 'Commercial Payment Terms',
+                        max_weight: 6.25,
+                        raw_score: null,
+                        weighted_score: 0,
+                        match_status: 'NEEDS_MANUAL_REVIEW',
+                        confidence: 'LOW',
+                        filename: q1File,
+                        reasoning: q1Reason,
+                        is_contradiction: false,
+                      },
+                      {
+                        ref_id: 'M1-Q2',
+                        module: 'M1',
+                        parameter: 'Fixed Price Contract (12 Mo)',
+                        max_weight: 6.25,
+                        raw_score: null,
+                        weighted_score: 0,
+                        match_status: 'NEEDS_MANUAL_REVIEW',
+                        confidence: 'LOW',
+                        filename: 'q2.pdf',
+                        reasoning: 'Unclear q2.',
+                        is_contradiction: false,
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          } as unknown as Response;
+        }
+        if (target.includes('/analyze-documents')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_resub_q1',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'NOT_FOUND_IN_DOC',
+                verified_overall_score: 0,
+                indicator_score_found_only: null,
+                evidence_coverage_pct: 0,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 0,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: true,
+                criteria_results: [
+                  {
+                    ref_id: 'M1-Q1',
+                    module: 'M1',
+                    parameter: 'Commercial Payment Terms',
+                    max_weight: 6.25,
+                    raw_score: null,
+                    weighted_score: 0,
+                    match_status: 'NEEDS_MANUAL_REVIEW',
+                    confidence: 'LOW',
+                    document_id: 'doc_q1_new',
+                    filename: 'q1_new.pdf',
+                    reasoning: 'Still unclear.',
+                    is_contradiction: false,
+                  },
+                ],
+                uploaded_documents: [
+                  { document_id: 'doc_q1_new', filename: 'q1_new.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (target.includes('/api/evaluations') && init?.method === 'POST') {
+          resubmitted = true;
+          return {
+            ok: true,
+            json: async () => ({ success: true, data: { id: 'ev_resub_1', overallScore: 0, status: 'DISQUALIFIED SUPPLIER' } }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      // Both submitted rows start on CM handoff
+      await waitFor(() => {
+        expect(screen.getAllByText('This file will be reviewed by a Category Manager.')).toHaveLength(2);
+      });
+
+      // Re-scan ONLY M1-Q1
+      const resubRowInputs = Array.from(document.querySelectorAll('input[type="file"]:not([multiple])')) as HTMLInputElement[];
+      fireEvent.change(resubRowInputs[0], {
+        target: { files: [new File(['%PDF-1.4'], 'q1_new.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getByText('Please check your document and upload it again.')).toHaveAttribute(
+          'title',
+          'Still unclear. (Attempt 1 of 3.)'
+        );
+        expect(screen.getByText('This file will be reviewed by a Category Manager.')).toBeInTheDocument();
+      });
+
+      // Expand panel to confirm parity in submitted re-scan state
+      fireEvent.click(screen.getByRole('button', { name: /View All Checks/i }));
+      await waitFor(() => {
+        expect(screen.getAllByText('Please check your document and upload it again.')).toHaveLength(2);
+        expect(screen.getAllByText('This file will be reviewed by a Category Manager.')).toHaveLength(2);
+      });
+
+      // Resubmit succeeds -> M1-Q1 immediately flips back to CM handoff everywhere
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(screen.queryByText('Please check your document and upload it again.')).not.toBeInTheDocument();
+        expect(screen.getAllByText('This file will be reviewed by a Category Manager.')).toHaveLength(4);
+      });
+    } finally {
+      global.fetch = origFetch;
+      window.localStorage.clear();
+    }
+  });
 });

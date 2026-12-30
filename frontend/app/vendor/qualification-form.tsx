@@ -14,8 +14,10 @@ import {
   formatVerifiedMatchBadge,
   getCriterionRequiredDetails,
   getEvidenceStatusLabel,
+  readManualReviewAttempts,
   resolveLegacyAdvanceOptionScore,
   validateEvaluationFilesPreFlight,
+  writeManualReviewAttempts,
   type CriterionEvidenceResult,
   type EvaluationAnalysisRun,
   type SecurityFlagDetail,
@@ -591,6 +593,68 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const [evaluationResult, setEvaluationResult] = useState<VendorEvaluationRecord | null>(null);
   const [existingEvalId, setExistingEvalId] = useState<string | null>(null);
   const [previousSubmission, setPreviousSubmission] = useState<{ submissionDate: string; overallScore: number; status: string } | null>(null);
+  const [manualReviewAttempts, setManualReviewAttempts] = useState<Record<string, number>>({});
+  const [draftRescannedRefs, setDraftRescannedRefs] = useState<string[]>([]);
+  const manualReviewScopeKey = currentUserSession?.id || currentUserSession?.email || '';
+
+  useEffect(() => {
+    if (!manualReviewScopeKey) {
+      setManualReviewAttempts({});
+      return;
+    }
+    setManualReviewAttempts(readManualReviewAttempts(manualReviewScopeKey));
+  }, [manualReviewScopeKey]);
+
+  const recordScanOutcomeAttempts = (
+    criteriaResults: CriterionEvidenceResult[] | undefined,
+    targetRefId?: string
+  ) => {
+    if (!Array.isArray(criteriaResults) || criteriaResults.length === 0) return;
+    const touchedDraftRefs: string[] = [];
+    const clearedDraftRefs: string[] = [];
+    for (const c of criteriaResults) {
+      if (!c?.ref_id) continue;
+      if (targetRefId && c.ref_id !== targetRefId) continue;
+      if (c.match_status === 'NEEDS_MANUAL_REVIEW') {
+        touchedDraftRefs.push(c.ref_id);
+      } else if (c.match_status === 'VERIFIED_MATCH') {
+        clearedDraftRefs.push(c.ref_id);
+      }
+    }
+    if (touchedDraftRefs.length === 0 && clearedDraftRefs.length === 0) return;
+
+    setManualReviewAttempts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const rid of touchedDraftRefs) {
+        next[rid] = (next[rid] || 0) + 1;
+        changed = true;
+      }
+      for (const rid of clearedDraftRefs) {
+        if (next[rid]) {
+          delete next[rid];
+          changed = true;
+        }
+      }
+      if (changed && manualReviewScopeKey) {
+        writeManualReviewAttempts(manualReviewScopeKey, next);
+      }
+      return changed ? next : prev;
+    });
+
+    setDraftRescannedRefs((prev) => {
+      const nextSet = new Set(prev);
+      for (const rid of touchedDraftRefs) nextSet.add(rid);
+      for (const rid of clearedDraftRefs) nextSet.delete(rid);
+      return Array.from(nextSet);
+    });
+  };
+
+  const getManualReviewCopyOptions = (refId: string) => ({
+    isVendorView: true,
+    isSubmitted: Boolean(existingEvalId && !draftRescannedRefs.includes(refId)),
+    attemptCount: manualReviewAttempts[refId] || 0,
+  });
   const [showDetailedReportModal, setShowDetailedReportModal] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -1029,6 +1093,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           });
         }
         setAnalysisRun((prev) => mergeAnalysisRuns(prev, scanData, refId));
+        recordScanOutcomeAttempts(scanData.criteria_results, refId);
         const matched = (scanData.criteria_results || []).find((c) => c.ref_id === refId);
         const isVerified = isCriterionResultVerified(matched);
         setRowScanState((prev) => ({
@@ -1212,6 +1277,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     setAnalysisError(null);
     setAnalyzingDocs(false);
     setLowMatchRefs({});
+    setManualReviewAttempts({});
+    setDraftRescannedRefs([]);
+    if (manualReviewScopeKey) {
+      writeManualReviewAttempts(manualReviewScopeKey, {});
+    }
     dismissLowMatchNote();
     setConfirmingReset(false);
     setQState((prev) => {
@@ -1267,6 +1337,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         setScannedRunIds((prev) => (prev.includes(scanData.run_id) ? prev : [...prev, scanData.run_id]));
       }
       setAnalysisRun((prev) => (filesOverride ? mergeAnalysisRuns(prev, normalizedScanData) : normalizedScanData));
+      recordScanOutcomeAttempts(scanData.criteria_results);
 
       // Bind verified top-uploaded documents directly into every matched row's Evidence cell
       const docFilenameById = new Map<string, string>();
@@ -1558,6 +1629,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     setVendorSelfEvaluationCompleted(true);
     setVendorSelfEvaluationScore(totalScorePercent);
     setExistingEvalId(record.id);
+    setDraftRescannedRefs([]);
     setPreviousSubmission({
       submissionDate: record.submissionDate,
       overallScore: totalScorePercent,
@@ -1813,7 +1885,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               );
               const chipTooltip =
                 chipRefs.length === 0 && rejectedMatch
-                  ? `${file.name} — ${formatRejectionReasonTooltip(rejectedMatch.match_status, rejectedMatch.reasoning)}`
+                  ? `${file.name} — ${formatRejectionReasonTooltip(
+                      rejectedMatch.match_status,
+                      rejectedMatch.reasoning,
+                      getManualReviewCopyOptions(rejectedMatch.ref_id)
+                    )}`
                   : file.name;
               const storedDoc = (analysisRun?.uploaded_documents || []).find(
                 (d) => d.filename === file.name && d.storage_available === true && d.storage_provider !== 'unavailable'
@@ -1875,6 +1951,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           allowOverride={false}
           showUploadedFilesList={false}
           compactSummaryRow={true}
+          isVendorView={true}
+          isSubmitted={Boolean(existingEvalId)}
+          manualReviewAttempts={manualReviewAttempts}
+          draftRescannedRefs={draftRescannedRefs}
         />
       )}
 
@@ -2150,12 +2230,18 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                       {verifiedBadge.label}
                                     </span>
                                   ) : rejected && ev ? (
-                                    <span
-                                      className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 shrink-0 whitespace-nowrap"
-                                      title={formatRejectionReasonTooltip(ev.match_status, ev.reasoning)}
-                                    >
-                                      {getEvidenceStatusLabel(ev.match_status)}
-                                    </span>
+                                    ev.match_status === 'NEEDS_MANUAL_REVIEW' ? null : (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 whitespace-nowrap bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                                        title={formatRejectionReasonTooltip(
+                                          ev.match_status,
+                                          ev.reasoning,
+                                          getManualReviewCopyOptions(q.refId)
+                                        )}
+                                      >
+                                        {getEvidenceStatusLabel(ev.match_status, getManualReviewCopyOptions(q.refId))}
+                                      </span>
+                                    )
                                   ) : (
                                     <span
                                       className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0 whitespace-nowrap"
@@ -2169,6 +2255,18 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 <span className="text-[11px] text-slate-400 italic truncate">No file</span>
                               )}
                             </div>
+                            {q.attachmentName && !isRowScanning && !isRowError && !verifiedBadge && rejected && ev?.match_status === 'NEEDS_MANUAL_REVIEW' && (
+                              <div
+                                className="mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold leading-snug bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 whitespace-normal break-words"
+                                title={formatRejectionReasonTooltip(
+                                  ev.match_status,
+                                  ev.reasoning,
+                                  getManualReviewCopyOptions(q.refId)
+                                )}
+                              >
+                                {getEvidenceStatusLabel(ev.match_status, getManualReviewCopyOptions(q.refId))}
+                              </div>
+                            )}
                           </td>
                           <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             {(() => {

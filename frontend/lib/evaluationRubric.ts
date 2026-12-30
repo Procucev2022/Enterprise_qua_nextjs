@@ -29,6 +29,91 @@ export const MAX_EVALUATION_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_INLINE_IMAGE_OCR_BYTES = 10 * 1024 * 1024;
 export const MAX_EVALUATION_BATCH_FILES = 10;
 
+export const MAX_MANUAL_REVIEW_UPLOAD_ATTEMPTS = 3;
+export const VENDOR_MANUAL_REVIEW_RETRY_MESSAGE = 'Please check your document and upload it again.';
+export const VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE = 'This file will be reviewed by a Category Manager.';
+export const MANUAL_REVIEW_ATTEMPTS_STORAGE_PREFIX = 'vendor_eval_manual_review_attempts:';
+
+export interface VendorManualReviewCopyOptions {
+  isVendorView?: boolean;
+  isSubmitted?: boolean;
+  attemptCount?: number;
+}
+
+export function buildManualReviewAttemptsStorageKey(vendorScopeKey: string): string {
+  return `${MANUAL_REVIEW_ATTEMPTS_STORAGE_PREFIX}${String(vendorScopeKey || 'anonymous').trim().toLowerCase()}`;
+}
+
+export function readManualReviewAttempts(vendorScopeKey: string): Record<string, number> {
+  if (!vendorScopeKey || typeof window === 'undefined' || !window.localStorage) {
+    return {};
+  }
+  try {
+    const raw = window.localStorage.getItem(buildManualReviewAttemptsStorageKey(vendorScopeKey));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) clean[k] = Math.floor(n);
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function writeManualReviewAttempts(
+  vendorScopeKey: string,
+  attempts: Record<string, number>
+): void {
+  if (!vendorScopeKey || typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    const key = buildManualReviewAttemptsStorageKey(vendorScopeKey);
+    if (Object.keys(attempts).length === 0) {
+      window.localStorage.removeItem(key);
+      return;
+    }
+    window.localStorage.setItem(key, JSON.stringify(attempts));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+export function getVendorManualReviewStatusLabel(options?: VendorManualReviewCopyOptions): string {
+  if (!options?.isVendorView) {
+    return EVALUATION_STATUS_LABELS.NEEDS_MANUAL_REVIEW;
+  }
+  const attempts = Math.max(0, Number(options.attemptCount) || 0);
+  if (options.isSubmitted || attempts >= MAX_MANUAL_REVIEW_UPLOAD_ATTEMPTS) {
+    return VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE;
+  }
+  return VENDOR_MANUAL_REVIEW_RETRY_MESSAGE;
+}
+
+export function getVendorManualReviewTooltip(
+  reasoning?: string | null,
+  options?: VendorManualReviewCopyOptions
+): string {
+  const cleanReason = typeof reasoning === 'string' ? reasoning.trim() : '';
+  if (!options?.isVendorView) {
+    const label = EVALUATION_STATUS_LABELS.NEEDS_MANUAL_REVIEW;
+    return cleanReason ? `${label}: ${cleanReason}` : label;
+  }
+  const attempts = Math.max(0, Number(options.attemptCount) || 0);
+  if (options.isSubmitted || attempts >= MAX_MANUAL_REVIEW_UPLOAD_ATTEMPTS) {
+    return cleanReason
+      ? `${cleanReason} (${VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE})`
+      : VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE;
+  }
+  const displayAttempt = Math.min(MAX_MANUAL_REVIEW_UPLOAD_ATTEMPTS, Math.max(1, attempts));
+  const suffix = `(Attempt ${displayAttempt} of ${MAX_MANUAL_REVIEW_UPLOAD_ATTEMPTS}.)`;
+  return cleanReason ? `${cleanReason} ${suffix}` : `${VENDOR_MANUAL_REVIEW_RETRY_MESSAGE} ${suffix}`;
+}
+
 export const EVALUATION_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'] as const;
 
 export function validateEvaluationFilesPreFlight(files: File[]): {
@@ -478,8 +563,15 @@ export function getCriterionRequiredDetails(refId: string): string {
   return CRITERION_REQUIRED_DETAILS[refId] || REQUIRED_EVIDENCE_UPLOAD_HINT;
 }
 
-export function formatRejectionReasonTooltip(matchStatus?: string | null, reasoning?: string | null): string {
-  const label = getEvidenceStatusLabel(matchStatus);
+export function formatRejectionReasonTooltip(
+  matchStatus?: string | null,
+  reasoning?: string | null,
+  options?: VendorManualReviewCopyOptions
+): string {
+  if (matchStatus === 'NEEDS_MANUAL_REVIEW' && options?.isVendorView) {
+    return getVendorManualReviewTooltip(reasoning, options);
+  }
+  const label = getEvidenceStatusLabel(matchStatus, options);
   const cleanReason = typeof reasoning === 'string' ? reasoning.trim() : '';
   return cleanReason ? `${label}: ${cleanReason}` : label;
 }
@@ -496,7 +588,13 @@ export function formatComplianceOptionLabel(
   );
 }
 
-export function getEvidenceStatusLabel(matchStatus?: string | null): string {
+export function getEvidenceStatusLabel(
+  matchStatus?: string | null,
+  options?: VendorManualReviewCopyOptions
+): string {
+  if (matchStatus === 'NEEDS_MANUAL_REVIEW' && options?.isVendorView) {
+    return getVendorManualReviewStatusLabel(options);
+  }
   return (matchStatus && EVALUATION_STATUS_LABELS[matchStatus]) || EVALUATION_STATUS_LABELS.NOT_FOUND;
 }
 

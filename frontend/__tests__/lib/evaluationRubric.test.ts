@@ -5,6 +5,14 @@ import {
   ALLOWED_EVALUATION_EXTENSIONS,
   MAX_EVALUATION_FILE_BYTES,
   MAX_INLINE_IMAGE_OCR_BYTES,
+  VENDOR_MANUAL_REVIEW_RETRY_MESSAGE,
+  VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE,
+  buildManualReviewAttemptsStorageKey,
+  readManualReviewAttempts,
+  writeManualReviewAttempts,
+  getEvidenceStatusLabel,
+  getVendorManualReviewStatusLabel,
+  getVendorManualReviewTooltip,
   validateEvaluationFilesPreFlight,
   CRITERION_REQUIRED_DETAILS,
   REQUIRED_EVIDENCE_UPLOAD_HINT,
@@ -214,5 +222,52 @@ describe('evaluationRubric', () => {
     expect(bigImgRes.warning).toContain('10 MB');
 
     expect(validateEvaluationFilesPreFlight([])).toEqual({ validFiles: [], error: null, warning: null });
+  });
+
+  test('vendor 3-attempt NEEDS_MANUAL_REVIEW messaging, role isolation, and vendor-scoped localStorage helpers', () => {
+    // Admin / CM / Buyer (default, isVendorView unset or false) always keep reviewer label
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW')).toBe('Needs Review');
+    expect(getVendorManualReviewStatusLabel({ isVendorView: false, attemptCount: 1 })).toBe('Needs Review');
+    expect(getVendorManualReviewTooltip('OCR timed out', { isVendorView: false, attemptCount: 1 })).toBe('Needs Review: OCR timed out');
+    expect(getVendorManualReviewTooltip('', { isVendorView: false })).toBe('Needs Review');
+
+    // Vendor draft attempts 1 and 2
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 1 })).toBe(VENDOR_MANUAL_REVIEW_RETRY_MESSAGE);
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 2 })).toBe(VENDOR_MANUAL_REVIEW_RETRY_MESSAGE);
+    expect(formatRejectionReasonTooltip('NEEDS_MANUAL_REVIEW', 'Unclear scan', { isVendorView: true, attemptCount: 1 })).toBe('Unclear scan (Attempt 1 of 3.)');
+    expect(formatRejectionReasonTooltip('NEEDS_MANUAL_REVIEW', 'Unclear scan', { isVendorView: true, attemptCount: 2 })).toBe('Unclear scan (Attempt 2 of 3.)');
+    expect(getVendorManualReviewTooltip('', { isVendorView: true, attemptCount: 1 })).toBe(`${VENDOR_MANUAL_REVIEW_RETRY_MESSAGE} (Attempt 1 of 3.)`);
+
+    // Vendor draft attempt 3+ switches to Category Manager handoff
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 3 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 5 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+    expect(getVendorManualReviewTooltip('Unclear scan', { isVendorView: true, attemptCount: 3 })).toBe(`Unclear scan (${VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE})`);
+    expect(getVendorManualReviewTooltip('', { isVendorView: true, isSubmitted: true, attemptCount: 1 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+
+    // Submitted evaluation overrides even attempt 1/2
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, isSubmitted: true, attemptCount: 1 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+
+    // Specific statuses stay unchanged even in vendor view
+    expect(getEvidenceStatusLabel('INVALID_IMAGE', { isVendorView: true, attemptCount: 1 })).toBe('Invalid Image');
+    expect(getEvidenceStatusLabel('EXPIRED_CERT', { isVendorView: true, attemptCount: 3 })).toBe('Expired');
+    expect(getEvidenceStatusLabel('WRONG_DOCUMENT_TYPE', { isVendorView: true, isSubmitted: true })).toBe('Wrong File Type');
+
+    // Vendor-scoped localStorage persistence & edge cases
+    window.localStorage.clear();
+    expect(buildManualReviewAttemptsStorageKey('')).toContain('anonymous');
+    expect(readManualReviewAttempts('')).toEqual({});
+    expect(readManualReviewAttempts('v-1')).toEqual({});
+    writeManualReviewAttempts('v-1', { 'M1-Q1': 2, 'M3-Q1': 1 });
+    writeManualReviewAttempts('v-2', { 'M1-Q1': 1 });
+    expect(readManualReviewAttempts('v-1')).toEqual({ 'M1-Q1': 2, 'M3-Q1': 1 });
+    expect(readManualReviewAttempts('v-2')).toEqual({ 'M1-Q1': 1 });
+    writeManualReviewAttempts('v-1', {});
+    expect(readManualReviewAttempts('v-1')).toEqual({});
+    window.localStorage.setItem(buildManualReviewAttemptsStorageKey('v-bad'), 'not-json');
+    expect(readManualReviewAttempts('v-bad')).toEqual({});
+    window.localStorage.setItem(buildManualReviewAttemptsStorageKey('v-arr'), '[1,2]');
+    expect(readManualReviewAttempts('v-arr')).toEqual({});
+    window.localStorage.setItem(buildManualReviewAttemptsStorageKey('v-mix'), JSON.stringify({ 'M1-Q1': 2.9, 'M2-Q1': 0, 'M3-Q1': 'bad' }));
+    expect(readManualReviewAttempts('v-mix')).toEqual({ 'M1-Q1': 2 });
   });
 });
