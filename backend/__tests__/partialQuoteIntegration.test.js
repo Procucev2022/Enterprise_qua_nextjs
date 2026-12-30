@@ -401,10 +401,44 @@ describe('partial quote integration (backend services)', () => {
     await rfqController.addQuote({
       params: { id: rfq4Solo.id },
       user: { role: 'vendor', email: vendorEmail },
-      body: { unitPrice: 750, totalPrice: 1500, currencyName: 'Indian Rupee' },
+      body: { unitPrice: 750, totalPrice: 1500, currency: 'JPY', currencyName: 'Japanese Yen' },
     }, rExplicitTotal, next);
     expect(rExplicitTotal.statusCode).toBe(200);
     expect(rExplicitTotal.body.data.quotes[0].totalPrice).toBe(1500);
+    expect(rExplicitTotal.body.data.quotes[0].currencyName).toBe('Japanese Yen');
+
+    // 8. Top-level unitPrice omitted (null) with valid lineItemQuotes + unmatched NA line item
+    const rfq5NullTop = storeService.createRFQ({
+      rfqNumber: `RFQ-CTRL-NULLTOP-${Date.now()}`,
+      title: 'Controller Null Top UnitPrice RFQ',
+      status: 'Sent to Vendors',
+      category: 'IT',
+      currency: 'INR',
+      sourcingMode: 'mode_1',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [
+        { id: 'n1', itemName: 'Cisco Phone', quantity: 5, unit: 'Units' },
+        { id: 'n2', itemName: 'ThinkPad', quantity: 2, unit: 'Units' },
+      ],
+    });
+    storeService.updateRFQ(rfq5NullTop.id, {
+      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+    });
+    const rNullTop = mockRes();
+    await rfqController.addQuote({
+      params: { id: rfq5NullTop.id },
+      user: { role: 'vendor', email: vendorEmail },
+      body: {
+        unitPrice: null,
+        lineItemQuotes: [
+          { lineItemId: 'n1', unitPrice: 100, leadTimeDays: 3, warrantyYears: 1 },
+          { itemName: 'Unmatched Unquoted Item', unitPrice: 'NA' },
+        ],
+      },
+    }, rNullTop, next);
+    expect(rNullTop.statusCode).toBe(200);
+    expect(rNullTop.body.data.quotes[0].totalPrice).toBe(500);
+    expect(rNullTop.body.data.quotes[0].lineItemQuotes[1].isQuoted).toBe(false);
   });
 
   it('geminiService.extractQuotationFromEmail covers single-item blanket mapping and partial/NA/invalid AI lines', async () => {
