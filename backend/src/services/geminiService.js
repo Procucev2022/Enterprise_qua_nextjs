@@ -2541,16 +2541,14 @@ async function generateJson(input = {}) {
     : [];
 
   if (validInlineParts.length > 0 && Number.isFinite(Number(GEMINI_CONFIG.MAX_DOCUMENT_BYTES)) && Number(GEMINI_CONFIG.MAX_DOCUMENT_BYTES) > 0) {
-    let approxTotalBytes = 0;
+    let totalInlineBytes = 0;
     for (const part of validInlineParts) {
-      const clean = part.inline_data.data.replace(/\s+/g, '');
-      const padding = clean.endsWith('==') ? 2 : (clean.endsWith('=') ? 1 : 0);
-      approxTotalBytes += Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+      totalInlineBytes += Buffer.byteLength(part.inline_data.data, 'base64');
     }
-    if (approxTotalBytes > GEMINI_CONFIG.MAX_DOCUMENT_BYTES) {
+    if (totalInlineBytes > GEMINI_CONFIG.MAX_DOCUMENT_BYTES) {
       logger.warn(
-        `[GEMINI] ${label} aborted: inline payload (${approxTotalBytes} bytes) exceeds maximum cap (${GEMINI_CONFIG.MAX_DOCUMENT_BYTES} bytes)`,
-        { label, approxTotalBytes, maxBytes: GEMINI_CONFIG.MAX_DOCUMENT_BYTES },
+        `[GEMINI] ${label} aborted: inline payload (${totalInlineBytes} bytes) exceeds maximum cap (${GEMINI_CONFIG.MAX_DOCUMENT_BYTES} bytes)`,
+        { label, totalInlineBytes, maxBytes: GEMINI_CONFIG.MAX_DOCUMENT_BYTES },
         'GEMINI'
       );
       return {
