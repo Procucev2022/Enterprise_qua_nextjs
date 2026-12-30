@@ -3378,7 +3378,13 @@ async function processCompanyNameOnlyQuoteMessage(message, targetRfq, attributio
   // Update rfqs.raw -> $.quotes[] directly WITHOUT creating vendors, rfq_vendor_invites,
   // vendor_credit_transactions, or rfq_unlocks rows.
   const trackedQuote = typeof storeService.applyQuoteBidPriceHistory === 'function'
-    ? storeService.applyQuoteBidPriceHistory(incomingQuote, existingQuote ? [{ ...existingQuote, vendorId: undefined }] : [], targetRfq.currency, targetRfq.currencyName)
+    ? storeService.applyQuoteBidPriceHistory(
+        incomingQuote,
+        existingQuote ? [{ ...existingQuote, vendorId: undefined }] : [],
+        targetRfq.currency,
+        targetRfq.currencyName,
+        targetRfq.extractedEntities || targetRfq.lineItems || []
+      )
     : incomingQuote;
   trackedQuote.id = quoteId;
   trackedQuote.vendorId = null;

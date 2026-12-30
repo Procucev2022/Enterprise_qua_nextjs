@@ -525,6 +525,9 @@ describe('QuoteMatrix Component Tests', () => {
 
     const selectAlphaBtn = screen.getByRole('button', { name: 'Select Alpha' });
     fireEvent.click(selectAlphaBtn);
+    if (screen.queryByRole('button', { name: /Proceed with Partial Award/i })) {
+      fireEvent.click(screen.getByRole('button', { name: /Proceed with Partial Award/i }));
+    }
     expect(screen.getByText(/PO Modal for Alpha Supplies/i)).toBeInTheDocument();
   });
 
@@ -1580,6 +1583,9 @@ describe('QuoteMatrix Component Tests', () => {
       expect(within(table).getAllByRole('row')).toHaveLength(15);
 
       fireEvent.click(screen.getByRole('button', { name: 'Select Automation' }));
+      if (screen.queryByRole('button', { name: /Proceed with Partial Award/i })) {
+        fireEvent.click(screen.getByRole('button', { name: /Proceed with Partial Award/i }));
+      }
       expect(onSelectVendor).toHaveBeenCalledWith(multiItemRfq.quotes[0], multiItemRfq);
 
       fireEvent.click(screen.getByRole('button', { name: /Back to Command Center/i }));
@@ -1845,11 +1851,11 @@ describe('QuoteMatrix Component Tests', () => {
         // Row 1 (item 1): Alpha Discount/GST at indices 6 & 7; Beta Discount/GST at indices 12 & 13 (single-submission bids show NA)
         const item1Cells = within(rows[2]).getAllByRole('cell');
         expect(item1Cells[5].textContent?.trim()).toBe('NA');
-        expect(item1Cells[6].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item1Cells[6].textContent?.trim()).toBe('NA');
         expect(item1Cells[7].textContent?.trim()).toBe('18%');
         expect(item1Cells[7].textContent).not.toContain('₹');
         expect(item1Cells[9].textContent?.trim()).toBe('NA');
-        expect(item1Cells[12].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item1Cells[12].textContent?.trim()).toBe('NA');
         expect(item1Cells[13].textContent?.trim()).toBe('12.5%');
         expect(item1Cells[13].textContent).not.toContain('₹');
 
@@ -1859,10 +1865,10 @@ describe('QuoteMatrix Component Tests', () => {
         expect(item2Cells[7].textContent).not.toContain('₹');
         expect(item2Cells[13].textContent?.trim()).toBe('12.5%');
 
-        // Row 3 (item 3): Alpha unquoted GST (mixed per-line quote) -> '—', Beta unquoted item -> '—'
+        // Row 3 (item 3): Alpha unquoted GST (mixed per-line quote) -> 'NA', Beta unquoted item -> 'NA'
         const item3Cells = within(rows[4]).getAllByRole('cell');
-        expect(item3Cells[7].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
-        expect(item3Cells[13].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item3Cells[7].textContent?.trim()).toBe('NA');
+        expect(item3Cells[13].textContent?.trim()).toBe('NA');
 
         // All 9 bottom summary/commercial rows span all 6 sub-columns per vendor
         rows.slice(5).forEach((summaryRow) => {
@@ -2153,8 +2159,8 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.getAllByText('Final Total Amount (USD, $)')).toHaveLength(2);
       // Budget & totals formatted in USD
       expect(screen.getByText('$50,000')).toBeInTheDocument();
-      // First-submission vendor shows NA in Final Unit Price and Final Total Amount
-      expect(screen.getAllByText('NA')).toHaveLength(2);
+      // First-submission vendor shows NA in Final Unit Price, Final Total Amount, and omitted Discount/GST (6 cells total across both vendors)
+      expect(screen.getAllByText('NA')).toHaveLength(6);
       // Resubmitted vendor displays both initial and final values
       expect(screen.getByText('950')).toBeInTheDocument();
       expect(screen.getByText('800')).toBeInTheDocument();

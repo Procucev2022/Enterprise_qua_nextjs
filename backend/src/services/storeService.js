@@ -6764,7 +6764,7 @@ class StoreService {
     );
   }
 
-  applyQuoteBidPriceHistory(incomingQuote, existingQuotes, rfqCurrency = DEFAULT_CURRENCY, rfqCurrencyName = '') {
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes, rfqCurrency = DEFAULT_CURRENCY, rfqCurrencyName = '', rfqLineItems = []) {
     const numOrNull = (val) => (
       val !== null &&
       val !== undefined &&
@@ -6810,7 +6810,7 @@ class StoreService {
     );
     const effectiveIncomingLines =
       Array.isArray(incomingQuote?.lineItemQuotes) && isEmailResubmission
-        ? mergeEmailLineItemQuotes(prevLines, incomingQuote.lineItemQuotes, [])
+        ? mergeEmailLineItemQuotes(prevLines, incomingQuote.lineItemQuotes, Array.isArray(rfqLineItems) ? rfqLineItems : [])
         : incomingQuote?.lineItemQuotes;
 
     const prevCount = previousQuote
@@ -6965,7 +6965,13 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes, rfq.currency, rfq.currencyName);
+    const trackedQuote = this.applyQuoteBidPriceHistory(
+      quote,
+      existingQuotes,
+      rfq.currency,
+      rfq.currencyName,
+      rfq.extractedEntities || rfq.lineItems || []
+    );
     const quotes = trackedQuote.vendorId
       ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
       : [...existingQuotes, trackedQuote];
