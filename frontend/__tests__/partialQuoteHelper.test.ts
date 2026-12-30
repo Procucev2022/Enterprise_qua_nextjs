@@ -202,12 +202,12 @@ describe('partialQuoteHelper (frontend)', () => {
     expect(computeQuoteCompleteness(null, null).isFullQuote).toBe(false);
     expect(computeQuoteCompleteness({ unitPrice: 2500, totalPrice: 2500 } as QuoteComparison, { lineItems: [] } as unknown as RFQItem).isFullQuote).toBe(true);
     const singleRfq = { extractedEntities: [rfq8.extractedEntities[0]] } as unknown as RFQItem;
-    expect(computeQuoteCompleteness({ unitPrice: 100, lineItemQuotes: [] } as QuoteComparison, singleRfq).isFullQuote).toBe(true);
-    expect(computeQuoteCompleteness({ unitPrice: 100, lineItemQuotes: [] } as QuoteComparison, rfq8).isFullQuote).toBe(true);
+    expect(computeQuoteCompleteness({ unitPrice: 100, lineItemQuotes: [] } as unknown as QuoteComparison, singleRfq).isFullQuote).toBe(true);
+    expect(computeQuoteCompleteness({ unitPrice: 100, lineItemQuotes: [] } as unknown as QuoteComparison, rfq8).isFullQuote).toBe(true);
 
     expect(computeComparableTotals({ unitPrice: 1000, discountAmount: 100, gstAmount: 162 } as QuoteComparison, { lineItems: [] } as unknown as RFQItem).totalAmount).toBe(1000);
     expect(computeComparableTotals({ unitPrice: 0, totalPrice: 0 } as QuoteComparison, { lineItems: [] } as unknown as RFQItem).totalAmount).toBe(0);
-    expect(computeComparableTotals({ unitPrice: 100, discountPercent: 5, gstPercent: 18, lineItemQuotes: [] } as QuoteComparison, singleRfq).totalAmount).toBeGreaterThan(0);
+    expect(computeComparableTotals({ unitPrice: 100, discountPercent: 5, gstPercent: 18, lineItemQuotes: [] } as unknown as QuoteComparison, singleRfq).totalAmount).toBeGreaterThan(0);
     expect(computeComparableTotals({ totalPrice: 777, lineItemQuotes: [{ itemName: 'Other', quantity: 1, unitPrice: 10, totalPrice: 10 }] } as QuoteComparison, singleRfq).totalAmount).toBe(777);
 
     // Tie-breaks in full and partial rankings

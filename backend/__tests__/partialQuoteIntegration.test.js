@@ -5,7 +5,9 @@ const {
 } = require('../src/services/bidComparisonExcelService');
 const storeService = require('../src/services/storeService');
 const geminiService = require('../src/services/geminiService');
+const emailGatewayService = require('../src/services/emailGatewayService');
 const rfqController = require('../src/controllers/rfqController');
+const { GEMINI_CONFIG } = require('../src/config/constants');
 
 describe('partial quote integration (backend services)', () => {
   const rfq3 = {
@@ -314,5 +316,220 @@ describe('partial quote integration (backend services)', () => {
     expect(savedQuote.totalPrice).toBe(20492);
     expect(savedQuote.lineItemQuotes[1].isQuoted).toBe(false);
     expect(savedQuote.lineItemQuotes[1].unitPrice).toBeNull();
+
+    // 6. Quoted line with omitted optional discount/gst/leadTime/warranty + email channel (on fresh RFQ so auto-closure doesn't block)
+    const rfq2 = storeService.createRFQ({
+      rfqNumber: `RFQ-CTRL-OMIT-${Date.now()}`,
+      title: 'Controller Omitted Terms RFQ',
+      status: 'Sent to Vendors',
+      category: 'IT',
+      currency: 'INR',
+      sourcingMode: 'mode_1',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [
+        { id: 'r1', itemName: 'Cisco Phone', quantity: 20, unit: 'Units' },
+        { id: 'r2', itemName: 'ThinkPad', quantity: 15, unit: 'Units' },
+      ],
+    });
+    storeService.updateRFQ(rfq2.id, {
+      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+    });
+    const reqBase2 = { params: { id: rfq2.id }, user: { role: 'vendor', email: vendorEmail } };
+    const rOmitted = mockRes();
+    await rfqController.addQuote({
+      ...reqBase2,
+      body: {
+        unitPrice: 500,
+        submissionChannel: 'email',
+        lineItemQuotes: [
+          { lineItemId: 'r1', unitPrice: 500 },
+        ],
+      },
+    }, rOmitted, next);
+    expect(rOmitted.body).toMatchObject({ success: true });
+    expect(rOmitted.statusCode).toBe(200);
+    const savedOmitted = rOmitted.body.data.quotes[0];
+    expect(savedOmitted.submissionChannel).toBe('email');
+    expect(savedOmitted.lineItemQuotes[0].discountPercent).toBeNull();
+    expect(savedOmitted.lineItemQuotes[0].gstPercent).toBeNull();
+    expect(savedOmitted.lineItemQuotes[0].leadTimeDays).toBeNull();
+    expect(savedOmitted.lineItemQuotes[0].warrantyYears).toBeNull();
+    expect(savedOmitted.lineItemQuotes[0].discountAmount).toBeNull();
+    expect(savedOmitted.lineItemQuotes[0].taxAmount).toBeNull();
+    expect(savedOmitted.lineItemQuotes[0].totalPrice).toBe(10000); // 20 canonical qty * 500
+
+    // 7. Single-item RFQ without lineItemQuotes uses totalPrice fallback
+    const rfq3Solo = storeService.createRFQ({
+      rfqNumber: `RFQ-CTRL-SOLO-${Date.now()}`,
+      title: 'Controller Solo RFQ',
+      status: 'Sent to Vendors',
+      category: 'IT',
+      currency: 'INR',
+      sourcingMode: 'mode_1',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [],
+    });
+    storeService.updateRFQ(rfq3Solo.id, {
+      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+    });
+    const rNoLines = mockRes();
+    await rfqController.addQuote({
+      params: { id: rfq3Solo.id },
+      user: { role: 'vendor', email: vendorEmail },
+      body: { unitPrice: 750, totalPrice: 0 },
+    }, rNoLines, next);
+    expect(rNoLines.statusCode).toBe(200);
+    expect(rNoLines.body.data.quotes[0].totalPrice).toBe(750);
+  });
+
+  it('geminiService.extractQuotationFromEmail covers single-item blanket mapping and partial/NA/invalid AI lines', async () => {
+    const origFetch = global.fetch;
+    const origKey = GEMINI_CONFIG.API_KEY;
+    GEMINI_CONFIG.API_KEY = 'test-key-for-partial-quote';
+    try {
+      const rfqItems = [
+        { id: 'item-1', itemName: 'Item Alpha', quantity: 2 },
+        { id: 'item-2', itemName: 'Item Beta', quantity: 5 },
+      ];
+
+      // Multi-line AI output with null, explicit NA, blank/0, invalid, and quoted row with omitted discount/gst
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  unitPrice: null,
+                  totalPrice: null,
+                  lineItemQuotes: [
+                    null,
+                    { lineItemId: 'item-1', itemName: 'Item Alpha', unitPrice: 'NA' },
+                    { itemName: 'Item Beta', unitPrice: 0 },
+                    { itemName: 'Unknown', unitPrice: 'abc' },
+                    { lineItemId: 'item-2', itemName: 'Item Beta', unitPrice: 200, discountPercent: null, gstPercent: null },
+                  ],
+                }),
+              }],
+            },
+          }],
+        }),
+      });
+      const resMulti = await geminiService.extractQuotationFromEmail(
+        { subject: 'Quote', bodyText: 'See rates' },
+        { rfqNumber: 'RFQ-AI-MULTI', extractedEntities: rfqItems }
+      );
+      expect(resMulti.success).toBe(true);
+      expect(resMulti.lineItemQuotes.some((l) => l.isQuoted === false && l.lineItemId === 'item-1')).toBe(true);
+      const quotedBeta = resMulti.lineItemQuotes.find((l) => l.isQuoted === true && l.lineItemId === 'item-2');
+      expect(quotedBeta).toBeDefined();
+      expect(quotedBeta.unitPrice).toBe(200);
+      expect(quotedBeta.quantity).toBe(5);
+      expect(quotedBeta.totalPrice).toBe(1000);
+      expect(quotedBeta.discountPercent).toBeNull();
+      expect(quotedBeta.gstPercent).toBeNull();
+
+      // Single-item RFQ with blanket unitPrice > 0 maps to single canonical item
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({ unitPrice: 300, totalPrice: null, lineItemQuotes: [] }),
+              }],
+            },
+          }],
+        }),
+      });
+      const resSingle = await geminiService.extractQuotationFromEmail(
+        { subject: 'Quote', bodyText: 'Rate 300 per unit' },
+        { rfqNumber: 'RFQ-AI-SOLO', extractedEntities: [{ id: 'solo-1', itemName: 'Solo Pump', quantity: 4 }] }
+      );
+      expect(resSingle.success).toBe(true);
+      expect(resSingle.lineItemQuotes).toHaveLength(1);
+      expect(resSingle.lineItemQuotes[0].lineItemId).toBe('solo-1');
+      expect(resSingle.lineItemQuotes[0].totalPrice).toBe(1200);
+    } finally {
+      global.fetch = origFetch;
+      GEMINI_CONFIG.API_KEY = origKey;
+    }
+  });
+
+  it('emailGatewayService.processVendorQuoteMessage logs inquiry on multi-line blanket price and skips unmatched lines', async () => {
+    const vendorEmail = 'partial-gateway-vendor@example.com';
+    const vendor = storeService.addVendor({
+      name: 'Partial Gateway Vendor',
+      contactEmail: vendorEmail,
+      category: 'IT',
+      status: 'active',
+    });
+    const rfq = storeService.createRFQ({
+      rfqNumber: `RFQ-GW-PART-${Date.now()}`,
+      title: 'Partial Gateway Test RFQ',
+      status: 'Sent to Vendors',
+      category: 'IT',
+      currency: 'INR',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [
+        { id: 'gw-1', itemName: 'Cisco Phone', quantity: 10, unit: 'Units' },
+        { id: 'gw-2', itemName: 'ThinkPad Laptop', quantity: 5, unit: 'Units' },
+      ],
+    });
+    storeService.updateRFQ(rfq.id, {
+      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+    });
+
+    const extractSpy = jest.spyOn(geminiService, 'extractQuotationFromEmail');
+    try {
+      // 1. Blanket unitPrice with no lineItemQuotes on multi-line RFQ -> INQUIRY_LOGGED
+      extractSpy.mockResolvedValueOnce({
+        success: true,
+        unitPrice: 500,
+        totalPrice: null,
+        lineItemQuotes: [],
+      });
+      const resBlanket = await emailGatewayService.processVendorQuoteMessage(
+        {
+          messageId: `msg-blanket-${Date.now()}`,
+          fromAddress: vendorEmail,
+          subject: `Re: ${rfq.rfqNumber}`,
+          bodyText: 'Our unit price is 500',
+        },
+        rfq,
+        vendor,
+        {}
+      );
+      expect(resBlanket.status).toBe('INQUIRY_LOGGED');
+
+      // 2. Partial lineItemQuotes with null entry, unmatched row, explicit NA, and quoted row
+      extractSpy.mockResolvedValueOnce({
+        success: true,
+        unitPrice: 1200,
+        totalPrice: null,
+        lineItemQuotes: [
+          null,
+          { itemName: 'Nonexistent Phantom Item', unitPrice: 999 },
+          { lineItemId: 'gw-1', itemName: 'Cisco Phone', unitPrice: 'NA' },
+          { lineItemId: 'gw-2', itemName: 'ThinkPad Laptop', unitPrice: 1200, quantity: 5 },
+        ],
+      });
+      const resPartial = await emailGatewayService.processVendorQuoteMessage(
+        {
+          messageId: `msg-partial-${Date.now()}`,
+          fromAddress: vendorEmail,
+          subject: `Re: ${rfq.rfqNumber}`,
+          bodyText: 'Cisco Phone: NA, ThinkPad Laptop: 1200',
+        },
+        rfq,
+        vendor,
+        {}
+      );
+      expect(resPartial.status).toBe('QUOTE_INGESTED');
+    } finally {
+      extractSpy.mockRestore();
+    }
   });
 });

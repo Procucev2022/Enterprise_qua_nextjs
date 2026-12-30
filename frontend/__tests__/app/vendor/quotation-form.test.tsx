@@ -2013,4 +2013,118 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     expect(await screen.findByText(/Unit Price \(Japanese Yen, JPY\) \*/i)).toBeInTheDocument();
   });
+
+  test("exercises partial-quote NA fill, Keep Editing, focus/blur/paste handlers, and item-wise NA cells", async () => {
+    const twoItemRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-partial-ux-1",
+      rfqNumber: "RFQ-PARTIAL-UX-1",
+      lineItems: [
+        { id: "p-1", itemName: "Cisco Phone", quantity: 20, unit: "Units", targetDate: "", technicalSpecs: "", confidence: 1, category: "IT", minorCategory: "Phones" },
+        { id: "p-2", itemName: "ThinkPad Laptop", quantity: 15, unit: "Units", targetDate: "", technicalSpecs: "", confidence: 1, category: "IT", minorCategory: "Laptops" },
+      ],
+      extractedEntities: [
+        { id: "p-1", itemName: "Cisco Phone", quantity: 20, unit: "Units", targetDate: "", technicalSpecs: "", confidence: 1, category: "IT", minorCategory: "Phones" },
+        { id: "p-2", itemName: "ThinkPad Laptop", quantity: 15, unit: "Units", targetDate: "", technicalSpecs: "", confidence: 1, category: "IT", minorCategory: "Laptops" },
+      ],
+    };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [twoItemRfq] }) });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const submitBtns = await waitFor(() => {
+      const btns = screen.getAllByRole("button", { name: /Submit Quote$/i });
+      expect(btns.length).toBeGreaterThan(0);
+      return btns;
+    });
+    fireEvent.click(submitBtns[0]);
+
+    // Initial state: inputs are empty strings (not 0 / 2 / 9 / NA)
+    const rate1 = screen.getByLabelText("Rate for Cisco Phone") as HTMLInputElement;
+    const rate2 = screen.getByLabelText("Rate for ThinkPad Laptop") as HTMLInputElement;
+    const disc2 = screen.getByLabelText("Discount for ThinkPad Laptop") as HTMLInputElement;
+    const gst2 = screen.getByLabelText("GST for ThinkPad Laptop") as HTMLInputElement;
+    expect(rate2.value).toBe("");
+
+    // Invalid token triggers row error branch; 0 quoted items blocks submit
+    fireEvent.change(rate1, { target: { value: "abc" } });
+    fireEvent.change(rate1, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
+    expect(await screen.findByText(/at least one line item/i)).toBeInTheDocument();
+
+    // Quote Row 1 only, leave Row 2 blank, click Submit Quotation -> fills NA & pauses on confirm banner
+    fireEvent.change(rate1, { target: { value: "1000" } });
+    fireEvent.change(screen.getByLabelText(/Lead Time \(Days\)/i), { target: { value: "7" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
+
+    expect(await screen.findByText(/Confirm & Submit/i)).toBeInTheDocument();
+    expect(rate2.value).toBe("NA");
+    expect(disc2.value).toBe("NA");
+    expect(gst2.value).toBe("NA");
+
+    // Click Keep Editing -> dismisses banner while keeping NA values
+    fireEvent.click(screen.getByRole("button", { name: /Keep Editing/i }));
+    expect(screen.queryByRole("button", { name: /Confirm & Submit/i })).not.toBeInTheDocument();
+
+    // Clear Row 2 back to blank, re-trigger banner, then click Confirm & Submit directly
+    fireEvent.change(rate2, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
+    expect(await screen.findByRole("button", { name: /Confirm & Submit/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Keep Editing/i }));
+
+    // Focus & blur NA cells without typing -> restores NA on blur
+    fireEvent.focus(rate2);
+    expect(rate2.value).toBe("");
+    fireEvent.blur(rate2);
+    expect(rate2.value).toBe("NA");
+
+    fireEvent.focus(disc2);
+    expect(disc2.value).toBe("");
+    fireEvent.blur(disc2);
+    expect(disc2.value).toBe("NA");
+
+    fireEvent.focus(gst2);
+    expect(gst2.value).toBe("");
+    fireEvent.blur(gst2);
+    expect(gst2.value).toBe("NA");
+
+    // Change & paste on Discount / GST cells (both numeric and NA)
+    fireEvent.change(disc2, { target: { value: "5" } });
+    fireEvent.paste(disc2, { clipboardData: { getData: () => "NA" } });
+    fireEvent.change(gst2, { target: { value: "18" } });
+    fireEvent.paste(gst2, { clipboardData: { getData: () => "NA" } });
+
+    // Enable Item-wise Warranty & Lead Time toggle, fill NA warranty/lead time on unquoted row & focus/change
+    fireEvent.click(screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
+    fireEvent.change(screen.getByLabelText("Lead time for Cisco Phone"), { target: { value: "7" } });
+    const w2 = screen.getByLabelText("Warranty for ThinkPad Laptop") as HTMLInputElement;
+    const lt2 = screen.getByLabelText("Lead time for ThinkPad Laptop") as HTMLInputElement;
+    fireEvent.change(w2, { target: { value: "NA" } });
+    fireEvent.focus(w2);
+    fireEvent.change(w2, { target: { value: "NA" } });
+    fireEvent.change(lt2, { target: { value: "NA" } });
+    fireEvent.focus(lt2);
+    fireEvent.change(lt2, { target: { value: "NA" } });
+
+    // Because all unquoted rows already have explicit NA, submitting goes straight through
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
+    });
+    const quoteCall = (global.fetch as jest.Mock).mock.calls.find(([url, opts]) =>
+      /\/api\/rfqs\/[^/]+\/quotes$/.test(url) && opts?.method === "POST",
+    );
+    expect(quoteCall).toBeDefined();
+    const body = JSON.parse(quoteCall![1].body);
+    expect(body.lineItemQuotes[0].isQuoted).toBe(true);
+    expect(body.lineItemQuotes[1].isQuoted).toBe(false);
+    expect(body.lineItemQuotes[1].unitPrice).toBeNull();
+  });
 });
