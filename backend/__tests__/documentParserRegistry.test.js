@@ -897,6 +897,8 @@ describe('documentParserRegistry', () => {
     expect(sniffImageMimeType(validJpeg)).toBe('image/jpeg');
     expect(sniffImageMimeType(validPng)).toBe('image/png');
     expect(sniffImageMimeType(validWebp)).toBe('image/webp');
+    expect(sniffImageMimeType(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x24, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('JUNK')]))).toBeNull();
+    expect(sniffImageMimeType(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x02, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('VP8 ')]))).toBeNull();
     expect(sniffImageMimeType(fakeSvg)).toBeNull();
     expect(sniffImageMimeType(fakePdf)).toBeNull();
     expect(sniffImageMimeType(Buffer.from([0xff, 0xd8]))).toBeNull();

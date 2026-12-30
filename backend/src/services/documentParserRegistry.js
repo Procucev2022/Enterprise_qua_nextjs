@@ -63,11 +63,15 @@ function sniffImageMimeType(buffer) {
     return 'image/png';
   }
   if (
-    buffer.length >= 12 &&
+    buffer.length >= 16 &&
     buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.readUInt32LE(4) >= 4 &&
     buffer.slice(8, 12).toString('ascii') === 'WEBP'
   ) {
-    return 'image/webp';
+    const webpChunk = buffer.slice(12, 16).toString('ascii');
+    if (webpChunk === 'VP8 ' || webpChunk === 'VP8L' || webpChunk === 'VP8X') {
+      return 'image/webp';
+    }
   }
   return null;
 }

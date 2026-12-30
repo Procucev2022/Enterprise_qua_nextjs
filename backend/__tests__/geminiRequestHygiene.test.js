@@ -168,10 +168,11 @@ describe('Gemini request hygiene and per-model rejections', () => {
   });
 
   test('generateJson enforces GEMINI_CONFIG.MAX_DOCUMENT_BYTES on inlineParts without calling fetch', async () => {
+    const origFetch = global.fetch;
+    const origMax = GEMINI_CONFIG.MAX_DOCUMENT_BYTES;
     const fetchMock = jest.fn(async () => geminiReply(JSON.stringify({ text: 'ok' })));
     global.fetch = fetchMock;
 
-    const origMax = GEMINI_CONFIG.MAX_DOCUMENT_BYTES;
     try {
       GEMINI_CONFIG.MAX_DOCUMENT_BYTES = 10;
       const oversized = await gemini.generateJson({
@@ -189,6 +190,7 @@ describe('Gemini request hygiene and per-model rejections', () => {
       expect(okRes.status).toBe('SUCCESS');
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
+      global.fetch = origFetch;
       GEMINI_CONFIG.MAX_DOCUMENT_BYTES = origMax;
     }
   });
