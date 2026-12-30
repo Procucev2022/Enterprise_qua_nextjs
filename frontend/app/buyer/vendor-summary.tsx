@@ -368,7 +368,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const isSubmittingRevisionRef = useRef(false);
   const [requestingEvaluationVendorId, setRequestingEvaluationVendorId] = useState<string | null>(null);
   const isVendorRequestingEval = (v: any): boolean =>
-    Boolean(requestingEvaluationVendorId && v?.id && requestingEvaluationVendorId === v.id);
+    Boolean(requestingEvaluationVendorId && v?.id != null && requestingEvaluationVendorId === String(v.id));
 
   // CRUD Form State
   const [formName, setFormName] = useState('');
@@ -1288,7 +1288,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
   const handleRequestVendorEvaluation = async (vendorToRequest?: any) => {
     const targetVendor = vendorToRequest || selectedVendorForRevision;
-    if (!targetVendor || requestingEvaluationVendorId === targetVendor.id) return;
+    if (!targetVendor || (targetVendor.id != null && requestingEvaluationVendorId === String(targetVendor.id))) return;
     const isAlreadyRequested = Boolean(targetVendor.evaluationRequested);
     if (!hasActiveEvalSubscription) {
       showToast('Subscription Required', 'Subscription required for vendor evaluation', 'warning');
