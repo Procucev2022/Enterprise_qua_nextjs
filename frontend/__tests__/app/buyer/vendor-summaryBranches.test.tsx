@@ -367,10 +367,89 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     expect(within(modal).getByText(/Suggested from PO Master Data:/i)).toBeInTheDocument();
     fireEvent.click(within(modal).getByTestId('close-vendor-category-modal'));
 
-    // 5. Storage / custom event listener triggers loadUploadHistory refresh and View 360 Evaluation is visible by default
+    // 5. Storage / custom event listener triggers loadUploadHistory refresh and View 360 Evaluation lives in Profile modal
     fireEvent(window, new Event('vendor_upload_history_updated'));
     rerender(<VendorSummary onViewEvaluation={jest.fn()} onNavigateToWizard={jest.fn()} />);
-    expect(screen.getAllByRole('button', { name: /View 360° Evaluation/i }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: /^Profile$/i })[0]);
+    expect(within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i })).toBeInTheDocument();
+  });
+
+  it('covers Profile modal View 360 fetch error/empty toast, Revise Rating emerald requested state, and unsubscribed lock', async () => {
+    const mockFetchEval = jest.fn().mockRejectedValueOnce(new Error('lookup failed'));
+    const mockShowToast = jest.fn();
+    const mockReqEval = jest.fn().mockResolvedValue({ success: true });
+    const onViewEval = jest.fn();
+    const requestedVendor = {
+      id: 'v-branch-req-1',
+      name: 'Requested Branch Supplier',
+      email: 'req@branch.test',
+      phone: '9876543210',
+      contactPerson: 'Suresh',
+      majorCategory: 'IT',
+      minorCategories: ['Laptop'],
+      source: 'buyer_manual',
+      status: 'ACTIVE',
+      canManage: true,
+      evaluationRequested: true,
+      evaluationRequestedAt: '2026-12-30T09:00:00.000Z',
+    };
+    const baseStore = (useApp as jest.Mock)();
+    (useApp as jest.Mock).mockReturnValue({
+      ...baseStore,
+      currentMode: 'mode_3',
+      buyerVendors: [requestedVendor],
+      vendorEvaluations: [],
+      fetchVendorEvaluation: mockFetchEval,
+      showToast: mockShowToast,
+      requestVendorEvaluation: mockReqEval,
+      evaluationQuota: {
+        buyerScopeId: 'scope-branch',
+        subscriptionActive: true,
+        monthlyLimit: 50,
+        used: 1,
+        remaining: 49,
+        canEvaluate: true,
+      },
+    });
+
+    const { rerender } = render(
+      <VendorSummary onViewEvaluation={onViewEval} onNavigateToWizard={jest.fn()} />
+    );
+
+    // 1. Open Profile modal and click View 360° Evaluation when fetch rejects -> shows Not evaluated toast
+    fireEvent.click(screen.getByRole('button', { name: /^Profile$/i }));
+    const profileModal = screen.getByTestId('view-vendor-modal-backdrop');
+    expect(within(profileModal).getByRole('button', { name: /Request Vendor Evaluation/i }).className).toContain('bg-emerald-50');
+    fireEvent.click(within(profileModal).getByRole('button', { name: /View 360° Evaluation/i }));
+    await waitFor(() => {
+      expect(mockShowToast).toHaveBeenCalledWith('Not evaluated', 'No evaluation record exists for this vendor yet.', 'info');
+    });
+    fireEvent.click(within(profileModal).getByRole('button', { name: /^Close$/i }));
+
+    // 2. Open Revise Rating modal for already-requested vendor -> emerald button
+    fireEvent.click(screen.getByRole('button', { name: /Revise Rating/i }));
+    const reviseBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+    expect(reviseBtns[reviseBtns.length - 1].className).toContain('bg-emerald-600');
+
+    // 3. Re-render as unsubscribed -> locked buttons in table & Profile modal
+    (useApp as jest.Mock).mockReturnValue({
+      ...baseStore,
+      currentMode: 'mode_0',
+      buyerVendors: [requestedVendor],
+      vendorEvaluations: [],
+      showToast: mockShowToast,
+      evaluationQuota: {
+        buyerScopeId: 'scope-branch',
+        subscriptionActive: false,
+        monthlyLimit: 0,
+        used: 0,
+        remaining: 0,
+        canEvaluate: false,
+      },
+    });
+    rerender(<VendorSummary onViewEvaluation={onViewEval} onNavigateToWizard={jest.fn()} />);
+    expect(screen.getAllByRole('button', { name: /Request Vendor Evaluation/i })[0]).toBeDisabled();
   });
 
   it('renders unified Internal Vendor badge across manual and uploaded buyer sources, +N category count pill, and View Profile Row 4 Revise Rating triggers', () => {

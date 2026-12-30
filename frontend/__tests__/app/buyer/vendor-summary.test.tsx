@@ -639,9 +639,11 @@ describe('app/buyer/vendor-summary.tsx', () => {
       />
     );
 
-    // View evaluation on evaluated vendor
-    const viewEvalBtns = screen.getAllByText(/View 360° Evaluation/i);
-    fireEvent.click(viewEvalBtns[0]);
+    // View evaluation on evaluated vendor (inside Profile modal)
+    const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
+    fireEvent.click(profileBtns[0]);
+    const viewEvalBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i });
+    fireEvent.click(viewEvalBtn);
     expect(mockOnViewEvaluation).toHaveBeenCalledWith(
       expect.objectContaining({ vendorName: 'Apex Supplies Ltd.' })
     );
@@ -1592,8 +1594,10 @@ describe('app/buyer/vendor-summary.tsx', () => {
 
       // v-2 (Global Valves) is marked evaluated:true in fixture, but has no stored evaluation record.
       // No record is invented, so the evaluation is not opened and the buyer is told why.
-      const viewEvalBtns = screen.getAllByText(/View 360° Evaluation/i);
-      fireEvent.click(viewEvalBtns[0]);
+      const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
+      fireEvent.click(profileBtns[0]);
+      const viewEvalBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i });
+      fireEvent.click(viewEvalBtn);
       expect(mockOnViewEvaluation).not.toHaveBeenCalled();
       expect(mockShowToast).toHaveBeenCalledWith('Not evaluated', 'No evaluation record exists for this vendor yet.', 'info');
     });
@@ -1646,8 +1650,9 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect(screen.getByText('Not Evaluated')).toBeInTheDocument();
       expect(screen.queryByText('88%')).not.toBeInTheDocument();
 
-      // Buyer clicks View 360° Evaluation to request viewing the review
-      const viewEvalBtn = screen.getByText(/View 360° Evaluation/i);
+      // Buyer opens Profile modal and clicks View 360° Evaluation to request viewing the review
+      fireEvent.click(screen.getByRole('button', { name: /^Profile$/i }));
+      const viewEvalBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i });
       fireEvent.click(viewEvalBtn);
 
       await waitFor(() => {
@@ -2279,8 +2284,9 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      const viewEvalBtns = screen.getAllByText(/View 360° Evaluation/i);
-      fireEvent.click(viewEvalBtns[0]);
+      fireEvent.click(screen.getAllByRole('button', { name: /^Profile$/i })[0]);
+      const viewEvalBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i });
+      fireEvent.click(viewEvalBtn);
       expect(mockOnViewEvaluation).toHaveBeenCalledWith(matchEvalRecord);
     });
   });
@@ -4458,7 +4464,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      const viewEvalBtn = screen.getByRole('button', { name: /View 360° Evaluation/i });
+      fireEvent.click(screen.getByRole('button', { name: /^Profile$/i }));
+      const viewEvalBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i });
       fireEvent.click(viewEvalBtn);
 
       // The stored evaluation for this vendor is the record that opens; nothing is synthesized.
@@ -6273,9 +6280,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      // Both Internal Vendors (with or without overlap) show View 360° Evaluation in mode_2
-      const viewEvalBtns = screen.getAllByRole('button', { name: /View 360° Evaluation/i });
-      expect(viewEvalBtns).toHaveLength(2);
+      // View 360° Evaluation moved out of the table row into the Profile modal
+      expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
 
       // Network vendor is listed for Mode 2 sourcing/quoting, but evaluation actions & pending-quote lock are hidden
       expect(screen.getByText('Network Partner Corp')).toBeInTheDocument();
@@ -6283,17 +6289,21 @@ describe('app/buyer/vendor-summary.tsx', () => {
         screen.queryByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })
       ).not.toBeInTheDocument();
 
-      // Clicking View 360° on the evaluated internal vendor opens its record
-      fireEvent.click(viewEvalBtns[0]);
+      // Clicking View 360° inside Profile modal for the evaluated internal vendor opens its record
+      const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
+      fireEvent.click(profileBtns[0]);
+      fireEvent.click(within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i }));
       expect(mockOnViewEvaluation).toHaveBeenCalledWith(evalRecord);
 
-      // Clicking View 360° on the unevaluated internal vendor shows the info toast
-      fireEvent.click(viewEvalBtns[1]);
+      // Clicking View 360° inside Profile modal for the unevaluated internal vendor shows the info toast
+      fireEvent.click(screen.getAllByRole('button', { name: /^Profile$/i })[1]);
+      fireEvent.click(within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i }));
       expect(mockShowToast).toHaveBeenCalledWith(
         'Not evaluated',
         'No evaluation record exists for this vendor yet.',
         'info'
       );
+      fireEvent.click(within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /^Close$/i }));
 
       // Mode 0 (Free Trial) locks View 360° Evaluation for internal vendors and displays Subscription Required pill
       (useApp as jest.Mock).mockReturnValue({
@@ -6332,7 +6342,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
       expect(screen.getByTestId('buyer-evaluation-quota-pill')).toHaveTextContent('Evaluations: Subscription Required');
-      expect(screen.getByRole('button', { name: /View 360° Evaluation/i })).toBeDisabled();
+      fireEvent.click(screen.getAllByRole('button', { name: /^Profile$/i })[0]);
+      expect(within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i })).toBeDisabled();
     });
 
     it('renders live monthly quota pill (X / 10, X / 25, X / 50) and disables new requests at limit while keeping evaluated own vendors viewable', () => {
@@ -6393,12 +6404,14 @@ describe('app/buyer/vendor-summary.tsx', () => {
       );
 
       expect(screen.getByTestId('buyer-evaluation-quota-pill')).toHaveTextContent('Evaluations: 10 / 10 this month');
-      const viewBtns = screen.getAllByRole('button', { name: /View 360° Evaluation/i });
-      expect(viewBtns[0]).not.toBeDisabled();
+      const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
+      // Evaluated own vendor: View 360° Evaluation inside Profile modal remains enabled at quota limit
+      fireEvent.click(profileBtns[0]);
+      expect(within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /View 360° Evaluation/i })).not.toBeDisabled();
+      fireEvent.click(within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /^Close$/i }));
 
       // Open Profile modal for unevaluated own vendor at quota limit: Request Vendor Evaluation is disabled with reset tooltip
-      const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
-      fireEvent.click(profileBtns[1]);
+      fireEvent.click(screen.getAllByRole('button', { name: /^Profile$/i })[1]);
       const reqBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /Request Vendor Evaluation/i });
       expect(reqBtn).toBeDisabled();
       expect(reqBtn.getAttribute('title')).toMatch(/Monthly limit reached \(10\/10\)/i);
@@ -7000,7 +7013,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
           canEvaluate: true,
         },
       });
-      render(
+      const { unmount: unmountSecond } = render(
         <VendorSummary
           onViewEvaluation={mockOnViewEvaluation}
           onNavigateToWizard={mockOnNavigateToWizard}
@@ -7015,6 +7028,43 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect(rowBtns[1]).toHaveAttribute('title', UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked);
       fireEvent.click(rowBtns[0]);
       await waitFor(() => expect(mockRequestVendorEvaluation).toHaveBeenCalledWith('v-row-eval-1'));
+      unmountSecond();
+
+      // 3) Already-requested vendor shows emerald style, Check icon, and no-extra-credit tooltip (even at 0 remaining)
+      (useApp as jest.Mock).mockReturnValue({
+        ...(useApp as jest.Mock)(),
+        currentMode: 'mode_3',
+        buyerVendors: [
+          { ...ownVendor, id: 'v-row-eval-sent', evaluationRequested: true },
+          { ...ownVendor, id: 'v-row-eval-new', evaluationRequested: false },
+        ],
+        evaluationQuota: {
+          buyerScopeId: 'new-scope',
+          subscriptionActive: true,
+          monthlyLimit: 50,
+          used: 50,
+          remaining: 0,
+          canEvaluate: false,
+        },
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+      });
+      render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('buyer-evaluation-quota-pill')).toHaveTextContent('Evaluations: 50 / 50 this month');
+      });
+      const sentVsNewBtns = screen.getAllByRole('button', { name: UI_STRINGS.vendorEvaluationRequest.buttonLabel });
+      expect(sentVsNewBtns[0]).not.toBeDisabled();
+      expect(sentVsNewBtns[0].className).toContain('bg-emerald-50');
+      expect(sentVsNewBtns[0]).toHaveAttribute(
+        'title',
+        'Evaluation request already sent (re-sending does not deduct another credit)'
+      );
+      expect(sentVsNewBtns[1]).toBeDisabled();
     });
   });
 });
