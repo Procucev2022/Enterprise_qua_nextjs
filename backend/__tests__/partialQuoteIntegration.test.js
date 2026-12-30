@@ -5,6 +5,7 @@ const {
 } = require('../src/services/bidComparisonExcelService');
 const storeService = require('../src/services/storeService');
 const geminiService = require('../src/services/geminiService');
+const rfqController = require('../src/controllers/rfqController');
 
 describe('partial quote integration (backend services)', () => {
   const rfq3 = {
@@ -228,5 +229,90 @@ describe('partial quote integration (backend services)', () => {
     expect(itemC.unitPrice).toBe(20);
     expect(itemC.discountPercent).toBeNull();
     expect(itemC.gstPercent).toBeNull();
+  });
+
+  test('rfqController.addQuote validates partial quotes, rejects invalid tokens/0-quoted, and computes RFQ262912563859 Row 1 math', async () => {
+    const mockRes = () => {
+      const res = { statusCode: 200 };
+      res.status = jest.fn((code) => { res.statusCode = code; return res; });
+      res.json = jest.fn((body) => { res.body = body; return res; });
+      return res;
+    };
+    const next = jest.fn();
+    const vendorEmail = 'pq-ctrl-vendor@test.com';
+    const vendor = storeService.addVendor({ name: 'PQ Ctrl Vendor', email: vendorEmail, majorCategory: 'IT' });
+    const rfq = storeService.createRFQ({
+      title: 'RFQ262912563859 Partial Test',
+      category: 'IT',
+      sourcingMode: 'mode_1',
+      targetDeliveryDate: '2028-12-31',
+      extractedEntities: [
+        { id: 'r1', itemName: 'Cisco Phone', quantity: 20, unit: 'Units' },
+        { id: 'r2', itemName: 'ThinkPad', quantity: 15, unit: 'Units' },
+      ],
+    });
+    storeService.updateRFQ(rfq.id, {
+      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+    });
+    const reqBase = { params: { id: rfq.id }, user: { role: 'vendor', email: vendorEmail } };
+
+    // 1. Invalid top-level unitPrice
+    const rBadUnit = mockRes();
+    await rfqController.addQuote({ ...reqBase, body: { unitPrice: 'abc' } }, rBadUnit, next);
+    expect(rBadUnit.statusCode).toBe(400);
+
+    // 2. Missing top-level unitPrice without lineItemQuotes
+    const rMissingUnit = mockRes();
+    await rfqController.addQuote({ ...reqBase, body: { unitPrice: 0 } }, rMissingUnit, next);
+    expect(rMissingUnit.statusCode).toBe(400);
+
+    // 3. Invalid line-item rate, discount, gst, leadTime, warranty
+    for (const badLine of [
+      { lineItemId: 'r1', unitPrice: -5 },
+      { lineItemId: 'r1', unitPrice: 1000, discountPercent: 120 },
+      { lineItemId: 'r1', unitPrice: 1000, gstPercent: 'bad' },
+      { lineItemId: 'r1', unitPrice: 1000, leadTimeDays: -3 },
+      { lineItemId: 'r1', unitPrice: 1000, warrantyYears: 'x' },
+    ]) {
+      const r = mockRes();
+      await rfqController.addQuote({ ...reqBase, body: { unitPrice: 1000, lineItemQuotes: [badLine] } }, r, next);
+      expect(r.statusCode).toBe(400);
+    }
+
+    // 4. 0 quoted line items (all NA / 0)
+    const rZeroQuoted = mockRes();
+    await rfqController.addQuote({
+      ...reqBase,
+      body: {
+        unitPrice: 1000,
+        lineItemQuotes: [
+          { lineItemId: 'r1', unitPrice: 0 },
+          { lineItemId: 'r2', unitPrice: 'NA', isQuoted: false },
+        ],
+      },
+    }, rZeroQuoted, next);
+    expect(rZeroQuoted.statusCode).toBe(400);
+
+    // 5. Valid 1/2 partial quote matching RFQ262912563859 Row 1 math: 20 x 1000, -6%, +9% GST = 20492
+    const rPartial = mockRes();
+    await rfqController.addQuote({
+      ...reqBase,
+      body: {
+        unitPrice: 1000,
+        submissionChannel: 'portal',
+        lineItemQuotes: [
+          { lineItemId: 'r1', itemName: 'Cisco Phone', quantity: 20, unitPrice: 1000, discountPercent: 6, gstPercent: 9, leadTimeDays: 7, warrantyYears: 2, isQuoted: true },
+          { lineItemId: 'r2', itemName: 'ThinkPad', quantity: 15, unitPrice: null, isQuoted: false },
+        ],
+      },
+    }, rPartial, next);
+    expect(rPartial.statusCode).toBe(200);
+    const savedQuote = rPartial.body.data.quotes[0];
+    expect(savedQuote.isPartialQuote).toBe(true);
+    expect(savedQuote.quotedLineItemCount).toBe(1);
+    expect(savedQuote.totalLineItemCount).toBe(2);
+    expect(savedQuote.totalPrice).toBe(20492);
+    expect(savedQuote.lineItemQuotes[1].isQuoted).toBe(false);
+    expect(savedQuote.lineItemQuotes[1].unitPrice).toBeNull();
   });
 });
