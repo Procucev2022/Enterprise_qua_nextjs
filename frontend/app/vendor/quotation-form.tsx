@@ -2976,39 +2976,6 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                   );
                 })()}
 
-                {/* Inline Partial Quote Confirmation Banner (1A) */}
-                {pendingPartialConfirm && (
-                  <div
-                    role="alert"
-                    className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-100 space-y-2.5"
-                  >
-                    <div className="flex items-start gap-2">
-                      <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <p className="text-[11px] font-semibold leading-relaxed">
-                        Partial Quotation ({pendingPartialConfirm.quotedCount} of {pendingPartialConfirm.totalCount} line items quoted). {pendingPartialConfirm.autoFilledCount} unquoted row(s) have been filled with NA. This quote will NOT receive an overall L1/L2/L3 rank until all line items are quoted.
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPendingPartialConfirm(null)}
-                        disabled={isSubmittingQuote}
-                        className="btn btn-secondary btn-xs font-bold px-3 py-1.5"
-                      >
-                        Keep Editing
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleSubmitQuote(true)}
-                        disabled={isSubmittingQuote}
-                        className="btn btn-primary bg-amber-600 hover:bg-amber-700 text-white btn-xs font-bold px-3 py-1.5"
-                      >
-                        Confirm & Submit
-                      </button>
-                    </div>
-                  </div>
-                )}
-
                 <div className="space-y-3">
                   {(biddingOn.lineItems?.length || 0) > 0 ? (
                     <div>
@@ -3707,19 +3674,52 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                   </div>
                 </div>
 
-                <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-gray-800">
-                  <button type="button" onClick={closeBidForm} disabled={isSubmittingQuote} className="btn btn-ghost btn-sm">
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSubmitQuote(false)}
-                    disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                    className="btn btn-primary btn-sm px-4 text-xs font-bold disabled:opacity-50"
+                {/* Inline Partial Quote Confirmation Banner (1A) — shown right at Submit button */}
+                {pendingPartialConfirm ? (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-100 space-y-2.5"
                   >
-                    <Send size={13} /> {isSubmittingQuote ? 'Submitting...' : 'Submit Quotation'}
-                  </button>
-                </div>
+                    <div className="flex items-start gap-2">
+                      <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <p className="text-[11px] font-semibold leading-relaxed">
+                        Partial Quotation ({pendingPartialConfirm.quotedCount} of {pendingPartialConfirm.totalCount} line items quoted). {pendingPartialConfirm.autoFilledCount} unquoted row(s) have been filled with NA. This quote will NOT receive an overall L1/L2/L3 rank until all line items are quoted.
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPendingPartialConfirm(null)}
+                        disabled={isSubmittingQuote}
+                        className="btn btn-secondary btn-xs font-bold px-3 py-1.5"
+                      >
+                        Keep Editing
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSubmitQuote(true)}
+                        disabled={isSubmittingQuote}
+                        className="btn btn-primary bg-amber-600 hover:bg-amber-700 text-white btn-xs font-bold px-3 py-1.5"
+                      >
+                        Confirm & Submit
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-gray-800">
+                    <button type="button" onClick={closeBidForm} disabled={isSubmittingQuote} className="btn btn-ghost btn-sm">
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSubmitQuote(false)}
+                      disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
+                      className="btn btn-primary btn-sm px-4 text-xs font-bold disabled:opacity-50"
+                    >
+                      <Send size={13} /> {isSubmittingQuote ? 'Submitting...' : 'Submit Quotation'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
         )}

@@ -317,7 +317,7 @@ describe('partial quote integration (backend services)', () => {
     expect(savedQuote.lineItemQuotes[1].isQuoted).toBe(false);
     expect(savedQuote.lineItemQuotes[1].unitPrice).toBeNull();
 
-    // 6. Quoted line with omitted optional discount/gst/leadTime/warranty + email channel (on fresh RFQ so auto-closure doesn't block)
+    // 6. Quoted line with omitted optional discount/gst/leadTime/warranty + non-object entry + email channel (on fresh RFQ so auto-closure doesn't block)
     const rfq2 = storeService.createRFQ({
       rfqNumber: `RFQ-CTRL-OMIT-${Date.now()}`,
       title: 'Controller Omitted Terms RFQ',
@@ -342,7 +342,10 @@ describe('partial quote integration (backend services)', () => {
         unitPrice: 500,
         submissionChannel: 'email',
         lineItemQuotes: [
+          null,
           { lineItemId: 'r1', unitPrice: 500 },
+          { lineItemId: 'unmatched-x', unitPrice: 100, quantity: 0 },
+          { lineItemId: 'r2', unitPrice: 200, discountPercent: 10, gstPercent: 18, leadTimeDays: 5, warrantyYears: 1 },
         ],
       },
     }, rOmitted, next);
@@ -358,7 +361,7 @@ describe('partial quote integration (backend services)', () => {
     expect(savedOmitted.lineItemQuotes[0].taxAmount).toBeNull();
     expect(savedOmitted.lineItemQuotes[0].totalPrice).toBe(10000); // 20 canonical qty * 500
 
-    // 7. Single-item RFQ without lineItemQuotes uses totalPrice fallback
+    // 7. Single-item RFQ without lineItemQuotes uses totalPrice fallback and explicit totalPrice
     const rfq3Solo = storeService.createRFQ({
       rfqNumber: `RFQ-CTRL-SOLO-${Date.now()}`,
       title: 'Controller Solo RFQ',
@@ -380,6 +383,28 @@ describe('partial quote integration (backend services)', () => {
     }, rNoLines, next);
     expect(rNoLines.statusCode).toBe(200);
     expect(rNoLines.body.data.quotes[0].totalPrice).toBe(750);
+
+    const rfq4Solo = storeService.createRFQ({
+      rfqNumber: `RFQ-CTRL-SOLO2-${Date.now()}`,
+      title: 'Controller Solo Explicit Total RFQ',
+      status: 'Sent to Vendors',
+      category: 'IT',
+      currency: 'INR',
+      sourcingMode: 'mode_1',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [],
+    });
+    storeService.updateRFQ(rfq4Solo.id, {
+      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+    });
+    const rExplicitTotal = mockRes();
+    await rfqController.addQuote({
+      params: { id: rfq4Solo.id },
+      user: { role: 'vendor', email: vendorEmail },
+      body: { unitPrice: 750, totalPrice: 1500, currencyName: 'Indian Rupee' },
+    }, rExplicitTotal, next);
+    expect(rExplicitTotal.statusCode).toBe(200);
+    expect(rExplicitTotal.body.data.quotes[0].totalPrice).toBe(1500);
   });
 
   it('geminiService.extractQuotationFromEmail covers single-item blanket mapping and partial/NA/invalid AI lines', async () => {
