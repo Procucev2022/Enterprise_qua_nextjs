@@ -1217,7 +1217,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                   newWarranties[matched.id] = UNQUOTED_DISPLAY_TOKEN;
                   newLeadTimes[matched.id] = UNQUOTED_DISPLAY_TOKEN;
                 }
-              } else {
+              } else if (!newPrices[matched.id]) {
                 newPrices[matched.id] = '';
                 newDiscounts[matched.id] = '';
                 newGst[matched.id] = '';

@@ -233,35 +233,6 @@ function normalizeRfqItemsForMatrix(rfq, quotes) {
   ];
 }
 
-function computeVendorSummaryTotals(quote, rfqItems) {
-  let basicAmount = 0;
-  let discountAmount = 0;
-  let gstAmount = 0;
-  let totalAmount = 0;
-  const count = rfqItems.length;
-
-  rfqItems.forEach((item, idx) => {
-    const li = matchQuoteLineItem(quote, item, idx, count, rfqItems);
-    const fin = resolveLineItemFinancials(quote, li, item.quantity);
-    basicAmount += fin.gross;
-    discountAmount += fin.discountAmt;
-    gstAmount += fin.gstAmt;
-    totalAmount += fin.activeTotal;
-  });
-
-  const explicitTotal = finiteNumberOrNull(quote?.totalPrice ?? quote?.totalAmount);
-  if (explicitTotal !== null && explicitTotal > 0 && count === 1 && !Array.isArray(quote?.lineItemQuotes)?.length) {
-    totalAmount = explicitTotal;
-  }
-
-  return {
-    basicAmount: round2(basicAmount),
-    discountAmount: round2(discountAmount),
-    gstAmount: round2(gstAmount),
-    totalAmount: round2(totalAmount > 0 ? totalAmount : (explicitTotal ?? 0)),
-  };
-}
-
 function buildRankedQuotes(quotes, rfqItems) {
   const { orderedQuotes } = partitionAndRankQuotes({ extractedEntities: rfqItems }, quotes);
   return orderedQuotes.map((entry) => ({
