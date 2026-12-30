@@ -791,13 +791,13 @@ describe('priced Excel import', () => {
     });
 
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith('Excel Imported', 'Successfully imported pricing for 5 item(s).', 'success')
+      expect(mockShowToast).toHaveBeenCalledWith('Excel Imported', 'Imported pricing for 5 of 6 line item(s). Remaining 1 item(s) will be marked NA on submit unless filled.', 'success')
     );
-    expect(screen.getByLabelText('Rate for Pump')).toHaveValue(100);
-    expect(screen.getByLabelText('Rate for Valve')).toHaveValue(250);
-    expect(screen.getByLabelText('Rate for Gasket')).toHaveValue(30);
-    expect(screen.getByLabelText('Rate for Flange')).toHaveValue(45.5);
-    expect(screen.getByLabelText('Rate for Hose')).toHaveValue(77);
+    expect(screen.getByLabelText('Rate for Pump')).toHaveValue('100');
+    expect(screen.getByLabelText('Rate for Valve')).toHaveValue('250');
+    expect(screen.getByLabelText('Rate for Gasket')).toHaveValue('30');
+    expect(screen.getByLabelText('Rate for Flange')).toHaveValue('45.5');
+    expect(screen.getByLabelText('Rate for Hose')).toHaveValue('77');
   });
 
   test('imports Discount, GST, Warranty, and Lead Time columns from Excel using supported header aliases', async () => {
@@ -837,18 +837,18 @@ describe('priced Excel import', () => {
     });
 
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith('Excel Imported', 'Successfully imported pricing for 3 item(s).', 'success')
+      expect(mockShowToast).toHaveBeenCalledWith('Excel Imported', 'Imported pricing for 3 of 6 line item(s). Remaining 3 item(s) will be marked NA on submit unless filled.', 'success')
     );
     expect(screen.getByLabelText('Discount for Pump')).toHaveValue('5');
     expect(screen.getByLabelText('GST for Pump')).toHaveValue('18');
-    expect(screen.getByLabelText('Warranty for Pump')).toHaveValue(2);
-    expect(screen.getByLabelText('Lead time for Pump')).toHaveValue(14);
+    expect(screen.getByLabelText('Warranty for Pump')).toHaveValue('2');
+    expect(screen.getByLabelText('Lead time for Pump')).toHaveValue('14');
     expect(screen.getByLabelText('Discount for Valve')).toHaveValue('2.5');
     expect(screen.getByLabelText('GST for Valve')).toHaveValue('12');
-    expect(screen.getByLabelText('Warranty for Valve')).toHaveValue(1);
-    expect(screen.getByLabelText('Lead time for Valve')).toHaveValue(7);
-    expect(screen.getByLabelText('Warranty for Gasket')).toHaveValue(3);
-    expect(screen.getByLabelText('Lead time for Gasket')).toHaveValue(5);
+    expect(screen.getByLabelText('Warranty for Valve')).toHaveValue('1');
+    expect(screen.getByLabelText('Lead time for Valve')).toHaveValue('7');
+    expect(screen.getByLabelText('Warranty for Gasket')).toHaveValue('3');
+    expect(screen.getByLabelText('Lead time for Gasket')).toHaveValue('5');
   });
 
   test('ignores a file chooser change that carries no file', async () => {
@@ -858,7 +858,7 @@ describe('priced Excel import', () => {
     await settle();
 
     expect(mockShowToast).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Rate for Pump')).toHaveValue(null);
+    expect(screen.getByLabelText('Rate for Pump')).toHaveValue('');
   });
 
   test('reports a workbook that cannot be parsed using the parser message', async () => {
@@ -870,7 +870,7 @@ describe('priced Excel import', () => {
     fireEvent.change(excelInput(), { target: { files: [workbookFile([{ Item: 'Pump', Rate: 100 }])] } });
 
     await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Import Failed', 'Workbook is corrupt', 'warning'));
-    expect(screen.getByLabelText('Rate for Pump')).toHaveValue(null);
+    expect(screen.getByLabelText('Rate for Pump')).toHaveValue('');
   });
 
   test('falls back to a generic message when the parser gives no reason', async () => {
@@ -1249,8 +1249,8 @@ describe('quote submission', () => {
         ],
       });
 
-      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Resubmit Bid/i }));
-      expect(await screen.findByLabelText('Rate for Centrifugal Pump')).toHaveValue(4200);
+      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Edit & Resubmit/i }));
+      expect(await screen.findByLabelText('Rate for Centrifugal Pump')).toHaveValue('4200');
     });
 
     test('pre-populates single line item rate on Resubmit Bid by matching itemName when lineItemId is omitted', async () => {
@@ -1272,8 +1272,8 @@ describe('quote submission', () => {
         ],
       });
 
-      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Resubmit Bid/i }));
-      expect(await screen.findByLabelText('Rate for Centrifugal Pump')).toHaveValue(5100);
+      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Edit & Resubmit/i }));
+      expect(await screen.findByLabelText('Rate for Centrifugal Pump')).toHaveValue('5100');
     });
 
     test('pre-populates per-line discount, GST, warranty, and lead time on Resubmit Bid across ID, name, and quote fallbacks', async () => {
@@ -1327,13 +1327,13 @@ describe('quote submission', () => {
         ],
       });
 
-      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Resubmit Bid/i }));
+      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Edit & Resubmit/i }));
       expect(await screen.findByLabelText('Discount for Centrifugal Pump')).toHaveValue('10');
       expect(screen.getByLabelText('GST for Centrifugal Pump')).toHaveValue('12');
-      expect(screen.getByLabelText('Warranty for Centrifugal Pump')).toHaveValue(3);
-      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue(10);
-      expect(screen.getByLabelText('Warranty for Check Valve')).toHaveValue(4);
-      expect(screen.getByLabelText('Lead time for Check Valve')).toHaveValue(20);
+      expect(screen.getByLabelText('Warranty for Centrifugal Pump')).toHaveValue('3');
+      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue('10');
+      expect(screen.getByLabelText('Warranty for Check Valve')).toHaveValue('4');
+      expect(screen.getByLabelText('Lead time for Check Valve')).toHaveValue('20');
     });
 
     test('falls back to quote-level warranty and lead time on Resubmit Bid when line items omit them', async () => {
@@ -1359,14 +1359,14 @@ describe('quote submission', () => {
         ],
       });
 
-      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Resubmit Bid/i }));
+      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Edit & Resubmit/i }));
       expect(await screen.findByLabelText(/Lead Time \(Days\)/i)).toHaveValue(14);
       expect(screen.getByLabelText(/Warranty \(Years\)/i)).toHaveValue(2);
       expect(screen.getByLabelText('Discount for Centrifugal Pump')).toHaveValue('7');
       expect(screen.getByLabelText('GST for Centrifugal Pump')).toHaveValue('18');
       fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
-      expect(await screen.findByLabelText('Warranty for Centrifugal Pump')).toHaveValue(2);
-      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue(14);
+      expect(await screen.findByLabelText('Warranty for Centrifugal Pump')).toHaveValue('2');
+      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue('14');
     });
 
     test('names the submitter "Vendor" in the audit entry when nobody has a name', async () => {
@@ -1425,9 +1425,10 @@ describe('quote submission', () => {
       fireEvent.click(submitQuotationButton());
 
       expect(
-        await screen.findByText('Please enter a valid unit price (greater than 0) for every line item.')
+        await screen.findByText(/Partial Quotation \(1 of 2 line items quoted\)/i)
       ).toBeInTheDocument();
-      expect(mockShowToast).toHaveBeenCalledWith('Validation Error', 'Enter a unit price for every line item.', 'warning');
+      expect(screen.getByRole('button', { name: /Confirm & Submit/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Keep Editing/i })).toBeInTheDocument();
       expect(callsTo('quote')).toHaveLength(0);
     });
 

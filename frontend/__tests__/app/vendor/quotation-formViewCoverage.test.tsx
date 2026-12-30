@@ -1085,12 +1085,12 @@ describe('bid form', () => {
     const pumpRow = asElement(pumpRate.closest('tr'), 'Pump rate row');
     const plateRow = asElement(plateRate.closest('tr'), 'Plate rate row');
     const totalRow = asElement(screen.getByText('Total:').closest('tr'), 'Total row');
-    expect(pumpRate).toHaveValue(null);
+    expect(pumpRate).toHaveValue('');
     expect(within(totalRow).getByText('₹0')).toBeInTheDocument();
 
     fireEvent.change(pumpRate, { target: { value: '1250' } });
 
-    expect(pumpRate).toHaveValue(1250);
+    expect(pumpRate).toHaveValue('1250');
     expect(within(pumpRow).getByText('2,500')).toBeInTheDocument();
     expect(within(totalRow).getByText('₹2,500')).toBeInTheDocument();
 
@@ -1617,7 +1617,7 @@ describe('upgrade and payment modals', () => {
       });
       await renderForm();
 
-      const resubmitBtn = screen.getByRole('button', { name: /Resubmit Bid/i });
+      const resubmitBtn = screen.getByRole('button', { name: /Edit & Resubmit/i });
       fireEvent.click(resubmitBtn);
 
       await waitFor(() => {

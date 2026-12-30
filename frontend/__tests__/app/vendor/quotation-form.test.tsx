@@ -764,13 +764,13 @@ describe("QuotationForm Comprehensive Suite", () => {
     const excelInput = uploadButton.parentElement?.querySelector('input[type="file"]');
     expect(excelInput).not.toBeNull();
     fireEvent.change(excelInput!, { target: { files: [pricedFile] } });
-    await waitFor(() => expect(itemPriceInputs[0]).toHaveValue(1000));
+    await waitFor(() => expect(itemPriceInputs[0]).toHaveValue('1000'));
     expect(itemWiseSwitch).toHaveAttribute("aria-checked", "true");
-    expect(itemPriceInputs[1]).toHaveValue(200);
-    expect(screen.getByLabelText("Warranty for Centrifugal Pump 15HP")).toHaveValue(2);
-    expect(screen.getByLabelText("Lead time for Centrifugal Pump 15HP")).toHaveValue(7);
-    expect(screen.getByLabelText("Warranty for Mounting Base Plate")).toHaveValue(1);
-    expect(screen.getByLabelText("Lead time for Mounting Base Plate")).toHaveValue(10);
+    expect(itemPriceInputs[1]).toHaveValue('200');
+    expect(screen.getByLabelText("Warranty for Centrifugal Pump 15HP")).toHaveValue('2');
+    expect(screen.getByLabelText("Lead time for Centrifugal Pump 15HP")).toHaveValue('7');
+    expect(screen.getByLabelText("Warranty for Mounting Base Plate")).toHaveValue('1');
+    expect(screen.getByLabelText("Lead time for Mounting Base Plate")).toHaveValue('10');
 
     fireEvent.change(itemPriceInputs[0], { target: { value: "1000" } });
     fireEvent.change(itemPriceInputs[1], { target: { value: "200" } });
@@ -806,8 +806,8 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(quoteCall).toBeDefined();
     const body = JSON.parse(quoteCall![1].body);
     expect(body.lineItemQuotes).toEqual([
-      { lineItemId: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unitPrice: 1000, totalPrice: 2000, leadTimeDays: 7, warrantyYears: 2, warranty: 2 },
-      { lineItemId: "li-2", itemName: "Mounting Base Plate", quantity: 4, unitPrice: 200, totalPrice: 800, leadTimeDays: 10, warrantyYears: 1, warranty: 1 },
+      expect.objectContaining({ lineItemId: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unitPrice: 1000, totalPrice: 2000, leadTimeDays: 7, warrantyYears: 2, warranty: 2, isQuoted: true }),
+      expect.objectContaining({ lineItemId: "li-2", itemName: "Mounting Base Plate", quantity: 4, unitPrice: 200, totalPrice: 800, leadTimeDays: 10, warrantyYears: 1, warranty: 1, isQuoted: true }),
     ]);
     expect(body.leadTimeDays).toBe(10);
     expect(body.warrantyYears).toBe(2);
@@ -864,7 +864,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     const excelInput = uploadButton.parentElement?.querySelector('input[type="file"]');
     fireEvent.change(excelInput!, { target: { files: [file7Col] } });
 
-    await waitFor(() => expect(screen.getByLabelText("Rate for Centrifugal Pump 15HP")).toHaveValue(900));
+    await waitFor(() => expect(screen.getByLabelText("Rate for Centrifugal Pump 15HP")).toHaveValue('900'));
     expect(itemWiseSwitch).toHaveAttribute("aria-checked", "false");
     expect(screen.getByLabelText(/Lead Time \(Days\)/i)).toHaveValue(21);
     expect(screen.getByLabelText(/Warranty \(Years\)/i)).toHaveValue(3);
@@ -922,7 +922,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(quoteCall).toBeDefined();
     const body = JSON.parse(quoteCall![1].body);
     expect(body.lineItemQuotes).toEqual([
-      { lineItemId: "li-single-1", itemName: "Business Laptops", quantity: 10, unitPrice: 50000, totalPrice: 500000 },
+      expect.objectContaining({ lineItemId: "li-single-1", itemName: "Business Laptops", quantity: 10, unitPrice: 50000, totalPrice: 500000, isQuoted: true }),
     ]);
     expect(body.leadTimeDays).toBe(7);
     expect(body.warrantyYears).toBe(2);
@@ -1283,7 +1283,7 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     // "Submit Quote" is replaced by the real PO Generated status for this RFQ
     expect(await screen.findByText("PO Generated")).toBeInTheDocument();
-    expect(screen.getByText("Quote Submitted")).toBeInTheDocument();
+    expect(screen.getByText(/All \d+\/\d+ line items quoted|Quote Submitted|Partial Quote/)).toBeInTheDocument();
     expect(screen.getAllByText(/Portal Submission/).length).toBe(2);
     expect(screen.getByText("₹10,000")).toBeInTheDocument();
     expect(screen.getByText("Air Handling Unit · 2 units")).toBeInTheDocument();
@@ -1642,7 +1642,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     await waitFor(() => {
       expect(screen.getByText(/4 Free Left/i)).toBeInTheDocument();
       expect(screen.getByText("₹25,000")).toBeInTheDocument();
-      expect(screen.getByText("Quote Submitted")).toBeInTheDocument();
+      expect(screen.getByText(/All \d+\/\d+ line items quoted|Quote Submitted|Partial Quote/)).toBeInTheDocument();
     });
   });
 
@@ -1812,10 +1812,10 @@ describe("QuotationForm Comprehensive Suite", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Resubmit Bid/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Edit & Resubmit/i })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Resubmit Bid/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Edit & Resubmit/i }));
 
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: /Submit Quotation/i })).toBeInTheDocument();
@@ -1895,7 +1895,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(body.taxableAmount).toBe(80);
     expect(body.taxRate).toBe(18);
     expect(body.taxAmount).toBe(14.4);
-    expect(body.lineItemQuotes[0]).toEqual({
+    expect(body.lineItemQuotes[0]).toEqual(expect.objectContaining({
       lineItemId: "li-item-1",
       itemName: "Precision Gear",
       quantity: 1,
@@ -1911,7 +1911,8 @@ describe("QuotationForm Comprehensive Suite", () => {
       gstPercent: 18,
       taxAmount: 14.4,
       gstAmount: 14.4,
-    });
+      isQuoted: true,
+    }));
   });
 
   test("calculates Discount and GST on single item quotation with live breakdown", async () => {

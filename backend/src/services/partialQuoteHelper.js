@@ -479,12 +479,13 @@ function partitionAndRankQuotes(rfq, quotes) {
  *   clears that specific item back to unquoted (null, isQuoted: false).
  */
 function mergeEmailLineItemQuotes(existingLines, incomingLines, rfqItems = []) {
-  const canonical = Array.isArray(rfqItems) ? rfqItems : [];
+  const canonical = Array.isArray(rfqItems) ? rfqItems.filter((it) => it && typeof it === 'object') : [];
   const uniqueNameMap = buildUniqueNameIndex(canonical);
-  const existing = Array.isArray(existingLines) ? existingLines : [];
-  const incoming = Array.isArray(incomingLines) ? incomingLines : [];
+  const existing = Array.isArray(existingLines) ? existingLines.filter((it) => it && typeof it === 'object') : [];
+  const incoming = Array.isArray(incomingLines) ? incomingLines.filter((it) => it && typeof it === 'object') : [];
 
   const keyForItem = (item) => {
+    if (!item || typeof item !== 'object') return null;
     const matchedCanonical = matchCanonicalRfqItem(item, canonical, uniqueNameMap);
     if (matchedCanonical?.id) return `id:${String(matchedCanonical.id)}`;
     if (item?.lineItemId) return `id:${String(item.lineItemId)}`;
