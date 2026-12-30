@@ -366,7 +366,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [remarks, setRemarks] = useState('');
   const [isSubmittingRevision, setIsSubmittingRevision] = useState(false);
   const isSubmittingRevisionRef = useRef(false);
-  const [isRequestingEvaluation, setIsRequestingEvaluation] = useState(false);
+  const [requestingEvaluationVendorId, setRequestingEvaluationVendorId] = useState<string | null>(null);
+  const isVendorRequestingEval = (v: any): boolean =>
+    Boolean(requestingEvaluationVendorId && v?.id != null && requestingEvaluationVendorId === String(v.id));
 
   // CRUD Form State
   const [formName, setFormName] = useState('');
@@ -1286,12 +1288,13 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
   const handleRequestVendorEvaluation = async (vendorToRequest?: any) => {
     const targetVendor = vendorToRequest || selectedVendorForRevision;
-    if (!targetVendor || isRequestingEvaluation) return;
+    if (!targetVendor || (targetVendor.id != null && requestingEvaluationVendorId === String(targetVendor.id))) return;
+    const isAlreadyRequested = Boolean(targetVendor.evaluationRequested);
     if (!hasActiveEvalSubscription) {
       showToast('Subscription Required', 'Subscription required for vendor evaluation', 'warning');
       return;
     }
-    if (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(targetVendor)) {
+    if (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(targetVendor) && !isAlreadyRequested) {
       showToast(
         'Monthly Limit Reached',
         `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`,
@@ -1304,7 +1307,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       return;
     }
 
-    setIsRequestingEvaluation(true);
+    setRequestingEvaluationVendorId(String(targetVendor.id || ''));
     try {
       // The store asks the server to look for a saved evaluation before it sends any request.
       const isStoredVendor = Array.isArray(buyerVendors) && buyerVendors.some((v) => v.id === targetVendor.id);
@@ -1335,7 +1338,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         'warning'
       );
     } finally {
-      setIsRequestingEvaluation(false);
+      setRequestingEvaluationVendorId(null);
     }
   };
 
@@ -2096,74 +2099,51 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               </button>
             )}
 
-            {ENABLE_VENDOR_EVALUATION && isVendorOwnForEvaluation(vendor) && (
-              <button
-                type="button"
-                onClick={() => handleRequestVendorEvaluation(vendor)}
-                disabled={
-                  isRequestingEvaluation ||
-                  isVendorInactive(vendor) ||
-                  !hasActiveEvalSubscription ||
-                  (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor))
-                }
-                className="btn btn-secondary btn-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-1 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                title={
-                  !hasActiveEvalSubscription
-                    ? 'Subscription required for vendor evaluation'
-                    : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)
-                      ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
-                      : isVendorInactive(vendor)
-                        ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
-                        : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
-                }
-              >
-                {isRequestingEvaluation ? (
-                  <Loader2 size={11} className="animate-spin" />
-                ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)) ? (
-                  <Lock size={11} />
-                ) : (
-                  <Send size={11} />
-                )}
-                {UI_STRINGS.vendorEvaluationRequest.buttonLabel}
-              </button>
-            )}
+            {ENABLE_VENDOR_EVALUATION && isVendorOwnForEvaluation(vendor) && (() => {
+              const rowRequesting = isVendorRequestingEval(vendor);
+              const rowAlreadyRequested = Boolean(vendor.evaluationRequested);
+              const rowQuotaLocked = remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor) && !rowAlreadyRequested;
+              const rowLocked = !hasActiveEvalSubscription || rowQuotaLocked;
+              return (
+                <button
+                  type="button"
+                  onClick={() => handleRequestVendorEvaluation(vendor)}
+                  disabled={
+                    rowRequesting ||
+                    isVendorInactive(vendor) ||
+                    rowLocked
+                  }
+                  className={
+                    rowAlreadyRequested && !rowLocked
+                      ? 'btn btn-xs font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 flex items-center gap-1 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed'
+                      : 'btn btn-secondary btn-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-1 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed'
+                  }
+                  title={
+                    !hasActiveEvalSubscription
+                      ? 'Subscription required for vendor evaluation'
+                      : rowQuotaLocked
+                        ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
+                        : isVendorInactive(vendor)
+                          ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
+                          : rowAlreadyRequested
+                            ? 'Evaluation request already sent (re-sending does not deduct another credit)'
+                            : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
+                  }
+                >
+                  {rowRequesting ? (
+                    <Loader2 size={11} className="animate-spin" />
+                  ) : rowLocked ? (
+                    <Lock size={11} />
+                  ) : rowAlreadyRequested ? (
+                    <Check size={11} />
+                  ) : (
+                    <Send size={11} />
+                  )}
+                  {UI_STRINGS.vendorEvaluationRequest.buttonLabel}
+                </button>
+              );
+            })()}
 
-            {ENABLE_VIEW_360_EVALUATION &&
-              (showEvaluation ? (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    // Opens only a stored evaluation record. No record means no evaluation.
-                    let evalRec =
-                      (vendor as any).storeRecord ||
-                      findMatchingEvaluation(vendorEvaluations, vendor);
-                    if (!evalRec && fetchVendorEvaluation) {
-                      try {
-                        evalRec = await fetchVendorEvaluation(vendor.id || vendor.name);
-                      } catch {
-                        // ignore fetch error
-                      }
-                    }
-                    if (!evalRec || typeof evalRec.overallScore !== 'number') {
-                      showToast('Not evaluated', 'No evaluation record exists for this vendor yet.', 'info');
-                      return;
-                    }
-                    onViewEvaluation(evalRec);
-                  }}
-                  className="btn btn-secondary btn-xs flex items-center gap-1"
-                >
-                  <FileCheck size={11} /> View 360° Evaluation <ChevronRight size={11} />
-                </button>
-              ) : showSubscriptionLockedEval ? (
-                <button
-                  type="button"
-                  disabled
-                  className="btn btn-secondary btn-xs flex items-center gap-1 opacity-50 cursor-not-allowed"
-                  title="Subscription required for vendor evaluation"
-                >
-                  <Lock size={10} /> View 360° Evaluation
-                </button>
-              ) : null)}
           </div>
         </td>
       </tr>
@@ -2563,7 +2543,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       <span className="inline-flex items-center justify-center gap-1">Status <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'status')}</span></span>
                     </th>
                     {/* 15. Action */}
-                    <th className={getTableColumnClass(vendorColumns, 'actions', 'py-2 px-2.5 min-w-[220px] text-right whitespace-nowrap border border-slate-200 dark:border-gray-800')}>Action</th>
+                    <th className={getTableColumnClass(vendorColumns, 'actions', 'py-2 px-2.5 min-w-[220px] text-center whitespace-nowrap border border-slate-200 dark:border-gray-800')}>Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-gray-800/60">
@@ -3290,31 +3270,78 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     type="button"
                     onClick={() => handleRequestVendorEvaluation(selectedVendorForCrud)}
                     disabled={
-                      isRequestingEvaluation ||
+                      isVendorRequestingEval(selectedVendorForCrud) ||
                       isVendorInactive(selectedVendorForCrud) ||
                       !hasActiveEvalSubscription ||
-                      (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud))
+                      (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud) && !selectedVendorForCrud.evaluationRequested)
                     }
-                    className="btn btn-secondary btn-sm font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-1.5 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                    className={
+                      selectedVendorForCrud.evaluationRequested && hasActiveEvalSubscription
+                        ? 'btn btn-sm font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 flex items-center gap-1.5 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed'
+                        : 'btn btn-secondary btn-sm font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-1.5 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed'
+                    }
                     title={
                       !hasActiveEvalSubscription
                         ? 'Subscription required for vendor evaluation'
-                        : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud)
+                        : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud) && !selectedVendorForCrud.evaluationRequested
                           ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
                           : isVendorInactive(selectedVendorForCrud)
                             ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
-                            : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
+                            : selectedVendorForCrud.evaluationRequested
+                              ? 'Evaluation request already sent (re-sending does not deduct another credit)'
+                              : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
                     }
                   >
-                    {isRequestingEvaluation ? (
+                    {isVendorRequestingEval(selectedVendorForCrud) ? (
                       <Loader2 size={13} className="animate-spin" />
-                    ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud)) ? (
+                    ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud) && !selectedVendorForCrud.evaluationRequested) ? (
                       <Lock size={13} />
+                    ) : selectedVendorForCrud.evaluationRequested ? (
+                      <Check size={13} />
                     ) : (
                       <Send size={13} />
                     )}
                     {UI_STRINGS.vendorEvaluationRequest.buttonLabel}
                   </button>
+                )}
+                {ENABLE_VIEW_360_EVALUATION && isVendorOwnForEvaluation(selectedVendorForCrud) && (
+                  hasActiveEvalSubscription ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const target = selectedVendorForCrud;
+                        let evalRec =
+                          (target as any).storeRecord ||
+                          findMatchingEvaluation(vendorEvaluations, target);
+                        if (!evalRec && fetchVendorEvaluation) {
+                          try {
+                            evalRec = await fetchVendorEvaluation(target.id || target.name);
+                          } catch {
+                            // ignore fetch error
+                          }
+                        }
+                        if (!evalRec || typeof evalRec.overallScore !== 'number') {
+                          showToast('Not evaluated', 'No evaluation record exists for this vendor yet.', 'info');
+                          return;
+                        }
+                        setViewModalOpen(false);
+                        setSelectedVendorForCrud(null);
+                        onViewEvaluation(evalRec);
+                      }}
+                      className="btn btn-secondary btn-sm font-semibold flex items-center gap-1.5"
+                    >
+                      <FileCheck size={13} /> View 360° Evaluation <ChevronRight size={13} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="btn btn-secondary btn-sm font-semibold flex items-center gap-1.5 opacity-50 cursor-not-allowed"
+                      title="Subscription required for vendor evaluation"
+                    >
+                      <Lock size={12} /> View 360° Evaluation
+                    </button>
+                  )
                 )}
               </div>
 
@@ -3823,26 +3850,34 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                           type="button"
                           onClick={() => handleRequestVendorEvaluation(vendor)}
                           disabled={
-                            isRequestingEvaluation ||
+                            isVendorRequestingEval(vendor) ||
                             isVendorInactive(vendor) ||
                             !hasActiveEvalSubscription ||
-                            (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor))
+                            (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor) && !vendor.evaluationRequested)
                           }
-                          className="btn btn-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                          className={
+                            vendor.evaluationRequested && hasActiveEvalSubscription
+                              ? 'btn btn-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed'
+                              : 'btn btn-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed'
+                          }
                           title={
                             !hasActiveEvalSubscription
                               ? 'Subscription required for vendor evaluation'
-                              : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)
+                              : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor) && !vendor.evaluationRequested
                                 ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
                                 : isVendorInactive(vendor)
                                   ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
-                                  : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
+                                  : vendor.evaluationRequested
+                                    ? 'Evaluation request already sent (re-sending does not deduct another credit)'
+                                    : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
                           }
                         >
-                          {isRequestingEvaluation ? (
+                          {isVendorRequestingEval(vendor) ? (
                             <Loader2 size={11} className="animate-spin" />
-                          ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)) ? (
+                          ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor) && !vendor.evaluationRequested) ? (
                             <Lock size={11} />
+                          ) : vendor.evaluationRequested ? (
+                            <Check size={11} />
                           ) : (
                             <Send size={11} />
                           )}

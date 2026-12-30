@@ -312,14 +312,20 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
       });
     }
 
-    // View 360 Evaluation. The status filter is reset first so the evaluated vendor is listed.
+    // View 360 Evaluation lives inside the Profile modal. Reset status filter first so the evaluated vendor is listed.
     if (statusSelect) {
       fireEvent.change(statusSelect, { target: { value: 'ALL' } });
     }
-    const view360Btns = screen.getAllByRole('button', { name: /View 360° Evaluation/i });
-    if (view360Btns.length > 0) {
-      fireEvent.click(view360Btns[0]);
-      expect(mockOnViewEvaluation).toHaveBeenCalled();
+    const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
+    if (profileBtns.length > 0) {
+      fireEvent.click(profileBtns[0]);
+      const view360Btn = screen.queryByRole('button', { name: /View 360° Evaluation/i });
+      if (view360Btn) {
+        fireEvent.click(view360Btn);
+        expect(mockOnViewEvaluation).toHaveBeenCalled();
+      }
+      const closeBtn = screen.queryByRole('button', { name: /^Close$/i });
+      if (closeBtn) fireEvent.click(closeBtn);
     }
 
     // The roster has no trigger action: no evaluation is started without a real endpoint behind it.

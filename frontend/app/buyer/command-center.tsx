@@ -665,9 +665,12 @@ export default function CommandCenter({
                   {strings.priceSpread.emptyFiltered}
                 </p>
               ) : (
-                <div className="w-full overflow-x-auto">
+                <div
+                  className="w-full overflow-x-auto overflow-y-auto max-h-[268px] pr-1"
+                  data-testid="price-spread-scroll-container"
+                >
                   <table className="w-full text-left border-collapse">
-                    <thead>
+                    <thead className="sticky top-0 z-10 bg-white dark:bg-gray-900">
                       <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-gray-400">
                         <th className="pb-2 pr-3">{strings.priceSpread.columns.rfq}</th>
                         <th className="pb-2 px-2 whitespace-nowrap">{strings.priceSpread.columns.createdDate}</th>

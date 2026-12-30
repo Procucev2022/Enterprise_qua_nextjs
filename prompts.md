@@ -12085,3 +12085,79 @@ continue
 fix: D1 RFQ param limit, 6-day auto-extension lifecycle, vendor eval button/quota & Mode 3 Top-50 top-up- #767
 ... (3 failing checks: backend test 1/8676 failed, storeService.js branches 89.88%, vendor-summary.tsx branches 89.77%)
 ```
+
+## 2026-12-30T14:51:26+05:30
+```text
+the pr already merge in dev and checking again the active/inactive account no there and again run locally also not there please find the rootcause and fix this issue
+```
+
+## 2026-12-30T15:02:42+05:30
+```text
+why request evulation button is not working , and while request evulation why all the another vendor button also refreshing and onces send the evulate request change the colour to that specific vendor don't decrease again credit for that vendor
+```
+
+## 2026-12-30T15:11:17+05:30
+```text
+run locally
+```
+
+## 2026-12-30T15:15:16+05:30
+```text
+please fix this issue
+```
+
+## 2026-12-30T15:18:39+05:30
+```text
+please generate the token i can update in the coludflare
+```
+
+## 2026-12-30T15:20:49+05:30
+```text
+PS C:\Users\Procucev\AI\OneDrive\Desktop\Enterprise_qua_nextjs> npx wrangler secret put GMAIL_REFRESH_TOKEN --env dev
+... PSSecurityException ...
+```
+
+## 2026-12-30T15:27:02+05:30
+```text
+✨ Success! Uploaded secret GMAIL_REFRESH_TOKEN
+✨ Success! Uploaded secret VENDOR_GMAIL_REFRESH_TOKEN
+✨ Success! Uploaded secret VENDOR_INVITE_GMAIL_REFRESH_TOKEN
+✨ Success! Uploaded secret OTP_GMAIL_REFRESH_TOKEN
+✨ Success! Uploaded secret NOTIFICATIONS_GMAIL_REFRESH_TOKEN
+```
+
+## 2026-12-30T15:30:15+05:30
+```text
+give me the updated token and update in cloudflare
+```
+
+## 2026-12-30T15:34:00+05:30
+```text
+replace the view 360 evluation from table to profile completely move not copy and the Action table name also put in middle of that part
+```
+
+## 2026-12-30T15:41:12+05:30
+```text
+check it is showing 2 vendor request but top 1/50 credits why mismatch
+```
+
+## 2026-12-30T15:46:06+05:30
+```text
+see the dashboard Quote intelligence: price spread is long and adjust side Your vendors vs Procucev network is full empty now before load the data how both are full without empty space i want like that give vertical scrool for quote intelligence display top 5 to adjust the Your vendors vs Procucev network
+```
+
+## 2026-12-30T15:54:49+05:30
+```text
+create the pr annd pass all the covergaes
+```
+
+## 2026-12-30T16:12:58+05:30
+```text
+fix(buyer-ui): per-row eval request state, move View 360 to Profile, center Action & scroll Quote intelligence- #768
+... (444/444 coverage PASSED, 1 frontend test failed out of 5963)
+```
+
+## 2026-12-30T16:34:07+05:30
+```text
+fix(buyer-ui): ... PR #768 ... All checks have passed ... solve the conversations
+```
