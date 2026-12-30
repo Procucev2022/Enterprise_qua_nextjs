@@ -217,9 +217,9 @@ describe('evaluationRubric', () => {
     const bigImg = new File([new Uint8Array(10)], 'phone_photo.jpg', { type: 'image/jpeg' });
     Object.defineProperty(bigImg, 'size', { value: MAX_INLINE_IMAGE_OCR_BYTES + 1 });
     const bigImgRes = validateEvaluationFilesPreFlight([bigImg]);
-    expect(bigImgRes.validFiles).toEqual([bigImg]);
-    expect(bigImgRes.error).toBeNull();
-    expect(bigImgRes.warning).toContain('10 MB');
+    expect(bigImgRes.validFiles).toHaveLength(0);
+    expect(bigImgRes.error).toContain('10 MB');
+    expect(bigImgRes.warning).toBeNull();
 
     expect(validateEvaluationFilesPreFlight([])).toEqual({ validFiles: [], error: null, warning: null });
   });

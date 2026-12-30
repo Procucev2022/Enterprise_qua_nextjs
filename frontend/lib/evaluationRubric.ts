@@ -128,7 +128,6 @@ export function validateEvaluationFilesPreFlight(files: File[]): {
   const imageExtSet = new Set<string>(EVALUATION_IMAGE_EXTENSIONS);
   const validFiles: File[] = [];
   const rejectedErrors: string[] = [];
-  const largeImageWarnings: string[] = [];
 
   for (const file of files) {
     const name = file.name || '';
@@ -145,9 +144,10 @@ export function validateEvaluationFilesPreFlight(files: File[]): {
       continue;
     }
     if (imageExtSet.has(ext) && file.size > MAX_INLINE_IMAGE_OCR_BYTES) {
-      largeImageWarnings.push(
+      rejectedErrors.push(
         `Image "${name}" exceeds 10 MB — automated scan requires images under 10 MB. Please compress it or convert to PDF.`
       );
+      continue;
     }
     validFiles.push(file);
   }
@@ -155,7 +155,7 @@ export function validateEvaluationFilesPreFlight(files: File[]): {
   return {
     validFiles,
     error: rejectedErrors.length > 0 ? rejectedErrors[0] : null,
-    warning: largeImageWarnings.length > 0 ? largeImageWarnings[0] : null,
+    warning: null,
   };
 }
 

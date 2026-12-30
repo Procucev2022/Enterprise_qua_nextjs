@@ -3260,23 +3260,21 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       });
       expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(0);
 
-      // 10-25MB image shows compression warning AND proceeds with row scan
+      // 10-25MB image is rejected pre-flight and does NOT call analyze-documents
       const bigImg = new File(['x'], 'phone_cert.jpg', { type: 'image/jpeg' });
       Object.defineProperty(bigImg, 'size', { value: 12 * 1024 * 1024 });
       fireEvent.change(rowInput, { target: { files: [bigImg] } });
       await waitFor(() => {
         expect(screen.getByText(/exceeds 10 MB — automated scan requires images under 10 MB/i)).toBeInTheDocument();
       });
-      await waitFor(() => {
-        expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(1);
-      });
+      expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(0);
 
-      // 10-25MB PDF does NOT show the 10MB image warning
+      // 10-25MB PDF proceeds cleanly and does NOT show the 10MB image error
       const bigPdf = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' });
       Object.defineProperty(bigPdf, 'size', { value: 12 * 1024 * 1024 });
       fireEvent.change(rowInput, { target: { files: [bigPdf] } });
       await waitFor(() => {
-        expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(2);
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/analyze-documents'))).toHaveLength(1);
       });
       expect(screen.queryByText(/exceeds 10 MB — automated scan requires images under 10 MB/i)).not.toBeInTheDocument();
     } finally {
