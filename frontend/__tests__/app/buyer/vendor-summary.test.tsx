@@ -6930,6 +6930,92 @@ describe('app/buyer/vendor-summary.tsx', () => {
         global.fetch = originalFetch;
       }
     });
+
+    it('renders locked Request Vendor Evaluation button in table row for unsubscribed/exhausted buyers and prefers fresh buyerScopeId summary quota', async () => {
+      const ownVendor = {
+        id: 'v-row-eval-1',
+        name: 'Row Eval Vendor',
+        email: 'row-eval@example.com',
+        phone: '+919876543210',
+        contactPerson: 'Ravi',
+        majorCategory: 'IT',
+        minorCategories: ['Laptop'],
+        source: 'buyer_manual',
+        status: 'ACTIVE',
+        canManage: true,
+        rating: 4.0,
+      };
+      const inactiveVendor = {
+        ...ownVendor,
+        id: 'v-row-eval-inactive',
+        name: 'Inactive Row Eval Vendor',
+        email: 'inactive-row@example.com',
+        status: 'INACTIVE',
+        isActive: false,
+      };
+
+      // 1) Unsubscribed buyer -> table row button is disabled with subscription tooltip
+      (useApp as jest.Mock).mockReturnValue({
+        ...(useApp as jest.Mock)(),
+        currentMode: 'mode_0',
+        buyerVendors: [ownVendor, inactiveVendor],
+        vendorEvaluations: [],
+        evaluationQuota: {
+          buyerScopeId: 'old-scope',
+          subscriptionActive: false,
+          monthlyLimit: 0,
+          used: 0,
+          remaining: 0,
+          canEvaluate: false,
+        },
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+      });
+      mockFetchBuyerDashboardVendorSummary.mockResolvedValueOnce(null);
+
+      const { unmount } = render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+      const lockedBtns = screen.getAllByRole('button', { name: UI_STRINGS.vendorEvaluationRequest.buttonLabel });
+      expect(lockedBtns[0]).toBeDisabled();
+      expect(lockedBtns[0]).toHaveAttribute('title', 'Subscription required for vendor evaluation');
+      unmount();
+
+      // 2) Stale cross-account evaluationQuota is overridden by fresh summary quota with remaining > 0
+      mockFetchBuyerDashboardVendorSummary.mockResolvedValueOnce({
+        yourVendorsCount: 2,
+        yourVendorsActiveCount: 1,
+        yourVendorsInactiveCount: 1,
+        procucevNetworkVendorsCount: 100,
+        networkCategoryCounts: {},
+        snapshotCutoffDate: '2026-12-15',
+        evaluationQuota: {
+          buyerScopeId: 'new-scope',
+          subscriptionActive: true,
+          monthlyLimit: 50,
+          used: 1,
+          remaining: 49,
+          canEvaluate: true,
+        },
+      });
+      render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('buyer-evaluation-quota-pill')).toHaveTextContent('Evaluations: 1 / 50 this month');
+      });
+      const rowBtns = screen.getAllByRole('button', { name: UI_STRINGS.vendorEvaluationRequest.buttonLabel });
+      expect(rowBtns[0]).not.toBeDisabled();
+      expect(rowBtns[1]).toBeDisabled();
+      expect(rowBtns[1]).toHaveAttribute('title', UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked);
+      fireEvent.click(rowBtns[0]);
+      await waitFor(() => expect(mockRequestVendorEvaluation).toHaveBeenCalledWith('v-row-eval-1'));
+    });
   });
 });
 

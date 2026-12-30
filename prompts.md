@@ -12079,3 +12079,9 @@ create the pr and pass all the coverages and ready to merge
 ```text
 continue
 ```
+
+## 2026-12-30T14:27:20+05:30
+```text
+fix: D1 RFQ param limit, 6-day auto-extension lifecycle, vendor eval button/quota & Mode 3 Top-50 top-up- #767
+... (3 failing checks: backend test 1/8676 failed, storeService.js branches 89.88%, vendor-summary.tsx branches 89.77%)
+```

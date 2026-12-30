@@ -9,7 +9,7 @@
 const storeService = require('../src/services/storeService');
 const rfqController = require('../src/controllers/rfqController');
 const pool = require('../src/db/pool');
-const { RFQ_AUTO_CLOSE_AFTER_MS } = require('../src/config/constants');
+const { RFQ_AUTO_CLOSE_AFTER_MS, RFQ_SECOND_AUTO_EXTEND_MS, RFQ_FINAL_EXTENSION_GRACE_MS } = require('../src/config/constants');
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -192,20 +192,79 @@ describe('RFQ closing deadline', () => {
       expect(storeService.rfqs[0].isExtended).toBeUndefined();
       expect(storeService.notifyOfRFQClosure).not.toHaveBeenCalled();
 
-      // After second 48h still with 2 quotes: extends by another 48h
+      // After second 48h still with 2 quotes: extends by 45h (total 141h)
       const secondSweep = await storeService.closeExpiredRFQsDurably(t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS);
       expect(secondSweep).toEqual([]);
       expect(storeService.rfqs[0].status).toBe('Quotes Pending');
-      expect(storeService.rfqs[0].closingDeadline).toBe(new Date(t0 + 3 * RFQ_AUTO_CLOSE_AFTER_MS).toISOString());
+      expect(storeService.rfqs[0].closingDeadline).toBe(
+        new Date(t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS + RFQ_SECOND_AUTO_EXTEND_MS).toISOString()
+      );
       expect(storeService.rfqs[0].autoExtendedCount).toBe(2);
 
-      // Third quote arrives; after third 48h window, RFQ closes
+      // Third quote arrives; after 141h window, RFQ closes
       storeService.rfqs[0].quotes.push({ id: 'q3' });
       storeService.rfqs[0].quotesCount = 3;
-      const thirdSweep = await storeService.closeExpiredRFQsDurably(t0 + 3 * RFQ_AUTO_CLOSE_AFTER_MS);
+      const thirdSweep = await storeService.closeExpiredRFQsDurably(
+        t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS + RFQ_SECOND_AUTO_EXTEND_MS
+      );
       expect(thirdSweep.map((rfq) => rfq.id)).toEqual(['rfq-auto-extend']);
       expect(storeService.rfqs[0].status).toBe('Closed');
       expect(storeService.notifyOfRFQClosure).toHaveBeenCalledTimes(1);
+    });
+
+    test('notifyBuyerOfPendingAutoClose handles full, minimal, and missing RFQ inputs and logs reminder failures', async () => {
+      const mailerService = require('../src/services/mailerService');
+      const deliverSpy = jest.spyOn(mailerService, 'deliver').mockResolvedValue({ sent: true });
+      const emailSpy = jest.spyOn(storeService, 'resolveBuyerEmailForRFQ');
+      const persistSpy = jest.spyOn(storeService, '_persistNotification').mockImplementation(() => {});
+
+      // Null RFQ no-op
+      storeService.notifyBuyerOfPendingAutoClose(null);
+      expect(deliverSpy).not.toHaveBeenCalled();
+
+      // With buyerAccountId, title, and email
+      emailSpy.mockReturnValueOnce('buyer@example.com');
+      storeService.notifyBuyerOfPendingAutoClose({
+        id: 'rfq-warn-1',
+        rfqNumber: 'RFQ-WARN-1',
+        title: 'Hydraulic Valves',
+        buyerAccountId: 'buyer-warn-1',
+      });
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+      expect(deliverSpy).toHaveBeenCalledTimes(1);
+
+      // Without rfqNumber/title/buyerAccountId/email
+      emailSpy.mockReturnValueOnce(null);
+      storeService.notifyBuyerOfPendingAutoClose({ id: 'rfq-warn-2' });
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+      expect(deliverSpy).toHaveBeenCalledTimes(1);
+
+      // Error thrown by notifyBuyerOfPendingAutoClose during 3h grace transition is caught and logged
+      const t0 = Date.parse('2026-11-14T00:00:00.000Z');
+      storeService.rfqs = [cachedRfq({
+        id: 'rfq-grace-err',
+        rfqNumber: 'RFQ-GRACE-ERR',
+        createdAt: storedStamp(t0),
+        closingDeadline: new Date(t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS + RFQ_SECOND_AUTO_EXTEND_MS).toISOString(),
+        autoExtendedCount: 2,
+        quotes: [],
+        quotesCount: 0,
+      })];
+      const warnSpy = jest.spyOn(storeService, 'notifyBuyerOfPendingAutoClose').mockImplementationOnce(() => {
+        throw new Error('reminder failed');
+      });
+      const sweep = await storeService.closeExpiredRFQsDurably(
+        t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS + RFQ_SECOND_AUTO_EXTEND_MS
+      );
+      expect(sweep).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(storeService.rfqs[0].autoExtendedCount).toBe(3);
+      expect(storeService.rfqs[0].closingDeadline).toBe(
+        new Date(t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS + RFQ_SECOND_AUTO_EXTEND_MS + RFQ_FINAL_EXTENSION_GRACE_MS).toISOString()
+      );
+      deliverSpy.mockRestore();
+      emailSpy.mockRestore();
+      persistSpy.mockRestore();
     });
 
     test('preserves manual one-time extension even after automatic 48h extension', async () => {
