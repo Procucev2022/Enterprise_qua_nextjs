@@ -247,8 +247,9 @@ describe('atomic buyer RFQ creation and free-credit accounting', () => {
     expect(statements).toHaveLength(9);
     expect(statements[3].text).toContain("json_extract(raw, '$.remainingFreeRFQs')");
     expect(statements[4].text).toContain('changes() > 0');
-    expect(statements[5].text).toContain('SELECT raw FROM buyer_accounts WHERE id = $1');
-    expect(statements[5].text).toContain('json_extract((SELECT raw FROM buyer_accounts WHERE id = $1)');
+    expect(statements[5].text).toContain('FROM buyer_accounts');
+    expect(statements[5].text).toContain("json_extract(buyer_ctx.raw, '$.");
+    expect(statements[5].text).not.toContain('json_extract((SELECT raw FROM buyer_accounts WHERE id = $1)');
     expect(statements.every((statement) => statement.params[0] === buyer.id)).toBe(true);
     const sparse = buyerRfqCreationQueries.makeD1Statements({
       rfq: { id: rfq.id, budget: 'invalid' },
@@ -366,5 +367,47 @@ describe('atomic buyer RFQ creation and free-credit accounting', () => {
         buyerId: buyer.id,
       })
     ).rejects.toMatchObject({ statusCode: 403, code: 'SUBSCRIPTION_MODE_NOT_ENTITLED' });
+  });
+
+  test('keeps every D1 atomic batch statement well under D1 100 bound-parameter cap and executes cleanly on real SQLite schema', () => {
+    const { createD1SqliteDatabase } = require('./fixtures/d1SqliteDatabase');
+    const sqlite = createD1SqliteDatabase();
+    const runBatch = (accountObj, rfqObj, txnId) => {
+      sqlite.prepare('INSERT OR REPLACE INTO buyer_accounts (id, corporate_email, raw) VALUES (?, ?, ?)')
+        .run(accountObj.id, accountObj.corporateEmail || 'buyer@example.com', JSON.stringify(accountObj));
+      const stmts = buyerRfqCreationQueries.makeD1Statements({
+        rfq: rfqObj,
+        buyerId: accountObj.id,
+        transactionId: txnId,
+        idempotencyKey: `rfq-create-credit:${accountObj.id}:${rfqObj.id}`,
+      });
+      return stmts.map(({ text, params }) => {
+        const expanded = d1Bridge.expandD1Params(text, params);
+        expect(expanded.length).toBeLessThanOrEqual(d1Bridge.D1_MAX_BOUND_PARAMS);
+        return sqlite.prepare(d1Bridge.toD1Sql(text)).all(...expanded);
+      });
+    };
+
+    // Free trial Mode 2: debits 1 credit, inserts ledger row, inserts RFQ
+    const mode2Buyer = { id: 'buyer-d1-mode2', corporateEmail: 'm2@example.com', subscriptionPlan: 'free_trial', remainingFreeRFQs: 5 };
+    const mode2Results = runBatch(mode2Buyer, { ...rfq, id: 'rfq-d1-mode2', rfqNumber: 'RFQ-D1-MODE2', sourcingMode: 'Mode 2' }, 'credit-d1-mode2');
+    expect(JSON.parse(mode2Results[6][0].raw).remainingFreeRFQs).toBe(4);
+    expect(mode2Results[7]).toHaveLength(1);
+    expect(mode2Results[8]).toHaveLength(1);
+    expect(mode2Results[8][0].updated_balance).toBe(4);
+
+    // Mode 0: free, no debit, no ledger row, inserts RFQ
+    const mode0Buyer = { id: 'buyer-d1-mode0', corporateEmail: 'm0@example.com', subscriptionPlan: 'free_trial', remainingFreeRFQs: 5 };
+    const mode0Results = runBatch(mode0Buyer, { ...rfq, id: 'rfq-d1-mode0', rfqNumber: 'RFQ-D1-MODE0', sourcingMode: 'Mode 0' }, 'credit-d1-mode0');
+    expect(JSON.parse(mode0Results[6][0].raw).remainingFreeRFQs).toBe(5);
+    expect(mode0Results[7]).toHaveLength(1);
+    expect(mode0Results[8]).toHaveLength(0);
+
+    // Paid Version 1 attempting Mode 3: unentitled, no debit, no ledger row, no RFQ inserted
+    const v1Buyer = { id: 'buyer-d1-v1', corporateEmail: 'v1@example.com', subscriptionPlan: 'version_1', subscriptionStatus: 'active', remainingFreeRFQs: 5 };
+    const v1Results = runBatch(v1Buyer, { ...rfq, id: 'rfq-d1-v1', rfqNumber: 'RFQ-D1-V1', sourcingMode: 'Mode 3' }, 'credit-d1-v1');
+    expect(JSON.parse(v1Results[6][0].raw).remainingFreeRFQs).toBe(5);
+    expect(v1Results[7]).toHaveLength(0);
+    expect(v1Results[8]).toHaveLength(0);
   });
 });

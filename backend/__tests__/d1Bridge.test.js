@@ -593,6 +593,20 @@ describe('d1Bridge', () => {
   });
 
   describe('batchD1', () => {
+    it('rejects statements exceeding Cloudflare D1 100 bound-parameter limit', async () => {
+      const { batchD1, queryD1, D1_MAX_BOUND_PARAMS } = require('../src/db/d1Bridge');
+      const placeholders = Array.from({ length: D1_MAX_BOUND_PARAMS + 1 }, () => '$1').join(', ');
+      const db = {
+        prepare: jest.fn(() => ({ bind: jest.fn(), all: jest.fn() })),
+        batch: jest.fn(),
+      };
+      await expect(batchD1(db, [{ text: `SELECT ${placeholders}`, params: ['x'] }]))
+        .rejects.toMatchObject({ code: 'D1_BOUND_PARAMS_LIMIT_EXCEEDED' });
+      await expect(queryD1(db, `SELECT ${placeholders}`, ['x']))
+        .rejects.toMatchObject({ code: 'D1_BOUND_PARAMS_LIMIT_EXCEEDED' });
+      expect(db.batch).not.toHaveBeenCalled();
+    });
+
     it('executes statements as a batch against workers binding and maps results', async () => {
       const batchMock = jest.fn().mockResolvedValue([
         { results: [{ id: 1 }], meta: { changes: 1 } },

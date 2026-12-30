@@ -262,7 +262,7 @@ function d1ActivePaidPlanExpr(rawExpression = 'raw') {
   END)`;
 }
 
-function d1IsTrialActiveForModeExpr(sourcingModeParameter, rawExpression = 'raw') {
+function d1IsTrialActiveForModeExpr(targetModeExpr, rawExpression = 'raw') {
   const activeExpr = `COALESCE(json_extract(${rawExpression}, '$.trialActive'), json_extract(${rawExpression}, '$.trial_active'))`;
   const startExpr = `COALESCE(json_extract(${rawExpression}, '$.trialStartDate'), json_extract(${rawExpression}, '$.trial_start_date'))`;
   const endExpr = `COALESCE(json_extract(${rawExpression}, '$.trialEndDate'), json_extract(${rawExpression}, '$.trial_end_date'))`;
@@ -273,7 +273,6 @@ function d1IsTrialActiveForModeExpr(sourcingModeParameter, rawExpression = 'raw'
     json_extract(${rawExpression}, '$.trial_tier'),
     ''
   )), '')`;
-  const targetModeExpr = d1NormalizedModeExpr(`$${sourcingModeParameter}`);
   return `(
     ${activeExpr} IN (1, '1', 'true', true)
     AND ${endExpr} IS NOT NULL
@@ -338,32 +337,32 @@ function d1IsExplicitUnlimitedExpr(rawExpression = 'raw') {
   )`;
 }
 
-function d1ChargeExpression(sourcingModeParameter, rawExpression = 'raw') {
-  const normalizedTarget = d1NormalizedModeExpr(`$${sourcingModeParameter}`);
+function d1ChargeExpression(targetModeExpr, rawExpression = 'raw') {
   return `(CASE
-    WHEN ${normalizedTarget} = 'mode_0' THEN 0
+    WHEN ${targetModeExpr} = 'mode_0' THEN 0
     WHEN ${d1IsExplicitUnlimitedExpr(rawExpression)} THEN 0
     WHEN ${d1ActivePaidPlanExpr(rawExpression)} IS NOT NULL THEN 0
-    WHEN ${d1IsTrialActiveForModeExpr(sourcingModeParameter, rawExpression)} THEN 0
+    WHEN ${d1IsTrialActiveForModeExpr(targetModeExpr, rawExpression)} THEN 0
     ELSE 1 END)`;
 }
 
-function d1EntitledExpression(sourcingModeParameter, rawExpression = 'raw') {
-  const normalizedTarget = d1NormalizedModeExpr(`$${sourcingModeParameter}`);
+function d1EntitledExpression(targetModeExpr, rawExpression = 'raw') {
   const activePlan = d1ActivePaidPlanExpr(rawExpression);
   return `(CASE
-    WHEN ${normalizedTarget} = 'mode_0' THEN 1
+    WHEN ${targetModeExpr} = 'mode_0' THEN 1
     WHEN ${d1IsExplicitUnlimitedExpr(rawExpression)} THEN 1
-    WHEN ${d1IsTrialActiveForModeExpr(sourcingModeParameter, rawExpression)} THEN 1
+    WHEN ${d1IsTrialActiveForModeExpr(targetModeExpr, rawExpression)} THEN 1
     WHEN ${activePlan} = 'unlimited' THEN 1
-    WHEN ${activePlan} = 'version_3' AND ${normalizedTarget} IN ('mode_0', 'mode_1', 'mode_2', 'mode_3') THEN 1
-    WHEN ${activePlan} = 'version_2' AND ${normalizedTarget} IN ('mode_0', 'mode_1', 'mode_2') THEN 1
-    WHEN ${activePlan} = 'version_1' AND ${normalizedTarget} IN ('mode_0', 'mode_1') THEN 1
+    WHEN ${activePlan} = 'version_3' AND ${targetModeExpr} IN ('mode_0', 'mode_1', 'mode_2', 'mode_3') THEN 1
+    WHEN ${activePlan} = 'version_2' AND ${targetModeExpr} IN ('mode_0', 'mode_1', 'mode_2') THEN 1
+    WHEN ${activePlan} = 'version_1' AND ${targetModeExpr} IN ('mode_0', 'mode_1') THEN 1
     WHEN ${activePlan} IS NOT NULL THEN 0
     ELSE 1 END)`;
 }
 
 function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
+  const normalizedTargetMode = normalizeSourcingMode(rfq.sourcingMode)
+    || String(rfq.sourcingMode || '').trim().toLowerCase();
   const params = [
     buyerId,
     rfq.id,
@@ -376,19 +375,23 @@ function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
     transactionId,
     idempotencyKey,
     new Date().toISOString().replace('T', ' ').substring(0, 16) + ' UTC',
+    normalizedTargetMode,
   ];
-  const charge = d1ChargeExpression(6);
-  const buyerCharge = d1ChargeExpression(6, '(SELECT raw FROM buyer_accounts WHERE id = $1)');
-  const entitled = d1EntitledExpression(6);
-  const buyerEntitled = d1EntitledExpression(6, '(SELECT raw FROM buyer_accounts WHERE id = $1)');
+  const updateTargetMode = '(SELECT target_mode FROM mode_ctx)';
+  const updateCharge = d1ChargeExpression(updateTargetMode, 'raw');
+  const updateEntitled = d1EntitledExpression(updateTargetMode, 'raw');
+  const ledgerCharge = d1ChargeExpression('mode_ctx.target_mode', 'buyer_accounts.raw');
+  const buyerCharge = d1ChargeExpression('buyer_ctx.target_mode', 'buyer_ctx.raw');
+  const buyerEntitled = d1EntitledExpression('buyer_ctx.target_mode', 'buyer_ctx.raw');
   const remaining = `MAX(0, COALESCE(CAST(json_extract(raw, '$.remainingFreeRFQs') AS INTEGER), ${BUYER_FREE_TRIAL_RFQ_CREDITS}))`;
   return [
     { text: 'SELECT raw FROM buyer_accounts WHERE id = $1 LIMIT 1', params },
     { text: 'SELECT raw FROM rfqs WHERE id = $2 LIMIT 1', params },
     { text: 'SELECT * FROM buyer_credit_transactions WHERE idempotency_key = $10 LIMIT 1', params },
     {
-      text: `UPDATE buyer_accounts
-        SET raw = CASE WHEN ${charge} = 1
+      text: `WITH mode_ctx(target_mode) AS (SELECT $12)
+        UPDATE buyer_accounts
+        SET raw = CASE WHEN ${updateCharge} = 1
           THEN json_set(raw, '$.remainingFreeRFQs', ${remaining} - 1, '$.syncTimestamp', $11)
           ELSE raw END,
           updated_at = CURRENT_TIMESTAMP
@@ -396,8 +399,8 @@ function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
           AND NOT EXISTS (SELECT 1 FROM rfqs WHERE id = $2)
           AND NOT EXISTS (SELECT 1 FROM buyer_credit_transactions WHERE id = $9)
           AND NOT EXISTS (SELECT 1 FROM buyer_credit_transactions WHERE idempotency_key = $10)
-          AND ${entitled} = 1
-          AND (${charge} = 0 OR ${remaining} > 0)
+          AND ${updateEntitled} = 1
+          AND (${updateCharge} = 0 OR ${remaining} > 0)
         RETURNING raw`, params,
     },
     {
@@ -406,19 +409,24 @@ function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
           previous_balance, updated_balance, status, description, idempotency_key, created_at
         )
         SELECT $9, $1, $2, 'RFQ_CREATE', 'FREE_TRIAL', 1,
-          MAX(0, COALESCE(CAST(json_extract(raw, '$.remainingFreeRFQs') AS INTEGER), ${BUYER_FREE_TRIAL_RFQ_CREDITS})) + 1,
-          CAST(json_extract(raw, '$.remainingFreeRFQs') AS INTEGER),
+          MAX(0, COALESCE(CAST(json_extract(buyer_accounts.raw, '$.remainingFreeRFQs') AS INTEGER), ${BUYER_FREE_TRIAL_RFQ_CREDITS})) + 1,
+          CAST(json_extract(buyer_accounts.raw, '$.remainingFreeRFQs') AS INTEGER),
           'COMPLETED', 'Free trial credit consumed for RFQ ' || COALESCE($3, $2), $10, CURRENT_TIMESTAMP
-        FROM buyer_accounts
-        WHERE id = $1 AND changes() > 0 AND ${charge} = 1
+        FROM buyer_accounts, (SELECT $12 AS target_mode) mode_ctx
+        WHERE buyer_accounts.id = $1 AND changes() > 0 AND ${ledgerCharge} = 1
         ON CONFLICT (idempotency_key) DO NOTHING
         RETURNING *`, params,
     },
     {
       text: `INSERT INTO rfqs (id, rfq_number, category, status, sourcing_mode, budget, raw, updated_at)
         SELECT $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP
-        WHERE EXISTS (SELECT 1 FROM buyer_accounts WHERE id = $1)
-          AND NOT EXISTS (SELECT 1 FROM rfqs WHERE id = $2)
+        FROM (
+          SELECT raw, $12 AS target_mode
+          FROM buyer_accounts
+          WHERE id = $1
+          LIMIT 1
+        ) buyer_ctx
+        WHERE NOT EXISTS (SELECT 1 FROM rfqs WHERE id = $2)
           AND ${buyerEntitled} = 1
           AND (${buyerCharge} = 0 OR EXISTS (
             SELECT 1 FROM buyer_credit_transactions

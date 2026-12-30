@@ -1153,21 +1153,25 @@ async function getMode3RankedPublicVendorsFromDB({
     return interleavedMinor.slice(0, safeLimit);
   }
 
-  // Strict parent-major fallback invariant:
-  // When minor categories are provided, ONLY fetch parent-major fallback for
-  // buckets that had ZERO exact matches (never pollute multi-category exact results
-  // with unrelated sibling-minor Same PIN vendors). When NO minors are provided
-  // (header-only / All Categories RFQ), allow major lookup directly.
+  // Parent-major top-up:
+  // Exact-match minor-category vendors always appear first (round-robin interleaved
+  // across buckets). When the exact matches total fewer than `safeLimit`, top up the
+  // remaining slots from the parent major divisions of any under-filled buckets
+  // (deduplicated by vendor id), preserving all exact matches at the top.
   const seenIds = new Set(interleavedMinor.map(getVendorDedupeKey).filter(Boolean));
-  const emptyMinorCategories = emptyBuckets.map((b) => b.category);
-  const emptyBucketDivisions = emptyBuckets.map((b) => b.division).filter(Boolean);
+  const underfilledBuckets = resolvedBuckets.filter(
+    (b) => (perBucketExactCounts[b.key] || 0) < perCategoryLimit
+  );
+  const topUpBuckets = underfilledBuckets.length > 0 ? underfilledBuckets : emptyBuckets;
+  const topUpMinorCategories = topUpBuckets.map((b) => b.category);
+  const topUpBucketDivisions = topUpBuckets.map((b) => b.division).filter(Boolean);
   const fallbackMajors = resolvedBuckets.length === 0
     ? lookupMajors
-    : (emptyBucketDivisions.length > 0
-      ? Array.from(new Set(emptyBucketDivisions))
-      : (emptyMinorCategories.length > 0 && storeService && typeof storeService._majorCategoriesForMinors === 'function'
-        ? Array.from(new Set(storeService._majorCategoriesForMinors(emptyMinorCategories, { allMajors: true }).filter(Boolean)))
-        : (emptyMinorCategories.length > 0 ? lookupMajors : [])));
+    : (topUpBucketDivisions.length > 0
+      ? Array.from(new Set(topUpBucketDivisions))
+      : (topUpMinorCategories.length > 0 && storeService && typeof storeService._majorCategoriesForMinors === 'function'
+        ? Array.from(new Set(storeService._majorCategoriesForMinors(topUpMinorCategories, { allMajors: true }).filter(Boolean)))
+        : (topUpMinorCategories.length > 0 ? lookupMajors : [])));
 
   let majorFallback = [];
   const fallbackStartMs = Date.now();

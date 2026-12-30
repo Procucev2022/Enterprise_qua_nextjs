@@ -199,17 +199,19 @@ describe('mode3VendorQueries: flat 4-tier Top-50 ranking and D1 query plans', ()
       storeService: mockStore,
     });
 
-    // Because 'Pumps' has 14 exact matches, strict minor-only invariant excludes
-    // sibling major-only vendors (major fallback runs ONLY when a category has 0 exact matches).
-    expect(result).toHaveLength(14);
+    // Exact 'Pumps' matches (14) stay first, and remaining slots up to limit (50)
+    // are topped up from the parent major category ('Engineering Spares - Mechanical').
+    expect(result.length).toBeGreaterThan(14);
+    expect(result.length).toBeLessThanOrEqual(50);
     expect(result[0].id).toBe('v-sub-old');
     expect(result[0].matchType).toBe('exact');
     expect(result[1].id).toBe('v-eval-old');
     expect(result[1].evaluationScore).toBe(85);
     expect(result[1].matchType).toBe('exact');
     expect(result.some((v) => v.id === 'v-other-major')).toBe(false);
-    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).not.toHaveBeenCalled();
-    expect(result.every((v) => v.matchType === 'exact')).toBe(true);
+    expect(result.slice(0, 14).every((v) => v.matchType === 'exact')).toBe(true);
+    expect(result.slice(14).every((v) => v.matchType === 'major_fallback')).toBe(true);
+    expect(mockDomainQueries.getPublicVendorsByMajorCategoryFromDB).toHaveBeenCalled();
   });
 
   test('getMode3RankedPublicVendorsFromDB handles lookup errors gracefully', async () => {

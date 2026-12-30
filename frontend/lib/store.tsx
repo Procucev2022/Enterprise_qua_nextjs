@@ -1802,6 +1802,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAiFeed([]);
       setBuyerVendors([]);
       setVendorEvaluations([]);
+      setEvaluationQuota(null);
+      setEvaluationAccessError(null);
       setAdminAccounts([]);
       setAdminAccountsCounts(null);
       setAdminAccountsTotalMatching(0);
@@ -1824,6 +1826,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!lastUserSessionIdRef.current || lastUserSessionIdRef.current !== currentUserSession?.id) {
       activeBuyerAccountRequestGenerationRef.current += 1;
       clearActiveBuyerAccount();
+      setEvaluationQuota(null);
+      setEvaluationAccessError(null);
       clearStaleBuyerSubscriptionStorage();
       clearSessionCache();
       clearInFlightRequests();

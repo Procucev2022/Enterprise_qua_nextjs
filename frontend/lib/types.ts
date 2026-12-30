@@ -1268,6 +1268,7 @@ export interface VendorEvaluationRecord {
 
 /** Server-enforced monthly vendor evaluation quota & subscription entitlement. */
 export interface BuyerEvaluationQuota {
+  buyerScopeId?: string;
   effectiveMode: 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
   modeLabel?: string;
   subscriptionActive: boolean;
