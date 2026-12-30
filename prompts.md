@@ -12150,3 +12150,9 @@ see the dashboard Quote intelligence: price spread is long and adjust side Your 
 ```text
 create the pr annd pass all the covergaes
 ```
+
+## 2026-12-30T16:12:58+05:30
+```text
+fix(buyer-ui): per-row eval request state, move View 360 to Profile, center Action & scroll Quote intelligence- #768
+... (444/444 coverage PASSED, 1 frontend test failed out of 5963)
+```
