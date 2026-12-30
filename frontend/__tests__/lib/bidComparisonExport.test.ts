@@ -143,8 +143,8 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
       ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (L1 - Best Price)', '', '', '', '', '', '', ''],
       ['', '', '', '', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)'],
-      [1, 'Pump', 2, 'Nos', 500, 'NA', '', '', '1 Year(s)', '10 Days', 1000, 'NA'],
-      [2, 'Valve', 5, 'Nos', 50, 'NA', '', '', '1 Year(s)', '10 Days', 250, 'NA'],
+      [1, 'Pump', 2, 'Nos', 500, 'NA', 'NA', 'NA', '1 Year(s)', '10 Days', 1000, 'NA'],
+      [2, 'Valve', 5, 'Nos', 50, 'NA', 'NA', 'NA', '1 Year(s)', '10 Days', 250, 'NA'],
       ['', 'Basic Amount', '', '', '₹1,250', '', '', '', '', '', '', ''],
       ['', 'Discount Amount', '', '', '', '', '', '', '', '', '', ''],
       ['', 'GST Amount', '', '', '', '', '', '', '', '', '', ''],
@@ -204,8 +204,8 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        [1, ' Pump ', 2, 'Nos', 520, 'NA', '', '', '1 Year(s)', '10 Days', 1040, 'NA'],
-        [2, '', 1, 'Nos', 100, 'NA', '', '', '1 Year(s)', '10 Days', 100, 'NA'],
+        [1, ' Pump ', 2, 'Nos', 520, 'NA', 'NA', 'NA', '1 Year(s)', '10 Days', 1040, 'NA'],
+        [2, '', 1, 'Nos', 100, 'NA', 'NA', 'NA', '1 Year(s)', '10 Days', 100, 'NA'],
       ])
     );
   });
@@ -882,11 +882,11 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     downloadFullQuotesExcel(gstRfq, [portalQuote, emailQuote]);
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
-      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L1 - Best Price)', '', '', '', '', '', '', '', 'Eastern Electricals (L2)', '', '', '', '', '', '', ''],
+      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L1 - Best Price)', '', '', '', '', '', '', '', 'Eastern Electricals (Not Ranked — Did not submit all line items (2/3 quoted))', '', '', '', '', '', '', ''],
       ['', '', '', '', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)'],
-      [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, 5000, '5%', '18%', '3 Year(s)', '10 Days', 10000, 9500, 5000, 'NA', '', '18%', '1 Year(s)', '12 Days', 10000, 'NA'],
-      [2, 'Drive Unit', 1, 'Nos', 9000, 9000, '', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 'NA', '', '18%', '1 Year(s)', '12 Days', 9000, 'NA'],
-      [3, 'Sensor', 1, 'Nos', 1000, 1000, '', '12.5%', '', '', 1000, 1000, '', '', '', '', '', '', '', ''],
+      [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, 5000, '5%', '18%', '3 Year(s)', '10 Days', 10000, 9500, 5000, 'NA', 'NA', '18%', '1 Year(s)', '12 Days', 10000, 'NA'],
+      [2, 'Drive Unit', 1, 'Nos', 9000, 9000, 'NA', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 'NA', 'NA', '18%', '1 Year(s)', '12 Days', 9000, 'NA'],
+      [3, 'Sensor', 1, 'Nos', 1000, 1000, 'NA', '12.5%', '', '', 1000, 1000, 'NA', 'NA', 'NA', 'NA', 'NA', 'NA', 'NA', 'NA'],
       ['', 'Basic Amount', '', '', '₹20,000', '', '', '', '', '', '', '', '₹19,000', '', '', '', '', '', '', ''],
       ['', 'Discount Amount', '', '', '₹500', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
       ['', 'GST Amount', '', '', '₹2,450', '', '', '', '', '', '', '', '₹3,420', '', '', '', '', '', '', ''],
