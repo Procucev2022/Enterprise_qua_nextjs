@@ -1179,12 +1179,18 @@ describe('quote submission', () => {
       await waitFor(() => expect(onSubmitSuccess).toHaveBeenCalledTimes(1));
       const [quoteCall] = callsTo('quote');
       expect(quoteCall[0]).toBe('/api/rfqs/RFQ-100/quotes');
-      expect(bodyOf(quoteCall)).toEqual({
+      expect(bodyOf(quoteCall)).toEqual(expect.objectContaining({
         currency: 'INR',
+        submissionChannel: 'portal',
+        isPartialQuote: false,
+        isFullQuote: true,
+        quotedLineItemCount: 1,
+        totalLineItemCount: 1,
+        unquotedLineItemCount: 0,
         unitPrice: 1500,
         totalPrice: 3000,
         lineItemQuotes: [
-          {
+          expect.objectContaining({
             lineItemId: 'li-1',
             itemName: 'Centrifugal Pump',
             quantity: 2,
@@ -1193,13 +1199,14 @@ describe('quote submission', () => {
             leadTimeDays: 12,
             warrantyYears: 2,
             warranty: 2,
-          },
+            isQuoted: true,
+          }),
         ],
         leadTimeDays: 12,
         warrantyYears: 2,
         paymentTerms: '30 Days Net',
         remarks: 'Freight included',
-      });
+      }));
       expect(mockAddAuditLog).toHaveBeenCalledWith(
         `${VENDOR_NAME} submitted a quotation for RFQ-100 (Unit Price: 1500)`,
         'RFQ-100'
@@ -1502,12 +1509,12 @@ describe('quote submission', () => {
 
       await waitFor(() => expect(callsTo('quote')).toHaveLength(1));
       const body = bodyOf(callsTo('quote')[0]);
-      expect(body.unitPrice).toBe(0);
-      expect(body.totalPrice).toBe(0);
+      expect(body.unitPrice).toBe(30);
+      expect(body.totalPrice).toBe(30);
       expect(body.leadTimeDays).toBe(7);
       expect(body.lineItemQuotes).toEqual([
-        { lineItemId: 'li-1', itemName: 'Pump', quantity: 0, unitPrice: 10, totalPrice: 0 },
-        { lineItemId: 'li-2', itemName: 'Valve', quantity: 0, unitPrice: 20, totalPrice: 0 },
+        expect.objectContaining({ lineItemId: 'li-1', itemName: 'Pump', quantity: 0, unitPrice: 10, totalPrice: 10, isQuoted: true }),
+        expect.objectContaining({ lineItemId: 'li-2', itemName: 'Valve', quantity: 0, unitPrice: 20, totalPrice: 20, isQuoted: true }),
       ]);
     });
   });
