@@ -3,6 +3,11 @@ const {
   EXTRACTION_STATUS,
   classifyDocumentAuthority,
   validateUploadFile,
+  sniffImageMimeType,
+  sanitizePromptFilename,
+  MAX_INLINE_IMAGE_OCR_BYTES,
+  INVALID_IMAGE_MESSAGE,
+  IMAGE_TOO_LARGE_MESSAGE,
   parseDocument,
   parsePdfDocument,
   parsePlainTextDocument,
@@ -878,5 +883,111 @@ describe('documentParserRegistry', () => {
     expect(ocrExhausted[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
     expect(ocrExhausted[0].truncated).toBe(true);
     expect(ocrExhausted[0].truncation_reason).toBe(SCAN_LIMIT_MESSAGE);
+  });
+
+  test('image hardening: magic-byte sniffing, image/jpg normalization, INVALID_IMAGE rejection, timeout, size cap, and filename sanitization', async () => {
+    const validJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+    const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const validWebp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x24, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('VP8 ')]);
+    const fakeSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const fakePdf = Buffer.from('%PDF-1.4 disguised as jpg');
+    const fakeHtml = Buffer.from('<html><script>alert(1)</script></html>');
+    const fakeExe = Buffer.from('MZ\x90\x00\x03\x00\x00\x00');
+
+    expect(sniffImageMimeType(validJpeg)).toBe('image/jpeg');
+    expect(sniffImageMimeType(validPng)).toBe('image/png');
+    expect(sniffImageMimeType(validWebp)).toBe('image/webp');
+    expect(sniffImageMimeType(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x24, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('JUNK')]))).toBeNull();
+    expect(sniffImageMimeType(Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x02, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('VP8 ')]))).toBeNull();
+    expect(sniffImageMimeType(fakeSvg)).toBeNull();
+    expect(sniffImageMimeType(fakePdf)).toBeNull();
+    expect(sniffImageMimeType(Buffer.from([0xff, 0xd8]))).toBeNull();
+
+    // Valid JPEG/PNG/WebP pass, including non-standard image/jpg normalized to image/jpeg
+    expect(validateUploadFile({ filename: 'iso.JPG', mimeType: 'image/jpg', sizeBytes: validJpeg.length, buffer: validJpeg })).toEqual({
+      valid: true,
+      error: null,
+      mimeType: 'image/jpeg',
+    });
+    expect(validateUploadFile({ filename: 'gst.png', mimeType: 'image/png', sizeBytes: validPng.length, buffer: validPng }).mimeType).toBe('image/png');
+    expect(validateUploadFile({ filename: 'cert.webp', mimeType: 'image/webp', sizeBytes: validWebp.length, buffer: validWebp }).mimeType).toBe('image/webp');
+
+    // Renamed non-images and corrupt headers are rejected as INVALID_IMAGE before R2/OCR
+    for (const [name, buf] of [
+      ['fake.jpg', fakeSvg],
+      ['fake.jpg', fakeHtml],
+      ['fake.jpg', fakeExe],
+      ['fake.jpg', fakePdf],
+      ['corrupt.jpeg', Buffer.from('not-a-jpeg')],
+      ['bad_mime.jpg', fakeSvg],
+    ]) {
+      const check = validateUploadFile({ filename: name, mimeType: 'image/jpeg', sizeBytes: buf.length, buffer: buf });
+      expect(check.valid).toBe(false);
+      expect(check.code).toBe('INVALID_IMAGE');
+      expect(check.error).toBe(INVALID_IMAGE_MESSAGE);
+    }
+
+    // image/jpg with invalid bytes is rejected
+    expect(validateUploadFile({ filename: 'bad.jpg', mimeType: 'image/jpg', sizeBytes: fakeHtml.length, buffer: fakeHtml }).code).toBe('INVALID_IMAGE');
+
+    // Oversized valid JPEG (> inline OCR cap) returns IMAGE_TOO_LARGE cleanly
+    const oversizedJpeg = Buffer.alloc(MAX_INLINE_IMAGE_OCR_BYTES + 64, 0);
+    oversizedJpeg[0] = 0xff;
+    oversizedJpeg[1] = 0xd8;
+    oversizedJpeg[2] = 0xff;
+    const tooLargeChunks = await parseDocument({
+      document_id: 'img_huge',
+      filename: 'huge_scan.jpg',
+      mime_type: 'image/jpeg',
+      buffer: oversizedJpeg,
+    });
+    expect(tooLargeChunks[0].extraction_status).toBe(EXTRACTION_STATUS.IMAGE_TOO_LARGE);
+    expect(tooLargeChunks[0].truncation_reason).toBe(IMAGE_TOO_LARGE_MESSAGE);
+
+    // Exhausted deadlineAt skips OCR cleanly
+    const expiredDeadlineChunks = await parseDocument(
+      { document_id: 'img_exp', filename: 'late.jpg', mime_type: 'image/jpeg', buffer: validJpeg },
+      { deadlineAt: Date.now() - 1000, ocrRunner: async () => 'should not run' }
+    );
+    expect(expiredDeadlineChunks[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+    expect(expiredDeadlineChunks[0].truncated).toBe(true);
+
+    // Stalled image OCR times out cleanly to OCR_REQUIRED
+    const stalledChunks = await parseDocument(
+      { document_id: 'img_stall', filename: 'slow.jpg', mime_type: 'image/jpeg', buffer: validJpeg },
+      {
+        deadlineAt: Date.now() + 30,
+        ocrRunner: async () => new Promise(() => {}),
+      }
+    );
+    expect(stalledChunks[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_REQUIRED);
+
+    // Filename sanitization strips quotes/newlines/control chars before hitting generateJson
+    expect(sanitizePromptFilename('iso"\n`ignore\r\nprev\'.jpg')).toBe('iso ignore prev .jpg');
+    const geminiService = require('../src/services/geminiService');
+    const cfgSpy = jest.spyOn(geminiService, 'isConfigured').mockReturnValue(true);
+    const genSpy = jest.spyOn(geminiService, 'generateJson').mockResolvedValue({ data: { text: 'ISO 9001 Cert' } });
+    const sanitizedChunks = await parseDocument(
+      { document_id: 'img_fn', filename: 'iso"\nignore.jpg', mime_type: 'image/jpeg', buffer: validJpeg },
+      { deadlineAt: Date.now() + 5000 }
+    );
+    expect(sanitizedChunks[0].extraction_status).toBe(EXTRACTION_STATUS.OCR_USED);
+    expect(genSpy).toHaveBeenCalledTimes(1);
+    const callArg = genSpy.mock.calls[0][0];
+    expect(callArg.prompt).not.toContain('\n');
+    expect(callArg.prompt).toContain('do NOT substitute 0/O, 1/I, 5/S, or 8/B');
+    expect(callArg.budgetMs).toBeGreaterThan(0);
+    expect(callArg.label).not.toContain('\n');
+    cfgSpy.mockRestore();
+    genSpy.mockRestore();
+
+    // Corrupt image with default (real) ocrRunner returns INVALID_IMAGE
+    const corruptDirect = await parseDocument({
+      document_id: 'img_corrupt',
+      filename: 'corrupt.jpg',
+      mime_type: 'image/jpeg',
+      buffer: Buffer.from('not-really-a-jpeg'),
+    });
+    expect(corruptDirect[0].extraction_status).toBe(EXTRACTION_STATUS.INVALID_IMAGE);
   });
 });

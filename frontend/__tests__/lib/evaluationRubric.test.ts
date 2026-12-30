@@ -3,6 +3,17 @@ import {
   FRONTEND_THRESHOLD_CONFIG_VERSION,
   FRONTEND_EVALUATION_THRESHOLDS,
   ALLOWED_EVALUATION_EXTENSIONS,
+  MAX_EVALUATION_FILE_BYTES,
+  MAX_INLINE_IMAGE_OCR_BYTES,
+  VENDOR_MANUAL_REVIEW_RETRY_MESSAGE,
+  VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE,
+  buildManualReviewAttemptsStorageKey,
+  readManualReviewAttempts,
+  writeManualReviewAttempts,
+  getEvidenceStatusLabel,
+  getVendorManualReviewStatusLabel,
+  getVendorManualReviewTooltip,
+  validateEvaluationFilesPreFlight,
   CRITERION_REQUIRED_DETAILS,
   REQUIRED_EVIDENCE_UPLOAD_HINT,
   formatComplianceOptionLabel,
@@ -179,5 +190,84 @@ describe('evaluationRubric', () => {
     expect(formatComplianceOptionLabel('Investment Grade (AAA/A/BBB) (5 pts)', 5, 2.5)).toBe('Investment Grade (AAA/A/BBB) (2.50 pts)');
     expect(formatComplianceOptionLabel('GSTIN, PAN & statutory compliance verified (5 pts)', 5, 2.5)).toBe('GSTIN, PAN & statutory compliance verified (2.50 pts)');
     expect(formatComplianceOptionLabel('Pending verification (0 pts)', 0, 2.5)).toBe('Pending verification (0 pts)');
+  });
+
+  test('includes .webp parity and validates files pre-flight (unsupported ext, >25MB, >10MB image warning)', () => {
+    expect(ALLOWED_EVALUATION_EXTENSIONS).toContain('.webp');
+    expect(ALLOWED_EVALUATION_EXTENSIONS).not.toContain('.svg');
+    expect(ALLOWED_EVALUATION_EXTENSIONS).not.toContain('.gif');
+
+    const okWebp = new File([new Uint8Array(100)], 'cert.webp', { type: 'image/webp' });
+    expect(validateEvaluationFilesPreFlight([okWebp])).toEqual({ validFiles: [okWebp], error: null, warning: null });
+
+    const svgFile = new File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' });
+    const svgRes = validateEvaluationFilesPreFlight([svgFile]);
+    expect(svgRes.validFiles).toHaveLength(0);
+    expect(svgRes.error).toContain('.svg');
+
+    const gifFile = new File(['GIF89a'], 'anim.gif', { type: 'image/gif' });
+    expect(validateEvaluationFilesPreFlight([gifFile]).validFiles).toHaveLength(0);
+
+    const hugePdf = new File([new Uint8Array(10)], 'huge.pdf', { type: 'application/pdf' });
+    Object.defineProperty(hugePdf, 'size', { value: MAX_EVALUATION_FILE_BYTES + 1 });
+    const hugeRes = validateEvaluationFilesPreFlight([hugePdf]);
+    expect(hugeRes.validFiles).toHaveLength(0);
+    expect(hugeRes.error).toContain('25 MB');
+
+    const bigImg = new File([new Uint8Array(10)], 'phone_photo.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(bigImg, 'size', { value: MAX_INLINE_IMAGE_OCR_BYTES + 1 });
+    const bigImgRes = validateEvaluationFilesPreFlight([bigImg]);
+    expect(bigImgRes.validFiles).toHaveLength(0);
+    expect(bigImgRes.error).toContain('10 MB');
+    expect(bigImgRes.warning).toBeNull();
+
+    expect(validateEvaluationFilesPreFlight([])).toEqual({ validFiles: [], error: null, warning: null });
+  });
+
+  test('vendor 3-attempt NEEDS_MANUAL_REVIEW messaging, role isolation, and vendor-scoped localStorage helpers', () => {
+    // Admin / CM / Buyer (default, isVendorView unset or false) always keep reviewer label
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW')).toBe('Needs Review');
+    expect(getVendorManualReviewStatusLabel({ isVendorView: false, attemptCount: 1 })).toBe('Needs Review');
+    expect(getVendorManualReviewTooltip('OCR timed out', { isVendorView: false, attemptCount: 1 })).toBe('Needs Review: OCR timed out');
+    expect(getVendorManualReviewTooltip('', { isVendorView: false })).toBe('Needs Review');
+
+    // Vendor draft attempts 1 and 2
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 1 })).toBe(VENDOR_MANUAL_REVIEW_RETRY_MESSAGE);
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 2 })).toBe(VENDOR_MANUAL_REVIEW_RETRY_MESSAGE);
+    expect(formatRejectionReasonTooltip('NEEDS_MANUAL_REVIEW', 'Unclear scan', { isVendorView: true, attemptCount: 1 })).toBe('Unclear scan (Attempt 1 of 3.)');
+    expect(formatRejectionReasonTooltip('NEEDS_MANUAL_REVIEW', 'Unclear scan', { isVendorView: true, attemptCount: 2 })).toBe('Unclear scan (Attempt 2 of 3.)');
+    expect(getVendorManualReviewTooltip('', { isVendorView: true, attemptCount: 1 })).toBe(`${VENDOR_MANUAL_REVIEW_RETRY_MESSAGE} (Attempt 1 of 3.)`);
+
+    // Vendor draft attempt 3+ switches to Category Manager handoff
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 3 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, attemptCount: 5 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+    expect(getVendorManualReviewTooltip('Unclear scan', { isVendorView: true, attemptCount: 3 })).toBe(`Unclear scan (${VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE})`);
+    expect(getVendorManualReviewTooltip('', { isVendorView: true, isSubmitted: true, attemptCount: 1 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+
+    // Submitted evaluation overrides even attempt 1/2
+    expect(getEvidenceStatusLabel('NEEDS_MANUAL_REVIEW', { isVendorView: true, isSubmitted: true, attemptCount: 1 })).toBe(VENDOR_MANUAL_REVIEW_CM_HANDOFF_MESSAGE);
+
+    // Specific statuses stay unchanged even in vendor view
+    expect(getEvidenceStatusLabel('INVALID_IMAGE', { isVendorView: true, attemptCount: 1 })).toBe('Invalid Image');
+    expect(getEvidenceStatusLabel('EXPIRED_CERT', { isVendorView: true, attemptCount: 3 })).toBe('Expired');
+    expect(getEvidenceStatusLabel('WRONG_DOCUMENT_TYPE', { isVendorView: true, isSubmitted: true })).toBe('Wrong File Type');
+
+    // Vendor-scoped localStorage persistence & edge cases
+    window.localStorage.clear();
+    expect(buildManualReviewAttemptsStorageKey('')).toContain('anonymous');
+    expect(readManualReviewAttempts('')).toEqual({});
+    expect(readManualReviewAttempts('v-1')).toEqual({});
+    writeManualReviewAttempts('v-1', { 'M1-Q1': 2, 'M3-Q1': 1 });
+    writeManualReviewAttempts('v-2', { 'M1-Q1': 1 });
+    expect(readManualReviewAttempts('v-1')).toEqual({ 'M1-Q1': 2, 'M3-Q1': 1 });
+    expect(readManualReviewAttempts('v-2')).toEqual({ 'M1-Q1': 1 });
+    writeManualReviewAttempts('v-1', {});
+    expect(readManualReviewAttempts('v-1')).toEqual({});
+    window.localStorage.setItem(buildManualReviewAttemptsStorageKey('v-bad'), 'not-json');
+    expect(readManualReviewAttempts('v-bad')).toEqual({});
+    window.localStorage.setItem(buildManualReviewAttemptsStorageKey('v-arr'), '[1,2]');
+    expect(readManualReviewAttempts('v-arr')).toEqual({});
+    window.localStorage.setItem(buildManualReviewAttemptsStorageKey('v-mix'), JSON.stringify({ 'M1-Q1': 2.9, 'M2-Q1': 0, 'M3-Q1': 'bad' }));
+    expect(readManualReviewAttempts('v-mix')).toEqual({ 'M1-Q1': 2 });
   });
 });

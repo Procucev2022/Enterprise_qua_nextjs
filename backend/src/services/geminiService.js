@@ -2540,6 +2540,25 @@ async function generateJson(input = {}) {
       }))
     : [];
 
+  if (validInlineParts.length > 0 && Number.isFinite(Number(GEMINI_CONFIG.MAX_DOCUMENT_BYTES)) && Number(GEMINI_CONFIG.MAX_DOCUMENT_BYTES) > 0) {
+    let totalInlineBytes = 0;
+    for (const part of validInlineParts) {
+      totalInlineBytes += Buffer.byteLength(part.inline_data.data, 'base64');
+    }
+    if (totalInlineBytes > GEMINI_CONFIG.MAX_DOCUMENT_BYTES) {
+      logger.warn(
+        `[GEMINI] ${label} aborted: inline payload (${totalInlineBytes} bytes) exceeds maximum cap (${GEMINI_CONFIG.MAX_DOCUMENT_BYTES} bytes)`,
+        { label, totalInlineBytes, maxBytes: GEMINI_CONFIG.MAX_DOCUMENT_BYTES },
+        'GEMINI'
+      );
+      return {
+        ...base,
+        status: EXTRACTION_STATUS.DOCUMENT_TOO_LARGE,
+        error: `Inline payload exceeds maximum allowed size of ${Math.round(GEMINI_CONFIG.MAX_DOCUMENT_BYTES / (1024 * 1024))} MB.`,
+      };
+    }
+  }
+
   logger.info(
     `[GEMINI] Initiating generateJson for "${label}"`,
     {

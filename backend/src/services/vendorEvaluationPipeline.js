@@ -30,7 +30,7 @@ const {
   EVAL_PROMPT_VERSION,
   VENDOR_EVALUATION_SYSTEM_PROMPT_V2,
 } = require('../prompts/vendorEvaluationPrompt.v2');
-const { EXTRACTION_STATUS, SCAN_LIMIT_MESSAGE, withTimeout } = require('./documentParserRegistry');
+const { EXTRACTION_STATUS, INVALID_IMAGE_MESSAGE, IMAGE_TOO_LARGE_MESSAGE, SCAN_LIMIT_MESSAGE, withTimeout } = require('./documentParserRegistry');
 const { logger } = require('./loggerService');
 
 const MAX_SCAN_DEADLINE_MS = 55000;
@@ -59,6 +59,8 @@ const ALLOWED_MATCH_STATUSES = new Set([
   'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
+  'INVALID_IMAGE',
+  'IMAGE_TOO_LARGE',
   'OCR_REQUIRED',
   'PARSE_ERROR',
   'UNVERIFIED_QUOTE',
@@ -73,6 +75,8 @@ const ZERO_SCORE_MATCH_STATUSES = new Set([
   'IDENTITY_UNVERIFIED',
   'EMPTY_FILE',
   'INVALID_PDF',
+  'INVALID_IMAGE',
+  'IMAGE_TOO_LARGE',
   'OCR_REQUIRED',
   'PARSE_ERROR',
   'EXPIRED_CERT',
@@ -202,11 +206,56 @@ function normalizeLegalName(name) {
     .trim();
 }
 
+function buildValidatedIsoDate(year, month, day) {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+const MONTH_NAME_TO_NUMBER = Object.freeze({
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+});
+
 function extractIsoDateOnly(dateInput) {
   if (!dateInput) return null;
   const str = String(dateInput).trim();
-  const match = /^(\d{4}-\d{2}-\d{2})/.exec(str);
-  return match ? match[1] : null;
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+  if (isoMatch) {
+    return buildValidatedIsoDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+  // Fallback 1: DD-MMM-YYYY / DD MMM YYYY (e.g., 31-Dec-2025, 15 Mar 2027)
+  const textMonthMatch = /^(\d{1,2})[\s-]+([A-Za-z]{3,9})[\s-]+(\d{4})$/.exec(str);
+  if (textMonthMatch) {
+    const monthNum = MONTH_NAME_TO_NUMBER[textMonthMatch[2].toLowerCase()];
+    if (monthNum) {
+      return buildValidatedIsoDate(Number(textMonthMatch[3]), monthNum, Number(textMonthMatch[1]));
+    }
+  }
+  // Fallback 2: DD/MM/YYYY or DD-MM-YYYY (Indian locale convention)
+  const dmyMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(str);
+  if (dmyMatch) {
+    return buildValidatedIsoDate(Number(dmyMatch[3]), Number(dmyMatch[2]), Number(dmyMatch[1]));
+  }
+  return null;
 }
 
 function getTodayDateString(nowInput) {
@@ -694,6 +743,8 @@ function scoreEvaluationRun({
       ev.match_status === 'IDENTITY_UNVERIFIED' ||
       ev.match_status === 'EMPTY_FILE' ||
       ev.match_status === 'INVALID_PDF' ||
+      ev.match_status === 'INVALID_IMAGE' ||
+      ev.match_status === 'IMAGE_TOO_LARGE' ||
       ev.match_status === 'OCR_REQUIRED' ||
       ev.match_status === 'PARSE_ERROR'
     ) {
@@ -813,6 +864,8 @@ async function runEvaluationPipeline({
       (c.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED ||
         c.extraction_status === EXTRACTION_STATUS.EMPTY_FILE ||
         c.extraction_status === EXTRACTION_STATUS.INVALID_PDF ||
+        c.extraction_status === EXTRACTION_STATUS.INVALID_IMAGE ||
+        c.extraction_status === EXTRACTION_STATUS.IMAGE_TOO_LARGE ||
         c.extraction_status === EXTRACTION_STATUS.STUB_UNIMPLEMENTED ||
         c.extraction_status === EXTRACTION_STATUS.PARSE_ERROR)
   );
@@ -1190,6 +1243,12 @@ async function runEvaluationPipeline({
         } else if (targetChunk.extraction_status === EXTRACTION_STATUS.INVALID_PDF) {
           matchStatus = 'INVALID_PDF';
           finalReasoning = `File '${targetChunk.filename}' is not a valid readable PDF.`;
+        } else if (targetChunk.extraction_status === EXTRACTION_STATUS.INVALID_IMAGE) {
+          matchStatus = 'INVALID_IMAGE';
+          finalReasoning = INVALID_IMAGE_MESSAGE;
+        } else if (targetChunk.extraction_status === EXTRACTION_STATUS.IMAGE_TOO_LARGE) {
+          matchStatus = 'IMAGE_TOO_LARGE';
+          finalReasoning = IMAGE_TOO_LARGE_MESSAGE;
         } else if (targetChunk.extraction_status === EXTRACTION_STATUS.OCR_REQUIRED) {
           matchStatus = 'OCR_REQUIRED';
           finalReasoning = `No readable text found in file '${targetChunk.filename}'.`;

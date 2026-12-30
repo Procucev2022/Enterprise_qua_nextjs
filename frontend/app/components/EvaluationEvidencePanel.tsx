@@ -18,6 +18,7 @@ import {
   formatEvidenceMismatchLabel,
   formatVerifiedMatchBadge,
   formatWeightedPointsLabel,
+  formatRejectionReasonTooltip,
   getEvidenceStatusLabel,
   getIdentityDisplayLabel,
   normalizeLegacyCriterionLabel,
@@ -33,6 +34,10 @@ interface EvaluationEvidencePanelProps {
   allowDownload?: boolean;
   showUploadedFilesList?: boolean;
   compactSummaryRow?: boolean;
+  isVendorView?: boolean;
+  isSubmitted?: boolean;
+  manualReviewAttempts?: Record<string, number>;
+  draftRescannedRefs?: string[];
   onOverrideSaved?: (updated: {
     verified_overall_score: number;
     indicator_score_found_only: number | null;
@@ -75,6 +80,10 @@ export default function EvaluationEvidencePanel({
   allowDownload = true,
   showUploadedFilesList = true,
   compactSummaryRow = false,
+  isVendorView = false,
+  isSubmitted = false,
+  manualReviewAttempts,
+  draftRescannedRefs,
   onOverrideSaved,
 }: EvaluationEvidencePanelProps) {
   const [expanded, setExpanded] = useState(false);
@@ -469,12 +478,27 @@ export default function EvaluationEvidencePanel({
                         {normalizeLegacyCriterionLabel(item.parameter)}
                       </span>
                     )}
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeClass}`}
-                      title={verifiedBadge ? verifiedBadge.tooltip : (item.reasoning || item.match_status)}
-                    >
-                      {verifiedBadge ? verifiedBadge.label : getEvidenceStatusLabel(item.match_status)}
-                    </span>
+                    {(() => {
+                      const copyOptions = isVendorView
+                        ? {
+                            isVendorView: true,
+                            isSubmitted: Boolean(isSubmitted && !(draftRescannedRefs || []).includes(item.ref_id)),
+                            attemptCount: manualReviewAttempts?.[item.ref_id] || 0,
+                          }
+                        : undefined;
+                      return (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeClass}`}
+                          title={
+                            verifiedBadge
+                              ? verifiedBadge.tooltip
+                              : formatRejectionReasonTooltip(item.match_status, item.reasoning, copyOptions)
+                          }
+                        >
+                          {verifiedBadge ? verifiedBadge.label : getEvidenceStatusLabel(item.match_status, copyOptions)}
+                        </span>
+                      );
+                    })()}
                     {item.doc_authority && (
                       <span className="text-[10px] text-slate-500 font-mono">{item.doc_authority}</span>
                     )}
