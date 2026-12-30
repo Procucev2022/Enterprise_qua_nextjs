@@ -86,22 +86,23 @@ export interface LineItemQuote {
   itemName: string;
   quantity: number;
   unit?: string;
-  unitPrice: number;
-  totalPrice: number;
-  discountPercent?: number;
-  discountAmount?: number;
-  taxableAmount?: number;
-  taxRate?: number;
-  gstPercent?: number;
-  taxAmount?: number;
-  gstAmount?: number;
-  leadTimeDays?: number;
-  warrantyYears?: number;
-  warranty?: number;
+  unitPrice: number | null;
+  totalPrice: number | null;
+  isQuoted?: boolean;
+  discountPercent?: number | null;
+  discountAmount?: number | null;
+  taxableAmount?: number | null;
+  taxRate?: number | null;
+  gstPercent?: number | null;
+  taxAmount?: number | null;
+  gstAmount?: number | null;
+  leadTimeDays?: number | null;
+  warrantyYears?: number | null;
+  warranty?: number | null;
   remarks?: string;
-  initialUnitPrice?: number;
+  initialUnitPrice?: number | null;
   finalUnitPrice?: number | null;
-  initialQuotedPrice?: number;
+  initialQuotedPrice?: number | null;
   finalNegotiatedPrice?: number | null;
 }
 
@@ -129,6 +130,12 @@ export interface QuoteComparison {
   remarks: string;
   source?: 'email' | 'portal' | 'web_portal';
   submissionMethod?: 'email' | 'portal' | 'web_portal';
+  submissionChannel?: 'email' | 'portal';
+  isPartialQuote?: boolean;
+  isFullQuote?: boolean;
+  quotedLineItemCount?: number;
+  totalLineItemCount?: number;
+  unquotedLineItemCount?: number;
   submittedAt?: string;
   taxes?: number;
   taxRate?: number;
@@ -4370,10 +4377,14 @@ export interface SharedBidComparisonMatrixProps {
 
 /** Computed commercial rank entry for one supplier quote. */
 export interface BidComparisonVendorRank {
-  rank: number;
+  rank: number | null;
   label: string;
   badgeText: string;
   comparableTotal: number;
+  isPartialQuote?: boolean;
+  quotedLineItemCount?: number;
+  totalLineItemCount?: number;
+  warningLabel?: string | null;
 }
 
 /** Resolved rate & amount for one RFQ line item and one vendor quote. */

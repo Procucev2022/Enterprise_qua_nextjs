@@ -23,6 +23,15 @@
 // ==============================================================================
 
 const emailIngestionService = require('./emailIngestionService');
+const {
+  buildUniqueNameIndex,
+  buildUnquotedLineItem,
+  computeQuoteCompleteness,
+  computeQuotedLineMath,
+  matchCanonicalRfqItem,
+  parseOptionalPercentToken,
+  parseUnitPriceToken,
+} = require('./partialQuoteHelper');
 const crypto = require('crypto');
 const geminiService = require('./geminiService');
 const rfqIngestionService = require('./rfqIngestionService');
@@ -3886,23 +3895,55 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     };
   }
 
+  // Prevent blanket unitPrice fan-out on multi-line RFQs: require line-item attribution.
+  const incomingEmailLines = Array.isArray(extraction.lineItemQuotes) ? extraction.lineItemQuotes : [];
+  const hasQuotedLineItem = incomingEmailLines.some((lq) => lq && lq.isQuoted !== false && parseUnitPriceToken(lq.unitPrice ?? lq.unitRate).status === 'quoted');
+  const hasExplicitNaLineItem = incomingEmailLines.some((lq) => lq && (lq.isQuoted === false || parseUnitPriceToken(lq.unitPrice ?? lq.unitRate).explicitNa));
+  if (itemCount > 1 && !hasQuotedLineItem && !hasExplicitNaLineItem && !isResubmission && Number(extraction.unitPrice) > 0) {
+    logger.warn(
+      `Email quote for multi-line RFQ ${targetRfq.rfqNumber} from ${vendorRecord.name} provided a blanket unit price with no line-item mapping. Routing to clarification.`,
+      { rfqNumber: targetRfq.rfqNumber, itemCount, vendorId: vendorRecord.id },
+      'EMAIL_GATEWAY'
+    );
+    if (typeof storeService.addInquiryToRFQ === 'function') {
+      await storeService.addInquiryToRFQ(targetRfq.id, {
+        message: emailText,
+        vendorName: vendorRecord.name,
+        vendorEmail: message.fromAddress,
+        vendorId: vendorRecord.id,
+        messageId: message.messageId,
+      });
+    }
+    return {
+      status: INGESTION_OUTCOME.INQUIRY_LOGGED,
+      detail: `Clarification logged for multi-line RFQ ${targetRfq.rfqNumber}: blanket unit price cannot be mapped across ${itemCount} items.`,
+      message,
+      rfq: targetRfq,
+      vendorId: vendorRecord.id,
+      actualVendorEmail,
+      isIssueOrQuery: true,
+    };
+  }
+
   let unitPriceNum = Number(extraction.unitPrice);
-  if ((!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) && Number(extraction.totalPrice) > 0 && rfqQty > 0) {
-    extraction.unitPrice = Math.round(Number(extraction.totalPrice) / rfqQty);
+  // Only derive unitPrice from totalPrice / rfqQty on single-item RFQs (never divide across mixed/multi-line RFQs).
+  if ((!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) && itemCount === 1 && Number(extraction.totalPrice) > 0 && rfqQty > 0) {
+    extraction.unitPrice = Math.round((Number(extraction.totalPrice) / rfqQty) * 100) / 100;
     unitPriceNum = extraction.unitPrice;
   }
-  if ((!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) && Array.isArray(extraction.lineItemQuotes)) {
-    const firstPriced = extraction.lineItemQuotes.find((lq) => Number(lq.unitPrice) > 0);
+  if ((!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) && incomingEmailLines.length > 0) {
+    const firstPriced = incomingEmailLines.find((lq) => lq && lq.isQuoted !== false && Number(lq.unitPrice ?? lq.unitRate) > 0);
     if (firstPriced) {
-      extraction.unitPrice = Number(firstPriced.unitPrice);
+      extraction.unitPrice = Number(firstPriced.unitPrice ?? firstPriced.unitRate);
       unitPriceNum = extraction.unitPrice;
     }
   }
 
   // Partial edit exemption: on follow-up edits targeting an existing qid, allow omitting unitPrice
-  // when updating optional terms (warranty, lead time, GST, payment terms, remarks).
+  // when updating optional terms (warranty, lead time, GST, payment terms, remarks) or marking items NA.
   const hasOptionalEditField = Boolean(
     isResubmission && extraction && (
+      hasExplicitNaLineItem ||
       extraction.leadTimeDays != null ||
       extraction.warrantyYears != null ||
       Boolean(extraction.warranty) ||
@@ -3944,34 +3985,63 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   }
 
   // Automatic backend Total Amount calculation when omitted:
-  // unitPrice * qty * (1 - discount/100) * (1 + gst/100), defaulting discount & GST to 0.
-  const effectiveDiscount = extraction.discountPercent != null ? Number(extraction.discountPercent) : (existingVendorQuote?.discountPercent ?? 0);
-  const effectiveGst = extraction.gstPercent != null ? Number(extraction.gstPercent) : (existingVendorQuote?.gstPercent ?? 0);
-  const computedLines = Array.isArray(extraction.lineItemQuotes) && extraction.lineItemQuotes.length > 0
-    ? extraction.lineItemQuotes.map((lq, idx) => {
-        const matchedRfqItem = rfqItems[idx] || null;
-        const qty = Number(lq.quantity ?? matchedRfqItem?.quantity ?? 1);
-        const rate = Number(lq.unitPrice ?? unitPriceNum);
-        const disc = Number(lq.discountPercent ?? effectiveDiscount ?? 0);
-        const gst = Number(lq.gstPercent ?? effectiveGst ?? 0);
-        const computedLineTotal = Number.isFinite(qty) && qty > 0 && Number.isFinite(rate) && rate > 0
-          ? Math.round(qty * rate * (1 - Math.max(0, Math.min(100, disc)) / 100) * (1 + Math.max(0, gst) / 100) * 100) / 100
-          : null;
-        return {
-          ...lq,
-          quantity: qty,
-          unitPrice: rate,
-          discountPercent: disc,
-          gstPercent: gst,
-          totalPrice: lq.totalPrice ?? computedLineTotal,
-          amount: lq.amount ?? lq.totalPrice ?? computedLineTotal,
-        };
-      })
+  // Match strictly by lineItemId or unique normalized itemName — NEVER positional index rfqItems[idx].
+  const effectiveDiscount = extraction.discountPercent != null ? Number(extraction.discountPercent) : (existingVendorQuote?.discountPercent ?? null);
+  const effectiveGst = extraction.gstPercent != null ? Number(extraction.gstPercent) : (existingVendorQuote?.gstPercent ?? null);
+  const uniqueNameMap = buildUniqueNameIndex(rfqItems);
+  const computedLines = incomingEmailLines.length > 0
+    ? incomingEmailLines
+        .map((lq) => {
+          if (!lq || typeof lq !== 'object') return null;
+          const matchedRfqItem = matchCanonicalRfqItem(lq, rfqItems, uniqueNameMap);
+          if (!matchedRfqItem && itemCount > 1) {
+            logger.warn(
+              `Unmatched email quote line item "${lq.itemName || ''}" for RFQ ${targetRfq.rfqNumber}; skipping positional shift.`,
+              { rfqNumber: targetRfq.rfqNumber, itemName: lq.itemName || null },
+              'EMAIL_GATEWAY'
+            );
+            return null;
+          }
+          const rawUnit = lq.unitPrice ?? lq.unitRate;
+          const parsedUnit = lq.isQuoted === false
+            ? { status: 'unquoted', value: null, explicitNa: true }
+            : parseUnitPriceToken(rawUnit);
+          if (parsedUnit.status === 'unquoted') {
+            return parsedUnit.explicitNa ? buildUnquotedLineItem(matchedRfqItem || lq) : null;
+          }
+          if (parsedUnit.status !== 'quoted') return null;
+          const qty = Number(matchedRfqItem?.quantity ?? lq.quantity ?? 1);
+          const safeQty = Number.isFinite(qty) && qty > 0 ? qty : 1;
+          const rate = parsedUnit.value;
+          const discParsed = parseOptionalPercentToken(lq.discountPercent ?? lq.discount);
+          const gstParsed = parseOptionalPercentToken(lq.gstPercent ?? lq.taxRate ?? lq.gstRate);
+          const discVal = discParsed.status === 'value' ? discParsed.value : (effectiveDiscount !== null ? effectiveDiscount : null);
+          const gstVal = gstParsed.status === 'value' ? gstParsed.value : (effectiveGst !== null ? effectiveGst : null);
+          const math = computeQuotedLineMath(safeQty, rate, discVal, gstVal);
+          return {
+            ...lq,
+            ...(matchedRfqItem?.id ? { lineItemId: matchedRfqItem.id } : {}),
+            itemName: lq.itemName || matchedRfqItem?.itemName || matchedRfqItem?.description || '',
+            quantity: safeQty,
+            unitPrice: rate,
+            discountPercent: discVal,
+            gstPercent: gstVal,
+            discountAmount: discVal !== null ? math.lineDiscount : null,
+            taxableAmount: math.taxableBase,
+            taxAmount: gstVal !== null ? math.lineGst : null,
+            gstAmount: gstVal !== null ? math.lineGst : null,
+            totalPrice: lq.totalPrice ?? math.lineTotal,
+            amount: lq.amount ?? lq.totalPrice ?? math.lineTotal,
+            isQuoted: true,
+          };
+        })
+        .filter(Boolean)
     : [];
-  const autoTotalFromLines = computedLines.length > 0 && computedLines.every((l) => l.totalPrice != null)
-    ? Math.round(computedLines.reduce((sum, l) => sum + Number(l.totalPrice || 0), 0) * 100) / 100
+  const quotedComputedLines = computedLines.filter((l) => l.isQuoted !== false && l.unitPrice !== null);
+  const autoTotalFromLines = quotedComputedLines.length > 0
+    ? Math.round(quotedComputedLines.reduce((sum, l) => sum + Number(l.totalPrice || 0), 0) * 100) / 100
     : null;
-  const fallbackScalarTotal = rfqQty > 0
+  const fallbackScalarTotal = itemCount === 1 && rfqQty > 0
     ? Math.round(unitPriceNum * rfqQty * (1 - Math.max(0, Math.min(100, Number(effectiveDiscount) || 0)) / 100) * (1 + Math.max(0, Number(effectiveGst) || 0) / 100) * 100) / 100
     : null;
   const computedTotalPrice = (Number(extraction.totalPrice) > 0 ? Number(extraction.totalPrice) : null) ?? autoTotalFromLines ?? fallbackScalarTotal;
@@ -4009,13 +4079,14 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     remarks: extraction.remarks || existingVendorQuote?.remarks || 'Email quotation submitted',
     submittedAt: new Date().toISOString(),
     source: isInternalProxy ? 'email_internal_proxy' : 'email',
+    submissionChannel: 'email',
     submissionMethod: isInternalProxy ? 'Email Internal Proxy' : 'Email Submission',
     sourceMessageId: message.messageId || null,
     submittedByEmail: message.fromAddress || null,
     ...(isInternalProxy && onBehalfOfVendorEmail ? { onBehalfOfVendorEmail } : {}),
     ...(isCcAttributed ? { ccAttributed: true, actualVendorEmail } : {}),
     ...(replyRecipients.ccList.length > 0 ? { ccRecipients: replyRecipients.ccList } : {}),
-    lineItemQuotes: computedLines.length > 0 ? computedLines : (extraction.lineItemQuotes || existingVendorQuote?.lineItemQuotes || []),
+    lineItemQuotes: computedLines.length > 0 ? computedLines : (existingVendorQuote?.lineItemQuotes || []),
     taxes: extraction.taxes ?? existingVendorQuote?.taxes ?? null,
     deliveryCharges: extraction.deliveryCharges ?? existingVendorQuote?.deliveryCharges ?? null,
     deliveryDate: extraction.deliveryDate || existingVendorQuote?.deliveryDate || null,

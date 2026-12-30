@@ -1781,8 +1781,9 @@ describe('geminiService.generateJson', () => {
       expect(result.success).toBe(true);
       expect(result.extractionMethod).toBe('gemini_ai');
       expect(result.unitPrice).toBe(15000);
-      // Derived from the stated unit price and the RFQ quantities (15000 x 4 + 15000 x 10).
-      expect(result.totalPrice).toBe(210000);
+      // Multi-line RFQs never fan out a single blanket unit price across all rows.
+      expect(result.totalPrice).toBeNull();
+      expect(result.lineItemQuotes).toEqual([]);
       expect(result.leadTimeDays).toBeNull();
       expect(result.warrantyYears).toBeNull();
       expect(result.paymentTerms).toBeNull();
@@ -1836,12 +1837,7 @@ describe('geminiService.generateJson', () => {
       expect(result.success).toBe(true);
       expect(result.unitPrice).toBeNull();
       expect(result.totalPrice).toBeNull();
-      expect(result.lineItemQuotes[0]).toMatchObject({
-        itemName: 'Centrifugal Pump 150 m3/hr',
-        quantity: 4,
-        unitPrice: null,
-        totalPrice: null,
-      });
+      expect(result.lineItemQuotes).toEqual([]);
     });
 
     test('parses Template A HTML table reply with Discount (%) and GST (%) and computes blank Amount (₹)', async () => {
@@ -1988,7 +1984,8 @@ describe('geminiService.generateJson', () => {
       GEMINI_CONFIG.API_KEY = 'test-key';
       global.fetch = jest.fn(async () => geminiReply(JSON.stringify({ totalPrice: 50000, lineItemQuotes: [] })));
       const result = await gemini.extractQuotationFromEmail({ bodyText: 'Total 50000' }, sampleRfq);
-      expect(result.unitPrice).toBe(25000);
+      // Multi-line RFQs never fabricate unitPrice via totalPrice / rfqItems.length.
+      expect(result.unitPrice).toBeNull();
       expect(result.totalPrice).toBe(50000);
     });
 

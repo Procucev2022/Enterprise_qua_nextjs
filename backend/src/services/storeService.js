@@ -1,4 +1,7 @@
 const {
+  mergeEmailLineItemQuotes,
+} = require('./partialQuoteHelper');
+const {
   DATABASE_HEALTH_SERVICE_LABEL,
   INFRASTRUCTURE_HEALTH,
   SYSTEM_ACTOR_EMAIL,
@@ -6799,6 +6802,16 @@ class StoreService {
       };
     }
     const prevLines = Array.isArray(previousQuote?.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
+    const isEmailResubmission = Boolean(
+      previousQuote &&
+      (incomingQuote?.submissionChannel === 'email' ||
+        incomingQuote?.source === 'email' ||
+        incomingQuote?.source === 'email_internal_proxy')
+    );
+    const effectiveIncomingLines =
+      Array.isArray(incomingQuote?.lineItemQuotes) && isEmailResubmission
+        ? mergeEmailLineItemQuotes(prevLines, incomingQuote.lineItemQuotes, [])
+        : incomingQuote?.lineItemQuotes;
 
     const prevCount = previousQuote
       ? (Number.isFinite(Number(previousQuote.submissionCount)) && Number(previousQuote.submissionCount) >= 1
@@ -6819,39 +6832,41 @@ class StoreService {
       incomingQuote?.currencyName || previousQuote?.currencyName || rfqCurrencyName
     );
 
-    const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
-      ? incomingQuote.lineItemQuotes.map((li) => {
-          const activeUnitPrice = numOrNull(li?.unitPrice);
-          const activeAmount = this._resolveQuoteLineAmount(li);
-          const activeDiscount = numOrNull(li?.discountPercent ?? li?.discount);
-          const activeGst = numOrNull(li?.gstPercent ?? li?.taxRate ?? li?.gstRate ?? li?.taxPercent);
-          const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
+    const normalizedLines = Array.isArray(effectiveIncomingLines)
+      ? effectiveIncomingLines.map((li) => {
+          const isUnquoted = li?.isQuoted === false || li?.unitPrice === null || Number(li?.unitPrice) === 0;
+          const activeUnitPrice = isUnquoted ? null : numOrNull(li?.unitPrice);
+          const activeAmount = isUnquoted ? null : this._resolveQuoteLineAmount(li);
+          const activeDiscount = isUnquoted ? null : numOrNull(li?.discountPercent ?? li?.discount);
+          const activeGst = isUnquoted ? null : numOrNull(li?.gstPercent ?? li?.taxRate ?? li?.gstRate ?? li?.taxPercent);
+          const prevLi = this._findPreviousLineItem(prevLines, li, effectiveIncomingLines.length);
           const prevInitialUnitPrice = prevLi
             ? numOrNull(prevLi.initialUnitPrice) ?? numOrNull(prevLi.unitPrice)
-            : (previousQuote && incomingQuote.lineItemQuotes.length === 1
+            : (previousQuote && effectiveIncomingLines.length === 1
                 ? numOrNull(previousQuote.initialUnitPrice) ?? numOrNull(previousQuote.unitPrice)
                 : null);
           const prevInitial = prevLi
             ? numOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi)
-            : (previousQuote && incomingQuote.lineItemQuotes.length === 1
+            : (previousQuote && effectiveIncomingLines.length === 1
                 ? numOrNull(previousQuote.initialQuotedPrice) ?? numOrNull(previousQuote.totalPrice)
                 : null);
-          const initialUnitPrice = prevInitialUnitPrice ?? numOrNull(li?.initialUnitPrice) ?? activeUnitPrice;
-          const initialQuotedPrice = prevInitial ?? numOrNull(li?.initialQuotedPrice) ?? activeAmount;
+          const initialUnitPrice = isUnquoted ? (prevInitialUnitPrice ?? null) : (prevInitialUnitPrice ?? numOrNull(li?.initialUnitPrice) ?? activeUnitPrice);
+          const initialQuotedPrice = isUnquoted ? (prevInitial ?? null) : (prevInitial ?? numOrNull(li?.initialQuotedPrice) ?? activeAmount);
           const initialDiscountPercent = prevLi
             ? (numOrNull(prevLi.initialDiscountPercent) ?? numOrNull(prevLi.discountPercent ?? prevLi.discount))
             : (numOrNull(li?.initialDiscountPercent) ?? activeDiscount);
           const initialGstPercent = prevLi
             ? (numOrNull(prevLi.initialGstPercent) ?? numOrNull(prevLi.gstPercent ?? prevLi.taxRate))
             : (numOrNull(li?.initialGstPercent) ?? activeGst);
-          const finalUnitPrice = hasResubmitted
+          const finalUnitPrice = hasResubmitted && !isUnquoted
             ? (numOrNull(li?.finalUnitPrice) ?? activeUnitPrice)
             : null;
-          const finalNegotiatedPrice = hasResubmitted
+          const finalNegotiatedPrice = hasResubmitted && !isUnquoted
             ? (numOrNull(li?.finalNegotiatedPrice) ?? activeAmount)
             : null;
           return {
             ...li,
+            ...(isUnquoted ? { unitPrice: null, totalPrice: null, amount: null, discountPercent: null, gstPercent: null, isQuoted: false } : {}),
             ...(initialUnitPrice !== null ? { initialUnitPrice } : {}),
             ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
             ...(initialDiscountPercent !== null ? { initialDiscountPercent } : {}),

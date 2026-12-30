@@ -2106,8 +2106,9 @@ function buildLineItemsBreakdownHtml(rfq = {}, quote = {}) {
               const uom = item.unit || item.uom || ent.unit || ent.uom || '';
               const specs = item.technicalSpecs || item.specs || ent.technicalSpecs || ent.specs || '';
               const brand = item.brand || ent.brand || '';
-              const unitPriceFormatted = item.unitPrice != null ? formatCurrency(item.unitPrice, quoteCurrency) : '-';
-              const totalPriceFormatted = item.totalPrice != null ? formatCurrency(item.totalPrice, quoteCurrency) : '-';
+              const isUnquotedItem = item.isQuoted === false || item.unitPrice == null || Number(item.unitPrice) === 0;
+              const unitPriceFormatted = isUnquotedItem ? 'NA' : formatCurrency(item.unitPrice, quoteCurrency);
+              const totalPriceFormatted = isUnquotedItem || item.totalPrice == null ? 'NA' : formatCurrency(item.totalPrice, quoteCurrency);
 
               return `
                 <tr style="border-bottom: 1px solid #e2e8f0; ${idx % 2 === 1 ? 'background: #f8fafc;' : ''}">

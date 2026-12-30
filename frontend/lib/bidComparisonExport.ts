@@ -21,6 +21,13 @@ import {
   normalizeCurrencyCode,
 } from './constants';
 import { UI_STRINGS, formatString } from './uiStrings';
+import {
+  NOT_RANKED_LABEL,
+  UNQUOTED_DISPLAY_TOKEN,
+  findQuoteLineItemForRfqItem,
+  isLineItemQuoted,
+  partitionAndRankQuotes,
+} from './partialQuoteHelper';
 
 /** A quote that may carry extended tax fields from portal or email ingestion. */
 type QuoteWithTaxFields = QuoteComparison & {
@@ -130,16 +137,15 @@ export function downloadMultiSheetWorkbook(
 }
 
 /**
- * Finds a vendor's priced line item matching an RFQ line item — by
- * lineItemId first, falling back to a case-insensitive itemName match.
+ * Finds a vendor's priced line item matching an RFQ line item strictly by
+ * lineItemId first, then unique normalized itemName. NEVER by positional index.
  */
-export function findVendorLineItemPrice(quote: QuoteComparison, rfqItem: ExtractedEntity): LineItemQuote | undefined {
-  const items = quote.lineItemQuotes || [];
-  const byId = rfqItem.id ? items.find((li) => li.lineItemId === rfqItem.id) : undefined;
-  if (byId) return byId;
-  const name = (rfqItem.itemName || '').trim().toLowerCase();
-  if (!name) return undefined;
-  return items.find((li) => (li.itemName || '').trim().toLowerCase() === name);
+export function findVendorLineItemPrice(
+  quote: QuoteComparison,
+  rfqItem: ExtractedEntity,
+  rfqItems?: ExtractedEntity[]
+): LineItemQuote | undefined {
+  return findQuoteLineItemForRfqItem(quote, rfqItem, rfqItems);
 }
 
 function parseOptionalFiniteNumber(value: unknown): number | null {
@@ -174,6 +180,9 @@ export function resolveLineItemPricing(
   const qty = rawQty !== null && rawQty > 0 ? rawQty : 0;
 
   if (matched) {
+    if (!isLineItemQuoted(matched)) {
+      return { rate: null, amount: null, matched };
+    }
     const rate = parseOptionalFiniteNumber(matched.unitPrice);
     const lineTax = parseOptionalFiniteNumber(matched.taxAmount ?? matched.gstAmount);
     const taxableAmt = parseOptionalFiniteNumber(matched.taxableAmount);
@@ -730,45 +739,54 @@ export function computeQuoteSummary(
 }
 
 /**
- * Ranks supplier quotes in ascending order of comparable total quotation amount
- * (L1 - Best Price, L2, L3, ...), breaking ties by shorter lead time.
+ * Ranks supplier quotes using the shared partition & ranking helper:
+ * - Full quotes first: L1, L2, L3, ... sorted ascending by totalAmount.
+ * - Partial quotes after/below: sorted descending by quotedLineItemCount (7/8 -> 3/8 -> 1/8),
+ *   tie-break ascending by totalAmount, labeled "Not Ranked" (NO L4/L5/L6).
  */
 export function rankComparisonQuotes(
   rfq: RFQItem | null | undefined,
   quotes: QuoteComparison[]
 ): Map<string, BidComparisonVendorRank> {
-  const entries = (quotes || []).map((quote, idx) => {
-    const summary = computeQuoteSummary(rfq, quote);
-    const comparableTotal = summary.totalAmount ?? parseOptionalFiniteNumber(quote.totalPrice) ?? 0;
-    return {
-      key: quote.vendorId || `idx-${idx}`,
-      quote,
-      comparableTotal,
-      leadTime: parseOptionalFiniteNumber(quote.leadTimeDays) ?? 0,
-    };
-  });
-
-  entries.sort((a, b) => {
-    const diff = a.comparableTotal - b.comparableTotal;
-    if (diff !== 0) return diff;
-    return a.leadTime - b.leadTime;
-  });
-
+  const { fullQuotes, partialQuotes } = partitionAndRankQuotes(rfq, quotes);
   const rankMap = new Map<string, BidComparisonVendorRank>();
-  entries.forEach((entry, idx) => {
-    const rank = idx + 1;
-    const label = `L${rank}`;
-    const badgeText = rank === 1 ? QM.rankL1Badge : label;
-    rankMap.set(entry.key, {
+
+  fullQuotes.forEach((entry) => {
+    const originalIdx = (quotes || []).indexOf(entry.quote);
+    const key = entry.quote.vendorId || `idx-${originalIdx}`;
+    const rank = entry.rank as number;
+    const badgeText = rank === 1 ? QM.rankL1Badge : `L${rank}`;
+    rankMap.set(key, {
       rank,
-      label,
+      label: `L${rank}`,
       badgeText,
-      comparableTotal: entry.comparableTotal,
+      comparableTotal: entry.totals.totalAmount,
+      isPartialQuote: false,
+      quotedLineItemCount: entry.completeness.quotedLineItemCount,
+      totalLineItemCount: entry.completeness.totalLineItemCount,
+      warningLabel: null,
+    });
+  });
+
+  partialQuotes.forEach((entry) => {
+    const originalIdx = (quotes || []).indexOf(entry.quote);
+    const key = entry.quote.vendorId || `idx-${originalIdx}`;
+    rankMap.set(key, {
+      rank: null,
+      label: NOT_RANKED_LABEL,
+      badgeText: NOT_RANKED_LABEL,
+      comparableTotal: entry.totals.totalAmount,
+      isPartialQuote: true,
+      quotedLineItemCount: entry.completeness.quotedLineItemCount,
+      totalLineItemCount: entry.completeness.totalLineItemCount,
+      warningLabel: entry.completeness.warningLabel,
     });
   });
 
   return rankMap;
 }
+
+export { NOT_RANKED_LABEL, UNQUOTED_DISPLAY_TOKEN, partitionAndRankQuotes };
 
 /** Resolves formatted warranty text for both the UI table and Excel export. */
 export function formatWarrantyLabel(warrantyYears: unknown, emptyFallback: string = QM.warrantyNotSpecified): string {
@@ -803,7 +821,8 @@ export function buildBidComparisonWorksheet(
   quotes: QuoteComparison[],
   options?: { includeWarrantyAndLeadTime?: boolean }
 ): XLSX.WorkSheet {
-  const safeQuotes = quotes || [];
+  const partitioned = partitionAndRankQuotes(rfq, quotes || []);
+  const safeQuotes = partitioned.orderedQuotes.map((entry) => entry.quote);
   const lineItems = getRfqLineItems(rfq);
   const rankMap = rankComparisonQuotes(rfq, safeQuotes);
   const includeWarrantyAndLeadTime = options?.includeWarrantyAndLeadTime !== false;
@@ -834,7 +853,12 @@ export function buildBidComparisonWorksheet(
     const startCol = 4 + qIdx * perVendorCols;
     const rankInfo = rankMap.get(quote.vendorId || `idx-${qIdx}`);
     const vendorName = quote.vendorName || EMPTY_CELL;
-    const headerTitle = quote.vendorName && rankInfo ? `${vendorName} (${rankInfo.badgeText})` : vendorName;
+    const headerTitle =
+      quote.vendorName && rankInfo
+        ? rankInfo.isPartialQuote && rankInfo.warningLabel
+          ? `${vendorName} (${NOT_RANKED_LABEL} — ${rankInfo.warningLabel})`
+          : `${vendorName} (${rankInfo.badgeText})`
+        : vendorName;
     headerRow1.push(headerTitle, ...new Array<string>(perVendorCols - 1).fill(''));
     if (includeWarrantyAndLeadTime) {
       headerRow2.push(
@@ -892,29 +916,32 @@ export function buildBidComparisonWorksheet(
     const row: (string | number)[] = [sNo, fullItemCell, hasQuantity ? quantity : '', uom];
 
     safeQuotes.forEach((quote, qIdx) => {
+      const rankInfo = rankMap.get(quote.vendorId || `idx-${qIdx}`);
+      const isPartialCol = Boolean(rankInfo?.isPartialQuote);
       const pricing = resolvedPricingsByItem[itemIdx][qIdx];
       const hasPricedItem = hasPositiveLinePricing(pricing);
       const discountPercent = resolveLineItemDiscountPercent(quote, pricing, quoteSummaries[qIdx]);
       const gstPercent = resolveLineItemGstPercent(quote, pricing, quoteSummaries[qIdx]);
-      const warrantyLabel = resolveLineItemWarrantyLabel(quote, pricing, '');
-      const leadTimeLabel = resolveLineItemLeadTimeLabel(quote, pricing, '');
+      const warrantyLabel = resolveLineItemWarrantyLabel(quote, pricing, isPartialCol ? UNQUOTED_DISPLAY_TOKEN : '');
+      const leadTimeLabel = resolveLineItemLeadTimeLabel(quote, pricing, isPartialCol ? UNQUOTED_DISPLAY_TOKEN : '');
       const initialUnitPrice = resolveLineItemInitialUnitPrice(quote, pricing);
       const finalUnitPrice = resolveLineItemFinalUnitPrice(quote, pricing);
       const initialQuotedPrice = resolveLineItemInitialQuotedPrice(quote, pricing);
       const finalNegotiatedPrice = resolveLineItemFinalNegotiatedPrice(quote, pricing);
+      const unquotedCell = isPartialCol ? UNQUOTED_DISPLAY_TOKEN : '';
 
       row.push(
-        initialUnitPrice !== null ? initialUnitPrice : '',
-        finalUnitPrice !== null ? finalUnitPrice : (hasPricedItem ? QM.naValue : ''),
-        formatDiscountPercentLabel(discountPercent, ''),
-        formatGstPercentLabel(gstPercent, '')
+        initialUnitPrice !== null ? initialUnitPrice : unquotedCell,
+        finalUnitPrice !== null ? finalUnitPrice : (hasPricedItem ? QM.naValue : unquotedCell),
+        hasPricedItem ? formatDiscountPercentLabel(discountPercent, UNQUOTED_DISPLAY_TOKEN) : unquotedCell,
+        hasPricedItem ? formatGstPercentLabel(gstPercent, UNQUOTED_DISPLAY_TOKEN) : unquotedCell
       );
       if (includeWarrantyAndLeadTime) {
         row.push(warrantyLabel, leadTimeLabel);
       }
       row.push(
-        initialQuotedPrice !== null ? initialQuotedPrice : '',
-        finalNegotiatedPrice !== null ? finalNegotiatedPrice : (hasPricedItem ? QM.naValue : '')
+        initialQuotedPrice !== null ? initialQuotedPrice : unquotedCell,
+        finalNegotiatedPrice !== null ? finalNegotiatedPrice : (hasPricedItem ? QM.naValue : unquotedCell)
       );
     });
 

@@ -8,6 +8,13 @@
 
 const zlib = require('zlib');
 const {
+  UNQUOTED_DISPLAY_TOKEN,
+  NOT_RANKED_LABEL,
+  findQuoteLineItemForRfqItem,
+  isLineItemQuoted,
+  partitionAndRankQuotes,
+} = require('./partialQuoteHelper');
+const {
   DEFAULT_CURRENCY,
   normalizeCurrencyCode,
   getCurrencyConfig,
@@ -59,43 +66,50 @@ function hasQuoteResubmitted(quote) {
 }
 
 function resolveLineItemFinancials(quote, li, rfqQty) {
-  const rate = finiteNumberOrNull(li?.unitPrice ?? li?.unitRate) ?? finiteNumberOrNull(quote?.unitPrice) ?? 0;
+  if (!li || !isLineItemQuoted(li)) {
+    return {
+      rate: null,
+      qty: finiteNumberOrNull(rfqQty ?? li?.quantity) ?? 1,
+      discPct: null,
+      gstPct: null,
+      gross: 0,
+      discountAmt: 0,
+      gstAmt: 0,
+      activeTotal: 0,
+      isQuoted: false,
+    };
+  }
+  const rate = finiteNumberOrNull(li?.unitPrice ?? li?.unitRate) ?? 0;
   const qty = finiteNumberOrNull(rfqQty ?? li?.quantity) ?? 1;
   const safeQty = qty > 0 ? qty : 1;
   const gross = rate * safeQty;
-  const discPct = finiteNumberOrNull(li?.discountPercent ?? li?.discount) ?? finiteNumberOrNull(quote?.discountPercent) ?? 0;
+  const discPct = finiteNumberOrNull(li?.discountPercent ?? li?.discount) ?? 0;
   const discountAmt = gross * (discPct / 100);
   const taxable = gross - discountAmt;
   const gstPct =
     finiteNumberOrNull(li?.gstPercent ?? li?.taxRate ?? li?.gstRate ?? li?.taxPercent) ??
-    finiteNumberOrNull(quote?.gstPercent ?? quote?.taxRate) ??
     0;
   const gstAmt = taxable * (gstPct / 100);
   const activeTotal = finiteNumberOrNull(li?.totalPrice ?? li?.amount) ?? round2(taxable + gstAmt);
   return {
     rate: round2(rate),
     qty: safeQty,
-    discPct: round2(discPct),
-    gstPct: round2(gstPct),
+    discPct: li?.discountPercent != null ? round2(discPct) : null,
+    gstPct: li?.gstPercent != null || li?.taxRate != null ? round2(gstPct) : null,
     gross: round2(gross),
     discountAmt: round2(discountAmt),
     gstAmt: round2(gstAmt),
     activeTotal: round2(activeTotal),
+    isQuoted: true,
   };
 }
 
-function matchQuoteLineItem(quote, rfqItem, idx, rfqItemsCount) {
+function matchQuoteLineItem(quote, rfqItem, idx, rfqItemsCount, allRfqItems = null) {
   const lines = Array.isArray(quote?.lineItemQuotes) ? quote.lineItemQuotes : [];
   if (lines.length === 0) return null;
-  const itemName = String(rfqItem?.itemName || rfqItem?.description || '').trim().toLowerCase();
-  const byIdOrName = lines.find((li) => {
-    if (!li || typeof li !== 'object') return false;
-    if (rfqItem?.id && li.lineItemId && String(li.lineItemId) === String(rfqItem.id)) return true;
-    const liName = String(li.itemName || '').trim().toLowerCase();
-    return Boolean(itemName && liName && liName === itemName);
-  });
-  if (byIdOrName) return byIdOrName;
-  if (lines[idx]) return lines[idx];
+  // Strict match: lineItemId first, then unique normalized itemName. NEVER positional fallback lines[idx].
+  const matched = findQuoteLineItemForRfqItem(quote, rfqItem, allRfqItems);
+  if (matched) return matched;
   if (rfqItemsCount === 1 && lines.length === 1) return lines[0];
   return null;
 }
@@ -227,7 +241,7 @@ function computeVendorSummaryTotals(quote, rfqItems) {
   const count = rfqItems.length;
 
   rfqItems.forEach((item, idx) => {
-    const li = matchQuoteLineItem(quote, item, idx, count);
+    const li = matchQuoteLineItem(quote, item, idx, count, rfqItems);
     const fin = resolveLineItemFinancials(quote, li, item.quantity);
     basicAmount += fin.gross;
     discountAmount += fin.discountAmt;
@@ -249,20 +263,15 @@ function computeVendorSummaryTotals(quote, rfqItems) {
 }
 
 function buildRankedQuotes(quotes, rfqItems) {
-  const list = Array.isArray(quotes) ? quotes.filter(Boolean) : [];
-  const enriched = list.map((q) => {
-    const totals = computeVendorSummaryTotals(q, rfqItems);
-    return { quote: q, totals };
-  });
-  enriched.sort((a, b) => {
-    const av = a.totals.totalAmount > 0 ? a.totals.totalAmount : Number.MAX_SAFE_INTEGER;
-    const bv = b.totals.totalAmount > 0 ? b.totals.totalAmount : Number.MAX_SAFE_INTEGER;
-    return av - bv;
-  });
-  return enriched.map((entry, idx) => ({
-    ...entry,
-    rank: idx + 1,
-    rankLabel: idx === 0 ? 'L1 - Best Price' : `L${idx + 1}`,
+  const { orderedQuotes } = partitionAndRankQuotes({ extractedEntities: rfqItems }, quotes);
+  return orderedQuotes.map((entry) => ({
+    quote: entry.quote,
+    totals: entry.totals,
+    completeness: entry.completeness,
+    rank: entry.rank,
+    rankLabel: entry.completeness.isPartialQuote
+      ? `${NOT_RANKED_LABEL} — ${entry.completeness.warningLabel}`
+      : (entry.rank === 1 ? 'L1 - Best Price' : `L${entry.rank}`),
   }));
 }
 
@@ -355,17 +364,30 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
     ];
 
     rankedVendors.forEach((rv) => {
-      const li = matchQuoteLineItem(rv.quote, item, idx, rfqItems.length);
+      const li = matchQuoteLineItem(rv.quote, item, idx, rfqItems.length, rfqItems);
+      if (!li || !isLineItemQuoted(li)) {
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+        if (includeItemWiseWarrantyLeadTime) {
+          rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+          rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+        }
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
+        return;
+      }
       const pricing = resolveLineItemPricing(rv.quote, li, item.quantity, rfqItems.length);
 
       rowCells.push({ value: pricing.initialUnitPrice, type: 'n', style: 9 });
       if (pricing.finalUnitPrice !== null) {
         rowCells.push({ value: pricing.finalUnitPrice, type: 'n', style: 9 });
       } else {
-        rowCells.push({ value: 'NA', style: 10 });
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
       }
-      rowCells.push({ value: pricing.discPct > 0 ? `${pricing.discPct}%` : '—', style: 8 });
-      rowCells.push({ value: pricing.gstPct > 0 ? `${pricing.gstPct}%` : '—', style: 8 });
+      rowCells.push({ value: pricing.discPct !== null && pricing.discPct > 0 ? `${pricing.discPct}%` : UNQUOTED_DISPLAY_TOKEN, style: 8 });
+      rowCells.push({ value: pricing.gstPct !== null && pricing.gstPct > 0 ? `${pricing.gstPct}%` : UNQUOTED_DISPLAY_TOKEN, style: 8 });
 
       if (includeItemWiseWarrantyLeadTime) {
         rowCells.push({ value: formatWarrantyText(li, rv.quote), style: 8 });
@@ -376,7 +398,7 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
       if (pricing.finalTotalAmount !== null) {
         rowCells.push({ value: pricing.finalTotalAmount, type: 'n', style: 9 });
       } else {
-        rowCells.push({ value: 'NA', style: 10 });
+        rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
       }
     });
 
@@ -748,6 +770,7 @@ module.exports = {
   resolveLineItemPricing,
   resolveOverallVendorWarranty,
   resolveOverallVendorLeadTime,
+  matchQuoteLineItem,
   buildRankedQuotes,
   buildComparisonWorksheetRows,
   buildComparisonWorkbookBuffer,
