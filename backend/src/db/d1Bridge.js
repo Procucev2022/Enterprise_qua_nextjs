@@ -374,9 +374,24 @@ function resetD1OverloadState() {
 
 const inFlightReadsByDb = new WeakMap();
 
+const D1_MAX_BOUND_PARAMS = 100;
+
+function assertD1BoundParamLimit(text, boundParams) {
+  const count = Array.isArray(boundParams) ? boundParams.length : 0;
+  if (count <= D1_MAX_BOUND_PARAMS) return;
+  const sqlPreview = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const error = new Error(
+    `D1 statement exceeds the ${D1_MAX_BOUND_PARAMS} bound-parameter limit (${count} bindings): ${sqlPreview}`
+  );
+  error.code = 'D1_BOUND_PARAMS_LIMIT_EXCEEDED';
+  error.statusCode = 500;
+  throw error;
+}
+
 async function executeQueryD1WithRetry(db, text, params, isErrorLog, isRead) {
   const stmt = db.prepare(toD1Sql(text));
   const boundParams = expandD1Params(text, params);
+  assertD1BoundParamLimit(text, boundParams);
   const bound = boundParams.length > 0 ? stmt.bind(...boundParams) : stmt;
   let attempts = 0;
   const maxAttempts = isErrorLog ? 1 : D1_RETRY_CONFIG.MAX_ATTEMPTS;
@@ -480,6 +495,7 @@ async function batchD1(db, statements) {
   const prepared = statements.map(({ text, params = [] }) => {
     const stmt = db.prepare(toD1Sql(text));
     const boundParams = expandD1Params(text, params);
+    assertD1BoundParamLimit(text, boundParams);
     return boundParams.length > 0 ? stmt.bind(...boundParams) : stmt;
   });
   let attempts = 0;
@@ -563,6 +579,7 @@ function getWaitUntil() {
 }
 
 module.exports = {
+  D1_MAX_BOUND_PARAMS,
   getD1Binding,
   getD1HttpClient,
   resetD1HttpClientCache,

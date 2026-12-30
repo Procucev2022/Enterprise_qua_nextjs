@@ -2304,8 +2304,9 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect(screen.queryByRole('button', { name: /Auto-Generate with AI/i })).not.toBeInTheDocument();
       expect(mockShowToast).not.toHaveBeenCalledWith('AI Rating Generated', expect.anything(), expect.anything());
 
-      // Replaced with Request Vendor Evaluation button
-      const reqEvalBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
+      // Replaced with Request Vendor Evaluation button (also copied into table actions row)
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      const reqEvalBtn = reqEvalBtns[reqEvalBtns.length - 1];
       expect(reqEvalBtn).toBeInTheDocument();
       fireEvent.click(reqEvalBtn);
       expect(mockRequestVendorEvaluation).toHaveBeenCalledWith('v-1');
@@ -2322,7 +2323,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
       fireEvent.click(screen.getAllByText(/Revise Rating/i)[0]);
       expect(screen.getByText('Revise Supplier Performance Rating')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /Request Vendor Evaluation/i }));
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      fireEvent.click(reqEvalBtns[reqEvalBtns.length - 1]);
 
       await waitFor(() => expect(screen.queryByText('Revise Supplier Performance Rating')).not.toBeInTheDocument());
       expect(mockRequestVendorEvaluation).toHaveBeenCalledWith('v-1');
@@ -2338,10 +2340,14 @@ describe('app/buyer/vendor-summary.tsx', () => {
       );
 
       fireEvent.click(screen.getAllByText(/Revise Rating/i)[0]);
-      fireEvent.click(screen.getByRole('button', { name: /Request Vendor Evaluation/i }));
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      fireEvent.click(reqEvalBtns[reqEvalBtns.length - 1]);
 
       await waitFor(() => expect(mockRequestVendorEvaluation).toHaveBeenCalledWith('v-1'));
-      await waitFor(() => expect(screen.getByRole('button', { name: /Request Vendor Evaluation/i })).not.toBeDisabled());
+      await waitFor(() => {
+        const refreshed = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+        expect(refreshed[refreshed.length - 1]).not.toBeDisabled();
+      });
       expect(screen.getByText('Revise Supplier Performance Rating')).toBeInTheDocument();
     });
 
@@ -2709,7 +2715,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       fireEvent.change(statusSelect, { target: { value: 'ALL' } });
       const viewBtns = screen.getAllByRole('button', { name: /^Profile$/i });
       fireEvent.click(viewBtns[0]);
-      const viewEvalBtn = screen.getByRole('button', { name: UI_STRINGS.vendorEvaluationRequest.buttonLabel });
+      const viewEvalBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: UI_STRINGS.vendorEvaluationRequest.buttonLabel });
       expect(viewEvalBtn).toBeDisabled();
 
       fireEvent.click(screen.getByTestId('view-profile-status-toggle-button'));
@@ -3382,7 +3388,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
 
       expect(screen.getByTestId('view-vendor-modal-backdrop')).toBeInTheDocument();
 
-      const reqEvalBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
+      const reqEvalBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /Request Vendor Evaluation/i });
       expect(reqEvalBtn).toBeInTheDocument();
       fireEvent.click(reqEvalBtn);
 
@@ -3404,8 +3410,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const reviseBtns = screen.getAllByText(/Revise Rating/i);
       fireEvent.click(reviseBtns[0]);
 
-      const reqEvalBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
-      fireEvent.click(reqEvalBtn);
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      fireEvent.click(reqEvalBtns[reqEvalBtns.length - 1]);
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith(UI_STRINGS.vendorEvaluationRequest.requestFailedTitle, 'Network failure', 'warning');
@@ -3449,8 +3455,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const reviseBtns = screen.getAllByText(/Revise Rating/i);
       fireEvent.click(reviseBtns[0]);
 
-      const reqEvalBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
-      fireEvent.click(reqEvalBtn);
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      fireEvent.click(reqEvalBtns[reqEvalBtns.length - 1]);
 
       // The email requirement is enforced by the server after it checks for a saved evaluation.
       // The component hands the request to the store, which reports the outcome.
@@ -3512,8 +3518,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const reviseBtns = screen.getAllByText(/Revise Rating/i);
       fireEvent.click(reviseBtns[0]);
 
-      const reqEvalBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
-      fireEvent.click(reqEvalBtn);
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      fireEvent.click(reqEvalBtns[reqEvalBtns.length - 1]);
 
       await waitFor(() => {
         expect(screen.queryByText('Revise Supplier Performance Rating')).not.toBeInTheDocument();
@@ -3550,7 +3556,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
       fireEvent.click(reviseBtns[reviseBtns.length - 1]);
       expect(screen.getByText('Revise Supplier Performance Rating')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /Request Vendor Evaluation/i }));
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      fireEvent.click(reqEvalBtns[reqEvalBtns.length - 1]);
 
       await waitFor(() => {
         expect(screen.queryByText('Revise Supplier Performance Rating')).not.toBeInTheDocument();
@@ -3569,7 +3576,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const reviseBtns = screen.getAllByText(/Revise Rating/i);
       fireEvent.click(reviseBtns[0]);
 
-      const reqEvalBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      const reqEvalBtn = reqEvalBtns[reqEvalBtns.length - 1];
       fireEvent.click(reqEvalBtn);
 
       await waitFor(() => {
@@ -3613,7 +3621,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
       fireEvent.click(screen.getAllByText(/Revise Rating/i)[0]);
-      fireEvent.click(screen.getByRole('button', { name: /Request Vendor Evaluation/i }));
+      const reqEvalBtns = screen.getAllByRole('button', { name: /Request Vendor Evaluation/i });
+      fireEvent.click(reqEvalBtns[reqEvalBtns.length - 1]);
 
       await waitFor(() => {
         expect(mockOnViewEvaluation).toHaveBeenCalledWith(savedEvaluation);
@@ -5388,7 +5397,9 @@ describe('app/buyer/vendor-summary.tsx', () => {
         message: 'Assign a category first.',
       });
       fireEvent.click(screen.getByRole('button', { name: /^Profile$/i }));
-      fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.vendorEvaluationRequest.buttonLabel }));
+      fireEvent.click(
+        within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: UI_STRINGS.vendorEvaluationRequest.buttonLabel })
+      );
       await waitFor(() => expect(screen.getByTestId('vendor-category-modal')).toBeInTheDocument());
       fireEvent.click(within(screen.getByTestId('vendor-category-modal')).getByRole('button', { name: 'Cancel' }));
       expect(screen.queryByTestId('vendor-category-modal')).not.toBeInTheDocument();
@@ -6388,7 +6399,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       // Open Profile modal for unevaluated own vendor at quota limit: Request Vendor Evaluation is disabled with reset tooltip
       const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
       fireEvent.click(profileBtns[1]);
-      const reqBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
+      const reqBtn = within(screen.getByTestId('view-vendor-modal-backdrop')).getByRole('button', { name: /Request Vendor Evaluation/i });
       expect(reqBtn).toBeDisabled();
       expect(reqBtn.getAttribute('title')).toMatch(/Monthly limit reached \(10\/10\)/i);
       expect(screen.getByRole('button', { name: /Edit Profile/i })).toBeInTheDocument();

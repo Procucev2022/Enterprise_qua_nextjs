@@ -919,6 +919,9 @@ const EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN = 20;
 const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
+const RFQ_SECOND_AUTO_EXTEND_MS = 45 * 60 * 60 * 1000;
+const RFQ_FINAL_EXTENSION_GRACE_MS = 3 * 60 * 60 * 1000;
+const RFQ_MAX_AUTO_EXTENSIONS = 3;
 const RFQ_AUTO_CLOSE_MIN_QUOTES = 3;
 const VENDOR_BUYER_VISIBILITY_WINDOW_MS = 50 * 60 * 60 * 1000;
 /**
@@ -947,6 +950,8 @@ const VENDOR_RFQ_AWARD_FIELDS = Object.freeze([
 ]);
 const RFQ_AUTO_CLOSE_POLL_INTERVAL_MS = 60 * 1000;
 const RFQ_AUTO_CLOSE_REASON = 'Official closure 48 hours after release';
+const RFQ_FINAL_AUTO_CLOSE_REASON = 'Official closure after 6 days (144 hours) with no quotes received';
+const RFQ_MANUAL_EXTENSION_AUTO_CLOSE_REASON = 'Official closure after extended deadline elapsed with fewer than minimum quotes';
 const RFQ_QUOTES_SEALED_REASON = 'Received quotes remain hidden from the buyer for 48 hours after release to preserve bidding integrity.';
 
 function parseRfqTimestampMs(value) {
@@ -6249,7 +6254,12 @@ module.exports = {
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,
+  RFQ_SECOND_AUTO_EXTEND_MS,
+  RFQ_FINAL_EXTENSION_GRACE_MS,
+  RFQ_MAX_AUTO_EXTENSIONS,
   RFQ_AUTO_CLOSE_MIN_QUOTES,
+  RFQ_FINAL_AUTO_CLOSE_REASON,
+  RFQ_MANUAL_EXTENSION_AUTO_CLOSE_REASON,
   VENDOR_BUYER_VISIBILITY_WINDOW_MS,
   VENDOR_RFQ_HIDDEN_FIELDS,
   VENDOR_RFQ_AWARD_FIELDS,

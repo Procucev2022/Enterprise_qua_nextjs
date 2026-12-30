@@ -35,6 +35,8 @@ const {
   RFQ_CHASER_RETRY_BASE_MS,
   RFQ_CHASER_RETRY_MAX_MS,
   RFQ_AUTO_CLOSE_MIN_QUOTES,
+  RFQ_MAX_AUTO_EXTENSIONS,
+  RFQ_FINAL_AUTO_CLOSE_REASON,
   RFQ_CHASER_ERROR_MAX_LENGTH,
   RFQ_CHASER_BATCH_UPDATE_SIZE,
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
@@ -3134,24 +3136,114 @@ async function closeExpiredRFQsInDB(cutoffIso, closedAtIso, closeReason, minQuot
 }
 
 /**
- * Automatically extend open RFQs whose closing time has passed with fewer than
- * minQuotes quotations received. Leaves manual one-time extension fields
- * (isExtended, extendedAt, extensionHours) untouched.
+ * Automatically close open RFQs that have exhausted the 6-day (144-hour) auto-extension
+ * lifecycle (autoExtendedCount >= maxAutoExtensions) OR whose buyer-granted manual
+ * extension deadline has elapsed without reaching the minimum quote threshold.
  */
-async function autoExtendExpiredRFQsInDB(cutoffIso, nowIso, newClosingDeadlineIso, minQuotes = RFQ_AUTO_CLOSE_MIN_QUOTES) {
+async function closeFinalExpiredRFQsInDB(
+  cutoffIso,
+  closedAtIso,
+  closeReason = RFQ_FINAL_AUTO_CLOSE_REASON,
+  maxAutoExtensions = RFQ_MAX_AUTO_EXTENSIONS
+) {
+  if (!pool.hasStorage()) return [];
+  const closurePatch = JSON.stringify({
+    status: 'Closed',
+    closedAt: closedAtIso,
+    closedReason: closeReason,
+  });
+  const createdCutoffKey = String(cutoffIso).slice(0, 16);
+  const result = await pool.query(
+    `UPDATE rfqs
+     SET status = 'Closed', raw = raw || $2::jsonb, updated_at = now()
+     WHERE COALESCE(raw->>'status', status, '') NOT IN ('Closed', 'PO Generated', 'Expired')
+       AND COALESCE(raw->>'poFinalised', 'false') <> 'true'
+       AND COALESCE(raw->>'poNumber', '') = ''
+       AND (
+         (COALESCE(raw->>'closingDeadline', '') <> '' AND raw->>'closingDeadline' <= $1)
+         OR (
+           COALESCE(raw->>'closingDeadline', '') = ''
+           AND COALESCE(raw->>'createdAt', '') <> ''
+           AND replace(substr(raw->>'createdAt', 1, 16), ' ', 'T') <= $3
+         )
+       )
+       AND (
+         COALESCE(raw->>'isExtended', 'false') = 'true'
+         OR COALESCE(raw->>'extendedAt', '') <> ''
+         OR (CASE WHEN (raw->>'autoExtendedCount') ~ '^\d+$' THEN (raw->>'autoExtendedCount')::int ELSE 0 END) >= $4
+       )
+     RETURNING raw`,
+    [closedAtIso, closurePatch, createdCutoffKey, maxAutoExtensions],
+    {
+      d1: true,
+      d1Text: `UPDATE rfqs
+       SET status = 'Closed', raw = json_patch(raw, $2), updated_at = CURRENT_TIMESTAMP
+       WHERE COALESCE(json_extract(raw, '$.status'), status, '') NOT IN ('Closed', 'PO Generated', 'Expired')
+         AND COALESCE(json_extract(raw, '$.poFinalised'), 0) NOT IN (1, 'true')
+         AND COALESCE(json_extract(raw, '$.poNumber'), '') = ''
+         AND (
+           (COALESCE(json_extract(raw, '$.closingDeadline'), '') <> '' AND json_extract(raw, '$.closingDeadline') <= $1)
+           OR (
+             COALESCE(json_extract(raw, '$.closingDeadline'), '') = ''
+             AND COALESCE(json_extract(raw, '$.createdAt'), '') <> ''
+             AND replace(substr(json_extract(raw, '$.createdAt'), 1, 16), ' ', 'T') <= $3
+           )
+         )
+         AND (
+           COALESCE(json_extract(raw, '$.isExtended'), 0) IN (1, 'true')
+           OR COALESCE(json_extract(raw, '$.extendedAt'), '') <> ''
+           OR COALESCE(CAST(json_extract(raw, '$.autoExtendedCount') AS INTEGER), 0) >= $4
+         )
+       RETURNING raw`,
+    }
+  );
+  const rows = (result.rows || []).map((row) => parseRaw(row.raw));
+  if (rows.length > 0) queryCache.invalidate('rfqs');
+  return rows;
+}
+
+/**
+ * Automatically extend open RFQs whose closing time has passed with fewer than
+ * minQuotes quotations received following the 6-day (144-hour) lifecycle:
+ *   - Stage 0 -> 1: +48 hrs (total 96 hrs)
+ *   - Stage 1 -> 2: +45 hrs (total 141 hrs)
+ *   - Stage 2 -> 3: +3 hrs final grace window (total 144 hrs) + buyer email reminder
+ * Never extends RFQs with a manual buyer extension (isExtended / extendedAt) or
+ * those already at autoExtendedCount >= maxAutoExtensions.
+ */
+async function autoExtendExpiredRFQsInDB(
+  cutoffIso,
+  nowIso,
+  firstExtendIso,
+  minQuotes = RFQ_AUTO_CLOSE_MIN_QUOTES,
+  secondExtendIso = firstExtendIso,
+  graceExtendIso = firstExtendIso,
+  maxAutoExtensions = RFQ_MAX_AUTO_EXTENSIONS
+) {
   if (!pool.hasStorage()) return [];
   const createdCutoffKey = String(cutoffIso).slice(0, 16);
   const result = await pool.query(
     `UPDATE rfqs
      SET raw = raw || jsonb_build_object(
-       'closingDeadline', $4::text,
+       'closingDeadline', CASE
+         WHEN (CASE WHEN (raw->>'autoExtendedCount') ~ '^\d+$' THEN (raw->>'autoExtendedCount')::int ELSE 0 END) = 0 THEN $4::text
+         WHEN (CASE WHEN (raw->>'autoExtendedCount') ~ '^\d+$' THEN (raw->>'autoExtendedCount')::int ELSE 0 END) = 1 THEN $5::text
+         ELSE $6::text
+       END,
        'autoExtendedCount', (CASE WHEN (raw->>'autoExtendedCount') ~ '^\d+$' THEN (raw->>'autoExtendedCount')::int ELSE 0 END) + 1,
        'lastAutoExtendedAt', $1::text,
+       'noQuoteExtensionReminderSentAt', CASE
+         WHEN (CASE WHEN (raw->>'autoExtendedCount') ~ '^\d+$' THEN (raw->>'autoExtendedCount')::int ELSE 0 END) = 2 THEN $1::text
+         ELSE COALESCE(raw->>'noQuoteExtensionReminderSentAt', NULL)
+       END,
        'updatedAt', $1::text
      ), updated_at = now()
      WHERE COALESCE(raw->>'status', status, '') NOT IN ('Closed', 'PO Generated', 'Expired')
        AND COALESCE(raw->>'poFinalised', 'false') <> 'true'
        AND COALESCE(raw->>'poNumber', '') = ''
+       AND COALESCE(raw->>'isExtended', 'false') <> 'true'
+       AND COALESCE(raw->>'extendedAt', '') = ''
+       AND (CASE WHEN (raw->>'autoExtendedCount') ~ '^\d+$' THEN (raw->>'autoExtendedCount')::int ELSE 0 END) < $7
        AND (
          (COALESCE(raw->>'closingDeadline', '') <> '' AND raw->>'closingDeadline' <= $1)
          OR (
@@ -3165,20 +3257,31 @@ async function autoExtendExpiredRFQsInDB(cutoffIso, nowIso, newClosingDeadlineIs
          CASE WHEN jsonb_typeof(raw->'quotes') = 'array' THEN jsonb_array_length(raw->'quotes') ELSE 0 END
        ) < $3
      RETURNING raw`,
-    [nowIso, createdCutoffKey, minQuotes, newClosingDeadlineIso],
+    [nowIso, createdCutoffKey, minQuotes, firstExtendIso, secondExtendIso, graceExtendIso, maxAutoExtensions],
     {
       d1: true,
       d1Text: `UPDATE rfqs
        SET raw = json_set(
          raw,
-         '$.closingDeadline', $4,
+         '$.closingDeadline', CASE
+           WHEN COALESCE(CAST(json_extract(raw, '$.autoExtendedCount') AS INTEGER), 0) = 0 THEN $4
+           WHEN COALESCE(CAST(json_extract(raw, '$.autoExtendedCount') AS INTEGER), 0) = 1 THEN $5
+           ELSE $6
+         END,
          '$.autoExtendedCount', COALESCE(CAST(json_extract(raw, '$.autoExtendedCount') AS INTEGER), 0) + 1,
          '$.lastAutoExtendedAt', $1,
+         '$.noQuoteExtensionReminderSentAt', CASE
+           WHEN COALESCE(CAST(json_extract(raw, '$.autoExtendedCount') AS INTEGER), 0) = 2 THEN $1
+           ELSE json_extract(raw, '$.noQuoteExtensionReminderSentAt')
+         END,
          '$.updatedAt', $1
        ), updated_at = CURRENT_TIMESTAMP
        WHERE COALESCE(json_extract(raw, '$.status'), status, '') NOT IN ('Closed', 'PO Generated', 'Expired')
          AND COALESCE(json_extract(raw, '$.poFinalised'), 0) NOT IN (1, 'true')
          AND COALESCE(json_extract(raw, '$.poNumber'), '') = ''
+         AND COALESCE(json_extract(raw, '$.isExtended'), 0) NOT IN (1, 'true')
+         AND COALESCE(json_extract(raw, '$.extendedAt'), '') = ''
+         AND COALESCE(CAST(json_extract(raw, '$.autoExtendedCount') AS INTEGER), 0) < $7
          AND (
            (COALESCE(json_extract(raw, '$.closingDeadline'), '') <> '' AND json_extract(raw, '$.closingDeadline') <= $1)
            OR (
@@ -6044,6 +6147,7 @@ module.exports = {
   updateRFQIfUnchangedInDB,
   upsertRFQInDB,
   closeExpiredRFQsInDB,
+  closeFinalExpiredRFQsInDB,
   autoExtendExpiredRFQsInDB,
   extendRFQOnceInDB,
   deleteRFQInDB,

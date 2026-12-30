@@ -118,6 +118,7 @@ describe('PPO Generation and 48-Hour Closure Fix Tests', () => {
     };
     storeService.rfqs = [{ ...dueRfq, id: 'stale-cache-id', status: 'In Evaluation' }];
     pool.hasStorage.mockReturnValue(true);
+    jest.spyOn(domainQueries, 'closeFinalExpiredRFQsInDB').mockResolvedValue([]);
     jest.spyOn(domainQueries, 'autoExtendExpiredRFQsInDB').mockResolvedValue([]);
     const closeSpy = jest.spyOn(domainQueries, 'closeExpiredRFQsInDB').mockImplementation(async () => {
       expect(storeService.rfqs[0].status).toBe('In Evaluation');
@@ -150,6 +151,7 @@ describe('PPO Generation and 48-Hour Closure Fix Tests', () => {
   test('persisted closures absent from cache still notify and notification errors are logged', async () => {
     const dueRfq = { id: 'rfq-not-cached', rfqNumber: 'RFQ-NOT-CACHED', status: 'Closed' };
     pool.hasStorage.mockReturnValue(true);
+    jest.spyOn(domainQueries, 'closeFinalExpiredRFQsInDB').mockResolvedValue([]);
     jest.spyOn(domainQueries, 'autoExtendExpiredRFQsInDB').mockResolvedValue([]);
     jest.spyOn(domainQueries, 'closeExpiredRFQsInDB').mockResolvedValue([dueRfq]);
     storeService.notifyOfRFQClosure.mockImplementation(() => { throw new Error('notification failed'); });
@@ -157,6 +159,68 @@ describe('PPO Generation and 48-Hour Closure Fix Tests', () => {
     await expect(storeService.closeExpiredRFQsDurably()).resolves.toEqual([dueRfq]);
     expect(storeService.rfqs).toEqual([]);
     expect(storeService.notifyOfRFQClosure).toHaveBeenCalledWith(dueRfq);
+  });
+
+  test('in-memory 6-day lifecycle: +48h -> +45h -> +3h (buyer reminder) -> auto-close, and manual extension closes when elapsed', async () => {
+    pool.hasStorage.mockReturnValue(false);
+    const remindSpy = jest.spyOn(storeService, 'notifyBuyerOfPendingAutoClose').mockImplementation(() => {});
+    const t0 = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const hr = 60 * 60 * 1000;
+    const noQuoteRfq = {
+      id: 'rfq-6day',
+      rfqNumber: 'RFQ-6DAY',
+      status: 'Open',
+      createdAt: new Date(t0).toISOString(),
+      closingDeadline: new Date(t0 + 48 * hr).toISOString(),
+      quotes: [],
+      quotesCount: 0,
+    };
+    const manualExtRfq = {
+      id: 'rfq-manual-ext',
+      rfqNumber: 'RFQ-MANUAL-EXT',
+      status: 'Open',
+      isExtended: true,
+      extendedAt: new Date(t0 + 142 * hr).toISOString(),
+      extensionHours: 24,
+      closingDeadline: new Date(t0 + 166 * hr).toISOString(),
+      quotes: [],
+      quotesCount: 0,
+    };
+    storeService.rfqs = [noQuoteRfq, manualExtRfq];
+
+    // T = 48h -> auto-extend #1 by +48h (total 96h), no buyer email
+    await storeService.closeExpiredRFQsDurably(t0 + 48 * hr);
+    expect(storeService.rfqs[0].status).toBe('Open');
+    expect(storeService.rfqs[0].autoExtendedCount).toBe(1);
+    expect(storeService.rfqs[0].closingDeadline).toBe(new Date(t0 + 96 * hr).toISOString());
+    expect(remindSpy).not.toHaveBeenCalled();
+
+    // T = 96h -> auto-extend #2 by +45h (total 141h), no buyer email
+    await storeService.closeExpiredRFQsDurably(t0 + 96 * hr);
+    expect(storeService.rfqs[0].status).toBe('Open');
+    expect(storeService.rfqs[0].autoExtendedCount).toBe(2);
+    expect(storeService.rfqs[0].closingDeadline).toBe(new Date(t0 + 141 * hr).toISOString());
+    expect(remindSpy).not.toHaveBeenCalled();
+
+    // T = 141h -> auto-extend #3 by +3h grace window (total 144h), send buyer email
+    await storeService.closeExpiredRFQsDurably(t0 + 141 * hr);
+    expect(storeService.rfqs[0].status).toBe('Open');
+    expect(storeService.rfqs[0].autoExtendedCount).toBe(3);
+    expect(storeService.rfqs[0].closingDeadline).toBe(new Date(t0 + 144 * hr).toISOString());
+    expect(storeService.rfqs[0].noQuoteExtensionReminderSentAt).toBe(new Date(t0 + 141 * hr).toISOString());
+    expect(remindSpy).toHaveBeenCalledTimes(1);
+    expect(storeService.rfqs[1].status).toBe('Open');
+
+    // T = 144h -> still 0 quotes -> close automatically (manual extension RFQ remains open)
+    const closedAt144 = await storeService.closeExpiredRFQsDurably(t0 + 144 * hr);
+    expect(closedAt144.map((r) => r.id)).toEqual(['rfq-6day']);
+    expect(storeService.rfqs[0].status).toBe('Closed');
+    expect(storeService.rfqs[1].status).toBe('Open');
+
+    // T = 166h -> manual extension elapsed with 0 quotes -> close automatically
+    const closedAt166 = await storeService.closeExpiredRFQsDurably(t0 + 166 * hr);
+    expect(closedAt166.map((r) => r.id)).toEqual(['rfq-manual-ext']);
+    expect(storeService.rfqs[1].status).toBe('Closed');
   });
 
   test('getRFQs heals an RFQ with poFinalised or poNumber that was erroneously set to Closed', () => {

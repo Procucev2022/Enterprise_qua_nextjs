@@ -11943,3 +11943,139 @@ fix(vendor-eval): cap scores at selection, hydrate verified evidence on re-login
 
 push all those file changes into this pr and pass all the coverages and ready to merge and run locally
 ```
+
+## 2026-12-30T11:56:15+05:30
+```text
+please find the root cause of this and fix and ensure not repeat agin in the future
+```
+
+## 2026-12-30T12:03:45+05:30
+```text
+check onces again now the any buyer can create rfq in all modes with 5 free credits
+```
+
+## 2026-12-30T12:05:23+05:30
+```text
+run locally this i can verify
+```
+
+## 2026-12-30T12:06:24+05:30
+```text
+now telll me the rfq deadline and closing timing an al the descriptio
+```
+
+## 2026-12-30T12:11:35+05:30
+```text
+4. One-Time Deadline Extension
+Source: validationSchemas.js & constants.js
+Buyers can grant a one-time closing-deadline extension in whole days:
+Minimum: 1 day (EXTENSION_MIN_DAYS = 1)
+Maximum: 30 days (EXTENSION_MAX_DAYS = 30)
+Default: 1 day (DEFAULT_EXTENSION_DAYS = 1)
+Stored internally in hours (EXTENSION_HOURS_PER_DAY = 24).
+
+
+now don't change any thing if the rfq not get quote in 48 hr is automatically extend another 48 hr right? in that time also not get any quote extend one more time another 45 hr   and send the email to buyer no one cansubmit quote please exyend the rfq login in portal after 3 hr the time will be 6 days totaly till no vendor  can submit the quote close the rfq automatically first tell me did u understand or not ? don't change any code
+```
+
+## 2026-12-30T12:18:14+05:30
+```text
+Yes, I understand completely! No code has been changed.
+
+What currently happens in the code
+
+Right now (storeService.js):
+
+If an RFQ has ≥ 3 quotes at 48 hrs → it auto-closes (Closed).
+If an RFQ has < 3 quotes at 48 hrs → it calls autoExtendExpiredRFQsInDB(...) and keeps auto-extending by +48 hrs indefinitely every time it expires (there is no cap, no buyer email, and no final auto-close when quotes never arrive).
+What you want (exact timeline = 6 days / 144 hours total)
+text
+T = 0 hrs       RFQ created & released
+                │
+                ▼  (+48 hrs — Day 2)
+T = 48 hrs      Any quote submitted?
+                ├─ YES (≥ threshold) → Wait/close as normal
+                └─ NO (0 quotes)     → Auto-extend #1 by +48 hrs (new closing: T = 96 hrs)
+                │
+                ▼  (+48 hrs — Day 4)
+T = 96 hrs      Any quote submitted?
+                ├─ YES → Continue/close as normal
+                └─ NO  → Auto-extend #2 by +45 hrs (new closing: T = 141 hrs)
+                │
+                ▼  (+45 hrs — 3 hrs before Day 6)
+T = 141 hrs     Send email to Buyer:
+                "No vendor has submitted a quote yet.
+                 Please log in to the portal to extend the RFQ."
+                (Remaining grace window: +3 hrs → T = 144 hrs)
+                │
+                ▼  (+3 hrs — Day 6 total)
+T = 144 hrs     Still no quote submitted (and buyer did not extend)?
+                └─ YES → Automatically CLOSE the RFQ
+
+Math check: 48 + 48 + 45 + 3 = 144 hours = 6 days total.
+
+Let me know if you want me to clarify any edge case (e.g., whether "no quote" means strictly 0 quotes or < 3 quotes, and whether if the buyer logs in and manually extends during that last 3-hour window it cancels the Day 6 auto-close) and confirm when you'd like me to implement it.
+
+yes if the buyer extend in that time 3 quotes came close the rfq if not came wait for the extend time if no quote came close automatically 
+please apply this logic to the current rfq deadline
+```
+
+## 2026-12-30T12:26:33+05:30
+```text
+now currently request evaulation button is at profile i want that button in between the revise rating and view 360  evualtion and copy only don't move in profile also the button is there
+```
+
+## 2026-12-30T12:31:45+05:30
+```text
+make sure the request button is lock it enable only for subscription buyer and if the limit over again lock please check this and apply
+```
+
+## 2026-12-30T12:34:52+05:30
+```text
+in both profile and  table places
+```
+
+## 2026-12-30T12:37:36+05:30
+```text
+in dev it is working correctly my account has subscription but in locall lock while in have the subscription please check and what is the issue
+```
+
+## 2026-12-30T12:47:06+05:30
+```text
+please check and fix the issue why active / inaactive button are not coming for some vendors in the vendor directory it should came for all
+```
+
+## 2026-12-30T12:53:35+05:30
+```text
+in dev also this active/inactive issue is solved after merge this code
+```
+
+## 2026-12-30T12:55:03+05:30
+```text
+now tell me i create the rfq in mode3 select evalute and send button which email the rfq  goes to the vendor
+```
+
+## 2026-12-30T12:57:55+05:30
+```text
+tell me the email id rfqprocucev@gmail.com or different
+```
+
+## 2026-12-30T12:59:55+05:30
+```text
+why only showing top 3 instead of top 10 load till top 50 for laptop i mode 3 please check and fix this don;t change any logic to display roundrobin please follow
+```
+
+## 2026-12-30T13:03:20+05:30
+```text
+1 show top 50 in it also
+```
+
+## 2026-12-30T13:07:36+05:30
+```text
+create the pr and pass all the coverages and ready to merge
+```
+
+## 2026-12-30T13:16:41+05:30
+```text
+continue
+```

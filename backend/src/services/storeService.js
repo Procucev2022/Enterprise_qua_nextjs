@@ -28,8 +28,13 @@ const {
   VENDOR_ASSIGNMENT_LIMITS,
   PERSISTENCE_MESSAGES,
   RFQ_AUTO_CLOSE_AFTER_MS,
+  RFQ_SECOND_AUTO_EXTEND_MS,
+  RFQ_FINAL_EXTENSION_GRACE_MS,
+  RFQ_MAX_AUTO_EXTENSIONS,
   RFQ_AUTO_CLOSE_MIN_QUOTES,
   RFQ_AUTO_CLOSE_REASON,
+  RFQ_FINAL_AUTO_CLOSE_REASON,
+  RFQ_MANUAL_EXTENSION_AUTO_CLOSE_REASON,
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
   RFQ_CLOSURE_MESSAGES,
@@ -4672,8 +4677,11 @@ class StoreService {
     if (!Number.isFinite(nowMs)) throw new TypeError('Closure time must be a valid timestamp.');
     const cutoffIso = new Date(nowMs - RFQ_AUTO_CLOSE_AFTER_MS).toISOString();
     const closedAtIso = new Date(nowMs).toISOString();
-    const newClosingDeadlineIso = new Date(nowMs + RFQ_AUTO_CLOSE_AFTER_MS).toISOString();
+    const firstExtendIso = new Date(nowMs + RFQ_AUTO_CLOSE_AFTER_MS).toISOString();
+    const secondExtendIso = new Date(nowMs + RFQ_SECOND_AUTO_EXTEND_MS).toISOString();
+    const graceExtendIso = new Date(nowMs + RFQ_FINAL_EXTENSION_GRACE_MS).toISOString();
     let closedList;
+    let finalClosedList = [];
     let autoExtendedList = [];
 
     if (pool.hasStorage()) {
@@ -4683,10 +4691,22 @@ class StoreService {
           closedAtIso,
           RFQ_AUTO_CLOSE_REASON
         );
+        if (typeof domainQueries.closeFinalExpiredRFQsInDB === 'function') {
+          finalClosedList = await domainQueries.closeFinalExpiredRFQsInDB(
+            cutoffIso,
+            closedAtIso,
+            RFQ_FINAL_AUTO_CLOSE_REASON,
+            RFQ_MAX_AUTO_EXTENSIONS
+          );
+        }
         autoExtendedList = await domainQueries.autoExtendExpiredRFQsInDB(
           cutoffIso,
           closedAtIso,
-          newClosingDeadlineIso
+          firstExtendIso,
+          RFQ_AUTO_CLOSE_MIN_QUOTES,
+          secondExtendIso,
+          graceExtendIso,
+          RFQ_MAX_AUTO_EXTENSIONS
         );
       } catch (error) {
         logger.error('Durable RFQ closure query failed; cached RFQs were left unchanged', {
@@ -4709,6 +4729,8 @@ class StoreService {
           !rfq.poNumber &&
           rfq.status !== 'Expired'
         ) {
+          const isManuallyExtended = Boolean(rfq.isExtended || rfq.extendedAt || rfq.extensionHours);
+          const currentCount = Number(rfq.autoExtendedCount) || 0;
           if (rfqQuotesCount(rfq) >= RFQ_AUTO_CLOSE_MIN_QUOTES) {
             const updated = {
               ...rfq,
@@ -4718,13 +4740,29 @@ class StoreService {
             };
             this.rfqs[index] = updated;
             closed.push(updated);
-          } else {
-            const nextClosingIso = new Date(Math.max(closingMs, nowMs) + RFQ_AUTO_CLOSE_AFTER_MS).toISOString();
+          } else if (isManuallyExtended || currentCount >= RFQ_MAX_AUTO_EXTENSIONS) {
             const updated = {
               ...rfq,
-              closingDeadline: nextClosingIso,
-              autoExtendedCount: (Number(rfq.autoExtendedCount) || 0) + 1,
+              status: 'Closed',
+              closedAt: closedAtIso,
+              closedReason: isManuallyExtended
+                ? RFQ_MANUAL_EXTENSION_AUTO_CLOSE_REASON
+                : RFQ_FINAL_AUTO_CLOSE_REASON,
+            };
+            this.rfqs[index] = updated;
+            finalClosedList.push(updated);
+          } else {
+            const baseMs = Math.max(closingMs, nowMs);
+            const extensionMs = currentCount === 0
+              ? RFQ_AUTO_CLOSE_AFTER_MS
+              : (currentCount === 1 ? RFQ_SECOND_AUTO_EXTEND_MS : RFQ_FINAL_EXTENSION_GRACE_MS);
+            const nextCount = currentCount + 1;
+            const updated = {
+              ...rfq,
+              closingDeadline: new Date(baseMs + extensionMs).toISOString(),
+              autoExtendedCount: nextCount,
               lastAutoExtendedAt: closedAtIso,
+              ...(nextCount === RFQ_MAX_AUTO_EXTENSIONS ? { noQuoteExtensionReminderSentAt: closedAtIso } : {}),
               updatedAt: closedAtIso,
             };
             this.rfqs[index] = updated;
@@ -4735,13 +4773,25 @@ class StoreService {
       }, []);
     }
 
-    if (pool.hasStorage() && (closedList.length > 0 || autoExtendedList.length > 0) && !this.isHydratedFromDB) {
+    const allClosed = [...closedList, ...finalClosedList];
+    if (pool.hasStorage() && (allClosed.length > 0 || autoExtendedList.length > 0) && !this.isHydratedFromDB) {
       await this.hydrateFromDB().catch(() => { });
     }
 
     for (const updated of autoExtendedList) {
       const index = this.rfqs.findIndex((rfq) => rfq.id === updated.id || rfq.rfqNumber === updated.rfqNumber);
       if (index >= 0) this.rfqs[index] = updated;
+      if ((Number(updated.autoExtendedCount) || 0) === RFQ_MAX_AUTO_EXTENSIONS) {
+        try {
+          this.notifyBuyerOfPendingAutoClose(updated);
+        } catch (error) {
+          logger.error('RFQ entered final 3-hour grace window but buyer reminder notification failed', {
+            error,
+            rfqId: updated.id,
+            rfqNumber: updated.rfqNumber,
+          }, 'STORE_SERVICE');
+        }
+      }
     }
 
     if (autoExtendedList.length > 0) {
@@ -4752,7 +4802,7 @@ class StoreService {
       }, 'STORE_SERVICE');
     }
 
-    for (const updated of closedList) {
+    for (const updated of allClosed) {
       const index = this.rfqs.findIndex((rfq) => rfq.id === updated.id || rfq.rfqNumber === updated.rfqNumber);
       if (index >= 0) this.rfqs[index] = updated;
       try {
@@ -4766,13 +4816,13 @@ class StoreService {
       }
     }
 
-    if (closedList.length > 0) {
+    if (allClosed.length > 0) {
       logger.info('Automatically closed expired RFQs after durable status transition', {
-        closedCount: closedList.length,
-        rfqIds: closedList.map((rfq) => rfq.id),
+        closedCount: allClosed.length,
+        rfqIds: allClosed.map((rfq) => rfq.id),
       }, 'STORE_SERVICE');
     }
-    return closedList;
+    return allClosed;
   }
 
   _reconcileRFQFollowUpStats(rfq) {
@@ -11406,6 +11456,49 @@ class StoreService {
     if (vendorNotifs.length > 0) {
       this.notifications.unshift(...vendorNotifs);
       this._persistNotificationBatch(vendorNotifs);
+    }
+  }
+
+  notifyBuyerOfPendingAutoClose(rfq) {
+    if (!rfq) return;
+    const rfqLabel = rfq.rfqNumber || rfq.id;
+    const subject = `Action Required: No quotes received for ${rfqLabel} — extends closes in 3 hours`;
+    const bodyText = `No vendor has submitted a quote for RFQ ${rfqLabel}${rfq.title ? ` (${rfq.title})` : ''}. Please log in to the buyer portal within the next 3 hours to extend the RFQ deadline; otherwise it will close automatically after 6 days total.`;
+    if (rfq.buyerAccountId) {
+      const buyerNotif = this._buildNotification({
+        recipientType: 'buyer',
+        recipientId: rfq.buyerAccountId,
+        kind: 'rfq_auto_close_warning',
+        rfq,
+        title: `Extend ${rfqLabel}: closes in 3 hours`,
+        message: bodyText,
+        meta: { rfqNumber: rfqLabel, graceHours: 3 },
+      });
+      this.notifications.unshift(buyerNotif);
+      this._persistNotification(buyerNotif);
+    }
+
+    const buyerEmail = this.resolveBuyerEmailForRFQ(rfq);
+    if (buyerEmail && typeof mailerService.deliver === 'function') {
+      this._background(
+        mailerService.deliver(
+          {
+            from: typeof mailerService.notificationsAddress === 'function' ? mailerService.notificationsAddress() : undefined,
+            to: buyerEmail,
+            subject,
+            text: bodyText,
+            html: `<p>${bodyText}</p>`,
+          },
+          'buyer-3h-extension-reminder'
+        ),
+        'Failed to send buyer 3-hour RFQ extension reminder email',
+        {
+          deliveryChannel: 'email',
+          operation: 'rfq-no-quote-extension-reminder-email',
+          rfqId: rfq.id,
+          rfqNumber: rfqLabel,
+        }
+      );
     }
   }
 

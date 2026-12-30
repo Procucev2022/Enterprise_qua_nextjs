@@ -1287,6 +1287,18 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const handleRequestVendorEvaluation = async (vendorToRequest?: any) => {
     const targetVendor = vendorToRequest || selectedVendorForRevision;
     if (!targetVendor || isRequestingEvaluation) return;
+    if (!hasActiveEvalSubscription) {
+      showToast('Subscription Required', 'Subscription required for vendor evaluation', 'warning');
+      return;
+    }
+    if (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(targetVendor)) {
+      showToast(
+        'Monthly Limit Reached',
+        `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`,
+        'warning'
+      );
+      return;
+    }
     if (isVendorInactive(targetVendor)) {
       showToast(UI_STRINGS.vendorStatusControl.updateFailedTitle, UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked, 'warning');
       return;
@@ -1689,7 +1701,14 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     return () => el.removeEventListener('wheel', handleShiftWheel);
   }, [hasTableRows]);
 
-  const effectiveQuota = evaluationQuota || serverVendorSummary?.evaluationQuota || null;
+  const isStaleCrossAccountQuota = Boolean(
+    evaluationQuota?.buyerScopeId &&
+    serverVendorSummary?.evaluationQuota?.buyerScopeId &&
+    evaluationQuota.buyerScopeId !== serverVendorSummary.evaluationQuota.buyerScopeId
+  );
+  const effectiveQuota = isStaleCrossAccountQuota
+    ? serverVendorSummary?.evaluationQuota || null
+    : evaluationQuota || serverVendorSummary?.evaluationQuota || null;
   const hasActiveEvalSubscription = effectiveQuota
     ? Boolean(effectiveQuota.subscriptionActive && (effectiveQuota.monthlyLimit ?? 0) > 0)
     : currentMode !== 'mode_0';
@@ -2074,6 +2093,38 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 }
               >
                 <Star size={11} className="fill-current" /> Revise Rating
+              </button>
+            )}
+
+            {ENABLE_VENDOR_EVALUATION && isVendorOwnForEvaluation(vendor) && (
+              <button
+                type="button"
+                onClick={() => handleRequestVendorEvaluation(vendor)}
+                disabled={
+                  isRequestingEvaluation ||
+                  isVendorInactive(vendor) ||
+                  !hasActiveEvalSubscription ||
+                  (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor))
+                }
+                className="btn btn-secondary btn-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-1 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                title={
+                  !hasActiveEvalSubscription
+                    ? 'Subscription required for vendor evaluation'
+                    : remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)
+                      ? `Monthly limit reached (${usedEvalCount}/${monthlyEvalLimit}). Resets ${evalQuotaResetLabel}.`
+                      : isVendorInactive(vendor)
+                        ? UI_STRINGS.vendorStatusControl.inactiveVendorEvalBlocked
+                        : UI_STRINGS.vendorEvaluationRequest.buttonTooltip
+                }
+              >
+                {isRequestingEvaluation ? (
+                  <Loader2 size={11} className="animate-spin" />
+                ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)) ? (
+                  <Lock size={11} />
+                ) : (
+                  <Send size={11} />
+                )}
+                {UI_STRINGS.vendorEvaluationRequest.buttonLabel}
               </button>
             )}
 
@@ -3257,6 +3308,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                   >
                     {isRequestingEvaluation ? (
                       <Loader2 size={13} className="animate-spin" />
+                    ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(selectedVendorForCrud)) ? (
+                      <Lock size={13} />
                     ) : (
                       <Send size={13} />
                     )}
@@ -3788,6 +3841,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                         >
                           {isRequestingEvaluation ? (
                             <Loader2 size={11} className="animate-spin" />
+                          ) : !hasActiveEvalSubscription || (remainingEvalCount <= 0 && !vendorHasCompletedEvalRecord(vendor)) ? (
+                            <Lock size={11} />
                           ) : (
                             <Send size={11} />
                           )}
