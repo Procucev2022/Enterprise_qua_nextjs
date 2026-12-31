@@ -2251,27 +2251,19 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
 
         <div className="flex items-center gap-3 shrink-0 self-end md:self-auto">
           <div className="text-right flex flex-col items-end">
-            <div className="flex items-center gap-2.5">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">
-                  Verified Score:
-                </span>
-                <span
-                  data-testid="banner-verified-score"
-                  className={`text-lg font-black mono ${
-                    verifiedScorePercent >= 80
-                      ? 'text-emerald-400'
-                      : 'text-amber-400'
-                  }`}
-                >
-                  {verifiedScorePercent}%
-                </span>
-              </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-[10px] text-slate-400 uppercase font-extrabold tracking-wider">
+                Verified Score:
+              </span>
               <span
-                data-testid="banner-self-claim-score"
-                className="text-[11px] text-slate-400 font-medium whitespace-nowrap"
+                data-testid="banner-verified-score"
+                className={`text-lg font-black mono leading-tight ${
+                  verifiedScorePercent >= 80
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
+                }`}
               >
-                {EVALUATION_UI_LABELS.yourSelection(totalScorePercent)}
+                {verifiedScorePercent}%
               </span>
             </div>
             {previousSubmission?.submissionDate && (
