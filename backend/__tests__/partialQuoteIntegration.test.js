@@ -607,4 +607,84 @@ describe('partial quote integration (backend services)', () => {
       extractSpy.mockRestore();
     }
   });
+
+  test('rfqController.addQuote rejects missing portal GST, invalid leadTimeDays, and invalid warrantyYears', async () => {
+    const vendorEmail = `portal-gst-edge-${Date.now()}@example.com`;
+    const vendor = storeService.addVendor({
+      name: 'Portal GST Edge Vendor',
+      contactEmail: vendorEmail,
+      category: 'IT',
+      status: 'active',
+    });
+    const rfq = storeService.createRFQ({
+      rfqNumber: `RFQ-GST-EDGE-${Date.now()}`,
+      title: 'GST Edge Validation RFQ',
+      category: 'IT',
+      sourcingMode: 'mode_1',
+      status: 'Quotes Pending',
+      currency: 'INR',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [
+        { id: 'ge-1', itemName: 'Edge Router', quantity: 2, unit: 'Units' },
+      ],
+    });
+    storeService.updateRFQ(rfq.id, {
+      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+    });
+    const user = { id: `u-${Date.now()}`, email: vendorEmail, role: 'vendor', vendorId: vendor.id, companyName: vendor.name };
+    const makeRes = () => {
+      const r = {};
+      r.status = jest.fn(() => r);
+      r.json = jest.fn(() => r);
+      return r;
+    };
+
+    const resMissingGst = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 1000,
+          lineItemQuotes: [{ lineItemId: 'ge-1', quantity: 2, unitPrice: 1000 }],
+        },
+      },
+      resMissingGst,
+      jest.fn()
+    );
+    expect(resMissingGst.status).toHaveBeenCalledWith(400);
+    expect(resMissingGst.json).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false, error: expect.stringMatching(/GST required/i) })
+    );
+
+    const resBadLead = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 1000,
+          lineItemQuotes: [{ lineItemId: 'ge-1', itemName: 'Edge Router', quantity: 2, unitPrice: 1000, gstPercent: 18, leadTimeDays: -3 }],
+        },
+      },
+      resBadLead,
+      jest.fn()
+    );
+    expect(resBadLead.status).toHaveBeenCalledWith(400);
+
+    const resBadWarranty = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 1000,
+          lineItemQuotes: [{ lineItemId: 'ge-1', itemName: 'Edge Router', quantity: 2, unitPrice: 1000, gstPercent: 18, warrantyYears: -1 }],
+        },
+      },
+      resBadWarranty,
+      jest.fn()
+    );
+    expect(resBadWarranty.status).toHaveBeenCalledWith(400);
+  });
 });
