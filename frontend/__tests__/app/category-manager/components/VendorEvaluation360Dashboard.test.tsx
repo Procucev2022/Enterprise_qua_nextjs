@@ -512,4 +512,39 @@ describe('VendorEvaluation360Dashboard', () => {
     });
     expect(screen.getByText(strings.table.empty)).toBeInTheDocument();
   });
+
+  it('renders N/A module badge when applicableMaxWeight is 0 and uses reduced applicableMaxWeight denominator', async () => {
+    const baseRec = RECORD_COMPLETED;
+    (client.fetchVendorEvaluation360Requests as jest.Mock).mockResolvedValueOnce({
+      records: [
+        {
+          ...baseRec,
+          id: 'eval360_na_mod',
+          evaluation: {
+            ...baseRec.evaluation,
+            id: 'eval_na_mod',
+            overallScore: 66.67,
+            moduleScores: {
+              commercial: { score: 0, maxScore: 5, weight: 25, applicableMaxWeight: 0, weightedScore: 0, remarks: '' },
+              technical: { score: 5, maxScore: 5, weight: 15, applicableMaxWeight: 11.25, weightedScore: 11.25, remarks: '' },
+              quality: { score: 0, maxScore: 5, weight: 0, weightedScore: 0, remarks: '' },
+              delivery: { score: 4, maxScore: 5, weight: 20, weightedScore: 16, remarks: '' },
+              financial: { score: 0, maxScore: 5, weight: 10, weightedScore: null, remarks: '' },
+              governance: { score: 0, maxScore: 5, weight: 10, weightedScore: 0, remarks: '' },
+            },
+          },
+        },
+      ],
+      summary: { totalRequests: 1, pending: 0, completed: 1, preferred: 0, conditional: 1, disqualified: 0 },
+      error: null,
+    });
+
+    render(<VendorEvaluation360Dashboard />);
+    await screen.findByTestId('eval360-row-eval360_na_mod', {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId('eval360-row-eval360_na_mod'));
+    const modal = screen.getByTestId('eval360-detail-modal');
+    expect(within(modal).getByText('N/A')).toBeInTheDocument();
+    expect(within(modal).getByText('11.25/11.25%')).toBeInTheDocument();
+    expect(within(modal).getByText('0/20%')).toBeInTheDocument();
+  });
 });
