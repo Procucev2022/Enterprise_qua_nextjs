@@ -191,6 +191,55 @@ describe('Buyer-Specific Vendor Access & Unlimited Quotation Rules', () => {
       expect(storeService.isVendorMappedToRfqBuyer(v, rfq)).toBe(true);
     });
 
+    test('returns false for substring company names ("Apex" vs "Apex Industrial Pvt Ltd") and mismatched buyerAccountIds', () => {
+      const apexVendor = { id: 'v-apex', addedByBuyerCompany: 'Apex', buyerId: 'buyer-apex-1' };
+      const apexIndRfq = {
+        id: 'rfq-apex-ind',
+        buyerAccountId: 'buyer-apex-ind-2',
+        buyerAccountName: 'Apex Industrial Pvt Ltd',
+        sourcingMode: 'mode_3',
+      };
+      expect(storeService.isVendorMappedToRfqBuyer(apexVendor, apexIndRfq, { ignoreInvitations: true })).toBe(false);
+
+      // Even without buyer IDs, substring names must never match
+      const noIdVendor = { id: 'v-apex-no-id', addedByBuyerCompany: 'Apex' };
+      const noIdRfq = { id: 'rfq-apex-no-id', buyerAccountName: 'Apex Industrial Pvt Ltd', sourcingMode: 'mode_3' };
+      expect(storeService.isVendorMappedToRfqBuyer(noIdVendor, noIdRfq, { ignoreInvitations: true })).toBe(false);
+
+      // Exact normalized company-name match still works ONLY when buyer ID is missing
+      const exactNoIdRfq = { id: 'rfq-apex-exact', buyerAccountName: 'Apex!', sourcingMode: 'mode_1' };
+      expect(storeService.isVendorMappedToRfqBuyer(noIdVendor, exactNoIdRfq, { ignoreInvitations: true })).toBe(true);
+
+      // When both sides have different buyerAccountIds, even identical company names do NOT match
+      const sameNameDiffIdRfq = {
+        id: 'rfq-same-name-diff-id',
+        buyerAccountId: 'buyer-other-id',
+        buyerAccountName: 'Apex',
+        sourcingMode: 'mode_1',
+      };
+      expect(storeService.isVendorMappedToRfqBuyer(apexVendor, sameNameDiffIdRfq, { ignoreInvitations: true })).toBe(false);
+    });
+
+    test('matches peer vendor by buyerId/email/exact name without IDs, and rejects buyerAccount substring match', () => {
+      const primary = { id: 'v-peer-main', email: 'shared.peer@test.com' };
+      const peerMatch = { id: 'v-peer-2', email: 'shared.peer@test.com', addedByBuyerCompany: 'ExactCo' };
+      storeService.vendors.push(primary, peerMatch);
+      expect(storeService.isVendorMappedToRfqBuyer(primary, { id: 'r-no-id', buyerAccountName: 'ExactCo' }, { ignoreInvitations: true })).toBe(true);
+      expect(storeService.isVendorMappedToRfqBuyer(primary, { id: 'r-sub-no-id', buyerAccountName: 'ExactCo Pvt Ltd' }, { ignoreInvitations: true })).toBe(false);
+
+      const peerEmail = { id: 'v-peer-3', email: 'shared.peer@test.com', buyerEmail: 'buyer.peer@exact.com' };
+      storeService.vendors.push(peerEmail);
+      expect(storeService.isVendorMappedToRfqBuyer(primary, { id: 'r-email', buyerEmail: 'buyer.peer@exact.com' }, { ignoreInvitations: true })).toBe(true);
+
+      const peerBuyerId = { id: 'v-peer-4', email: 'shared.peer@test.com', buyerId: 'buyer-peer-9' };
+      storeService.vendors.push(peerBuyerId);
+      expect(storeService.isVendorMappedToRfqBuyer(primary, { id: 'r-bid', buyerAccountId: 'buyer-peer-9' }, { ignoreInvitations: true })).toBe(true);
+
+      // buyerAccount fallback with orgName matches only when buyer ID is missing on vendor
+      const vNoBuyerId = { id: 'v-acc-fallback', addedByBuyerCompany: buyerAAccount.organizationName };
+      expect(storeService.isVendorMappedToRfqBuyer(vNoBuyerId, { buyerAccountId: buyerAAccount.id }, { ignoreInvitations: true })).toBe(true);
+    });
+
     test('returns false when vendor belongs to Buyer A and RFQ belongs to Buyer B', () => {
       expect(storeService.isVendorMappedToRfqBuyer(vendorX, rfqB1)).toBe(false);
       expect(storeService.isVendorMappedToRfqBuyer(vendorX, rfqB2)).toBe(false);
@@ -295,6 +344,43 @@ describe('Buyer-Specific Vendor Access & Unlimited Quotation Rules', () => {
       const vAfter = storeService.getVendorById(vendorX.id, 'all');
       expect(vAfter.freeQuotationCredits).toBe(0);
       expect(vAfter.quotedRfqIds).toContain(rfqA1.id);
+    });
+
+    test('buyer-mapped own vendor unlocks Mode 1/2/3 at 0 credits even at 0 balance, while Mode 0 requires unlock and credit', async () => {
+      const m1 = { ...rfqA1, id: 'rfq-own-m1', rfqNumber: 'RFQ-OWN-M1', sourcingMode: 'mode_1' };
+      const m2 = { ...rfqA1, id: 'rfq-own-m2', rfqNumber: 'RFQ-OWN-M2', sourcingMode: 'mode_2' };
+      const m3 = { ...rfqA1, id: 'rfq-own-m3', rfqNumber: 'RFQ-OWN-M3', sourcingMode: 'mode_3' };
+      const m0 = { ...rfqA1, id: 'rfq-own-m0', rfqNumber: 'RFQ-OWN-M0', sourcingMode: 'mode_0' };
+      const otherMode3 = {
+        ...rfqB1,
+        id: 'rfq-other-m3',
+        rfqNumber: 'RFQ-OTHER-M3',
+        sourcingMode: 'mode_3',
+        assignedVendors: [{ id: vendorX.id, email: vendorX.email, source: 'procucev_network' }],
+      };
+      storeService.rfqs.push(m1, m2, m3, m0, otherMode3);
+      vendorX.freeQuotationCredits = 0;
+      vendorX.freeRfqDownloadCredits = 0;
+      vendorX.unlockedRfqIds = [];
+      vendorX.subscriptionPlan = 'premium';
+      vendorX.isSubscribed = false;
+
+      // Mode 1, 2, 3 own vendor: unlocked automatically, 0 credits deducted
+      for (const rfq of [m1, m2, m3]) {
+        expect(storeService.isRfqUnlockedForVendor(vendorX.id, rfq.id)).toBe(true);
+        const unlockRes = await storeService.unlockRFQForVendor(vendorX.id, rfq.id);
+        expect(unlockRes.success).toBe(true);
+        expect(unlockRes.creditCharged).toBe(0);
+      }
+
+      // Mode 0 own vendor: NOT auto-unlocked, blocked when credits === 0
+      expect(storeService.isRfqUnlockedForVendor(vendorX.id, m0.id)).toBe(false);
+      const m0UnlockRes = await storeService.unlockRFQForVendor(vendorX.id, m0.id);
+      expect(m0UnlockRes.success).toBe(false);
+      expect(m0UnlockRes.creditsExhausted).toBe(true);
+
+      // Non-own vendor invited onto another buyer's Mode 3 RFQ: NOT auto-unlocked
+      expect(storeService.isRfqUnlockedForVendor(vendorX.id, otherMode3.id)).toBe(false);
     });
   });
 

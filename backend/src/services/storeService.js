@@ -3115,16 +3115,14 @@ class StoreService {
       return true;
     }
 
-    // Direct company name match
-    if (rfqBuyerName && vAddedBy && vAddedBy === rfqBuyerName) {
-      return true;
-    }
-
-    // Normalized company name match (stripping punctuation/symbols)
-    if (rfqBuyerName && vAddedBy) {
+    // Exact normalized company name match ONLY when buyer ID is missing on either side
+    // (never substring match, so "Apex" cannot match "Apex Industrial Pvt Ltd").
+    const hasBothBuyerIds = Boolean(rfqBuyerId && (vBuyerId || vBuyerAccountId));
+    if (!hasBothBuyerIds && rfqBuyerName && vAddedBy) {
+      if (vAddedBy === rfqBuyerName) return true;
       const cleanRfqName = rfqBuyerName.replace(/[^a-z0-9]/g, '');
       const cleanAddedBy = vAddedBy.replace(/[^a-z0-9]/g, '');
-      if (cleanRfqName && cleanAddedBy && (cleanRfqName === cleanAddedBy || cleanRfqName.includes(cleanAddedBy) || cleanAddedBy.includes(cleanRfqName))) {
+      if (cleanRfqName && cleanAddedBy && cleanRfqName === cleanAddedBy) {
         return true;
       }
     }
@@ -3147,16 +3145,20 @@ class StoreService {
     const vId = vendor.id ? String(vendor.id).trim().toLowerCase() : null;
     const vName = vendor.name ? String(vendor.name).trim().toLowerCase() : null;
     if (vEmail && Array.isArray(this.vendors)) {
-      const peer = this.vendors.find(
-        (v) =>
-          v &&
-          v !== vendor &&
-          v.email &&
-          String(v.email).trim().toLowerCase() === vEmail &&
-          ((rfqBuyerId && (String(v.buyerId || '').trim().toLowerCase() === rfqBuyerId || String(v.buyerAccountId || '').trim().toLowerCase() === rfqBuyerId)) ||
-            (rfqBuyerName && v.addedByBuyerCompany && String(v.addedByBuyerCompany).trim().toLowerCase() === rfqBuyerName) ||
-            (rfqBuyerEmail && v.buyerEmail && String(v.buyerEmail).trim().toLowerCase() === rfqBuyerEmail))
-      );
+      const peer = this.vendors.find((v) => {
+        if (!v || v === vendor || !v.email || String(v.email).trim().toLowerCase() !== vEmail) return false;
+        const pBuyerId = String(v.buyerId || '').trim().toLowerCase();
+        const pBuyerAccountId = String(v.buyerAccountId || '').trim().toLowerCase();
+        const pHasBothIds = Boolean(rfqBuyerId && (pBuyerId || pBuyerAccountId));
+        if (rfqBuyerId && (pBuyerId === rfqBuyerId || pBuyerAccountId === rfqBuyerId)) return true;
+        if (rfqBuyerEmail && v.buyerEmail && String(v.buyerEmail).trim().toLowerCase() === rfqBuyerEmail) return true;
+        if (!pHasBothIds && rfqBuyerName && v.addedByBuyerCompany) {
+          const cleanPeer = String(v.addedByBuyerCompany).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+          const cleanRfq = rfqBuyerName.replace(/[^a-z0-9]/g, '');
+          if (cleanPeer && cleanRfq && cleanPeer === cleanRfq) return true;
+        }
+        return false;
+      });
       if (peer) return true;
     }
 
@@ -3168,7 +3170,7 @@ class StoreService {
       if (buyerAcc) {
         const orgName = (buyerAcc.organizationName || '').trim().toLowerCase();
         const corpEmail = (buyerAcc.corporateEmail || '').trim().toLowerCase();
-        if (orgName && vAddedBy && vAddedBy === orgName) return true;
+        if (!hasBothBuyerIds && orgName && vAddedBy && vAddedBy === orgName) return true;
         if (corpEmail && vBuyerEmail && vBuyerEmail === corpEmail) return true;
       }
     }
@@ -3372,10 +3374,11 @@ class StoreService {
     if (!vendor) return false;
     const rfq = this.getRFQById(rfqIdOrNumber);
 
-    // Direct buyer-mapped vendors always have access without lock on private (non-public) RFQs
-    // On Mode 2 (Hybrid), ignore invitation lists so procucev_network vendors still require download/unlock.
-    const isPublic = this.isPublicRfq(rfq);
-    if (rfq && !isPublic && this._isBuyerMappedForRfq(vendor, rfq)) {
+    // Direct buyer-mapped vendors always have access without lock on Mode 1/2/3 RFQs.
+    // On Mode 0, credits/download apply even to own buyer-mapped vendors.
+    // On Mode 2/3, _isBuyerMappedForRfq ignores invitation lists so procucev_network vendors still require download/unlock.
+    const isMode0 = rfq ? this.isV0SourcingMode(normalizeSourcingMode(rfq.sourcingMode)) : false;
+    if (rfq && !isMode0 && this._isBuyerMappedForRfq(vendor, rfq)) {
       return true;
     }
 
@@ -3486,9 +3489,9 @@ class StoreService {
     const hasUnlimitedDownloads = hasUnlimitedDownloadAccess(vendor);
 
     // Check if vendor has permission to access the RFQ
-    const isPublicRfq = this.isPublicRfq(rfq);
+    const isMode0Rfq = this.isV0SourcingMode(normalizeSourcingMode(rfq.sourcingMode));
     const isBuyerMapped = this._isBuyerMappedForRfq(vendor, rfq);
-    const isDirect = !isPublicRfq && isBuyerMapped;
+    const isDirect = !isMode0Rfq && isBuyerMapped;
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
     const normRfqNum = rfq.rfqNumber ? String(rfq.rfqNumber) : normRfqId;
@@ -3555,6 +3558,8 @@ class StoreService {
           unlockId: `unl-${crypto.randomUUID()}`,
           transactionId: `tx-${crypto.randomUUID()}`,
           idempotencyKey: `tx-${vendor.id}-${rfq.id}`,
+          isBuyerMapped,
+          sourcingMode: rfq.sourcingMode || null,
         });
         if (!durableResult) throw new Error('Vendor RFQ unlock did not return a persisted result.');
       } catch (error) {

@@ -134,9 +134,9 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(singleRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
   });
 
-  test('after 48/50 hours from earliest bid submission, buyer name and company remain visible', async () => {
-    // Add quote submitted 51 hours ago (> 48 hours)
-    const fiftyOneHoursAgo = new Date(Date.now() - 51 * 60 * 60 * 1000).toISOString();
+  test('after 50 hours from earliest bid submission, buyer details revert to Protected (stripped server-side)', async () => {
+    // Add quote submitted 50h 01m ago (> 50 hours)
+    const fiftyHoursOneMinAgo = new Date(Date.now() - (50 * 60 + 1) * 60 * 1000).toISOString();
     storeService.rfqs[0].quotes = [
       {
         vendorId: vendorRecord.id,
@@ -144,7 +144,7 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
         vendorEmail: vendorRecord.email,
         unitPrice: 240000,
         totalPrice: 480000,
-        submittedAt: fiftyOneHoursAgo,
+        submittedAt: fiftyHoursOneMinAgo,
       },
     ];
 
@@ -153,11 +153,195 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
       .set('Authorization', `Bearer ${vendorToken}`);
 
     expect(singleRes.status).toBe(200);
+    expect(singleRes.body.data.buyerDetailsHidden).toBe(true);
+    expect(singleRes.body.data.buyerName).toBe('');
+    expect(singleRes.body.data.buyerCompany).toBe('');
+    expect(singleRes.body.data.buyerEmail).toBe('');
+    expect(singleRes.body.data.buyerPhone).toBe('');
+    // Another vendor whose addedByBuyerCompany is a substring ("Apex" vs "Apex Industrial Pvt Ltd")
+    // does NOT cross-match as own vendor and stays masked past 50h
+    const apexSubVendor = {
+      id: 'v-apex-sub',
+      name: 'Apex Sub Vendor',
+      email: 'apex.sub@test.com',
+      buyerId: 'buyer-apex-1',
+      addedByBuyerCompany: 'Apex',
+      majorCategory: 'Industrial Machinery',
+      minorCategories: ['Centrifugal Pumps'],
+      source: 'buyer_uploaded',
+    };
+    const apexSubToken = authService.generateSessionToken({
+      id: 'user-apex-sub',
+      email: apexSubVendor.email,
+      role: 'vendor',
+      name: apexSubVendor.name,
+    });
+    storeService.rfqs[0].buyerAccountId = 'buyer-apex-ind-2';
+    storeService.rfqs[0].buyerAccountName = 'Apex Industrial Pvt Ltd';
+    storeService.rfqs[0].buyerCompany = 'Apex Industrial Pvt Ltd';
+    storeService.rfqs[0].sourcingMode = 'mode_2';
+    storeService.rfqs[0].assignedVendors = [];
+    storeService.rfqs[0].quotes = [
+      {
+        vendorId: apexSubVendor.id,
+        vendorName: apexSubVendor.name,
+        vendorEmail: apexSubVendor.email,
+        unitPrice: 100000,
+        totalPrice: 100000,
+        submittedAt: new Date(Date.now() - (50 * 60 + 1) * 60 * 1000).toISOString(),
+      },
+    ];
+    storeService.vendors.push(apexSubVendor);
+    const apexExpiredRes = await request(app)
+      .get(`/api/rfqs/${sampleRfq.id}`)
+      .set('Authorization', `Bearer ${apexSubToken}`);
+    expect(apexExpiredRes.status).toBe(200);
+    expect(apexExpiredRes.body.data.buyerDetailsHidden).toBe(true);
+    expect(apexExpiredRes.body.data.buyerCompany).toBe('');
+    expect(apexExpiredRes.body.data.buyerEmail).toBe('');
+    expect(apexExpiredRes.body.data.buyerPhone).toBe('');
+  });
+
+  test('reveals buyer details at +49h 59m (including D1 space-separated UTC timestamps) and keeps unquoted vendors masked', async () => {
+    const fortyNineHoursFiftyNineMinAgo = new Date(Date.now() - (49 * 60 + 59) * 60 * 1000);
+    const d1UtcTimestamp = fortyNineHoursFiftyNineMinAgo.toISOString().replace('T', ' ').slice(0, 19);
+    storeService.rfqs[0].quotes = [
+      {
+        vendorId: vendorRecord.id,
+        vendorName: vendorRecord.name,
+        vendorEmail: vendorRecord.email,
+        unitPrice: 240000,
+        totalPrice: 480000,
+        submittedAt: d1UtcTimestamp,
+      },
+    ];
+
+    const singleRes = await request(app)
+      .get(`/api/rfqs/${sampleRfq.id}`)
+      .set('Authorization', `Bearer ${vendorToken}`);
+    expect(singleRes.status).toBe(200);
     expect(singleRes.body.data.buyerDetailsHidden).toBe(false);
-    expect(singleRes.body.data.buyerName).toBe(sampleRfq.buyerName);
     expect(singleRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
     expect(singleRes.body.data.buyerEmail).toBe(sampleRfq.buyerEmail);
     expect(singleRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
+
+    // Another vendor who has NOT submitted a quote stays masked
+    const otherVendor = {
+      id: 'v-other-privacy-2',
+      name: 'Other Privacy Vendor',
+      email: 'other.privacy@test.com',
+      majorCategory: 'Industrial Machinery',
+      minorCategories: ['Centrifugal Pumps'],
+      source: 'procucev_network',
+    };
+    const otherToken = authService.generateSessionToken({
+      id: 'user-vendor-privacy-2',
+      email: otherVendor.email,
+      role: 'vendor',
+      name: otherVendor.name,
+    });
+    storeService.vendors.push(otherVendor);
+    const otherRes = await request(app)
+      .get(`/api/rfqs/${sampleRfq.id}`)
+      .set('Authorization', `Bearer ${otherToken}`);
+    expect(otherRes.status).toBe(200);
+    expect(otherRes.body.data.buyerDetailsHidden).toBe(true);
+    expect(otherRes.body.data.buyerCompany).toBe('');
+    expect(otherRes.body.data.buyerEmail).toBe('');
+    expect(otherRes.body.data.buyerPhone).toBe('');
+  });
+
+  test('batch-hydrates buyerPhone and buyerCompany from buyer_accounts in one query and skips expired RFQs', async () => {
+    const domainQueries = require('../src/db/domainQueries');
+    storeService.buyerAccounts = [];
+    storeService.rfqs[0].buyerCompany = undefined;
+    storeService.rfqs[0].buyerPhone = undefined;
+    storeService.rfqs[0].buyerContact = undefined;
+    storeService.rfqs[0].sourcingMode = 'mode_3';
+    storeService.rfqs[0].quotes = [
+      {
+        vendorId: vendorRecord.id,
+        vendorName: vendorRecord.name,
+        vendorEmail: vendorRecord.email,
+        unitPrice: 240000,
+        totalPrice: 480000,
+        submittedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      },
+    ];
+    const expiredRfq = {
+      ...JSON.parse(JSON.stringify(sampleRfq)),
+      id: 'rfq-privacy-expired-101',
+      rfqNumber: 'RFQ-PRIVACY-101',
+      buyerAccountId: 'buyer-acc-expired',
+      buyerPhone: undefined,
+      buyerContact: undefined,
+      sourcingMode: 'mode_3',
+      quotes: [
+        {
+          vendorId: vendorRecord.id,
+          vendorName: vendorRecord.name,
+          vendorEmail: vendorRecord.email,
+          unitPrice: 240000,
+          totalPrice: 480000,
+          submittedAt: new Date(Date.now() - (50 * 60 + 1) * 60 * 1000).toISOString(),
+        },
+      ],
+    };
+    storeService.rfqs.push(expiredRfq);
+    const buyerBatchSpy = jest
+      .spyOn(domainQueries, 'getBuyerAccountsByIdsFromDB')
+      .mockResolvedValue([
+        {
+          id: sampleRfq.buyerAccountId,
+          organizationName: 'Cold Isolate Buyer Pvt Ltd',
+          corporateEmail: 'cold@buyer.test',
+          mobileNumber: '+919381877013',
+        },
+      ]);
+
+    try {
+      const listRes = await request(app)
+        .get('/api/rfqs')
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(listRes.status).toBe(200);
+      expect(buyerBatchSpy).toHaveBeenCalledTimes(1);
+      expect(buyerBatchSpy).toHaveBeenCalledWith([sampleRfq.buyerAccountId]);
+      const activeItem = listRes.body.data.find((r) => r.id === sampleRfq.id);
+      const expiredItem = listRes.body.data.find((r) => r.id === expiredRfq.id);
+      expect(activeItem.buyerDetailsHidden).toBe(false);
+      expect(activeItem.buyerPhone).toBe('+919381877013');
+      expect(expiredItem.buyerDetailsHidden).toBe(true);
+      expect(expiredItem.buyerPhone).toBe('');
+
+      // Batch error is logged and handled gracefully without failing the request
+      buyerBatchSpy.mockRejectedValueOnce(new Error('D1 read timeout'));
+      const fallbackRes = await request(app)
+        .get(`/api/rfqs/${sampleRfq.id}`)
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(fallbackRes.status).toBe(200);
+      expect(fallbackRes.body.data.buyerDetailsHidden).toBe(false);
+
+    } finally {
+      buyerBatchSpy.mockRestore();
+    }
+
+    // Direct domainQueries.getBuyerAccountsByIdsFromDB handles empty/dedupe/chunked IDs
+    const pool = require('../src/db/pool');
+    const prevPool = pool.pool;
+    pool.pool = {};
+    const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({
+      rows: [{ raw: JSON.stringify({ id: 'b-1', organizationName: 'One', mobileNumber: '+911111111111' }) }],
+    });
+    try {
+      await expect(domainQueries.getBuyerAccountsByIdsFromDB([])).resolves.toEqual([]);
+      await expect(domainQueries.getBuyerAccountsByIdsFromDB([' ', ''])).resolves.toEqual([]);
+      const batched = await domainQueries.getBuyerAccountsByIdsFromDB(['b-1', 'b-1', 'b-2']);
+      expect(batched).toHaveLength(1);
+      expect(querySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      querySpy.mockRestore();
+      pool.pool = prevPool;
+    }
   });
 
   test('email-submitted quote matched by submittedByEmail exposes buyer details for 50 hours', async () => {
@@ -202,7 +386,7 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(singleRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
   });
 
-  test('mode_2 and mode_3 mask BOTH buyer name and email pre-award across Open and Bid Submitted, revealing only after formal award', async () => {
+  test('mode_2 and mode_3 mask buyer details before submission, reveal for 50h after submission, and re-mask after 50h unless awarded', async () => {
     for (const blindMode of ['mode_2', 'mode_3']) {
       storeService.rfqs[0] = {
         ...JSON.parse(JSON.stringify(sampleRfq)),
@@ -219,8 +403,9 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
       expect(openRes.body.data.buyerName).toBe('');
       expect(openRes.body.data.buyerCompany).toBe('');
       expect(openRes.body.data.buyerEmail).toBe('');
+      expect(openRes.body.data.buyerPhone).toBe('');
 
-      // Bid Submitted pre-award remains masked in mode_2 and mode_3
+      // Bid Submitted reveals buyer details for 50h in mode_2 and mode_3
       storeService.rfqs[0].quotes = [
         {
           vendorId: vendorRecord.id,
@@ -229,19 +414,49 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
           status: 'submitted',
           unitPrice: 240000,
           totalPrice: 480000,
-          submittedAt: new Date().toISOString(),
+          submittedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
         },
       ];
       const bidRes = await request(app)
         .get(`/api/rfqs/${sampleRfq.id}`)
         .set('Authorization', `Bearer ${vendorToken}`);
       expect(bidRes.status).toBe(200);
-      expect(bidRes.body.data.buyerDetailsHidden).toBe(true);
-      expect(bidRes.body.data.buyerName).toBe('');
-      expect(bidRes.body.data.buyerCompany).toBe('');
-      expect(bidRes.body.data.buyerEmail).toBe('');
+      expect(bidRes.body.data.buyerDetailsHidden).toBe(false);
+      expect(bidRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
+      expect(bidRes.body.data.buyerEmail).toBe(sampleRfq.buyerEmail);
+      expect(bidRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
 
-      // Formal award via quote.awarded=true OR awardedVendor name match reveals buyer identity
+      // Resubmit after 50h from FIRST submission remains masked (anchored to earliest submission)
+      storeService.rfqs[0].quotes = [
+        {
+          vendorId: vendorRecord.id,
+          vendorName: vendorRecord.name,
+          vendorEmail: vendorRecord.email,
+          status: 'submitted',
+          unitPrice: 240000,
+          totalPrice: 480000,
+          submittedAt: new Date(Date.now() - (50 * 60 + 1) * 60 * 1000).toISOString(),
+        },
+        {
+          vendorId: vendorRecord.id,
+          vendorName: vendorRecord.name,
+          vendorEmail: vendorRecord.email,
+          status: 'submitted',
+          unitPrice: 230000,
+          totalPrice: 460000,
+          submittedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+        },
+      ];
+      const expiredRes = await request(app)
+        .get(`/api/rfqs/${sampleRfq.id}`)
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(expiredRes.status).toBe(200);
+      expect(expiredRes.body.data.buyerDetailsHidden).toBe(true);
+      expect(expiredRes.body.data.buyerCompany).toBe('');
+      expect(expiredRes.body.data.buyerEmail).toBe('');
+      expect(expiredRes.body.data.buyerPhone).toBe('');
+
+      // Formal award via quote.awarded=true OR awardedVendor name match reveals buyer identity even after 50h
       storeService.rfqs[0].awardedVendorId = undefined;
       storeService.rfqs[0].awardedVendor = vendorRecord.name;
       const awardNameRes = await request(app)

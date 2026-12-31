@@ -959,6 +959,13 @@ function parseRfqTimestampMs(value) {
   if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0;
   const trimmed = String(value).trim();
   if (!trimmed) return 0;
+  // Treat bare SQLite/D1 UTC timestamps ("YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss"
+  // with optional fractional seconds and no timezone suffix) explicitly as UTC.
+  const bareUtcMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:\s+UTC)?$/i);
+  if (bareUtcMatch) {
+    const utcMs = Date.parse(`${bareUtcMatch[1]}T${bareUtcMatch[2]}Z`);
+    if (Number.isFinite(utcMs) && utcMs > 0) return utcMs;
+  }
   let parsed = Date.parse(trimmed);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     parsed = Date.parse(trimmed.replace(' ', 'T').replace(/\s+UTC$/i, 'Z'));

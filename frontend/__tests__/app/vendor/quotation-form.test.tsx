@@ -1945,7 +1945,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     const textInputs = screen.getAllByRole("textbox");
     // Discount & GST inputs
     const discInput = screen.getByPlaceholderText("0");
-    const gstInput = screen.getByPlaceholderText("0–99.99");
+    const gstInput = screen.getByPlaceholderText("18");
     fireEvent.change(discInput, { target: { value: "20" } });
     fireEvent.change(gstInput, { target: { value: "18" } });
 
@@ -2276,5 +2276,156 @@ describe("QuotationForm Comprehensive Suite", () => {
     const payload = JSON.parse(quoteCall![1].body);
     expect(payload.lineItemQuotes[0]).not.toHaveProperty("technicalSpecs");
     expect(payload.lineItemQuotes[0]).not.toHaveProperty("make");
+  });
+
+  test("stacks partial quote, zero-line-item quote, and concluded bid badges cleanly in ACTION column and reveals Excl. GST hint", async () => {
+    const partialRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-partial-act",
+      rfqNumber: "RFQ-PARTIAL-ACT",
+      title: "Partial Action Stack RFQ",
+      status: "Open",
+      sourcingMode: "mode_3",
+      viewerAssignment: { hasAssignedVendors: true, isAssigned: true, isDirectClient: true },
+      lineItems: [
+        { id: "pa-1", itemName: "Valve Assembly", quantity: 2, unit: "Nos", technicalSpecs: "Siemens valve body", make: "Siemens" },
+        { id: "pa-2", itemName: "Gasket Kit", quantity: 4, unit: "Sets", technicalSpecs: "", make: "SKF" },
+      ],
+      extractedEntities: [
+        { id: "pa-1", itemName: "Valve Assembly", quantity: 2, unit: "Nos", technicalSpecs: "Siemens valve body", make: "Siemens", targetDate: "", confidence: 1, category: "Valves", minorCategory: "Valves" },
+        { id: "pa-2", itemName: "Gasket Kit", quantity: 4, unit: "Sets", technicalSpecs: "", make: "SKF", targetDate: "", confidence: 1, category: "Seals", minorCategory: "Seals" },
+      ],
+      quotes: [
+        {
+          id: "q-partial-1",
+          vendorId: MOCK_MY_VENDOR.id,
+          vendorName: MOCK_MY_VENDOR.name,
+          vendorEmail: MOCK_MY_VENDOR.email,
+          submittedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+          unitPrice: 500,
+          totalPrice: 1000,
+          isPartialQuote: true,
+          quotedLineItemCount: 1,
+          totalLineItemCount: 2,
+          lineItemQuotes: [
+            { lineItemId: "pa-1", itemName: "Valve Assembly", quantity: 2, unitPrice: 500, totalPrice: 1000, isQuoted: true },
+            { lineItemId: "pa-2", itemName: "Gasket Kit", quantity: 4, unitPrice: null, totalPrice: null, isQuoted: false },
+          ],
+        },
+      ],
+    };
+
+    const zeroLineRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-zero-li",
+      rfqNumber: "RFQ-ZERO-LI",
+      title: "Zero Line Quote RFQ",
+      status: "Open",
+      sourcingMode: "mode_2",
+      assignedVendors: [null, { id: MOCK_MY_VENDOR.id, email: "other@x.com" }],
+      lineItems: [],
+      extractedEntities: [],
+      quotes: [
+        {
+          id: "q-zero-1",
+          vendorId: MOCK_MY_VENDOR.id,
+          vendorName: MOCK_MY_VENDOR.name,
+          vendorEmail: MOCK_MY_VENDOR.email,
+          submittedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+          unitPrice: 1200,
+          totalPrice: 1200,
+        },
+      ],
+    };
+
+    const concludedRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-concluded",
+      rfqNumber: "RFQ-CONCLUDED",
+      title: "Concluded Bid RFQ",
+      status: "PO Generated",
+      awardedVendorId: MOCK_MY_VENDOR.id,
+      sourcingMode: "mode_2",
+      assignedVendors: [{ id: "other-id", name: MOCK_MY_VENDOR.name, email: "other@x.com" }],
+      quotes: [
+        {
+          id: "q-concluded-1",
+          vendorId: MOCK_MY_VENDOR.id,
+          vendorName: MOCK_MY_VENDOR.name,
+          vendorEmail: MOCK_MY_VENDOR.email,
+          submittedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+          unitPrice: 900,
+          totalPrice: 900,
+        },
+      ],
+    };
+
+    const nameMatchSpecRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-name-spec",
+      rfqNumber: "RFQ-NAME-SPEC",
+      title: "Name Match Spec RFQ",
+      status: "Open",
+      sourcingMode: "mode_1",
+      extractedEntities: [
+        { itemName: "Custom Bearing", quantity: 3, unit: "Nos", technicalSpecs: "SKF Deep Groove", make: "SKF", targetDate: "", confidence: 1, category: "Bearings", minorCategory: "Bearings" },
+      ],
+      quotes: [],
+    };
+
+    const nonOwnMode3Rfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-nonown-m3",
+      rfqNumber: "RFQ-NONOWN-M3",
+      title: "Non-Own Mode 3 RFQ",
+      status: "Open",
+      sourcingMode: "mode_3",
+      viewerAssignment: { hasAssignedVendors: true, isAssigned: true, isDirectClient: false },
+      quotes: [],
+    };
+
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [partialRfq, zeroLineRfq, concludedRfq, nonOwnMode3Rfq, nameMatchSpecRfq] }),
+        });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="connect" />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Edit & Resubmit All Line Items" })).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Partial Quote \(1\/2 quoted\)/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit & Resubmit All Line Items" })).toBeInTheDocument();
+    expect(screen.getByText(/Edit and resubmit all line items to qualify/i)).toBeInTheDocument();
+    expect(screen.getAllByText("Quote Submitted").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("PO Generated")).toBeInTheDocument();
+
+    // Open the partial RFQ modal to exercise lineItems fallback, makeAlreadyInSpec, and (Excl. GST)
+    fireEvent.click(screen.getByRole("button", { name: "Edit & Resubmit All Line Items" }));
+    const modal = screen.getByTestId("submit-quotation-modal");
+    expect(within(modal).getByText(/Make: SKF/i)).toBeInTheDocument();
+    // Blank GST on quoted row shows subtle (Excl. GST) label next to Total:
+    expect(within(modal).getByText("(Excl. GST)")).toBeInTheDocument();
+
+    // Also test resolveSpecsAndMake matching by normalized name when id is absent, and handle empty lineItems
+    fireEvent.click(within(modal).getByRole("button", { name: "Close" }));
+    const nameMatchRow = screen.getByText("RFQ-NAME-SPEC").closest("tr")!;
+    fireEvent.click(within(nameMatchRow).getByRole("button", { name: /Submit Quote/i }));
+    expect(within(screen.getByTestId("submit-quotation-modal")).getByText(/SKF Deep Groove/i)).toBeInTheDocument();
+
+    // Also trigger bounded percent reject branch (invalid > 2 decimals) on GST input
+    const nameModal = screen.getByTestId("submit-quotation-modal");
+    fireEvent.change(within(nameModal).getByLabelText("Rate for Custom Bearing"), { target: { value: "500" } });
+    const gstInput = within(nameModal).getByPlaceholderText("18");
+    fireEvent.change(gstInput, { target: { value: "123.456" } });
+    expect((gstInput as HTMLInputElement).value).toBe("123.456");
   });
 });

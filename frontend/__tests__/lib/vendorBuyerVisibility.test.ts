@@ -4,6 +4,7 @@ import {
   isNonDraftSubmittedQuote,
   isRfqAwardedToVendor,
   isVendorQuoteMatch,
+  parseVendorTimestampMs,
   resolveVendorBuyerVisibility,
 } from '@/lib/vendorBuyerVisibility';
 
@@ -177,27 +178,59 @@ describe('vendorBuyerVisibility', () => {
       expect(result.canViewBuyerDetails).toBe(true);
     });
 
-    test('enforces Decision 1A: masks mode_2 and mode_3 pre-award across Open & Bid Submitted, exposes on award, preserves mode_0/mode_1', () => {
+    test('reveals mode_2 and mode_3 for 50h after submission, handles D1 UTC timestamps, and re-masks after 50h', () => {
       expect(isBlindSourcingMode('mode_2')).toBe(true);
       expect(isBlindSourcingMode('mode_3')).toBe(true);
       expect(isBlindSourcingMode('mode_0')).toBe(false);
       expect(isBlindSourcingMode('mode_1')).toBe(false);
 
       for (const blindMode of ['mode_2', 'mode_3']) {
-        const preAwardSubmitted = resolveVendorBuyerVisibility({
+        // Right after submission (+10m) and at +49h 59m -> revealed
+        const justSubmitted = resolveVendorBuyerVisibility({
           sourcingMode: blindMode,
-          isDirectBuyer: true,
           isSubmittedOverride: true,
-          quotes: [{ submittedAt: new Date(BASE_NOW).toISOString() }],
+          quotes: [{ submittedAt: new Date(BASE_NOW - 10 * 60 * 1000).toISOString() }],
           nowMs: BASE_NOW,
         });
-        expect(preAwardSubmitted.canViewBuyerDetails).toBe(false);
-        expect(preAwardSubmitted.isBuyerHidden).toBe(true);
+        expect(justSubmitted.canViewBuyerDetails).toBe(true);
+        expect(justSubmitted.isBuyerHidden).toBe(false);
 
+        const almostExpired = resolveVendorBuyerVisibility({
+          sourcingMode: blindMode,
+          isSubmittedOverride: true,
+          quotes: [{ submittedAt: new Date(BASE_NOW - (49 * 60 + 59) * 60 * 1000).toISOString() }],
+          nowMs: BASE_NOW,
+        });
+        expect(almostExpired.canViewBuyerDetails).toBe(true);
+        expect(almostExpired.isBuyerHidden).toBe(false);
+
+        // D1 space-separated UTC string evaluated strictly as UTC
+        const d1Utc = new Date(BASE_NOW - 10 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+        const fromD1 = resolveVendorBuyerVisibility({
+          sourcingMode: blindMode,
+          isSubmittedOverride: true,
+          quotes: [{ submittedAt: d1Utc }],
+          nowMs: BASE_NOW,
+        });
+        expect(fromD1.canViewBuyerDetails).toBe(true);
+        expect(fromD1.isBuyerHidden).toBe(false);
+
+        // After 50h 01m -> expired & hidden
+        const expired = resolveVendorBuyerVisibility({
+          sourcingMode: blindMode,
+          isSubmittedOverride: true,
+          quotes: [{ submittedAt: new Date(BASE_NOW - (50 * 60 + 1) * 60 * 1000).toISOString() }],
+          nowMs: BASE_NOW,
+        });
+        expect(expired.canViewBuyerDetails).toBe(false);
+        expect(expired.isBuyerHidden).toBe(true);
+
+        // Formal award reveals even after 50h
         const postAward = resolveVendorBuyerVisibility({
           sourcingMode: blindMode,
           isAwarded: true,
           isSubmittedOverride: true,
+          quotes: [{ submittedAt: new Date(BASE_NOW - 60 * 60 * 1000 * 2).toISOString() }],
           nowMs: BASE_NOW,
         });
         expect(postAward.canViewBuyerDetails).toBe(true);
@@ -220,6 +253,24 @@ describe('vendorBuyerVisibility', () => {
           nowMs: BASE_NOW,
         }).canViewBuyerDetails
       ).toBe(true);
+    });
+  });
+
+  describe('parseVendorTimestampMs', () => {
+    test('handles empty, numeric, bare D1 UTC, UTC-suffixed, ISO, and invalid timestamps', () => {
+      expect(parseVendorTimestampMs(null)).toBe(0);
+      expect(parseVendorTimestampMs(undefined)).toBe(0);
+      expect(parseVendorTimestampMs('')).toBe(0);
+      expect(parseVendorTimestampMs('   ')).toBe(0);
+      expect(parseVendorTimestampMs(0)).toBe(0);
+      expect(parseVendorTimestampMs(-100)).toBe(0);
+      expect(parseVendorTimestampMs(Number.NaN)).toBe(0);
+      expect(parseVendorTimestampMs(1700000000000)).toBe(1700000000000);
+      expect(parseVendorTimestampMs('2026-12-31 09:49:25')).toBe(Date.parse('2026-12-31T09:49:25Z'));
+      expect(parseVendorTimestampMs('2026-12-31 09:49:25 UTC')).toBe(Date.parse('2026-12-31T09:49:25Z'));
+      expect(parseVendorTimestampMs('2026-12-31T09:49:25.674Z')).toBe(Date.parse('2026-12-31T09:49:25.674Z'));
+      expect(parseVendorTimestampMs('not-a-date')).toBe(0);
+      expect(parseVendorTimestampMs('2026-12-31 09:49 UTC')).toBe(Date.parse('2026-12-31T09:49Z'));
     });
   });
 

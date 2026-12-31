@@ -873,10 +873,26 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     });
   }, [activeRfq, vendorUnlockedRfqIds, locallyDownloaded, currentUserSession]);
 
-  // For direct RFQs (not public), no download is required. For public RFQs, download is required.
-  // isPublic returns false for direct_invitation RFQs, so direct RFQs automatically don't require download.
-  // However, V0 and V3 modes always require download regardless of whether assigned directly.
-  const isPublicOpportunity = isPublic || isV0 || isV3 || Boolean((activeRfq as any)?.isPublic);
+  // For direct buyer-uploaded vendors in Mode 1/2/3, no download or credit is required.
+  // Mode 0 always requires download/credit even for own vendors.
+  // Non-own vendors on Mode 2/3 still require download/credit.
+  const isOwnMode3Vendor = useMemo(() => {
+    if (!isV3 || !activeRfq) return false;
+    const assignment = activeRfq.viewerAssignment;
+    if (assignment?.hasAssignedVendors) return Boolean(assignment.isAssigned && (assignment as any).isDirectClient !== false);
+    const email = String(currentUserSession?.email || '').toLowerCase().trim();
+    const vendorRec = email ? buyerVendors?.find((v: any) => String(v?.email || '').toLowerCase().trim() === email) : null;
+    if (vendorRec && activeRfq.buyerAccountId && (vendorRec.buyerId || vendorRec.buyerAccountId)) {
+      const vb = String(vendorRec.buyerId || vendorRec.buyerAccountId || '').toLowerCase().trim();
+      return vb === String(activeRfq.buyerAccountId).toLowerCase().trim();
+    }
+    if (vendorRec && activeRfq.buyerAccountName && vendorRec.addedByBuyerCompany) {
+      return String(vendorRec.addedByBuyerCompany).toLowerCase().trim() === String(activeRfq.buyerAccountName).toLowerCase().trim();
+    }
+    return false;
+  }, [isV3, activeRfq, currentUserSession?.email, buyerVendors]);
+
+  const isPublicOpportunity = isV0 || (isV3 ? !isOwnMode3Vendor : (isPublic || Boolean((activeRfq as any)?.isPublic)));
   const requiresDownload = isPublicOpportunity && !isDownloaded;
   const isClosedOrExpired = activeRfq ? (activeRfq.status === 'Closed' || activeRfq.status === 'Expired') : false;
   const isSubmitDisabled = isClosedOrExpired || requiresDownload;
@@ -2406,6 +2422,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   </span>
                 </Row>
                 <Row label={DETAILS.buyerEmailLabel}>
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-gray-400">
+                    <Lock size={11} className="shrink-0" /> Protected
+                  </span>
+                </Row>
+                <Row label={DETAILS.buyerPhoneLabel}>
                   <span className="inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-gray-400">
                     <Lock size={11} className="shrink-0" /> Protected
                   </span>

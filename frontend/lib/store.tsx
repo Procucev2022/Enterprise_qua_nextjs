@@ -173,7 +173,9 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     Boolean((rfq as any).isPublic) ||
     isMode2ProcucevAssignment(rfq);
 
-  const isBuyerHidden = Boolean(rfq.buyerDetailsHidden);
+  const isBuyerHidden = rfq.buyerDetailsHidden === true;
+  const hasExplicitReveal = rfq.buyerDetailsHidden === false && Array.isArray(rfq.quotes) && rfq.quotes.length > 0;
+  const revealedBuyerName = rfq.buyerCompany || rfq.buyerAccountName || 'Invited Buyer';
 
   return {
     id: `opp-${rfq.id}`,
@@ -181,11 +183,13 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     title: rfq.title,
     buyer: isBuyerHidden
       ? 'Protected'
-      : isNetwork
-        ? 'Procucev'
-        : (rfq.buyerAccountName || 'Invited Buyer'),
-    buyerAccountId: isBuyerHidden || isNetwork ? undefined : rfq.buyerAccountId,
-    buyerDetailsHidden: isBuyerHidden,
+      : hasExplicitReveal
+        ? revealedBuyerName
+        : isNetwork
+          ? 'Procucev'
+          : (rfq.buyerAccountName || 'Invited Buyer'),
+    buyerAccountId: isBuyerHidden || (isNetwork && !hasExplicitReveal) ? undefined : rfq.buyerAccountId,
+    buyerDetailsHidden: rfq.buyerDetailsHidden,
     buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
     deadline: rfq.targetDeliveryDate || '',
     daysRemaining: daysUntilDate(rfq.targetDeliveryDate),

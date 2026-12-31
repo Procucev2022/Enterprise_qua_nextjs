@@ -402,8 +402,8 @@ describe('Vendor RFQ Details page', () => {
     expect(screen.queryByText('My Vendor Co')).not.toBeInTheDocument();
   });
 
-  test('masks buyer name and email as Protected pre-award in mode_2/mode_3 even on Bid Submitted', async () => {
-    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  test('reveals buyer name, email, and phone for 50h after submission in mode_2/mode_3, then masks as Protected after 50h', async () => {
+    const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     mockedFetchRFQById.mockResolvedValueOnce({
       success: true,
       rfq: {
@@ -412,12 +412,46 @@ describe('Vendor RFQ Details page', () => {
         buyerCompany: 'Secret Buyer Ltd',
         buyerAccountName: 'Secret Buyer Ltd',
         buyerEmail: 'secret@buyer.com',
+        buyerPhone: '+91 93818 77013',
         quotes: [
           {
             vendorId: 'v-me',
             vendorName: 'My Vendor Co',
             submittedByEmail: 'me@vendor.com',
-            submittedAt: twoHoursAgo,
+            submittedAt: tenMinAgo,
+            unitPrice: 22000,
+            totalPrice: 11000000,
+          } as any,
+        ],
+      },
+    });
+
+    const { unmount } = render(<VendorRFQDetailsPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText('Secret Buyer Ltd')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('secret@buyer.com')).toBeInTheDocument();
+    expect(screen.getByText('+91 93818 77013')).toBeInTheDocument();
+    unmount();
+
+    // After 50h 01m, Company Name, Email ID, AND Buyer Phone Number all show Protected
+    const expiredTs = new Date(Date.now() - (50 * 60 + 1) * 60 * 1000).toISOString();
+    mockedFetchRFQById.mockResolvedValueOnce({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        sourcingMode: 'mode_3',
+        buyerCompany: 'Secret Buyer Ltd',
+        buyerAccountName: 'Secret Buyer Ltd',
+        buyerEmail: 'secret@buyer.com',
+        buyerPhone: '+91 93818 77013',
+        quotes: [
+          {
+            vendorId: 'v-me',
+            vendorName: 'My Vendor Co',
+            submittedByEmail: 'me@vendor.com',
+            submittedAt: expiredTs,
             unitPrice: 22000,
             totalPrice: 11000000,
           } as any,
@@ -428,10 +462,11 @@ describe('Vendor RFQ Details page', () => {
     render(<VendorRFQDetailsPage />);
 
     await waitFor(() =>
-      expect(screen.getAllByText('Protected').length).toBeGreaterThanOrEqual(2),
+      expect(screen.getAllByText('Protected').length).toBeGreaterThanOrEqual(3),
     );
     expect(screen.queryByText('Secret Buyer Ltd')).not.toBeInTheDocument();
     expect(screen.queryByText('secret@buyer.com')).not.toBeInTheDocument();
+    expect(screen.queryByText('+91 93818 77013')).not.toBeInTheDocument();
   });
 
   test('reveals buyer name and email in mode_2/mode_3 after formal award to the vendor', async () => {
@@ -463,5 +498,76 @@ describe('Vendor RFQ Details page', () => {
       expect(screen.getByText('Awarded Buyer Corp')).toBeInTheDocument(),
     );
     expect(screen.getByText('awarded@buyer.com')).toBeInTheDocument();
+  });
+
+  test('enables quote submission without download for own Mode 3 vendors across assignment, buyerAccountId, and exact company match', async () => {
+    // 1. viewerAssignment.isDirectClient === true
+    mockedFetchRFQById.mockResolvedValueOnce({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        sourcingMode: 'mode_3',
+        viewerAssignment: { hasAssignedVendors: true, isAssigned: true, isDirectClient: true },
+        quotes: [],
+      } as any,
+    });
+    const r1 = render(<VendorRFQDetailsPage />);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Submit Bid|Submit Quote/i })[0]).toBeEnabled());
+    r1.unmount();
+
+    // 2. buyerVendors buyerAccountId exact match (no viewerAssignment)
+    (useApp as jest.Mock).mockReturnValue({
+      showToast: jest.fn(),
+      currentUserSession: { email: 'me@vendor.com' },
+      buyerVendors: [{ email: 'me@vendor.com', buyerAccountId: 'buyer-1' }],
+    });
+    mockedFetchRFQById.mockResolvedValueOnce({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        sourcingMode: 'mode_3',
+        quotes: [],
+      } as any,
+    });
+    const r2 = render(<VendorRFQDetailsPage />);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Submit Bid|Submit Quote/i })[0]).toBeEnabled());
+    r2.unmount();
+
+    // 3. buyerVendors addedByBuyerCompany exact match when buyerAccountId is missing
+    (useApp as jest.Mock).mockReturnValue({
+      showToast: jest.fn(),
+      currentUserSession: { email: 'me@vendor.com' },
+      buyerVendors: [{ email: 'me@vendor.com', addedByBuyerCompany: 'Manav Buyer Enterprise' }],
+    });
+    mockedFetchRFQById.mockResolvedValueOnce({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        sourcingMode: 'mode_3',
+        buyerAccountId: undefined,
+        buyerDetailsHidden: false,
+        quotes: [],
+      } as any,
+    });
+    const r3 = render(<VendorRFQDetailsPage />);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Submit Bid|Submit Quote/i })[0]).toBeEnabled());
+    r3.unmount();
+
+    // 4. Non-own Mode 3 vendor (different buyerAccountId) still requires download
+    (useApp as jest.Mock).mockReturnValue({
+      showToast: jest.fn(),
+      currentUserSession: { email: 'me@vendor.com' },
+      buyerVendors: [{ email: 'me@vendor.com', buyerAccountId: 'other-buyer' }],
+    });
+    mockedFetchRFQById.mockResolvedValueOnce({
+      success: true,
+      rfq: {
+        ...BASE_RFQ,
+        sourcingMode: 'mode_3',
+        quotes: [],
+      } as any,
+    });
+    render(<VendorRFQDetailsPage />);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Submit Bid|Submit Quote/i })[0]).toBeDisabled());
   });
 });

@@ -352,6 +352,82 @@ describe('atomic vendor RFQ unlock persistence', () => {
     expect(vendorRfqUnlockQueries.makeD1UnlockStatements({ ...options, rfqNumber: '' }).params[2]).toBeNull();
   });
 
+  test('exempts buyer-mapped vendors in mode_1/2/3 from charges and ledger rows (PG & D1), while charging mode_0', async () => {
+    // 1. Postgres: buyer-mapped vendor in mode_3 with 0 free credits unlocks at 0 cost with no ledger write
+    const zeroCreditVendor = { ...baseVendor, subscriptionPlan: 'connect', freeQuotationCredits: 0, rfqDownloadsUsed: 24 };
+    const pgClient = configurePostgres([
+      { rows: [{ raw: zeroCreditVendor }] },
+      { rows: [] },
+      { rows: [] },
+      { rows: [{ raw: { ...zeroCreditVendor, unlockedRfqIds: [options.rfqId, options.rfqNumber] } }] },
+      { rows: [{ ...unlockRow, credit_charged: 0, source: 'buyer_mapped' }] },
+    ]);
+    await expect(vendorRfqUnlockQueries.unlockVendorRfqInDB({
+      ...options,
+      isBuyerMapped: true,
+      sourcingMode: 'mode_3',
+    })).resolves.toMatchObject({
+      success: true,
+      creditCharged: 0,
+      source: 'buyer_mapped',
+      transaction: null,
+    });
+    expect(pgClient.query).toHaveBeenCalledTimes(5);
+    expect(pgClient.query.mock.calls.every((c) => !String(c[0]).includes('INSERT INTO vendor_credit_transactions'))).toBe(true);
+
+    // 2. D1: mode_3 buyer-mapped sets $7 = 1, skips ledger row; mode_0 buyer-mapped sets $7 = 0 (charges!)
+    const m3Stmts = vendorRfqUnlockQueries.makeD1UnlockStatements({
+      ...options,
+      isBuyerMapped: true,
+      sourcingMode: 'mode_3',
+    });
+    expect(m3Stmts.params[6]).toBe(1);
+    const m0Stmts = vendorRfqUnlockQueries.makeD1UnlockStatements({
+      ...options,
+      isBuyerMapped: true,
+      sourcingMode: 'mode_0',
+    });
+    expect(m0Stmts.params[6]).toBe(0);
+
+    // 3. D1 unlock execution for buyer-mapped mode_3 vendor succeeds with no ledger row
+    configureD1(d1Results({
+      vendor: zeroCreditVendor,
+      updated: { ...zeroCreditVendor, unlockedRfqIds: [options.rfqId, options.rfqNumber] },
+      insertedUnlock: { ...unlockRow, credit_charged: 0, source: 'buyer_mapped' },
+      insertedLedger: null,
+      finalLedger: null,
+    }));
+    await expect(vendorRfqUnlockQueries.unlockVendorRfqInDB({
+      ...options,
+      isBuyerMapped: true,
+      sourcingMode: 'mode_3',
+    })).resolves.toMatchObject({
+      success: true,
+      creditCharged: 0,
+      source: 'buyer_mapped',
+      transaction: null,
+    });
+
+    // 4. Postgres: mode_0 STILL blocks own buyer-mapped vendor when ledger balance <= 0
+    jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    const exhaustedOwn = { ...baseVendor, subscriptionPlan: 'premium', freeQuotationCredits: 2 };
+    configurePostgres([
+      { rows: [{ raw: exhaustedOwn, ledger_count: 1, ledger_balance: 0 }] },
+      { rows: [] },
+      { rows: [] },
+    ]);
+    await expect(vendorRfqUnlockQueries.unlockVendorRfqInDB({
+      ...options,
+      isBuyerMapped: true,
+      sourcingMode: 'mode_0',
+    })).resolves.toMatchObject({
+      success: false,
+      creditsExhausted: true,
+      freeCreditsRemaining: 0,
+    });
+  });
+
   test('covers D1 fallback rows on exhaustion, update-only raw return, and zero-charge subscribed unlock', async () => {
     const noCredits = { ...baseVendor, freeQuotationCredits: 0 };
     const exhaustedFallback = d1Results({ vendor: noCredits });
