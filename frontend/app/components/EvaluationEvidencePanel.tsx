@@ -280,32 +280,32 @@ export default function EvaluationEvidencePanel({
       }
     >
       {compactSummaryRow ? (
-        <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5 lg:min-h-[32px]">
-          <div className="flex items-center gap-2 flex-wrap lg:flex-nowrap min-w-0">
-            <span className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap">
-              {run.manual_review_required ? (
-                <ShieldAlert size={15} className="text-amber-600 shrink-0" />
-              ) : (
-                <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
-              )}
-              {EVALUATION_UI_LABELS.summaryTitle}
-            </span>
-          </div>
+        <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-4 w-full lg:min-h-[32px]">
+          <div className="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[auto_repeat(4,minmax(0,1fr))] items-center gap-y-2.5 lg:gap-y-0">
+            <div className="flex items-center gap-2 min-w-0 shrink-0 lg:pr-5 sm:col-span-2 lg:col-span-1">
+              <span className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap">
+                {run.manual_review_required ? (
+                  <ShieldAlert size={15} className="text-amber-600 shrink-0" />
+                ) : (
+                  <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
+                )}
+                {EVALUATION_UI_LABELS.summaryTitle}
+              </span>
+            </div>
 
-          <div className="flex flex-wrap lg:flex-nowrap items-center gap-3 lg:divide-x lg:divide-slate-200 dark:lg:divide-gray-800">
-            <div className="lg:pl-3 first:lg:pl-0 whitespace-nowrap">
+            <div className="min-w-0 px-0 lg:px-4 lg:border-l lg:border-slate-200 dark:lg:border-gray-800 whitespace-nowrap">
               <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.verifiedScore}</span>
               <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{overallScoreText}</span>
             </div>
-            <div className="lg:pl-3 whitespace-nowrap">
+            <div className="min-w-0 px-0 lg:px-4 lg:border-l lg:border-slate-200 dark:lg:border-gray-800 whitespace-nowrap">
               <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.indicatorFoundOnly}</span>
               <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{indicatorText}</span>
             </div>
-            <div className="lg:pl-3 whitespace-nowrap">
+            <div className="min-w-0 px-0 lg:px-4 lg:border-l lg:border-slate-200 dark:lg:border-gray-800 whitespace-nowrap">
               <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.evidenceCoverage}</span>
               <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{proofAddedText}</span>
             </div>
-            <div className="lg:pl-3 whitespace-nowrap">
+            <div className="min-w-0 px-0 lg:px-4 lg:border-l lg:border-slate-200 dark:lg:border-gray-800 whitespace-nowrap">
               <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.issuesFound}</span>
               {renderFlagsPills()}
             </div>

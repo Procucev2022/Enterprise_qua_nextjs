@@ -311,7 +311,7 @@ describe('applyVendorBuyerPrivacy', () => {
     const hidden = applyVendorBuyerPrivacy(buildRfq({ broadcasts: [{ id: 'b-legacy', authorName: 'Legacy Buyer' }] }), VIEWER);
     expect(hidden.broadcasts).toEqual([{ id: 'b-legacy', authorName: '' }]);
 
-    // Mode 2 / Mode 3 keep buyer details hidden even after quote submission until formal award.
+    // Mode 2 / Mode 3 reveal buyer details for 50h after quote submission, then re-mask after 50h.
     const mode2Quoted = applyVendorBuyerPrivacy(
       buildRfq({
         sourcingMode: 'mode_2',
@@ -321,9 +321,22 @@ describe('applyVendorBuyerPrivacy', () => {
       }),
       VIEWER
     );
-    expect(mode2Quoted.buyerDetailsHidden).toBe(true);
-    expect(mode2Quoted.buyerEmail).toBe('');
-    expect(mode2Quoted.broadcasts).toEqual([{ id: 'b-buyer', authorRole: 'buyer', authorName: '', message: 'Drawing revision C attached.' }]);
+    expect(mode2Quoted.buyerDetailsHidden).toBe(false);
+    expect(mode2Quoted.buyerEmail).toBe('buyer@buyercorp.test');
+    expect(mode2Quoted.broadcasts).toEqual([{ id: 'b-buyer', authorRole: 'buyer', authorName: 'Rahul Buyer', message: 'Drawing revision C attached.' }]);
+
+    const mode2Expired = applyVendorBuyerPrivacy(
+      buildRfq({
+        sourcingMode: 'mode_2',
+        buyerEmail: 'buyer@buyercorp.test',
+        quotes: [{ id: 'q-own', vendorId: VIEWER.id, status: 'submitted', submittedAt: new Date(Date.now() - (50 * 60 + 1) * 60 * 1000).toISOString(), totalPrice: 5 }],
+        broadcasts: [{ ...BROADCASTS[0] }],
+      }),
+      VIEWER
+    );
+    expect(mode2Expired.buyerDetailsHidden).toBe(true);
+    expect(mode2Expired.buyerEmail).toBe('');
+    expect(mode2Expired.broadcasts).toEqual([{ id: 'b-buyer', authorRole: 'buyer', authorName: '', message: 'Drawing revision C attached.' }]);
   });
 
   test('with no vendor record nothing is the viewer\'s: no quote, buyer detail or other vendor', () => {

@@ -2258,7 +2258,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                 </span>
                 <span
                   data-testid="banner-verified-score"
-                  className={`text-lg font-black mono ${
+                  className={`text-lg font-black mono leading-tight ${
                     verifiedScorePercent >= 80
                       ? 'text-emerald-400'
                       : 'text-amber-400'
@@ -2267,12 +2267,6 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                   {verifiedScorePercent}%
                 </span>
               </div>
-              <span
-                data-testid="banner-self-claim-score"
-                className="text-[11px] text-slate-400 font-medium whitespace-nowrap"
-              >
-                {EVALUATION_UI_LABELS.yourSelection(totalScorePercent)}
-              </span>
             </div>
             {previousSubmission?.submissionDate && (
               <span

@@ -140,11 +140,28 @@ export function isVendorQuoteMatch(
   return false;
 }
 
+export function parseVendorTimestampMs(value: string | number | null | undefined): number {
+  if (value === null || value === undefined || value === '') return 0;
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0;
+  const trimmed = String(value).trim();
+  if (!trimmed) return 0;
+  // Treat bare SQLite/D1 UTC timestamps ("YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss"
+  // with optional fractional seconds and no timezone suffix) explicitly as UTC.
+  const bareUtcMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:\s+UTC)?$/i);
+  if (bareUtcMatch) {
+    const utcMs = Date.parse(`${bareUtcMatch[1]}T${bareUtcMatch[2]}Z`);
+    if (Number.isFinite(utcMs) && utcMs > 0) return utcMs;
+  }
+  const direct = Date.parse(trimmed);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const normalized = Date.parse(trimmed.replace(' ', 'T').replace(/\s+UTC$/i, 'Z'));
+  return Number.isFinite(normalized) && normalized > 0 ? normalized : 0;
+}
+
 export function resolveVendorBuyerVisibility({
   buyerDetailsHidden,
   quotes,
   isDirectBuyer = false,
-  sourcingMode = null,
   isAwarded = false,
   isSubmittedOverride = false,
   submittedAtOverride = null,
@@ -155,12 +172,12 @@ export function resolveVendorBuyerVisibility({
   const submissionTimes = submittedQuotes
     .map((quote) => {
       const ts = quote.submittedAt || quote.createdAt || quote.timestamp;
-      return ts ? new Date(ts).getTime() : 0;
+      return ts ? parseVendorTimestampMs(ts) : 0;
     })
     .filter((t) => Number.isFinite(t) && t > 0);
 
   if (submissionTimes.length === 0 && submittedAtOverride) {
-    const overrideTs = new Date(submittedAtOverride).getTime();
+    const overrideTs = parseVendorTimestampMs(submittedAtOverride);
     if (Number.isFinite(overrideTs) && overrideTs > 0) {
       submissionTimes.push(overrideTs);
     }
@@ -175,12 +192,8 @@ export function resolveVendorBuyerVisibility({
   );
   const isWithin50h = Boolean(isSubmittedQuote && !hasElapsed50h);
 
-  const blindPreAward = isBlindSourcingMode(sourcingMode) && !isAwarded;
-
   let canViewBuyerDetails: boolean;
-  if (blindPreAward) {
-    canViewBuyerDetails = false;
-  } else if (buyerDetailsHidden === true) {
+  if (buyerDetailsHidden === true) {
     canViewBuyerDetails = false;
   } else if (isAwarded) {
     canViewBuyerDetails = true;

@@ -4441,6 +4441,28 @@ async function getBuyerAccountByIdFromDB(id, { fresh = false } = {}) {
   return result.rows[0] ? reconcileBuyerSubscriptionFields(parseRaw(result.rows[0].raw)) : null;
 }
 
+async function getBuyerAccountsByIdsFromDB(ids, { fresh = false } = {}) {
+  if (!pool.hasStorage() || !Array.isArray(ids) || ids.length === 0) return [];
+  const uniqueIds = Array.from(new Set(ids.map((v) => String(v || '').trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const CHUNK_SIZE = 100;
+  const accounts = [];
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ');
+    const result = await pool.query(
+      `SELECT raw FROM buyer_accounts WHERE id IN (${placeholders})`,
+      chunk,
+      { d1: true, useCache: !fresh, tag: 'buyer_accounts', ttlMs: 60000 }
+    );
+    for (const row of result.rows || []) {
+      const parsed = parseRaw(row.raw);
+      if (parsed) accounts.push(reconcileBuyerSubscriptionFields(parsed));
+    }
+  }
+  return accounts;
+}
+
 async function getBuyerAccountSnapshotByIdFromDB(id) {
   if (!pool.hasStorage() || !id) return null;
   const result = await pool.query('SELECT id, raw FROM buyer_accounts WHERE id = $1 LIMIT 1', [id], { d1: true });
@@ -6175,6 +6197,7 @@ module.exports = {
   getBuyerAccountByEmailFromDB,
   getBuyerAccountsByEmailFromDB,
   getBuyerAccountByIdFromDB,
+  getBuyerAccountsByIdsFromDB,
   getBuyerAccountSnapshotByIdFromDB,
   getBuyerAccountSnapshotByEmailFromDB,
   updateBuyerAccountIfUnchangedInDB,

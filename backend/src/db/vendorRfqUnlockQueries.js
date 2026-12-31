@@ -3,6 +3,7 @@ const d1Bridge = require('./d1Bridge');
 const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
 const { VENDOR_FREE_CREDITS_LIMIT, VENDOR_PLAN_RFQ_QUOTA, hasUnlimitedDownloadAccess, clearDummyPanFields } = require('../config/constants');
+const { resolveModeCreditPolicy } = require('./vendorQuoteCreditQueries');
 
 function parseVendorRaw(value) {
   let vendor;
@@ -72,11 +73,22 @@ function includesRfq(vendor, rfqId, rfqNumber) {
   return ids.includes(String(rfqId).toLowerCase()) || (rfqNumber && ids.includes(String(rfqNumber).toLowerCase()));
 }
 
-function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged, effectiveBalance = null }) {
-  const state = vendorCreditState(vendor);
+function appendRfqIds(vendor, rfqId, rfqNumber) {
   const unlockedRfqIds = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
-  if (!unlockedRfqIds.some((id) => String(id).toLowerCase() === String(rfqId).toLowerCase())) unlockedRfqIds.push(String(rfqId));
-  if (rfqNumber && !unlockedRfqIds.some((id) => String(id).toLowerCase() === String(rfqNumber).toLowerCase())) unlockedRfqIds.push(String(rfqNumber));
+  const normId = String(rfqId).toLowerCase();
+  const normNum = rfqNumber ? String(rfqNumber).toLowerCase() : null;
+  if (!unlockedRfqIds.some((id) => String(id).toLowerCase() === normId)) unlockedRfqIds.push(String(rfqId));
+  if (normNum && !unlockedRfqIds.some((id) => String(id).toLowerCase() === normNum)) unlockedRfqIds.push(String(rfqNumber));
+  return unlockedRfqIds;
+}
+
+function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged, effectiveBalance = null, isBuyerMapped = false }) {
+  const state = vendorCreditState(vendor);
+  const unlockedRfqIds = appendRfqIds(vendor, rfqId, rfqNumber);
+  if (isBuyerMapped) {
+    const updatedVendor = { ...vendor, unlockedRfqIds };
+    return { vendor: updatedVendor, state: vendorCreditState(updatedVendor) };
+  }
 
   const shouldIncrementDownloads = Boolean(creditCharged || (!state.unlimited && state.planQuota !== undefined));
   const downloadsUsed = shouldIncrementDownloads ? state.downloadsUsed + 1 : state.downloadsUsed;
@@ -120,8 +132,10 @@ function exhaustedResult(vendor) {
 
 async function unlockVendorRfqInPostgres(options) {
   const {
-    vendorId, rfqId, rfqNumber, unlockId, transactionId, idempotencyKey,
+    vendorId, rfqId, rfqNumber, unlockId, transactionId, idempotencyKey, isBuyerMapped, sourcingMode,
   } = options;
+  const policy = resolveModeCreditPolicy(sourcingMode);
+  const effectiveBuyerMapped = !policy.ignoreBuyerMapping && Boolean(isBuyerMapped);
 
   return pool.withTransaction(async (client) => {
     const vendorResult = await client.query(
@@ -155,9 +169,11 @@ async function unlockVendorRfqInPostgres(options) {
     }
 
     const state = vendorCreditState(vendor);
+    const shouldCharge = effectiveBuyerMapped ? false : state.shouldCharge;
+    const unlockSource = effectiveBuyerMapped ? 'buyer_mapped' : state.source;
     let effectiveCurrentCredits = state.currentCredits;
     let ledgerBalance = null;
-    if (state.shouldCharge) {
+    if (shouldCharge) {
       if (Number(vendorRow.ledger_count || 0) > 0) {
         ledgerBalance = Math.max(0, Number(vendorRow.ledger_balance) || 0);
         effectiveCurrentCredits = ledgerBalance;
@@ -167,12 +183,13 @@ async function unlockVendorRfqInPostgres(options) {
       }
     }
 
-    const creditCharged = state.shouldCharge ? 1 : 0;
+    const creditCharged = shouldCharge ? 1 : 0;
     const { vendor: updatedVendor } = buildUpdatedVendor(vendor, {
       rfqId,
       rfqNumber,
       creditCharged,
       effectiveBalance: ledgerBalance,
+      isBuyerMapped: effectiveBuyerMapped,
     });
     const savedVendorResult = await client.query(
       'UPDATE vendors SET raw = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING raw',
@@ -188,7 +205,7 @@ async function unlockVendorRfqInPostgres(options) {
        VALUES ($1, $2, $3, $4, $5, now(), now())
        ON CONFLICT (vendor_id, rfq_id) DO NOTHING
        RETURNING *`,
-      [unlockId, vendorId, rfqId, creditCharged, state.source]
+      [unlockId, vendorId, rfqId, creditCharged, unlockSource]
     );
     if (!savedUnlockResult.rows?.[0]) {
       throw new Error('Vendor RFQ unlock was not recorded after the balance update.');
@@ -196,7 +213,7 @@ async function unlockVendorRfqInPostgres(options) {
 
     let transaction = null;
     const persistedState = vendorCreditState(persistedVendor);
-    const shouldRecordLedger = Boolean(creditCharged || (!persistedState.unlimited && persistedState.planQuota !== undefined));
+    const shouldRecordLedger = !effectiveBuyerMapped && Boolean(creditCharged || (!persistedState.unlimited && persistedState.planQuota !== undefined));
     if (shouldRecordLedger) {
       const ledgerBalanceAfter = persistedState.remaining;
       const shouldSeedInitial = Boolean(creditCharged && Number(vendorRow.ledger_count || 0) === 0);
@@ -263,10 +280,10 @@ const D1_EFFECTIVE_BALANCE = `(CASE
     THEN MAX(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $1), 0))
   ELSE ${D1_BALANCE}
 END)`;
-const D1_CHARGE = `(CASE WHEN ${D1_SUBSCRIBED} THEN 0 ELSE 1 END)`;
-const D1_SOURCE = `(CASE WHEN ${D1_UNLIMITED} THEN 'unlimited_entitlement' WHEN ${D1_SUBSCRIBED} THEN 'subscription' ELSE 'free_credit' END)`;
-const D1_HAS_PLAN_QUOTA = `(lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) IN ('connect', 'select') AND NOT ${D1_UNLIMITED})`;
-const D1_SHOULD_LOG_LEDGER = `(${D1_SOURCE} = 'free_credit' OR ${D1_HAS_PLAN_QUOTA})`;
+const D1_CHARGE = `(CASE WHEN $7 = 1 OR ${D1_SUBSCRIBED} THEN 0 ELSE 1 END)`;
+const D1_SOURCE = `(CASE WHEN $7 = 1 THEN 'buyer_mapped' WHEN ${D1_UNLIMITED} THEN 'unlimited_entitlement' WHEN ${D1_SUBSCRIBED} THEN 'subscription' ELSE 'free_credit' END)`;
+const D1_HAS_PLAN_QUOTA = `($7 = 0 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) IN ('connect', 'select') AND NOT ${D1_UNLIMITED})`;
+const D1_SHOULD_LOG_LEDGER = `($7 = 0 AND (${D1_SOURCE} = 'free_credit' OR ${D1_HAS_PLAN_QUOTA}))`;
 const D1_LEDGER_BALANCE_AFTER = `(CASE
   WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select'
     THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.select} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
@@ -276,8 +293,10 @@ const D1_LEDGER_BALANCE_AFTER = `(CASE
 END)`;
 
 function makeD1UnlockStatements(options) {
-  const { vendorId, rfqId, rfqNumber, unlockId, transactionId, idempotencyKey } = options;
-  const params = [vendorId, rfqId, rfqNumber || null, unlockId, transactionId, idempotencyKey];
+  const { vendorId, rfqId, rfqNumber, unlockId, transactionId, idempotencyKey, isBuyerMapped, sourcingMode } = options;
+  const policy = resolveModeCreditPolicy(sourcingMode);
+  const effectiveBuyerMappedFlag = !policy.ignoreBuyerMapping && isBuyerMapped ? 1 : 0;
+  const params = [vendorId, rfqId, rfqNumber || null, unlockId, transactionId, idempotencyKey, effectiveBuyerMappedFlag];
   return {
     params,
     statements: [
@@ -399,8 +418,9 @@ async function unlockVendorRfqInD1(options, binding) {
   const vendor = parseVendorRaw(finalVendorRow?.raw || updatedRow.raw);
   const ledger = results[8]?.rows?.[0] || results[5]?.rows?.[0] || null;
   const creditCharged = Number(unlock.credit_charged) || 0;
+  const unlockSource = unlock.source || null;
   const finalState = vendorCreditState(vendor);
-  const shouldHaveLedger = Boolean(creditCharged || (!finalState.unlimited && finalState.planQuota !== undefined));
+  const shouldHaveLedger = unlockSource !== 'buyer_mapped' && Boolean(creditCharged || (!finalState.unlimited && finalState.planQuota !== undefined));
   if (shouldHaveLedger && !ledger) throw new Error('D1 vendor credit ledger was not recorded after the balance update.');
   return makeResult({ vendor, unlock, transaction: ledger, creditCharged });
 }

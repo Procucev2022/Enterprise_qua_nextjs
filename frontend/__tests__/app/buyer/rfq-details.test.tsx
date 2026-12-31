@@ -4630,8 +4630,8 @@ function makeInquiry(overrides: any = {}): any {
 
       expect(screen.getByText(DETAILS.buyerCompanyLabel)).toBeInTheDocument();
       expect(screen.getByText(DETAILS.buyerEmailLabel)).toBeInTheDocument();
-      expect(screen.getAllByText('Protected')).toHaveLength(2);
-      expect(screen.queryByText(DETAILS.buyerPhoneLabel)).not.toBeInTheDocument();
+      expect(screen.getByText(DETAILS.buyerPhoneLabel)).toBeInTheDocument();
+      expect(screen.getAllByText('Protected')).toHaveLength(3);
     });
 
     it('renders Vendor Email and Vendor Phone columns after Vendor and before Unit Price in unsealed Vendor Quotations table', () => {

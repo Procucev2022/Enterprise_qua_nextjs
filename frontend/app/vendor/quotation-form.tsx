@@ -782,8 +782,10 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
     const mode = String(rfq?.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
+    const isMode3 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_3;
 
-    if (isMode2 && (isMode2ProcucevAssignment(rfq) || isMode2ProcucevAssignment(rfqRecord))) {
+    const assignment = rfqRecord?.viewerAssignment || rfq?.viewerAssignment;
+    if ((isMode2 || isMode3) && (isMode2ProcucevAssignment(rfq) || isMode2ProcucevAssignment(rfqRecord) || (assignment as { isDirectClient?: boolean } | undefined)?.isDirectClient === false)) {
       return false;
     }
 
@@ -799,8 +801,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
     // A vendor's copy of an RFQ lists only its own invite entry, so the server's verdict decides.
     // The list search below is for an RFQ without one.
-    const assignment = rfqRecord?.viewerAssignment || rfq?.viewerAssignment;
-    if (assignment?.hasAssignedVendors) return assignment.isAssigned;
+    if (assignment?.hasAssignedVendors) {
+      return Boolean(assignment.isAssigned && (assignment as { isDirectClient?: boolean }).isDirectClient !== false);
+    }
     const assignedList = assignment ? undefined : (rfqRecord?.assignedVendors || (rfq as { assignedVendors?: unknown[] })?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors);
     if (Array.isArray(assignedList) && assignedList.length > 0) {
       // Check if the vendor was explicitly invited/assigned by the buyer
@@ -819,13 +822,6 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       return isExplicitlyAssigned;
     }
 
-    if (
-      mode === 'mode_3' ||
-      mode === 'v3' ||
-      mode === 'version_3'
-    ) {
-      return false;
-    }
     const buyerName = rfq?.buyer || rfqRecord?.buyerAccountName || (rfqRecord as { buyerCompany?: string })?.buyerCompany;
     const buyerAccountId = (rfq as { buyerAccountId?: string })?.buyerAccountId || rfqRecord?.buyerAccountId;
     if (myAddedByBuyerCompany && buyerName === myAddedByBuyerCompany) return true;
@@ -860,6 +856,10 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     vendorSubscription === 'connect' || vendorSubscription === 'select' || vendorSubscription === 'unlimited';
   const isRfqLockedForVendor = (rfqNumber: string) => {
     const norm = String(rfqNumber || '').toLowerCase().trim();
+    const rfq = vendorOpportunities.find((o) => o.rfqNumber === rfqNumber);
+    const rfqRecord = rfqs.find((r) => r.rfqNumber === rfqNumber);
+    const mode = String(rfq?.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     const isAlreadyUnlocked =
       (vendorUnlockedRfqIds || []).some((id) => String(id).toLowerCase().trim() === norm) ||
       locallyUnlockedRfqIds.some((id) => String(id).toLowerCase().trim() === norm);
@@ -867,7 +867,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     return (
       !isPaidOrUnlimitedVendor &&
       vendorFreeCreditsRemaining === 0 &&
-      !isOwnBuyerRfq(rfqNumber) &&
+      (isV0 || !isOwnBuyerRfq(rfqNumber)) &&
       !isAlreadyUnlocked &&
       !isAlreadySubmitted
     );
@@ -1827,12 +1827,10 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     const rfqRecord = rfqs.find((r) => r.rfqNumber === rfqNumber);
     const mode = String(rfq?.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
-    const isV3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
-    const isPublic = Boolean((rfq as any)?.isPublic || (rfqRecord as any)?.isPublic);
-    const isPublicMode = isV0 || isV3 || isPublic;
 
-    // Public RFQs are NEVER automatically unlocked - they require download
-    if (!isPublicMode && isOwnBuyerRfq(rfqNumber)) return true;
+    // Mode 0 RFQs always require download/credit even for own vendors.
+    // Own buyer-uploaded vendors in Mode 1/2/3 are always unlocked at 0 credits.
+    if (!isV0 && isOwnBuyerRfq(rfqNumber)) return true;
 
     const norm = String(rfqNumber).toLowerCase();
     return (
@@ -1851,8 +1849,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     downloadingRfqRef.current.add(rfqKey);
     try {
       const oppMode = String(opp.sourcingMode || '').toLowerCase().trim();
-      const isOppPublic = oppMode === 'mode_0' || oppMode === 'v0' || oppMode === 'version_0' || oppMode === 'mode_3' || oppMode === 'v3' || oppMode === 'version_3' || Boolean((opp as any)?.isPublic);
-      const isDirect = !isOppPublic && isOwnBuyerRfq(opp.rfqNumber);
+      const isV0 = oppMode === 'mode_0' || oppMode === 'v0' || oppMode === 'version_0';
+      const isDirect = !isV0 && isOwnBuyerRfq(opp.rfqNumber);
       const wasUnlocked = isRfqUnlocked(opp.rfqNumber);
 
       const res = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}/email-preview`, {
@@ -2399,7 +2397,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                       explicitBuyerHidden === true || buyerVisibility.hasElapsed50h || buyerVisibility.isBuyerHidden;
                     const canViewBuyerDetails = buyerVisibility.canViewBuyerDetails;
 
-                    const buyerCompanyName = (rfqRecord as any)?.buyerCompany || (rfqRecord as any)?.buyerAccountName || opp.buyer || parentCompany || 'Inviting Buyer';
+                    const buyerCompanyName = (rfqRecord as any)?.buyerCompany || (rfqRecord as any)?.buyerAccountName || (opp.buyer && opp.buyer !== 'Procucev' ? opp.buyer : '') || opp.buyer || parentCompany || 'Inviting Buyer';
                     const buyerCompanyLogo = (rfqRecord as any)?.buyerLogo || (rfqRecord as any)?.buyerCompanyLogo || null;
                     const isConcluded = opp.status === 'Closed' || opp.status === 'Expired' || quote?.status === 'PO Generated' || (rfqRecord as any)?.poFinalised;
                     const isUnlocked = isRfqUnlocked(opp.rfqNumber);
@@ -2681,30 +2679,28 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 const quotedCount = completeness.quotedLineItemCount;
                                 const totalCount = completeness.totalLineItemCount;
                                 return (
-                                  <div className="flex flex-col items-end gap-1">
-                                    <div className="flex items-center gap-1">
-                                      {isPartial ? (
-                                        <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
-                                          Partial Quote ({quotedCount}/{totalCount} quoted) — Did not submit all line items
-                                        </span>
-                                      ) : (
-                                        <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-250">
-                                          {totalCount > 0 ? `All ${quotedCount}/${totalCount} line items quoted` : 'Quote Submitted'}
-                                        </span>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() => openBidForm(opp)}
-                                        className={`btn btn-primary ${isPartial ? 'bg-amber-600 hover:bg-amber-700' : 'bg-indigo-600 hover:bg-indigo-700'} text-white text-xs font-bold py-1 px-2.5 rounded-xl inline-flex items-center gap-1.5 shadow-sm`}
-                                        title={isPartial ? 'Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking' : 'Edit and resubmit your quotation'}
-                                        aria-label={isPartial ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation'}
-                                      >
-                                        <RefreshCw size={11} />
-                                        <span>{isPartial ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation'}</span>
-                                      </button>
-                                    </div>
+                                  <div className="flex flex-col items-stretch sm:items-center gap-1 whitespace-nowrap">
+                                    {isPartial ? (
+                                      <span className="px-2 py-0.5 rounded text-[10px] leading-tight font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-center">
+                                        Partial Quote ({quotedCount}/{totalCount} quoted) — Did not submit all line items
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded text-[10px] leading-tight font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-250 text-center">
+                                        {totalCount > 0 ? `All ${quotedCount}/${totalCount} line items quoted` : 'Quote Submitted'}
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openBidForm(opp)}
+                                      className={`btn btn-primary ${isPartial ? 'bg-amber-600 hover:bg-amber-700' : 'bg-indigo-600 hover:bg-indigo-700'} text-white text-xs font-bold py-1 px-2.5 rounded-xl inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap`}
+                                      title={isPartial ? 'Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking' : 'Edit and resubmit your quotation'}
+                                      aria-label={isPartial ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation'}
+                                    >
+                                      <RefreshCw size={11} />
+                                      <span>{isPartial ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation'}</span>
+                                    </button>
                                     {isPartial && (
-                                      <span className="text-[9px] text-amber-700 dark:text-amber-400">
+                                      <span className="text-[9px] text-amber-700 dark:text-amber-400 text-center">
                                         Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking.
                                       </span>
                                     )}
@@ -3368,7 +3364,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                         });
                                       }}
                                       disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                      placeholder={isQuotedRow ? '0–99.99' : ''}
+                                      placeholder={isQuotedRow ? '18' : ''}
                                       className={`w-[80px] px-2 py-1.5 rounded-lg border ${
                                         isGstError ? 'border-rose-500 dark:border-rose-500 ring-1 ring-rose-400/40' : 'border-slate-200 dark:border-gray-800'
                                       } text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
@@ -3506,6 +3502,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                   <tr className="border-t-2 border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950/60">
                                     <td colSpan={summaryColSpan} className="px-2.5 py-2 text-right font-bold text-slate-700 dark:text-gray-300">
                                       Total:
+                                      {totalGst === 0 && lineItems.some((li) => String(bidLineItemGst[li.id] || '').trim() === '' && String(bidLineItemPrices[li.id] || '').trim() !== '') && (
+                                        <span className="ml-1 text-[10px] font-medium text-slate-400">(Excl. GST)</span>
+                                      )}
                                     </td>
                                     <td className="px-2.5 py-2 text-right mono font-black text-slate-900 dark:text-white whitespace-nowrap">
                                       {formatCurrencyValue(grandTotal, biddingOn.currency, { maximumFractionDigits: 2 })}
@@ -3613,7 +3612,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                               applyBoundedPercentInput(e.clipboardData.getData('text'), setBidGstPercent);
                             }}
                             disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                            placeholder="0–99.99"
+                            placeholder="18"
                             className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                           />
                         </div>
