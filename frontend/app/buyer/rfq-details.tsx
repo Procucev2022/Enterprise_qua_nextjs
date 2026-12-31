@@ -42,6 +42,7 @@ import InviteVendorsModal from '@/app/category-manager/InviteVendorsModal';
 import { getMinorCategories, hasMajorCategory } from '@/lib/categoryTaxonomy';
 import { isBuyerUploaded, isProcucevVendor } from './vendor-summary';
 import { downloadBidComparisonExcel, downloadFullQuotesExcel, downloadSingleVendorQuoteExcel } from '@/lib/bidComparisonExport';
+import { computeQuoteCompleteness } from '@/lib/partialQuoteHelper';
 import type {
   AttachmentPreviewState,
   ExtractedEntity,
@@ -2180,10 +2181,10 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                       ? 'Update or resubmit quotation'
                       : 'Submit quotation for this RFQ'
                   }
-                  aria-label={quotes.length > 0 ? 'Resubmit Bid' : 'Submit Quote'}
+                  aria-label={quotes.length > 0 ? (computeQuoteCompleteness(quotes[0], activeRfq).isPartialQuote ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation') : 'Submit Quote'}
                 >
                   <Send size={13} />
-                  <span>{quotes.length > 0 ? 'Resubmit Bid' : 'Submit Quote'}</span>
+                  <span>{quotes.length > 0 ? (computeQuoteCompleteness(quotes[0], activeRfq).isPartialQuote ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation') : 'Submit Quote'}</span>
                 </button>
               </>
             )}
@@ -3373,17 +3374,27 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                     const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                     const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
                     const isExpanded = expandedQuoteIds.has(quote.vendorId);
+                    const qCompleteness = computeQuoteCompleteness(quote, activeRfq);
 
                     return (
                       <React.Fragment key={quote.vendorId}>
                         <tr
                           className={`border-t border-slate-100 dark:border-gray-800/70 ${
-                            index % 2 === 1 ? 'bg-slate-50/50 dark:bg-gray-950/30' : ''
+                            qCompleteness.isPartialQuote
+                              ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                              : index % 2 === 1
+                              ? 'bg-slate-50/50 dark:bg-gray-950/30'
+                              : ''
                           }`}
                         >
                           <td className="px-4 py-2.5">
                             <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
                               <span>{quote.vendorName}</span>
+                              {qCompleteness.isPartialQuote && qCompleteness.warningLabel && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                                  {qCompleteness.warningLabel}
+                                </span>
+                              )}
                               {hasLineItems && (
                                 <button
                                   type="button"
@@ -3484,10 +3495,10 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                                             {li.quantity.toLocaleString('en-IN')} {li.unit || ''}
                                           </td>
                                           <td className="py-1.5 px-2.5 text-right text-slate-800 dark:text-gray-200 mono font-medium">
-                                            {formatCurrency(li.unitPrice, activeRfq.currency)}
+                                            {li.unitPrice !== null && li.isQuoted !== false ? formatCurrency(li.unitPrice, activeRfq.currency) : 'NA'}
                                           </td>
                                           <td className="py-1.5 px-2.5 text-right text-slate-900 dark:text-white mono font-bold">
-                                            {formatCurrency(li.totalPrice, activeRfq.currency)}
+                                            {li.totalPrice !== null && li.isQuoted !== false ? formatCurrency(li.totalPrice, activeRfq.currency) : 'NA'}
                                           </td>
                                         </tr>
                                       ))}
@@ -3514,11 +3525,17 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                 const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
                 const isExpanded = expandedQuoteIds.has(quote.vendorId);
+                const qCompleteness = computeQuoteCompleteness(quote, activeRfq);
 
                 return (
-                  <div key={quote.vendorId} className="p-4 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                  <div key={quote.vendorId} className={`p-4 space-y-2.5 ${qCompleteness.isPartialQuote ? 'bg-amber-50/40 dark:bg-amber-950/15' : ''}`}>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">{quote.vendorName}</span>
+                      {qCompleteness.isPartialQuote && qCompleteness.warningLabel && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                          {qCompleteness.warningLabel}
+                        </span>
+                      )}
                       {!isBuyerMode0 && (
                         <span className="mono font-bold text-emerald-700 dark:text-emerald-400 text-xs shrink-0">
                           {displayScore}% {DETAILS.colMatchScore}
@@ -3587,11 +3604,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                                 <div className="truncate">
                                   <div className="font-semibold text-slate-800 dark:text-gray-200 truncate">{li.itemName}</div>
                                   <div className="text-slate-500 dark:text-gray-400 mono">
-                                    {li.quantity.toLocaleString('en-IN')} {li.unit || ''} × {formatCurrency(li.unitPrice, activeRfq.currency)}
+                                    {li.quantity.toLocaleString('en-IN')} {li.unit || ''} × {li.unitPrice !== null && li.isQuoted !== false ? formatCurrency(li.unitPrice, activeRfq.currency) : 'NA'}
                                   </div>
                                 </div>
                                 <div className="font-bold text-slate-900 dark:text-white mono shrink-0">
-                                  {formatCurrency(li.totalPrice, activeRfq.currency)}
+                                  {li.totalPrice !== null && li.isQuoted !== false ? formatCurrency(li.totalPrice, activeRfq.currency) : 'NA'}
                                 </div>
                               </div>
                             ))}
@@ -4524,25 +4541,38 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           <Panel
             title="Your Submitted Quotation"
             toolbar={
-              <div className="flex items-center gap-2">
-                <span className="badge badge-emerald">Quote Submitted</span>
-                {activeRfq.status !== 'Closed' && activeRfq.status !== 'Expired' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (router) {
-                        router.push(`/vendor/quotation-form?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`);
-                      } else {
-                        window.location.href = `/vendor/quotation-form?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
-                      }
-                    }}
-                    className="btn btn-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center gap-1 rounded-lg px-2.5 py-1 cursor-pointer border-none"
-                    title="Update or resubmit quotation"
-                  >
-                    <Send size={11} />
-                    <span>Resubmit Bid</span>
-                  </button>
-                )}
+              <div className="flex items-center gap-2 flex-wrap">
+                {(() => {
+                  const vendorQComp = computeQuoteCompleteness(myQuote, activeRfq);
+                  return (
+                    <>
+                      {vendorQComp.isPartialQuote ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                          Partial Quote ({vendorQComp.quotedLineItemCount}/{vendorQComp.totalLineItemCount} quoted) — Did not submit all line items
+                        </span>
+                      ) : (
+                        <span className="badge badge-emerald">Quote Submitted</span>
+                      )}
+                      {activeRfq.status !== 'Closed' && activeRfq.status !== 'Expired' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (router) {
+                              router.push(`/vendor/quotation-form?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`);
+                            } else {
+                              window.location.href = `/vendor/quotation-form?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
+                            }
+                          }}
+                          className={`btn btn-xs ${vendorQComp.isPartialQuote ? 'bg-amber-600 hover:bg-amber-700' : 'bg-indigo-600 hover:bg-indigo-700'} text-white font-bold inline-flex items-center gap-1 rounded-lg px-2.5 py-1 cursor-pointer border-none`}
+                          title={vendorQComp.isPartialQuote ? 'Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking' : 'Update or resubmit quotation'}
+                        >
+                          <Send size={11} />
+                          <span>{vendorQComp.isPartialQuote ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation'}</span>
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             }
           >

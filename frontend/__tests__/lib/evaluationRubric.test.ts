@@ -178,13 +178,13 @@ describe('evaluationRubric', () => {
 
     // M3 & M4 (5.00p) — formatted through shared helper
     expect(formatComplianceOptionLabel('ISO Certification Verified Upload (5 pts)', 5, 5)).toBe('ISO Certification Verified Upload (5.00 pts)');
-    expect(formatComplianceOptionLabel('> 0.1% (1 pt)', 1, 5)).toBe('> 0.1% (1.00 pts)');
+    expect(formatComplianceOptionLabel('> 0.1% (1 pt)', 1, 5)).toBe('> 0.1% (1.00 pt)');
     expect(formatComplianceOptionLabel('60% - 85% capacity utilization (5 pts - Optimal)', 5, 5)).toBe('60% - 85% capacity utilization (5.00 pts - Optimal)');
 
     // M5 & M6 (2.50p) — updated INR turnover tiers
     expect(formatComplianceOptionLabel('More than ₹5 Cr (5 pts)', 5, 2.5)).toBe('More than ₹5 Cr (2.50 pts)');
     expect(formatComplianceOptionLabel('₹1 Cr to ₹5 Cr (3 pts)', 3, 2.5)).toBe('₹1 Cr to ₹5 Cr (1.50 pts)');
-    expect(formatComplianceOptionLabel('Current ratio < 1.5 (2 pts)', 2, 2.5)).toBe('Current ratio < 1.5 (1.00 pts)');
+    expect(formatComplianceOptionLabel('Current ratio < 1.5 (2 pts)', 2, 2.5)).toBe('Current ratio < 1.5 (1.00 pt)');
     expect(formatComplianceOptionLabel('Sample 1 pt tier (1 pt)', 1, 2.5)).toBe('Sample 1 pt tier (0.50 pts)');
     expect(formatComplianceOptionLabel('Less than ₹1 Cr (0 pts)', 0, 2.5)).toBe('Less than ₹1 Cr (0 pts)');
     expect(formatComplianceOptionLabel('Investment Grade (AAA/A/BBB) (5 pts)', 5, 2.5)).toBe('Investment Grade (AAA/A/BBB) (2.50 pts)');
@@ -269,5 +269,124 @@ describe('evaluationRubric', () => {
     expect(readManualReviewAttempts('v-arr')).toEqual({});
     window.localStorage.setItem(buildManualReviewAttemptsStorageKey('v-mix'), JSON.stringify({ 'M1-Q1': 2.9, 'M2-Q1': 0, 'M3-Q1': 'bad' }));
     expect(readManualReviewAttempts('v-mix')).toEqual({ 'M1-Q1': 2 });
+  });
+
+  it('computes dropdown labels, module/overall summaries, N/A reduction, and rawMax dynamically without hardcoded weights', () => {
+    const rubric = require('@/lib/evaluationRubric');
+    // Changing weights away from 5.00 updates M3/M4 and M1 dropdown labels dynamically (handles 1 pt vs pts)
+    expect(rubric.formatComplianceOptionLabel('ISO Certification Verified Upload (5 pts)', 5, 4)).toBe(
+      'ISO Certification Verified Upload (4.00 pts)'
+    );
+    expect(rubric.formatComplianceOptionLabel('Yes (Fixed 12 Months - 5 pts)', 5, 8)).toBe(
+      'Yes (Fixed 12 Months - 8.00 pts)'
+    );
+    expect(rubric.formatComplianceOptionLabel('Below 50% Advance Payment (1 pt)', 1, 5)).toBe(
+      'Below 50% Advance Payment (1.00 pt)'
+    );
+    expect(rubric.formatComplianceOptionLabel('No (Variable Pricing - 1 pt)', 1, 6)).toBe(
+      'No (Variable Pricing - 1.20 pts)'
+    );
+    expect(rubric.formatComplianceOptionLabel('Non-Compliant (0 pts)', 0, 8)).toBe(
+      'Non-Compliant (0 pts)'
+    );
+
+    // Dynamic rawMax (e.g. 10-point scale)
+    expect(rubric.getCriterionRawMax([{ value: 10 }, { value: 5 }, { value: 0 }])).toBe(10);
+    expect(rubric.getCriterionRawMax(10)).toBe(10);
+    expect(rubric.getCriterionRawMax([])).toBe(5);
+    expect(rubric.computeWeightedPoints(5, 8, 10)).toBe(4);
+    expect(rubric.computeWeightedPoints(null, 8, 10)).toBe(0);
+    expect(rubric.formatWeightedPointsLabel(1, 5, 5)).toBe('1.00 pt');
+
+    // Fixed per-question weights with N/A denominator reduction
+    const modWithNA = rubric.computeModuleScoreSummary([
+      { maxWeight: 8, earnedWeighted: 0, selectedWeighted: 0, isNotApplicable: true },
+      { maxWeight: 4, earnedWeighted: 4, selectedWeighted: 4, isVerified: true, isAttached: true },
+      { maxWeight: 4, earnedWeighted: 2, selectedWeighted: 4, isVerified: true, isAttached: true },
+    ]);
+    expect(modWithNA).toMatchObject({ totalMax: 16, applicableMax: 8, earned: 6, selected: 8, pct: 75, selectedPct: 100, applicableCount: 2, totalCount: 3 });
+
+    // M1 (25): 1 N/A -> max 18.75; 5/5, 3/5, 0/5 -> 10 / 18.75 (53.33%)
+    const m1OneNa = rubric.computeModuleScoreSummary([
+      { maxWeight: 6.25, earnedWeighted: 0, selectedWeighted: 0, isNotApplicable: true },
+      { maxWeight: 6.25, earnedWeighted: 6.25, selectedWeighted: 6.25 },
+      { maxWeight: 6.25, earnedWeighted: 3.75, selectedWeighted: 3.75 },
+      { maxWeight: 6.25, earnedWeighted: 0, selectedWeighted: 0 },
+    ]);
+    expect(m1OneNa).toMatchObject({ totalMax: 25, applicableMax: 18.75, earned: 10, pct: 53.33, applicableCount: 3 });
+
+    // M1 (25): 2 N/A -> max 12.5; one full = 6.25 / 12.5 (50%)
+    const m1TwoNa = rubric.computeModuleScoreSummary([
+      { maxWeight: 6.25, earnedWeighted: 0, selectedWeighted: 0, isNotApplicable: true },
+      { maxWeight: 6.25, earnedWeighted: 0, selectedWeighted: 0, isNotApplicable: true },
+      { maxWeight: 6.25, earnedWeighted: 6.25, selectedWeighted: 6.25 },
+      { maxWeight: 6.25, earnedWeighted: 0, selectedWeighted: 0 },
+    ]);
+    expect(m1TwoNa).toMatchObject({ totalMax: 25, applicableMax: 12.5, earned: 6.25, pct: 50, applicableCount: 2 });
+
+    // M2 (15): 1 N/A -> max 11.25 (NOT 11.3); 3 full -> 11.25 / 11.25 (100%)
+    const m2OneNa = rubric.computeModuleScoreSummary([
+      { maxWeight: 3.75, earnedWeighted: 0, selectedWeighted: 0, isNotApplicable: true },
+      { maxWeight: 3.75, earnedWeighted: 3.75, selectedWeighted: 3.75 },
+      { maxWeight: 3.75, earnedWeighted: 3.75, selectedWeighted: 3.75 },
+      { maxWeight: 3.75, earnedWeighted: 3.75, selectedWeighted: 3.75 },
+    ]);
+    expect(m2OneNa).toMatchObject({ totalMax: 15, applicableMax: 11.25, earned: 11.25, pct: 100, applicableCount: 3 });
+
+    const allNA = rubric.computeModuleScoreSummary([
+      { maxWeight: 8, earnedWeighted: 0, selectedWeighted: 0, isNotApplicable: true },
+    ]);
+    expect(allNA.pct).toBeNull();
+    expect(allNA.selectedPct).toBeNull();
+    expect(allNA.applicableMax).toBe(0);
+
+    // Format points helpers keep 2 decimals for fractional values (11.25 stays 11.25)
+    expect(rubric.formatPointsValue(11.25)).toBe('11.25');
+    expect(rubric.formatCompactPoints(11.25)).toBe('11.25');
+    expect(rubric.formatCompactPoints(25)).toBe('25');
+    expect(rubric.formatPointsValue(0)).toBe('0');
+    expect(rubric.isNotApplicableSelection('NA')).toBe(true);
+    expect(rubric.isNotApplicableSelection(0)).toBe(false);
+    expect(rubric.NOT_APPLICABLE_TOOLTIP).toBe('Excluded from section & overall total (0 pts).');
+
+    // Overall summary proofAdded never hardcodes /24; M2-Q1 N/A -> applicable max 96.25, 11.25 / 96.25 = 11.69%
+    const overall = rubric.computeOverallScoreSummary([
+      { maxWeight: 3.75, earnedWeighted: 0, selectedWeighted: 0, isNotApplicable: true },
+      { maxWeight: 11.25, earnedWeighted: 11.25, selectedWeighted: 11.25, isVerified: true, isAttached: true },
+      { maxWeight: 85, earnedWeighted: 0, selectedWeighted: 0, isVerified: false, isAttached: false },
+    ]);
+    expect(overall.applicableMax).toBe(96.25);
+    expect(overall.proofAdded).toBe('1/2');
+    expect(overall.pct).toBe(11.69);
+
+    // Custom rawMax propagates through cap, mismatch label, and verified match badge
+    const capCustom = rubric.computeCappedCriterionScore({
+      evidenceRawScore: 10,
+      maxWeight: 8,
+      rawMax: 10,
+      selfClaimedScore: 5,
+    });
+    expect(capCustom.isCapped).toBe(true);
+    expect(capCustom.effectiveWeightedScore).toBe(4);
+    expect(rubric.formatEvidenceMismatchLabel({ selfClaimedScore: 5, rawScore: 10, rawMax: 10, maxWeight: 0 })).toContain('5/10');
+    expect(rubric.formatVerifiedMatchBadge({ weightedScore: 4, maxWeight: 8, rawMax: 10, rawScore: 5 }).tooltip).toContain('5/10');
+  });
+
+  it('resolveAttachmentAuditState resolves Verified, Rejected, and Pending Review consistently across review and explicit fields', () => {
+    const { resolveAttachmentAuditState, EVALUATION_REVIEW_UPDATED_EVENT } = require('@/lib/evaluationRubric');
+    expect(EVALUATION_REVIEW_UPDATED_EVENT).toBe('procucev:evaluation-review-updated');
+    expect(resolveAttachmentAuditState({ attachmentVerified: false, attachmentStatus: 'Pending Review' }, { remark_status: 'APPROVED' })).toEqual({
+      status: 'Verified',
+      verified: true,
+    });
+    expect(resolveAttachmentAuditState({ attachmentVerified: true, attachmentStatus: 'Verified' }, { remark_status: 'REJECTED' })).toEqual({
+      status: 'Rejected',
+      verified: false,
+    });
+    expect(resolveAttachmentAuditState({ attachmentVerified: true })).toEqual({ status: 'Verified', verified: true });
+    expect(resolveAttachmentAuditState({ attachmentStatus: 'Verified' })).toEqual({ status: 'Verified', verified: true });
+    expect(resolveAttachmentAuditState({ attachmentStatus: 'Rejected' })).toEqual({ status: 'Rejected', verified: false });
+    expect(resolveAttachmentAuditState({ attachmentStatus: 'Pending Review' })).toEqual({ status: 'Pending Review', verified: false });
+    expect(resolveAttachmentAuditState(null, null)).toEqual({ status: 'Pending Review', verified: false });
   });
 });

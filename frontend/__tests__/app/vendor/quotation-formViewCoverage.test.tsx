@@ -1085,20 +1085,24 @@ describe('bid form', () => {
     const pumpRow = asElement(pumpRate.closest('tr'), 'Pump rate row');
     const plateRow = asElement(plateRate.closest('tr'), 'Plate rate row');
     const totalRow = asElement(screen.getByText('Total:').closest('tr'), 'Total row');
-    expect(pumpRate).toHaveValue(null);
+    expect(pumpRate).toHaveValue('');
     expect(within(totalRow).getByText('₹0')).toBeInTheDocument();
 
     fireEvent.change(pumpRate, { target: { value: '1250' } });
+    // Quoted row shows — in TOTAL AMOUNT until GST (0–99.99) is entered
+    expect(within(pumpRow).getAllByText(EM_DASH).length).toBeGreaterThanOrEqual(1);
+    fireEvent.change(screen.getByLabelText('GST for Centrifugal Pump 15HP'), { target: { value: '0' } });
 
-    expect(pumpRate).toHaveValue(1250);
+    expect(pumpRate).toHaveValue('1250');
     expect(within(pumpRow).getByText('2,500')).toBeInTheDocument();
     expect(within(totalRow).getByText('₹2,500')).toBeInTheDocument();
 
     fireEvent.change(plateRate, { target: { value: '300' } });
+    fireEvent.change(screen.getByLabelText('GST for Mounting Base Plate'), { target: { value: '0' } });
 
     expect(within(plateRow).getByText('1,200')).toBeInTheDocument();
-    // The plate has no unit of measure, so the UOM column shows a dash.
-    expect(within(plateRow).getByText(EM_DASH)).toBeInTheDocument();
+    // The plate has no unit of measure (or specification), so both cells show a dash.
+    expect(within(plateRow).getAllByText(EM_DASH).length).toBeGreaterThanOrEqual(1);
     expect(within(totalRow).getByText('₹3,700')).toBeInTheDocument();
 
     fireEvent.change(pumpRate, { target: { value: '1000' } });
@@ -1617,7 +1621,7 @@ describe('upgrade and payment modals', () => {
       });
       await renderForm();
 
-      const resubmitBtn = screen.getByRole('button', { name: /Resubmit Bid/i });
+      const resubmitBtn = screen.getByRole('button', { name: /Edit & Resubmit/i });
       fireEvent.click(resubmitBtn);
 
       await waitFor(() => {

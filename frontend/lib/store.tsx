@@ -457,7 +457,11 @@ interface AppContextType {
   setDeepDiveModalOpen: (open: boolean) => void;
   openRFQDeepDive: (rfq: RFQItem) => void;
   vendorEvaluations: VendorEvaluationRecord[];
-  addVendorEvaluation: (record: VendorEvaluationRecord, onError?: (message: string) => void) => Promise<boolean>;
+  addVendorEvaluation: (
+    record: VendorEvaluationRecord,
+    onError?: (message: string) => void,
+    onSaved?: (savedRecord: VendorEvaluationRecord) => void
+  ) => Promise<boolean>;
   fetchVendorEvaluation: (vendorIdOrName: string) => Promise<VendorEvaluationRecord | null>;
   selectedVendorEvaluation: VendorEvaluationRecord | null;
   setSelectedVendorEvaluation: (evalRecord: VendorEvaluationRecord | null) => void;
@@ -2122,7 +2126,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // success, so a caller can gate its own success UI on the actual outcome.
   const addVendorEvaluation = async (
     record: VendorEvaluationRecord,
-    onError?: (message: string) => void
+    onError?: (message: string) => void,
+    onSaved?: (savedRecord: VendorEvaluationRecord) => void
   ): Promise<boolean> => {
     try {
       const res = await fetch('/api/evaluations', {
@@ -2161,6 +2166,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       setSelectedVendorEvaluation(savedRecord);
+      onSaved?.(savedRecord);
       return true;
     } catch (e) {
       const rawMsg = e instanceof Error ? e.message : '';

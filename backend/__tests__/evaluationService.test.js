@@ -101,6 +101,12 @@ describe('Evaluation Service & Scoring Math', () => {
       expect(result.overallScore).toBeLessThan(60);
       expect(result.status).toBe('NON-COMPLIANT / REJECTED');
     });
+
+    test('uses default scores when moduleScores is omitted', () => {
+      const result = calculate360Evaluation();
+      expect(result.overallScore).toBeGreaterThan(80);
+      expect(result.moduleScores.commercial.weight).toBe(25);
+    });
   });
 
   describe('calculateRevisedRating', () => {

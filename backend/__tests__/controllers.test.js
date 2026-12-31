@@ -524,8 +524,8 @@ describe('Controllers Error & Edge-Case Coverage', () => {
           unitPrice: 150,
           totalPrice: 900,
           lineItemQuotes: [
-            { lineItemId: 'li-1', itemName: 'Item A', quantity: 2, unitPrice: 200, totalPrice: 400 },
-            { lineItemId: 'li-2', itemName: 'Item B', quantity: 5, unitPrice: 100, totalPrice: 500 },
+            { lineItemId: 'li-1', itemName: 'Item A', quantity: 2, unitPrice: 200, gstPercent: 0, totalPrice: 400 },
+            { lineItemId: 'li-2', itemName: 'Item B', quantity: 5, unitPrice: 100, gstPercent: 0, totalPrice: 500 },
           ],
         },
         user: vendorUser,
@@ -542,7 +542,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     expect(storedRFQ.quotes[0].hasResubmitted).toBe(false);
     expect(storedRFQ.quotes[0].submissionCount).toBe(1);
     expect(storedRFQ.quotes[0].lineItemQuotes).toEqual([
-      {
+      expect.objectContaining({
         lineItemId: 'li-1',
         itemName: 'Item A',
         quantity: 2,
@@ -552,8 +552,13 @@ describe('Controllers Error & Edge-Case Coverage', () => {
         initialQuotedPrice: 400,
         finalUnitPrice: null,
         finalNegotiatedPrice: null,
-      },
-      {
+        isQuoted: true,
+        discountPercent: null,
+        gstPercent: 0,
+        taxableAmount: 400,
+        amount: 400,
+      }),
+      expect.objectContaining({
         lineItemId: 'li-2',
         itemName: 'Item B',
         quantity: 5,
@@ -563,7 +568,12 @@ describe('Controllers Error & Edge-Case Coverage', () => {
         initialQuotedPrice: 500,
         finalUnitPrice: null,
         finalNegotiatedPrice: null,
-      },
+        isQuoted: true,
+        discountPercent: null,
+        gstPercent: 0,
+        taxableAmount: 500,
+        amount: 500,
+      }),
     ]);
   });
 
@@ -610,7 +620,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const firstQuote = firstRes.json.mock.calls[0][0].data.quotes[0];
     expect(firstQuote.submissionCount).toBe(1);
     expect(firstQuote.hasResubmitted).toBe(false);
-    expect(firstQuote.initialUnitPrice).toBe(8500);
+    expect(firstQuote.initialUnitPrice).toBe(8511.04);
     expect(firstQuote.initialQuotedPrice).toBe(85110.42);
     expect(firstQuote.finalUnitPrice).toBeNull();
     expect(firstQuote.finalNegotiatedPrice).toBeNull();
@@ -629,7 +639,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
           leadTimeDays: 10,
           warrantyYears: 2,
           lineItemQuotes: [
-            { lineItemId: 'li-1', itemName: 'Air Curtain', quantity: 10, unitPrice: 8000, totalPrice: 80000 },
+            { lineItemId: 'li-1', itemName: 'Air Curtain', quantity: 10, unitPrice: 8000, gstPercent: 0, totalPrice: 80000 },
           ],
         },
         user: vendorUser,
@@ -642,7 +652,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     expect(resubQuotes).toHaveLength(1);
     expect(resubQuotes[0].submissionCount).toBe(2);
     expect(resubQuotes[0].hasResubmitted).toBe(true);
-    expect(resubQuotes[0].initialUnitPrice).toBe(8500);
+    expect(resubQuotes[0].initialUnitPrice).toBe(8511.04);
     expect(resubQuotes[0].initialQuotedPrice).toBe(85110.42);
     expect(resubQuotes[0].finalUnitPrice).toBe(8000);
     expect(resubQuotes[0].finalNegotiatedPrice).toBe(80000);

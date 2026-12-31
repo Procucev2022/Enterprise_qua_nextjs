@@ -363,8 +363,17 @@ export default function VendorEvaluation360DetailModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                     {VENDOR_EVALUATION_PILLARS.map((pillar) => {
                       const modScore = evaluation.moduleScores?.[pillar.moduleKey];
+                      const modRecord = modScore as (typeof modScore & { applicableMaxWeight?: number }) | undefined;
+                      const isModuleNA = modRecord?.applicableMaxWeight === 0;
+                      const modWeight = isModuleNA
+                        ? 0
+                        : typeof modRecord?.applicableMaxWeight === 'number' && modRecord.applicableMaxWeight > 0
+                        ? modRecord.applicableMaxWeight
+                        : typeof modScore?.weight === 'number' && modScore.weight > 0
+                        ? modScore.weight
+                        : pillar.weight;
                       const weighted = typeof modScore?.weightedScore === 'number' ? modScore.weightedScore : null;
-                      const pct = weighted !== null ? Math.min(100, (weighted / pillar.weight) * 100) : 0;
+                      const pct = !isModuleNA && weighted !== null && modWeight > 0 ? Math.min(100, (weighted / modWeight) * 100) : 0;
                       return (
                         <div key={pillar.id} className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
@@ -375,7 +384,7 @@ export default function VendorEvaluation360DetailModal({
                               {pillar.name}
                             </span>
                             <span className="font-mono font-bold text-slate-900 dark:text-white shrink-0">
-                              {weighted !== null ? `${weighted}/${pillar.weight}%` : emptyCell}
+                              {isModuleNA ? 'N/A' : weighted !== null ? `${weighted}/${modWeight}%` : emptyCell}
                             </span>
                           </div>
                           <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">

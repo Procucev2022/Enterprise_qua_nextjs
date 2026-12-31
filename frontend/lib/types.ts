@@ -62,6 +62,10 @@ export interface LineItemBid {
   quantity: number;
   /** Unit of measure (e.g. "Nos", "Kg", "Rft") — the RFQ's own extracted unit, shown next to Qty in a bid comparison. */
   unit?: string;
+  /** Read-only RFQ line-item specification text reused from ExtractedEntity.technicalSpecs (never sent in quote payload). */
+  technicalSpecs?: string;
+  /** Read-only RFQ line-item make/brand metadata when supplied separately (never sent in quote payload). */
+  make?: string;
   unitPrice: number;
   leadTimeDays: number;
   uploadedDocument?: string;
@@ -86,22 +90,23 @@ export interface LineItemQuote {
   itemName: string;
   quantity: number;
   unit?: string;
-  unitPrice: number;
-  totalPrice: number;
-  discountPercent?: number;
-  discountAmount?: number;
-  taxableAmount?: number;
-  taxRate?: number;
-  gstPercent?: number;
-  taxAmount?: number;
-  gstAmount?: number;
-  leadTimeDays?: number;
-  warrantyYears?: number;
-  warranty?: number;
+  unitPrice: number | null;
+  totalPrice: number | null;
+  isQuoted?: boolean;
+  discountPercent?: number | null;
+  discountAmount?: number | null;
+  taxableAmount?: number | null;
+  taxRate?: number | null;
+  gstPercent?: number | null;
+  taxAmount?: number | null;
+  gstAmount?: number | null;
+  leadTimeDays?: number | null;
+  warrantyYears?: number | null;
+  warranty?: number | null;
   remarks?: string;
-  initialUnitPrice?: number;
+  initialUnitPrice?: number | null;
   finalUnitPrice?: number | null;
-  initialQuotedPrice?: number;
+  initialQuotedPrice?: number | null;
   finalNegotiatedPrice?: number | null;
 }
 
@@ -129,6 +134,12 @@ export interface QuoteComparison {
   remarks: string;
   source?: 'email' | 'portal' | 'web_portal';
   submissionMethod?: 'email' | 'portal' | 'web_portal';
+  submissionChannel?: 'email' | 'portal';
+  isPartialQuote?: boolean;
+  isFullQuote?: boolean;
+  quotedLineItemCount?: number;
+  totalLineItemCount?: number;
+  unquotedLineItemCount?: number;
   submittedAt?: string;
   taxes?: number;
   taxRate?: number;
@@ -1125,7 +1136,7 @@ export interface VendorEvaluationDocument {
   type: string;
   uploadDate: string;
   verified: boolean;
-  status: 'Verified' | 'Pending Review' | 'Missing';
+  status: 'Verified' | 'Rejected' | 'Pending Review' | 'Missing';
 }
 
 export type CriterionRemarkStatus = 'NONE' | 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
@@ -1154,8 +1165,12 @@ export interface QuestionEvaluationItem {
   criteria: string;
   attachmentName: string;
   attachmentVerified: boolean;
+  attachmentStatus?: 'Verified' | 'Rejected' | 'Pending Review' | string;
   score: number;
   weightedScore: number;
+  is_not_applicable?: boolean;
+  compliance_status?: 'NOT_APPLICABLE' | 'APPLICABLE' | string;
+  effective_max_weight?: number;
   remarks: string;
   vendor_remarks?: string;
   remark_status?: CriterionRemarkStatus;
@@ -1213,6 +1228,9 @@ export interface VendorEvaluationSelectOption {
   isBuyerUploaded: boolean;
   overallScore: number | null;
   buyerAttribution?: string | null;
+  hasEvaluation?: boolean;
+  latestSubmittedAt?: string | null;
+  latestActivityAt?: string | null;
 }
 
 /** Props of the buyer evaluation summary screen. */
@@ -1264,6 +1282,11 @@ export interface VendorEvaluationRecord {
   promptVersion?: string | null;
   run_id?: string;
   run_ids?: string[];
+  retained_ref_ids?: string[];
+  removed_ref_ids?: string[];
+  not_applicable_ref_ids?: string[];
+  excluded_ref_ids?: string[];
+  previous_evaluation_id?: string;
 }
 
 /** Server-enforced monthly vendor evaluation quota & subscription entitlement. */
@@ -3215,6 +3238,7 @@ export interface VendorEvaluation360Summary {
   total: number;
   completed: number;
   pending: number;
+  pendingReview?: number;
   withDocuments: number;
   avgScore: number | null;
 }
@@ -4371,10 +4395,15 @@ export interface SharedBidComparisonMatrixProps {
 
 /** Computed commercial rank entry for one supplier quote. */
 export interface BidComparisonVendorRank {
-  rank: number;
+  rank: number | null;
   label: string;
   badgeText: string;
   comparableTotal: number;
+  isPartialQuote?: boolean;
+  quotedLineItemCount?: number;
+  totalLineItemCount?: number;
+  warningLabel?: string | null;
+  hasMissingGst?: boolean;
 }
 
 /** Resolved rate & amount for one RFQ line item and one vendor quote. */

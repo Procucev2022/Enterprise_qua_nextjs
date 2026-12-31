@@ -276,8 +276,8 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
     expect(row1.slice(4, 12)).toEqual([
       3800,
       3500,
-      '—',
-      '—',
+      'NA',
+      '0%',
       '2 Years Onsite',
       '12 Days',
       7600,
@@ -424,8 +424,8 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
       { includeItemWiseWarrantyLeadTime: true }
     );
     expect(fromQuotesModel.rows[2][1].value).toContain('Item 1');
-    expect(fromQuotesModel.rows[2][8].value).toBe('6 Month(s)');
-    expect(fromQuotesModel.rows[2][9].value).toBe('9 Days');
+    expect(fromQuotesModel.rows[2][8].value).toBe('NA');
+    expect(fromQuotesModel.rows[2][9].value).toBe('NA');
 
     const emptyBothModel = bidComparisonExcelService.buildComparisonWorksheetRows(
       { rfqNumber: 'R-EMPTY' },
@@ -462,7 +462,7 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
     expect(bidComparisonExcelService.resolveLineItemPricing(null, null, null, 2).initialUnitPrice).toBe(0);
     expect(bidComparisonExcelService.resolveLineItemPricing({ hasResubmitted: true, unitPrice: 120 }, { unitRate: 120, gstRate: 18, taxPercent: 18 }, 0, 1).finalUnitPrice).toBe(120);
     expect(bidComparisonExcelService.resolveLineItemPricing({ hasResubmitted: true, submissionCount: 2, finalUnitPrice: 95, finalNegotiatedPrice: 190 }, { unitPrice: 95 }, 2, 1).finalTotalAmount).toBe(190);
-    expect(bidComparisonExcelService.resolveLineItemPricing({ hasResubmitted: true, unitPrice: 120, discountPercent: 10, taxRate: 5 }, {}, 2, 2)).toMatchObject({ discPct: 10, gstPct: 5, finalUnitPrice: 120 });
+    expect(bidComparisonExcelService.resolveLineItemPricing({ hasResubmitted: true, unitPrice: 120, discountPercent: 10, taxRate: 5 }, {}, 2, 2)).toMatchObject({ discPct: null, gstPct: null, finalUnitPrice: null, isQuoted: false });
     expect(bidComparisonExcelService.buildComparisonWorksheetRows({}, [], { includeItemWiseWarrantyLeadTime: true }).rankedVendorsCount).toBe(0);
     expect(bidComparisonExcelService.createZipBuffer([{ name: 'bin.dat', data: Buffer.from([1, 2, 3]) }]).length).toBeGreaterThan(30);
     // Cover XML escaping & quote-level discount/gst/amount fallbacks

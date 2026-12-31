@@ -8,6 +8,137 @@
 
 const DEFAULT_RUBRIC_VERSION = 'v1.0';
 const DEFAULT_THRESHOLD_CONFIG_VERSION = 'v1.0';
+const DEFAULT_RAW_SCORE_MAX = 5;
+const NOT_APPLICABLE_OPTION_VALUE = 'NA';
+
+function roundTwo(value) {
+  return Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+}
+
+function getCriterionRawMax(criterion) {
+  const opts = Array.isArray(criterion?.allowedOptions) ? criterion.allowedOptions : [];
+  let max = 0;
+  for (const opt of opts) {
+    const score = Number(opt?.score);
+    if (Number.isFinite(score) && score > max) max = score;
+  }
+  return max > 0 ? max : DEFAULT_RAW_SCORE_MAX;
+}
+
+function computeWeightedScore(rawScore, criterionOrMaxWeight, rawMaxOverride) {
+  const maxWeight =
+    criterionOrMaxWeight && typeof criterionOrMaxWeight === 'object'
+      ? Number(criterionOrMaxWeight.maxWeight ?? 0)
+      : Number(criterionOrMaxWeight ?? 0);
+  const resolvedRawMax =
+    rawMaxOverride !== undefined && Number.isFinite(Number(rawMaxOverride)) && Number(rawMaxOverride) > 0
+      ? Number(rawMaxOverride)
+      : criterionOrMaxWeight && typeof criterionOrMaxWeight === 'object'
+      ? getCriterionRawMax(criterionOrMaxWeight)
+      : DEFAULT_RAW_SCORE_MAX;
+  const raw = Number(rawScore);
+  if (!Number.isFinite(raw) || maxWeight <= 0 || resolvedRawMax <= 0) return 0;
+  return roundTwo((raw / resolvedRawMax) * maxWeight);
+}
+
+function isNotApplicableValue(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toUpperCase();
+  return normalized === NOT_APPLICABLE_OPTION_VALUE || normalized === 'NOT_APPLICABLE' || normalized === 'N/A';
+}
+
+function isCriterionNotApplicable(item, options = {}) {
+  if (!item) return false;
+  if (options && options.hasOverride) return false;
+  const hasExplicitOverride = Boolean(
+    item.override &&
+      item.override.overridden_score !== null &&
+      item.override.overridden_score !== undefined &&
+      Number.isFinite(Number(item.override.overridden_score))
+  );
+  if (hasExplicitOverride) return false;
+  const status = String(item.compliance_status || item.match_status || '').toUpperCase();
+  return Boolean(
+    item.is_not_applicable === true ||
+      item.isNotApplicable === true ||
+      status === 'NOT_APPLICABLE' ||
+      String(item.match_status || '').toUpperCase() === 'NOT_APPLICABLE' ||
+      isNotApplicableValue(item.selected_option) ||
+      isNotApplicableValue(item.score)
+  );
+}
+
+/**
+ * Compute rubric weight metadata with fixed per-question weights and N/A denominator reduction.
+ * Each applicable criterion keeps its exact criterion.maxWeight from the rubric registry.
+ * Marking a criterion N/A (without a manual override) subtracts its maxWeight from both its
+ * module's applicable_max_weight and overall applicable_max_weight.
+ */
+function computeRubricMeta(rubric = getRubric(), criteriaItems = []) {
+  const criteria = Array.isArray(rubric?.criteria) ? rubric.criteria : [];
+  const itemsByRef = new Map();
+  for (const item of Array.isArray(criteriaItems) ? criteriaItems : []) {
+    if (item?.ref_id) itemsByRef.set(item.ref_id, item);
+    else if (item?.refId) itemsByRef.set(item.refId, item);
+  }
+  const modulesMap = new Map();
+  for (const p of Array.isArray(rubric?.pillars) ? rubric.pillars : []) {
+    modulesMap.set(p.id, {
+      id: p.id,
+      key: p.key,
+      name: p.name,
+      weight: 0,
+      module_max_weight: 0,
+      applicable_max_weight: 0,
+      total_count: 0,
+      applicable_count: 0,
+    });
+  }
+
+  let overallMaxWeight = 0;
+  let applicableMaxWeight = 0;
+  let applicableCount = 0;
+  for (const c of criteria) {
+    const w = Number(c.maxWeight ?? 0);
+    const isNA = isCriterionNotApplicable(itemsByRef.get(c.refId));
+    overallMaxWeight += w;
+    if (!isNA) {
+      applicableMaxWeight += w;
+      applicableCount += 1;
+    }
+    const mod = modulesMap.get(c.module) || {
+      id: c.module,
+      key: c.pillarKey || c.module.toLowerCase(),
+      name: c.module,
+      weight: 0,
+      module_max_weight: 0,
+      applicable_max_weight: 0,
+      total_count: 0,
+      applicable_count: 0,
+    };
+    mod.module_max_weight = roundTwo(mod.module_max_weight + w);
+    mod.weight = mod.module_max_weight;
+    mod.total_count += 1;
+    if (!isNA) {
+      mod.applicable_max_weight = roundTwo(mod.applicable_max_weight + w);
+      mod.applicable_count += 1;
+    }
+    modulesMap.set(c.module, mod);
+  }
+
+  const roundedOverall = roundTwo(overallMaxWeight);
+  const roundedApplicable = roundTwo(applicableMaxWeight);
+  const weightsSumValid = Math.abs(roundedOverall - 100) < 0.01;
+  return {
+    rubric_version: rubric?.version || DEFAULT_RUBRIC_VERSION,
+    total_count: criteria.length,
+    applicable_count: applicableCount,
+    overall_max_weight: roundedOverall,
+    applicable_max_weight: roundedApplicable,
+    weights_sum_valid: weightsSumValid,
+    modules: Array.from(modulesMap.values()),
+  };
+}
 
 /**
  * Unified threshold configurations.
@@ -474,6 +605,8 @@ function buildPromptRubricCriteria(rubric = getRubric()) {
     ref_id: c.refId,
     module: c.module,
     parameter: c.parameter,
+    max_weight: c.maxWeight,
+    raw_max: getCriterionRawMax(c),
     requires_reference_field: c.requiresReferenceField || null,
     allowed_options: c.allowedOptions.map((o) => ({ label: o.label, score: o.score })),
   }));
@@ -592,9 +725,17 @@ function appendSelectionCapNote(reasoning, capNote) {
 module.exports = {
   DEFAULT_RUBRIC_VERSION,
   DEFAULT_THRESHOLD_CONFIG_VERSION,
+  DEFAULT_RAW_SCORE_MAX,
+  NOT_APPLICABLE_OPTION_VALUE,
   RUBRICS,
   THRESHOLD_CONFIGS,
   LEGACY_OPTION_ALIASES,
+  roundTwo,
+  getCriterionRawMax,
+  computeWeightedScore,
+  isNotApplicableValue,
+  isCriterionNotApplicable,
+  computeRubricMeta,
   getRubric,
   listRubricVersions,
   getThresholdConfig,

@@ -126,7 +126,7 @@ describe('Email Quote Rate-Only, Zero Vendor ACK, Company-Name-Only Quotes & CM 
 
     expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
     expect(outcome.quote.unitPrice).toBe(1250);
-    expect(outcome.quote.gstPercent).toBe(0);
+    expect(outcome.quote.gstPercent).toBeNull();
     expect(outcome.quote.discountPercent).toBe(0);
     expect(outcome.quote.totalPrice).toBe(12500);
     expect(ackSpy).not.toHaveBeenCalled();

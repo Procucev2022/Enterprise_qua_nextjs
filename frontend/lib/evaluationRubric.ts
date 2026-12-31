@@ -179,11 +179,80 @@ export type EvidenceMatchStatus =
   | 'UNVERIFIED_QUOTE'
   | 'NEEDS_MANUAL_REVIEW';
 
+export const DEFAULT_RAW_SCORE_MAX = 5;
+export const NOT_APPLICABLE_OPTION_VALUE = 'NA' as const;
+export const NOT_APPLICABLE_OPTION_LABEL = 'Not Applicable (N/A)' as const;
+export const NOT_APPLICABLE_TOOLTIP = 'Excluded from section & overall total (0 pts).' as const;
+export const NOT_APPLICABLE_REMARK_PLACEHOLDER = 'Required: Explain why not applicable...' as const;
+export const EVALUATION_REVIEW_UPDATED_EVENT = 'procucev:evaluation-review-updated' as const;
+
+export type ResolvedAttachmentStatus = 'Verified' | 'Rejected' | 'Pending Review';
+
+export function resolveAttachmentAuditState(
+  item?: {
+    attachmentVerified?: boolean;
+    attachmentStatus?: string | null;
+    remark_status?: string | null;
+  } | null,
+  reviewRec?: { remark_status?: string | null } | null
+): {
+  status: ResolvedAttachmentStatus;
+  verified: boolean;
+} {
+  const remarkStatus = String(reviewRec?.remark_status || item?.remark_status || '').toUpperCase();
+  if (remarkStatus === 'APPROVED') {
+    return { status: 'Verified', verified: true };
+  }
+  if (remarkStatus === 'REJECTED') {
+    return { status: 'Rejected', verified: false };
+  }
+  const explicitStatus = String(item?.attachmentStatus || '').trim();
+  if (explicitStatus === 'Verified' || item?.attachmentVerified === true) {
+    return { status: 'Verified', verified: true };
+  }
+  if (explicitStatus === 'Rejected') {
+    return { status: 'Rejected', verified: false };
+  }
+  return { status: 'Pending Review', verified: false };
+}
+
+export function isNotApplicableSelection(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toUpperCase();
+  return normalized === NOT_APPLICABLE_OPTION_VALUE || normalized === 'NOT_APPLICABLE' || normalized === 'N/A';
+}
+
+export interface RubricModuleMeta {
+  id: string;
+  key: string;
+  name: string;
+  weight: number;
+  module_max_weight: number;
+  applicable_max_weight: number;
+  total_count: number;
+  applicable_count: number;
+}
+
+export interface RubricMeta {
+  rubric_version: string;
+  total_count: number;
+  applicable_count: number;
+  overall_max_weight: number;
+  applicable_max_weight: number;
+  weights_sum_valid: boolean;
+  modules: RubricModuleMeta[];
+}
+
 export interface CriterionEvidenceResult {
   ref_id: string;
   module: string;
   parameter?: string;
   max_weight?: number;
+  raw_max?: number;
+  module_max_weight?: number;
+  effective_max_weight?: number;
+  is_not_applicable?: boolean;
+  compliance_status?: string;
   raw_score: number | null;
   evidence_raw_score?: number | null;
   effective_score?: number;
@@ -192,7 +261,7 @@ export interface CriterionEvidenceResult {
   weighted_score: number;
   selected_option: string | null;
   extracted_value: string | null;
-  match_status: EvidenceMatchStatus;
+  match_status: EvidenceMatchStatus | 'NOT_APPLICABLE';
   confidence: 'HIGH' | 'MEDIUM' | 'LOW';
   doc_authority: 'OFFICIAL_CERT_OR_GOV' | 'SIGNED_POLICY_OR_CONTRACT' | 'SELF_DECLARED_PROFILE' | null;
   document_id: string | null;
@@ -248,6 +317,12 @@ export interface EvaluationAnalysisRun {
   doc_types?: Record<string, string>;
   identity_by_doc_id?: Record<string, 'MATCHED' | 'PARTIAL_MATCH' | 'MISMATCH' | 'NOT_FOUND_IN_DOC'>;
   verified_overall_score: number;
+  verified_earned_points?: number;
+  overall_max_weight?: number;
+  applicable_max_weight?: number;
+  applicable_count?: number;
+  total_count?: number;
+  rubric_meta?: RubricMeta;
   indicator_score_found_only: number | null;
   evidence_coverage_pct: number;
   status: string;
@@ -306,6 +381,7 @@ export const EVALUATION_STATUS_LABELS: Record<string, string> = {
   NEEDS_REFERENCE_VALUE: 'Needs Target Value',
   NEEDS_MANUAL_REVIEW: 'Needs Review',
   CONFLICTING_DOCS: 'Conflicting Files',
+  NOT_APPLICABLE: 'Not Applicable (N/A)',
   PENDING: EVALUATION_UI_LABELS.waitingToCheck,
 };
 
@@ -333,23 +409,145 @@ function roundTwo(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export function getCriterionRawMax(
+  optionsOrRawMax?: Array<{ value?: number; score?: number }> | number | null
+): number {
+  if (typeof optionsOrRawMax === 'number' && Number.isFinite(optionsOrRawMax) && optionsOrRawMax > 0) {
+    return optionsOrRawMax;
+  }
+  if (Array.isArray(optionsOrRawMax)) {
+    let max = 0;
+    for (const opt of optionsOrRawMax) {
+      const v = Number(opt?.value ?? opt?.score);
+      if (Number.isFinite(v) && v > max) max = v;
+    }
+    if (max > 0) return max;
+  }
+  return DEFAULT_RAW_SCORE_MAX;
+}
+
+export function computeWeightedPoints(
+  rawScore: number | null | undefined,
+  maxWeight: number | null | undefined,
+  rawMax: number = DEFAULT_RAW_SCORE_MAX
+): number {
+  const max = Number(maxWeight ?? 0);
+  const denom = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : DEFAULT_RAW_SCORE_MAX;
+  if (rawScore === null || rawScore === undefined || !Number.isFinite(Number(rawScore)) || max <= 0) {
+    return 0;
+  }
+  return roundTwo((Number(rawScore) / denom) * max);
+}
+
+export function formatPointsValue(value: number | null | undefined): string {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num === 0) return '0';
+  return roundTwo(num).toFixed(2);
+}
+
+export function formatCompactPoints(value: number | null | undefined): string {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num === 0) return '0';
+  return String(roundTwo(num));
+}
+
+export interface ScoreSummaryInput {
+  maxWeight: number;
+  earnedWeighted: number;
+  selectedWeighted: number;
+  isNotApplicable?: boolean;
+  isVerified?: boolean;
+  isAttached?: boolean;
+}
+
+export interface ModuleScoreSummary {
+  totalMax: number;
+  applicableMax: number;
+  earned: number;
+  selected: number;
+  pct: number | null;
+  selectedPct: number | null;
+  applicableCount: number;
+  totalCount: number;
+}
+
+/**
+ * Fixed per-question weight with N/A denominator reduction.
+ * Each applicable criterion keeps its exact maxWeight from the rubric registry.
+ * Marking a criterion N/A subtracts its maxWeight from applicableMax.
+ */
+export function computeModuleScoreSummary(items: ScoreSummaryInput[]): ModuleScoreSummary {
+  let totalMax = 0;
+  let applicableMax = 0;
+  let earned = 0;
+  let selected = 0;
+  let applicableCount = 0;
+
+  for (const item of items) {
+    const w = Number(item.maxWeight ?? 0);
+    totalMax += w;
+    if (item.isNotApplicable) continue;
+    applicableMax += w;
+    applicableCount += 1;
+    earned += Number(item.earnedWeighted ?? 0);
+    selected += Number(item.selectedWeighted ?? 0);
+  }
+
+  const rTotalMax = roundTwo(totalMax);
+  const rApplicableMax = roundTwo(applicableMax);
+  const rEarned = roundTwo(earned);
+  const rSelected = roundTwo(selected);
+  return {
+    totalMax: rTotalMax,
+    applicableMax: rApplicableMax,
+    earned: rEarned,
+    selected: rSelected,
+    pct: rApplicableMax > 0 ? roundTwo((rEarned / rApplicableMax) * 100) : null,
+    selectedPct: rApplicableMax > 0 ? roundTwo((rSelected / rApplicableMax) * 100) : null,
+    applicableCount,
+    totalCount: items.length,
+  };
+}
+
+export interface OverallScoreSummary extends ModuleScoreSummary {
+  verifiedCount: number;
+  attachedApplicableCount: number;
+  proofAdded: string;
+}
+
+export function computeOverallScoreSummary(items: ScoreSummaryInput[]): OverallScoreSummary {
+  const base = computeModuleScoreSummary(items);
+  let verifiedCount = 0;
+  let attachedApplicableCount = 0;
+  for (const item of items) {
+    if (item.isNotApplicable) continue;
+    if (item.isVerified) verifiedCount += 1;
+    if (item.isAttached) attachedApplicableCount += 1;
+  }
+  return {
+    ...base,
+    verifiedCount,
+    attachedApplicableCount,
+    proofAdded: `${attachedApplicableCount}/${base.applicableCount}`,
+  };
+}
+
 export function formatWeightedPoints(
   rawScore: number | null | undefined,
-  maxWeight: number | null | undefined
+  maxWeight: number | null | undefined,
+  rawMax: number = DEFAULT_RAW_SCORE_MAX
 ): string {
-  const max = Number(maxWeight ?? 0);
-  if (rawScore === null || rawScore === undefined || !Number.isFinite(Number(rawScore)) || max <= 0) {
-    return '0';
-  }
-  const weighted = roundTwo((Number(rawScore) / 5) * max);
-  return weighted === 0 ? '0' : weighted.toFixed(2);
+  return formatPointsValue(computeWeightedPoints(rawScore, maxWeight, rawMax));
 }
 
 export function formatWeightedPointsLabel(
   rawScore: number | null | undefined,
-  maxWeight: number | null | undefined
+  maxWeight: number | null | undefined,
+  rawMax: number = DEFAULT_RAW_SCORE_MAX
 ): string {
-  return `${formatWeightedPoints(rawScore, maxWeight)} pts`;
+  const value = computeWeightedPoints(rawScore, maxWeight, rawMax);
+  const formatted = formatPointsValue(value);
+  return `${formatted} ${value === 1 ? 'pt' : 'pts'}`;
 }
 
 
@@ -365,10 +563,12 @@ export function computeCappedCriterionScore(params: {
   evidenceRawScore?: number | null;
   weightedScore?: number | null;
   maxWeight?: number | null;
+  rawMax?: number | null;
   selfClaimedScore?: number | null;
   hasOverride?: boolean;
 }): CappedCriterionScore {
   const max = Number(params.maxWeight ?? 0);
+  const rawMax = getCriterionRawMax(params.rawMax);
   const rawEv =
     params.evidenceRawScore !== null && params.evidenceRawScore !== undefined && Number.isFinite(Number(params.evidenceRawScore))
       ? Number(params.evidenceRawScore)
@@ -388,10 +588,10 @@ export function computeCappedCriterionScore(params: {
     };
   }
 
-  const evidenceWeighted = roundTwo((rawEv / 5) * max);
+  const evidenceWeighted = computeWeightedPoints(rawEv, max, rawMax);
   if (!params.hasOverride && hasClaim && rawEv > Number(params.selfClaimedScore)) {
     const effectiveRaw = Math.max(0, Math.min(rawEv, Number(params.selfClaimedScore)));
-    const effectiveWeighted = roundTwo((effectiveRaw / 5) * max);
+    const effectiveWeighted = computeWeightedPoints(effectiveRaw, max, rawMax);
     return {
       evidenceRawScore: rawEv,
       effectiveRawScore: effectiveRaw,
@@ -416,22 +616,24 @@ export function formatEvidenceMismatchLabel(params: {
   selfClaimedScore?: number | null;
   rawScore?: number | null;
   maxWeight?: number | null;
+  rawMax?: number | null;
   matchStatus?: string | null;
 }): string {
   const max = Number(params.maxWeight ?? 0);
+  const rawMax = getCriterionRawMax(params.rawMax);
   const hasSelf =
     params.selfClaimedScore !== null && params.selfClaimedScore !== undefined && Number.isFinite(Number(params.selfClaimedScore));
   const hasCheck =
     params.rawScore !== null && params.rawScore !== undefined && Number.isFinite(Number(params.rawScore));
   const selfText = hasSelf
     ? max > 0
-      ? formatWeightedPointsLabel(params.selfClaimedScore, max)
-      : `${params.selfClaimedScore}/5`
+      ? formatWeightedPointsLabel(params.selfClaimedScore, max, rawMax)
+      : `${params.selfClaimedScore}/${rawMax}`
     : 'N/A';
   const checkText = hasCheck
     ? max > 0
-      ? formatWeightedPointsLabel(params.rawScore, max)
-      : `${params.rawScore}/5`
+      ? formatWeightedPointsLabel(params.rawScore, max, rawMax)
+      : `${params.rawScore}/${rawMax}`
     : params.matchStatus === 'NEEDS_MANUAL_REVIEW'
     ? 'Unverified'
     : 'Pending';
@@ -491,6 +693,7 @@ export function resolveLegacyAdvanceOptionScore(
 export function formatVerifiedMatchBadge(params: {
   weightedScore?: number | null;
   maxWeight?: number | null;
+  rawMax?: number | null;
   rawScore?: number | null;
   evidenceRawScore?: number | null;
   selfClaimedScore?: number | null;
@@ -499,11 +702,13 @@ export function formatVerifiedMatchBadge(params: {
   cappedNote?: string | null;
 }): VerifiedMatchBadge {
   const max = Number(params.maxWeight ?? 0);
+  const rawMax = getCriterionRawMax(params.rawMax);
   const rawInput = params.evidenceRawScore ?? params.rawScore ?? null;
   const capped = computeCappedCriterionScore({
     evidenceRawScore: rawInput,
     weightedScore: params.weightedScore,
     maxWeight: max,
+    rawMax,
     selfClaimedScore: params.selfClaimedScore,
     hasOverride: params.hasOverride,
   });
@@ -511,7 +716,7 @@ export function formatVerifiedMatchBadge(params: {
   const pct = max > 0 && weighted > 0 ? Math.max(0, Math.min(100, Math.round((weighted / max) * 100))) : 0;
   const isAmber = Boolean((capped.isCapped && weighted > 0) || (weighted > 0 && params.isContradiction && pct < 100));
   const rawDisplay = capped.isCapped ? capped.effectiveRawScore : params.rawScore;
-  const rawStr = rawDisplay !== null && rawDisplay !== undefined ? `${rawDisplay}/5` : 'N/A';
+  const rawStr = rawDisplay !== null && rawDisplay !== undefined ? `${rawDisplay}/${rawMax}` : 'N/A';
   const earnedStr = weighted.toFixed(2);
   const maxStr = max > 0 ? max.toFixed(2) : '0.00';
   const hasClaim = params.selfClaimedScore !== null && params.selfClaimedScore !== undefined;
@@ -520,7 +725,7 @@ export function formatVerifiedMatchBadge(params: {
     ? activeCapNote
     : !params.isContradiction
     ? `Verified: ${rawStr} (${earnedStr} / ${maxStr} pts) · Matches your selection`
-    : `Verified: ${rawStr} (${earnedStr} / ${maxStr} pts) · Your Selection: ${hasClaim ? `${params.selfClaimedScore}/5` : 'N/A'}`;
+    : `Verified: ${rawStr} (${earnedStr} / ${maxStr} pts) · Your Selection: ${hasClaim ? `${params.selfClaimedScore}/${rawMax}` : 'N/A'}`;
   return {
     label: max > 0 && weighted > 0 ? `Verified · ${pct}% Match` : EVALUATION_STATUS_LABELS.VERIFIED_MATCH,
     pct,
@@ -579,12 +784,15 @@ export function formatRejectionReasonTooltip(
 export function formatComplianceOptionLabel(
   label: string,
   rawScore: number,
-  maxWeight: number
+  maxWeight: number,
+  rawMax: number = DEFAULT_RAW_SCORE_MAX
 ): string {
-  const formatted = formatWeightedPoints(rawScore, maxWeight);
+  const value = computeWeightedPoints(rawScore, maxWeight, rawMax);
+  const formatted = formatPointsValue(value);
+  const unit = value === 1 ? 'pt' : 'pts';
   return label.replace(
     /(\([^)]*?\b)\d+(?:\.\d+)?(\s*)pts?(?=\s*(?:[)-]|$))/i,
-    `$1${formatted}$2pts`
+    `$1${formatted}$2${unit}`
   );
 }
 

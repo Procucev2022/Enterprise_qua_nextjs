@@ -27,6 +27,7 @@ import {
   analyzeEvaluationDocuments,
   fetchEvaluationDocumentBlob,
   fetchVendorEvaluation360Requests,
+  notifyEvaluationReviewUpdated,
   submitCriterionRemarkReview,
 } from '@/lib/vendorEvaluation360Client';
 import { fetchAllVendors } from '@/lib/rfqClient';
@@ -55,6 +56,7 @@ import {
   Eye,
   FileCheck,
   FileText,
+  Loader2,
   Paperclip,
   RefreshCw,
   Search,
@@ -67,7 +69,7 @@ import {
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
 import EvaluationDocumentPreviewModal from '@/app/components/EvaluationDocumentPreviewModal';
 import EvaluationEvidencePanel from '@/app/components/EvaluationEvidencePanel';
-import { normalizeLegacyCriterionLabel } from '@/lib/evaluationRubric';
+import { normalizeLegacyCriterionLabel, resolveAttachmentAuditState } from '@/lib/evaluationRubric';
 
 const SUMMARY = UI_STRINGS.vendorEvaluationSummary;
 const NOT_RECORDED = UI_STRINGS.recordPlaceholders.notRecorded;
@@ -154,7 +156,8 @@ function resolveBuyerAttribution(
 function buildSelectOption(
   vendor: VendorEntry,
   overallScore: number | null,
-  buyerAttribution?: string | null
+  buyerAttribution?: string | null,
+  meta?: { hasEvaluation?: boolean; latestSubmittedAt?: string | null; latestActivityAt?: string | null }
 ): VendorEvaluationSelectOption {
   return {
     id: vendor.id,
@@ -166,6 +169,9 @@ function buildSelectOption(
     isBuyerUploaded: isBuyerUploaded(vendor),
     overallScore,
     buyerAttribution: buyerAttribution ?? null,
+    hasEvaluation: meta?.hasEvaluation ?? false,
+    latestSubmittedAt: meta?.latestSubmittedAt ?? null,
+    latestActivityAt: meta?.latestActivityAt ?? null,
   };
 }
 
@@ -180,7 +186,16 @@ function buildOptionFromRecord(record: VendorEvaluationRecord): VendorEvaluation
     isBuyerUploaded: false,
     overallScore: toScore(record.overallScore),
     buyerAttribution: null,
+    hasEvaluation: typeof record.overallScore === 'number',
+    latestSubmittedAt: toText(record.submissionDate),
+    latestActivityAt: toText(record.submissionDate),
   };
+}
+
+function parseIsoEpochMs(value?: string | null): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function buildPillarView(
@@ -225,8 +240,41 @@ function buildSummaryView(
   };
 }
 
-/** Attachment line under a pillar's bar, computed from the criteria the record holds for that pillar. */
-function attachmentSummaryFor(questions: QuestionEvaluationItem[], pillarId: VendorEvaluationPillarId) {
+function syncDocumentsWithAuditState<T extends { name?: string | null; type?: string | null; verified?: boolean; status?: string | null }>(
+  docs: T[],
+  questions: QuestionEvaluationItem[],
+  criterionReviews?: Record<string, CriterionReviewRecord>
+): T[] {
+  const byName = new Map<string, ReturnType<typeof resolveAttachmentAuditState>>();
+  const byCriteria = new Map<string, ReturnType<typeof resolveAttachmentAuditState>>();
+  for (const q of questions) {
+    if (!q.attachmentName || q.is_not_applicable || q.compliance_status === 'NOT_APPLICABLE') continue;
+    const state = resolveAttachmentAuditState(q, criterionReviews?.[q.refId]);
+    byName.set(q.attachmentName.trim().toLowerCase(), state);
+    if (q.criteria?.trim()) {
+      byCriteria.set(q.criteria.trim().toLowerCase(), state);
+    }
+  }
+  return docs.map((doc) => {
+    const nameKey = (doc.name || '').trim().toLowerCase();
+    const typeKey = (doc.type || '').trim().toLowerCase();
+    const matched = (nameKey && byName.get(nameKey)) || (typeKey && byCriteria.get(typeKey)) || null;
+    if (matched) {
+      return { ...doc, verified: matched.verified, status: matched.status };
+    }
+    const rawStatus = toText(doc.status);
+    if (!rawStatus && !doc.verified) return doc;
+    const fallback = resolveAttachmentAuditState({ attachmentVerified: doc.verified, attachmentStatus: rawStatus });
+    return { ...doc, verified: fallback.verified, status: fallback.status };
+  });
+}
+
+/** Attachment line under a pillar's bar, using the single shared resolveAttachmentAuditState helper. */
+function attachmentSummaryFor(
+  questions: QuestionEvaluationItem[],
+  pillarId: VendorEvaluationPillarId,
+  criterionReviews?: Record<string, CriterionReviewRecord>
+) {
   const pillarQuestions = questions.filter((q) => q.pillarId === pillarId);
   const total = pillarQuestions.length;
   if (total === 0) {
@@ -236,8 +284,11 @@ function attachmentSummaryFor(questions: QuestionEvaluationItem[], pillarId: Ven
       statusClass: 'text-slate-500 dark:text-gray-400 font-medium',
     };
   }
-  const uploaded = pillarQuestions.filter((q) => Boolean(q.attachmentName)).length;
-  const verified = pillarQuestions.filter((q) => Boolean(q.attachmentVerified)).length;
+  const uploadedItems = pillarQuestions.filter((q) => Boolean(q.attachmentName));
+  const uploaded = uploadedItems.length;
+  const verified = uploadedItems.filter(
+    (q) => resolveAttachmentAuditState(q, criterionReviews?.[q.refId]).verified
+  ).length;
   const label = formatString(SUMMARY.attachmentsUploaded, { uploaded, total });
   if (uploaded === 0) {
     return {
@@ -246,10 +297,10 @@ function attachmentSummaryFor(questions: QuestionEvaluationItem[], pillarId: Ven
       statusClass: 'text-amber-600 dark:text-amber-400 font-semibold',
     };
   }
-  if (verified === total) {
+  if (verified === uploaded && uploaded > 0) {
     return {
       label,
-      statusLabel: SUMMARY.attachmentsAllVerified,
+      statusLabel: uploaded === total ? SUMMARY.attachmentsAllVerified : formatString(SUMMARY.attachmentsVerified, { verified, uploaded }),
       statusClass: 'text-emerald-700 dark:text-emerald-400 font-bold',
     };
   }
@@ -328,6 +379,7 @@ export default function VendorEvaluationSummary({
     isManagementMode && (sessionRole === 'admin' || sessionRole === 'category_manager');
 
   const [reviewedEvalsById, setReviewedEvalsById] = useState<Record<string, VendorEvaluationRecord>>({});
+  const reviewedEvalsRef = useRef<Record<string, VendorEvaluationRecord>>({});
   const [reviewModalItem, setReviewModalItem] = useState<{
     evaluationId: string;
     vendorId: string;
@@ -340,7 +392,8 @@ export default function VendorEvaluationSummary({
   const [reviewScoreInput, setReviewScoreInput] = useState<string>('');
   const [reviewNoteInput, setReviewNoteInput] = useState<string>('');
   const [reviewModalError, setReviewModalError] = useState<string | null>(null);
-  const [reviewSaving, setReviewSaving] = useState<boolean>(false);
+  const [pendingReviews, setPendingReviews] = useState<Record<string, 'approve' | 'reject' | 'edit'>>({});
+  const [modalSaving, setModalSaving] = useState<boolean>(false);
   const [recheckRunning, setRecheckRunning] = useState<boolean>(false);
   const [recheckMessage, setRecheckMessage] = useState<string | null>(null);
 
@@ -517,7 +570,12 @@ export default function VendorEvaluationSummary({
         buildSelectOption(
           v,
           toScore(matchedEval?.overallScore ?? eval360Match?.overallScore ?? (v as { evaluationScore?: unknown }).evaluationScore),
-          buyerAttribution
+          buyerAttribution,
+          {
+            hasEvaluation: Boolean(matchedEval || eval360Match?.hasEvaluation),
+            latestSubmittedAt: matchedEval?.submissionDate || eval360Match?.evaluatedAt || null,
+            latestActivityAt: matchedEval?.submissionDate || eval360Match?.latestActivityAt || (v as { evaluationRequestedAt?: string; createdAt?: string }).evaluationRequestedAt || (v as { createdAt?: string }).createdAt || null,
+          }
         )
       );
     });
@@ -545,6 +603,9 @@ export default function VendorEvaluationSummary({
           isBuyerUploaded: isBuyer,
           overallScore: toScore(rec.overallScore),
           buyerAttribution,
+          hasEvaluation: Boolean(rec.hasEvaluation),
+          latestSubmittedAt: rec.evaluatedAt || rec.evaluation?.submissionDate || null,
+          latestActivityAt: rec.latestActivityAt || rec.requestedAt || null,
         });
       });
     }
@@ -557,14 +618,33 @@ export default function VendorEvaluationSummary({
   }, [effectiveVendors, effectiveEvaluations, evaluationRecord, isManagementMode, eval360Records, buyerAccounts]);
 
   // Only buyer-uploaded suppliers (or an explicitly opened evaluation record) belong in the buyer evaluation picker.
-  // In Category Manager and Admin portals, all buyer-uploaded vendors across all buyers + Procucev vendors are listed.
+  // In Category Manager and Admin portals, submitted evaluations appear FIRST sorted strictly by raw ISO latest submission timestamp DESC,
+  // followed by unsubmitted requests sorted by latest request timestamp DESC.
   const companyOptions = useMemo(() => {
     const validOptions = allOptions.filter((c) => !isRfqOrPoSummaryEntity(c));
-    if (isManagementMode) return validOptions;
+    if (isManagementMode) {
+      return [...validOptions].sort((a, b) => {
+        const aSub = Boolean(a.hasEvaluation);
+        const bSub = Boolean(b.hasEvaluation);
+        if (aSub !== bSub) return aSub ? -1 : 1;
+        if (aSub && bSub) {
+          const diff = parseIsoEpochMs(b.latestSubmittedAt) - parseIsoEpochMs(a.latestSubmittedAt);
+          if (diff !== 0) return diff;
+        }
+        const actDiff = parseIsoEpochMs(b.latestActivityAt) - parseIsoEpochMs(a.latestActivityAt);
+        if (actDiff !== 0) return actDiff;
+        return String(a.id).localeCompare(String(b.id));
+      });
+    }
     return validOptions.filter(
       (c) => c.isBuyerUploaded || (evaluationRecord ? c.id === evaluationRecord.vendorId : false)
     );
   }, [allOptions, evaluationRecord, isManagementMode]);
+
+  const urlVendorId =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('vendorId') || '' : '';
+  const hasAutoSelectedRef = useRef(false);
+  const manualSelectionRef = useRef(false);
 
   const initialVendorId =
     (activeRecord?.vendorId &&
@@ -609,14 +689,30 @@ export default function VendorEvaluationSummary({
     }
   }, [evaluationRecord]);
 
-  // Synchronize selectedVendorId when navigating directly without evaluationRecord
+  // Synchronize selectedVendorId when navigating directly without evaluationRecord.
+  // Respects explicit ?vendorId= deep link once, auto-selects index 0 (newest submitted vendor) once loaded,
+  // and never snaps back after a user makes a manual selection or during background refreshes.
   useEffect(() => {
-    if (!evaluationRecord && companyOptions.length > 0) {
-      if (!selectedVendorId || !companyOptions.some((c) => c.id === selectedVendorId)) {
+    if (evaluationRecord || companyOptions.length === 0) return;
+    if (manualSelectionRef.current && selectedVendorId && companyOptions.some((c) => c.id === selectedVendorId)) {
+      return;
+    }
+    if (!hasAutoSelectedRef.current && urlVendorId && companyOptions.some((c) => c.id === urlVendorId)) {
+      hasAutoSelectedRef.current = true;
+      setSelectedVendorId(urlVendorId);
+      return;
+    }
+    if (!selectedVendorId || !companyOptions.some((c) => c.id === selectedVendorId)) {
+      setSelectedVendorId(companyOptions[0].id);
+      return;
+    }
+    if (isManagementMode && !isLoadingEval360 && !hasAutoSelectedRef.current && !manualSelectionRef.current) {
+      hasAutoSelectedRef.current = true;
+      if (companyOptions[0].id !== selectedVendorId) {
         setSelectedVendorId(companyOptions[0].id);
       }
     }
-  }, [evaluationRecord, companyOptions, selectedVendorId]);
+  }, [evaluationRecord, companyOptions, selectedVendorId, urlVendorId, isManagementMode, isLoadingEval360]);
 
   const hasRefreshedBuyerOnMountRef = useRef(false);
   // Buyer mode: refresh evaluations and buyer vendors from DB once on mount when connected so newly submitted vendor evaluations appear immediately.
@@ -753,9 +849,20 @@ export default function VendorEvaluationSummary({
     return null;
   }, [activeEvalForSummary, selectedVendorId, allOptions]);
 
-  const getPillarMaxWeightPerQ = (pillarId: string): number => {
-    const pillar = VENDOR_EVALUATION_PILLARS.find((p) => p.id === pillarId);
-    return pillar ? Math.round((pillar.weight / 4) * 100) / 100 : 2.5;
+  const getCriterionMaxWeight = (q: QuestionEvaluationItem): number => {
+    const activeRun = activeEvalForSummary?.evidenceRun || activeEvalForSummary?.analysisRun;
+    const evMatch = (activeRun?.criteria_results || activeRun?.evidence || []).find((e) => e.ref_id === q.refId);
+    if (typeof evMatch?.max_weight === 'number' && evMatch.max_weight > 0) {
+      return evMatch.max_weight;
+    }
+    const modMeta = activeRun?.rubric_meta?.modules?.find((m) => m.id === q.pillarId);
+    if (modMeta && modMeta.total_count > 0 && modMeta.module_max_weight > 0) {
+      return Math.round((modMeta.module_max_weight / modMeta.total_count) * 100) / 100;
+    }
+    const countInPillar = (activeEvalForSummary?.questionBreakdown || []).filter((item) => item.pillarId === q.pillarId).length;
+    const pillar = VENDOR_EVALUATION_PILLARS.find((p) => p.id === q.pillarId);
+    const denom = countInPillar > 0 ? countInPillar : 1;
+    return pillar ? Math.round((pillar.weight / denom) * 100) / 100 : 0;
   };
 
   const openReviewModal = (q: QuestionEvaluationItem, focusReject = false) => {
@@ -783,7 +890,7 @@ export default function VendorEvaluationSummary({
       evaluationId: activeEvalForSummary.id,
       vendorId: activeEvalForSummary.vendorId,
       question: q,
-      maxWeight: getPillarMaxWeightPerQ(q.pillarId),
+      maxWeight: getCriterionMaxWeight(q),
       aiRawScore: aiRaw,
       docId,
       storageAvailable,
@@ -798,45 +905,110 @@ export default function VendorEvaluationSummary({
     targetEval: VendorEvaluationRecord,
     data: NonNullable<Awaited<ReturnType<typeof submitCriterionRemarkReview>>['data']>
   ) => {
-    const updatedEval: VendorEvaluationRecord = {
-      ...targetEval,
-      overallScore: data.overallScore,
-      original_overall_score: data.original_overall_score,
-      status: data.status,
-      systemAction: data.systemAction,
-      moduleScores: data.moduleScores,
-      questionBreakdown: data.questionBreakdown,
-      criterionReviews: data.criterionReviews,
+    const mergeEval = (base: VendorEvaluationRecord): VendorEvaluationRecord => {
+      const mergedReviews: Record<string, CriterionReviewRecord> = {
+        ...(base.criterionReviews || {}),
+        ...(data.criterionReview ? { [data.ref_id]: data.criterionReview } : {}),
+      };
+      // Preserve any concurrent row patches on sibling refIds.
+      for (const [k, v] of Object.entries(data.criterionReviews || {})) {
+        if (k === data.ref_id || !mergedReviews[k]) {
+          mergedReviews[k] = v;
+        }
+      }
+
+      const incomingRow =
+        data.questionItem ||
+        (Array.isArray(data.questionBreakdown)
+          ? data.questionBreakdown.find((item) => item.refId === data.ref_id) || null
+          : null);
+      const baseBreakdown = Array.isArray(base.questionBreakdown) && base.questionBreakdown.length > 0
+        ? base.questionBreakdown
+        : (Array.isArray(data.questionBreakdown) ? data.questionBreakdown : []);
+      const mergedBreakdown = baseBreakdown.map((item) => {
+        const candidate = item.refId === data.ref_id && incomingRow ? incomingRow : item;
+        const resolved = resolveAttachmentAuditState(candidate, mergedReviews[candidate.refId]);
+        const hasAttachment = Boolean(candidate.attachmentName && !candidate.is_not_applicable && candidate.compliance_status !== 'NOT_APPLICABLE');
+        return {
+          ...candidate,
+          attachmentVerified: hasAttachment ? resolved.verified : Boolean(candidate.attachmentVerified),
+          attachmentStatus: hasAttachment ? resolved.status : candidate.attachmentStatus,
+        };
+      });
+
+      // Update only EXISTING document rows — never create phantom entries for N/A or unattached rows.
+      const baseDocs = Array.isArray(base.documents) && base.documents.length > 0
+        ? base.documents
+        : (Array.isArray(data.documents) ? data.documents : []);
+      const mergedDocuments = syncDocumentsWithAuditState(baseDocs, mergedBreakdown, mergedReviews);
+
+      return {
+        ...base,
+        overallScore: data.overallScore,
+        original_overall_score: data.original_overall_score,
+        status: data.status,
+        systemAction: data.systemAction,
+        moduleScores: data.moduleScores,
+        questionBreakdown: mergedBreakdown,
+        documents: mergedDocuments,
+        criterionReviews: mergedReviews,
+      };
     };
-    setReviewedEvalsById((prev) => ({
-      ...prev,
-      [updatedEval.id]: updatedEval,
-    }));
-    if (setActiveEvaluationRecord && evaluationRecord?.id === updatedEval.id) {
-      setActiveEvaluationRecord(updatedEval);
+
+    const mergedSnapshot = mergeEval(reviewedEvalsRef.current[targetEval.id] || targetEval);
+    reviewedEvalsRef.current = {
+      ...reviewedEvalsRef.current,
+      [mergedSnapshot.id]: mergedSnapshot,
+    };
+    setReviewedEvalsById((prev) => {
+      const base = prev[targetEval.id] || mergedSnapshot;
+      const next = mergeEval(base);
+      reviewedEvalsRef.current = {
+        ...prev,
+        [next.id]: next,
+      };
+      return reviewedEvalsRef.current;
+    });
+    if (setActiveEvaluationRecord && evaluationRecord?.id === targetEval.id) {
+      setActiveEvaluationRecord(mergedSnapshot);
+    }
+    notifyEvaluationReviewUpdated();
+    if (isManagementMode) {
+      void fetchVendorEvaluation360Requests().then((r) => {
+        if (r.summary) setEval360Summary(r.summary);
+      });
     }
   };
 
   const handleQuickApprove = async (q: QuestionEvaluationItem) => {
-    if (!activeEvalForSummary) return;
-    setReviewSaving(true);
-    const res = await submitCriterionRemarkReview({
-      evaluationId: activeEvalForSummary.id,
-      refId: q.refId,
-      action: 'APPROVE',
-      reviewerNote: q.reviewer_note || undefined,
-    });
-    setReviewSaving(false);
-    if (!res.success || !res.data) {
-      showToast('Review Failed', res.error || 'Could not approve remark.', 'warning');
-      return;
+    const targetEval = activeEvalForSummary;
+    if (!targetEval) return;
+    setPendingReviews((prev) => ({ ...prev, [q.refId]: 'approve' }));
+    try {
+      const res = await submitCriterionRemarkReview({
+        evaluationId: targetEval.id,
+        refId: q.refId,
+        action: 'APPROVE',
+        reviewerNote: q.reviewer_note || undefined,
+      });
+      if (!res.success || !res.data) {
+        showToast('Review Failed', res.error || 'Could not approve remark.', 'warning');
+        return;
+      }
+      applyReviewUpdateToState(targetEval, res.data);
+      showToast('Remark Approved', `${q.refId} marked Approved. Overall score: ${res.data.overallScore}%.`, 'success');
+    } finally {
+      setPendingReviews((prev) => {
+        const next = { ...prev };
+        delete next[q.refId];
+        return next;
+      });
     }
-    applyReviewUpdateToState(activeEvalForSummary, res.data);
-    showToast('Remark Approved', `${q.refId} marked Approved. Overall score: ${res.data.overallScore}%.`, 'success');
   };
 
   const handleSubmitReviewModal = async (action: 'APPROVE' | 'REJECT') => {
-    if (!reviewModalItem || !activeEvalForSummary) return;
+    const targetEval = activeEvalForSummary;
+    if (!reviewModalItem || !targetEval) return;
     const trimmedNote = reviewNoteInput.trim();
     if (action === 'REJECT' && !trimmedNote) {
       setReviewModalError('Reviewer Note is required when rejecting a remark.');
@@ -849,27 +1021,37 @@ export default function VendorEvaluationSummary({
         return;
       }
     }
-    setReviewSaving(true);
+    const targetRefId = reviewModalItem.question.refId;
+    setModalSaving(true);
+    setPendingReviews((prev) => ({ ...prev, [targetRefId]: action === 'REJECT' ? 'reject' : 'edit' }));
     setReviewModalError(null);
-    const res = await submitCriterionRemarkReview({
-      evaluationId: reviewModalItem.evaluationId,
-      refId: reviewModalItem.question.refId,
-      action,
-      newRawScore: action === 'APPROVE' ? parsedScore : undefined,
-      reviewerNote: trimmedNote || undefined,
-    });
-    setReviewSaving(false);
-    if (!res.success || !res.data) {
-      setReviewModalError(res.error || 'Could not save review decision.');
-      return;
+    try {
+      const res = await submitCriterionRemarkReview({
+        evaluationId: reviewModalItem.evaluationId,
+        refId: targetRefId,
+        action,
+        newRawScore: action === 'APPROVE' ? parsedScore : undefined,
+        reviewerNote: trimmedNote || undefined,
+      });
+      if (!res.success || !res.data) {
+        setReviewModalError(res.error || 'Could not save review decision.');
+        return;
+      }
+      applyReviewUpdateToState(targetEval, res.data);
+      showToast(
+        action === 'APPROVE' ? 'Score Updated & Approved' : 'Remark Rejected',
+        `${targetRefId} saved. Overall score: ${res.data.overallScore}% (${res.data.status}).`,
+        action === 'APPROVE' ? 'success' : 'info'
+      );
+      setReviewModalItem(null);
+    } finally {
+      setModalSaving(false);
+      setPendingReviews((prev) => {
+        const next = { ...prev };
+        delete next[targetRefId];
+        return next;
+      });
     }
-    applyReviewUpdateToState(activeEvalForSummary, res.data);
-    showToast(
-      action === 'APPROVE' ? 'Score Updated & Approved' : 'Remark Rejected',
-      `${reviewModalItem.question.refId} saved. Overall score: ${res.data.overallScore}% (${res.data.status}).`,
-      action === 'APPROVE' ? 'success' : 'info'
-    );
-    setReviewModalItem(null);
   };
 
   const handlePreviewModalDoc = async () => {
@@ -908,7 +1090,8 @@ export default function VendorEvaluationSummary({
       }
       const hit = (scanRes.data.criteria_results || []).find((c) => c.ref_id === reviewModalItem.question.refId);
       if (hit && typeof hit.raw_score === 'number') {
-        setRecheckMessage(`Re-check complete: ${hit.match_status} (${hit.raw_score}/5, ${hit.weighted_score} pts).`);
+        const hitRawMax = hit.raw_max ?? 5;
+        setRecheckMessage(`Re-check complete: ${hit.match_status} (${hit.raw_score}/${hitRawMax}, ${hit.weighted_score} pts).`);
       } else {
         setRecheckMessage(`Re-check complete: ${hit?.match_status || 'NOT_FOUND'} — ${hit?.reasoning || 'No matching evidence.'}`);
       }
@@ -916,6 +1099,13 @@ export default function VendorEvaluationSummary({
       setRecheckRunning(false);
     }
   };
+
+  const reviewModalRawMax = (() => {
+    if (!reviewModalItem || !activeEvalForSummary) return 5;
+    const activeRun = activeEvalForSummary.evidenceRun || activeEvalForSummary.analysisRun;
+    const evMatch = (activeRun?.criteria_results || activeRun?.evidence || []).find((e) => e.ref_id === reviewModalItem.question.refId);
+    return typeof evMatch?.raw_max === 'number' && evMatch.raw_max > 0 ? evMatch.raw_max : 5;
+  })();
 
   const selectedOption = useMemo(
     () => (summary?.vendorId ? allOptions.find((c) => c.id === summary.vendorId) ?? null : null),
@@ -938,6 +1128,7 @@ export default function VendorEvaluationSummary({
   }, [companyOptions, searchQuery]);
 
   const handleSelectCompany = (vendorId: string) => {
+    manualSelectionRef.current = true;
     setSelectedVendorId(vendorId);
     setDropdownOpen(false);
     setSearchQuery('');
@@ -1390,8 +1581,12 @@ export default function VendorEvaluationSummary({
     : summary.pillars.filter((p) => p.pillarId === selectedPillarFilter);
   const pillarFilterOptions: Array<'ALL' | VendorEvaluationPillarId> = ['ALL', ...VENDOR_EVALUATION_PILLARS.map((p) => p.id)];
 
-  const documents = summary.documents;
-  const verifiedDocumentCount = documents.filter((d) => d.verified || d.status === 'Verified').length;
+  const documents = syncDocumentsWithAuditState(
+    summary.documents,
+    questions,
+    activeEvalForSummary?.criterionReviews
+  );
+  const verifiedDocumentCount = documents.filter((d) => d.verified).length;
   const visibleDocuments = documents.slice(0, VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT);
   const overallScore = summary.overallScore;
 
@@ -1606,7 +1801,7 @@ export default function VendorEvaluationSummary({
                 const viewPillar = summary.pillars.find((p) => p.pillarId === pillar.id);
                 const weightedScore = viewPillar?.weightedScore ?? null;
                 const remarks = viewPillar?.remarks ?? null;
-                const attachment = attachmentSummaryFor(questions, pillar.id);
+                const attachment = attachmentSummaryFor(questions, pillar.id, activeEvalForSummary?.criterionReviews);
                 const barPercent = weightedScore === null ? 0 : Math.min(100, (weightedScore / pillar.weight) * 100);
                 return (
                   <tr key={pillar.id} className="hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors">
@@ -1715,6 +1910,23 @@ export default function VendorEvaluationSummary({
               {questions.length > 0
                 ? filteredQuestions.map((q, idx) => {
                     const reviewRec: CriterionReviewRecord | undefined = activeEvalForSummary?.criterionReviews?.[q.refId];
+                    const hasManualOv = Boolean(
+                      reviewRec &&
+                        reviewRec.manual_override_raw_score !== null &&
+                        reviewRec.manual_override_raw_score !== undefined &&
+                        Number.isFinite(Number(reviewRec.manual_override_raw_score))
+                    );
+                    const evRowMatch = (activeEvalForSummary?.evidenceRun?.criteria_results || activeEvalForSummary?.evidenceRun?.evidence || []).find(
+                      (ev) => ev?.ref_id === q.refId
+                    );
+                    const isRowNA =
+                      !hasManualOv &&
+                      Boolean(
+                        q.is_not_applicable === true ||
+                          q.compliance_status === 'NOT_APPLICABLE' ||
+                          evRowMatch?.is_not_applicable === true ||
+                          evRowMatch?.match_status === 'NOT_APPLICABLE'
+                      );
                     const score = toScore(reviewRec?.manual_override_raw_score ?? q.manual_override_raw_score ?? q.score);
                     const weighted = toScore(reviewRec?.manual_override_weighted_score ?? q.manual_override_weighted_score ?? q.weightedScore);
                     const remarks = toText(reviewRec?.vendor_remarks ?? q.vendor_remarks ?? q.remarks);
@@ -1736,15 +1948,28 @@ export default function VendorEvaluationSummary({
                               <div className="flex items-center gap-1 font-mono text-[11px] text-indigo-600 dark:text-indigo-400 font-medium min-w-0">
                                 <Paperclip size={12} className="shrink-0" />
                                 <span className="truncate flex-1 min-w-0" title={q.attachmentName}>{q.attachmentName}</span>
-                                {q.attachmentVerified ? (
-                                  <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 whitespace-nowrap">
-                                    {SUMMARY.attachmentVerifiedBadge}
-                                  </span>
-                                ) : (
-                                  <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0 whitespace-nowrap">
-                                    {SUMMARY.attachmentPendingReview}
-                                  </span>
-                                )}
+                                {(() => {
+                                  const attachState = resolveAttachmentAuditState(q, reviewRec);
+                                  if (attachState.status === 'Verified') {
+                                    return (
+                                      <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 whitespace-nowrap">
+                                        {SUMMARY.attachmentVerifiedBadge}
+                                      </span>
+                                    );
+                                  }
+                                  if (attachState.status === 'Rejected') {
+                                    return (
+                                      <span className="text-[9px] px-1 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 shrink-0 whitespace-nowrap">
+                                        {SUMMARY.attachmentRejectedBadge}
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <span className="text-[9px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0 whitespace-nowrap">
+                                      {SUMMARY.attachmentPendingReview}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             ) : (
                               <div className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400 font-medium">
@@ -1782,16 +2007,21 @@ export default function VendorEvaluationSummary({
                           })()}
                         </td>
                         <td className="py-2 px-2 text-center font-bold text-slate-800 dark:text-gray-200 mono whitespace-nowrap overflow-hidden">
-                          {score === null ? NOT_EVALUATED : formatString(SUMMARY.scoreOutOfFive, { score: score.toFixed(1) })}
+                          {isRowNA ? 'N/A' : score === null ? NOT_EVALUATED : formatString(SUMMARY.scoreOutOfFive, { score: score.toFixed(1) })}
                         </td>
                         <td className="py-2 px-2 text-right font-bold text-indigo-600 dark:text-indigo-400 mono whitespace-nowrap overflow-hidden">
-                          {weighted === null ? NOT_EVALUATED : formatString(SUMMARY.weightedPercent, { value: weighted.toFixed(2) })}
+                          {isRowNA ? '0 (N/A)' : weighted === null ? NOT_EVALUATED : formatString(SUMMARY.weightedPercent, { value: weighted.toFixed(2) })}
                         </td>
                         <td className="py-2 px-2 text-[11px] text-slate-600 dark:text-gray-300 space-y-1.5 overflow-hidden">
                           <div className="flex items-start justify-between gap-2">
                             <span className="italic break-words min-w-0 flex-1" title={remarks ?? undefined}>
                               {remarks === null ? NOT_RECORDED : <>&quot;{remarks}&quot;</>}
                             </span>
+                            {isRowNA && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-200 text-slate-700 border border-slate-300 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 shrink-0 whitespace-nowrap">
+                                Not Applicable (N/A)
+                              </span>
+                            )}
                             {remarkStatus === 'PENDING_REVIEW' && (
                               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0 whitespace-nowrap">
                                 Pending Review
@@ -1813,37 +2043,44 @@ export default function VendorEvaluationSummary({
                               <strong>Reviewer:</strong> {reviewerNote}
                             </div>
                           )}
-                          {canReviewRemarks && activeEvalForSummary && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              <button
-                                type="button"
-                                disabled={reviewSaving}
-                                onClick={() => void handleQuickApprove(q)}
-                                data-testid={`approve-remark-${q.refId}`}
-                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                disabled={reviewSaving}
-                                onClick={() => openReviewModal(q, true)}
-                                data-testid={`reject-remark-${q.refId}`}
-                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
-                              >
-                                Reject
-                              </button>
-                              <button
-                                type="button"
-                                disabled={reviewSaving}
-                                onClick={() => openReviewModal(q, false)}
-                                data-testid={`edit-score-${q.refId}`}
-                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer disabled:opacity-50"
-                              >
-                                Review / Edit Score
-                              </button>
-                            </div>
-                          )}
+                          {canReviewRemarks && activeEvalForSummary && (() => {
+                            const rowPendingAction = pendingReviews[q.refId];
+                            const isRowBusy = Boolean(rowPendingAction);
+                            return (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => void handleQuickApprove(q)}
+                                  data-testid={`approve-remark-${q.refId}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                                >
+                                  {rowPendingAction === 'approve' && <Loader2 size={10} className="animate-spin" />}
+                                  {rowPendingAction === 'approve' ? 'Saving...' : 'Approve'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => openReviewModal(q, true)}
+                                  data-testid={`reject-remark-${q.refId}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                                >
+                                  {rowPendingAction === 'reject' && <Loader2 size={10} className="animate-spin" />}
+                                  {rowPendingAction === 'reject' ? 'Saving...' : 'Reject'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => openReviewModal(q, false)}
+                                  data-testid={`edit-score-${q.refId}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                                >
+                                  {rowPendingAction === 'edit' && <Loader2 size={10} className="animate-spin" />}
+                                  {rowPendingAction === 'edit' ? 'Saving...' : 'Review / Edit Score'}
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     );
@@ -1899,7 +2136,7 @@ export default function VendorEvaluationSummary({
           data-testid="criterion-review-modal"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !reviewSaving) setReviewModalItem(null);
+            if (e.target === e.currentTarget && !modalSaving) setReviewModalItem(null);
           }}
         >
           <div className="bg-white dark:bg-gray-900 rounded-2xl max-w-lg w-full p-5 shadow-2xl border border-slate-200 dark:border-gray-800 space-y-4">
@@ -1968,19 +2205,19 @@ export default function VendorEvaluationSummary({
               <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
                 <span className="text-[10px] font-bold uppercase text-slate-500 block">Read-only AI Score</span>
                 <span className="font-mono font-bold text-slate-800 dark:text-gray-200">
-                  {reviewModalItem.aiRawScore !== null ? `${reviewModalItem.aiRawScore} / 5` : 'Not verified'}
+                  {reviewModalItem.aiRawScore !== null ? `${reviewModalItem.aiRawScore} / ${reviewModalRawMax}` : 'Not verified'}
                 </span>
               </div>
               <div className="space-y-1">
                 <label htmlFor="review-score-input" className="text-[10px] font-bold uppercase text-slate-500 block">
-                  New Score (0–5)
+                  New Score (0–{reviewModalRawMax})
                 </label>
                 <input
                   id="review-score-input"
                   data-testid="review-score-input"
                   type="number"
                   min={0}
-                  max={5}
+                  max={reviewModalRawMax}
                   step={0.5}
                   value={reviewScoreInput}
                   onChange={(e) => setReviewScoreInput(e.target.value)}
@@ -1988,8 +2225,8 @@ export default function VendorEvaluationSummary({
                 />
                 <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-mono">
                   Weighted preview:{' '}
-                  {Number.isFinite(Number(reviewScoreInput)) && Number(reviewScoreInput) >= 0 && Number(reviewScoreInput) <= 5
-                    ? `${(Math.round((Number(reviewScoreInput) / 5) * reviewModalItem.maxWeight * 100) / 100).toFixed(2)}%`
+                  {Number.isFinite(Number(reviewScoreInput)) && Number(reviewScoreInput) >= 0 && Number(reviewScoreInput) <= reviewModalRawMax
+                    ? `${(Math.round((Number(reviewScoreInput) / reviewModalRawMax) * reviewModalItem.maxWeight * 100) / 100).toFixed(2)}%`
                     : '—'}
                 </div>
               </div>
@@ -2019,7 +2256,7 @@ export default function VendorEvaluationSummary({
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
               <button
                 type="button"
-                disabled={reviewSaving}
+                disabled={modalSaving}
                 onClick={() => setReviewModalItem(null)}
                 className="btn btn-secondary btn-sm cursor-pointer"
               >
@@ -2027,21 +2264,21 @@ export default function VendorEvaluationSummary({
               </button>
               <button
                 type="button"
-                disabled={reviewSaving}
+                disabled={modalSaving}
                 onClick={() => void handleSubmitReviewModal('REJECT')}
                 data-testid="modal-reject-remark-btn"
-                className="btn btn-sm bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                className="btn btn-sm bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-60"
               >
                 Reject Remark
               </button>
               <button
                 type="button"
-                disabled={reviewSaving}
+                disabled={modalSaving}
                 onClick={() => void handleSubmitReviewModal('APPROVE')}
                 data-testid="modal-approve-score-btn"
-                className="btn btn-sm bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                className="btn btn-sm bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
               >
-                {reviewSaving ? 'Saving...' : 'Approve & Save Score'}
+                {modalSaving ? 'Saving...' : 'Approve & Save Score'}
               </button>
             </div>
           </div>
@@ -2101,6 +2338,10 @@ export default function VendorEvaluationSummary({
                         {doc.status === 'Verified' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30">
                             {SUMMARY.docStatusVerified}
+                          </span>
+                        ) : doc.status === 'Rejected' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-500/30">
+                            {SUMMARY.docStatusRejected}
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-500/30">

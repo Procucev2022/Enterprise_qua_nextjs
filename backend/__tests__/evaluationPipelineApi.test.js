@@ -880,7 +880,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce([]);
     jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([
       { id: 'ev_o1', email: 'orphan@test.com', overallScore: 15, createdAt: '2026-12-20T10:00:00Z' },
-      { id: 'ev_o2', email: 'orphan@test.com', overallScore: 55, updatedAt: '2026-12-22T10:00:00Z' },
+      { id: 'ev_o2', email: 'orphan@test.com', overallScore: 55, createdAt: '2026-12-22T10:00:00Z' },
       { id: 'ev_o3', vendorName: 'Name Only Vendor', overallScore: 30 },
       { id: 'ev_o4', vendorName: 'Name Only Vendor', overallScore: 40 },
     ]);
@@ -1674,5 +1674,669 @@ describe('evaluationController — Pipeline API Endpoints', () => {
         questionBreakdown: [{ refId: 'M1-Q1', score: 2 }],
       });
     expect(emptyEvPost.status).toBe(201);
+  });
+
+  it('Issues #1, #5, #6: clones retained evidence on resubmit excluding deleted M1-Q1, overlays criterionReview override onto GET evidenceRun, and isolates submission #2 with zero files', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const vendorApp = createTestApp({ role: 'vendor', email: 'clone@example.com', name: 'Clone Vendor' });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_clone',
+      name: 'Clone Vendor Pvt Ltd',
+      email: 'clone@example.com',
+    });
+
+    // Issue #1: Submitting eval_2 referencing previous_evaluation_id's run clones ONLY retained M1-Q2 into a new immutable run
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'run_old_1',
+      evaluation_id: 'eval_old_1',
+      vendor_id: 'vend_clone',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'mock',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 6.25,
+      security_flags: ['Old flag'],
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockResolvedValueOnce([
+      {
+        run_id: 'run_old_1',
+        ref_id: 'M1-Q1',
+        module: 'M1',
+        raw_score: null,
+        weighted_score: 0,
+        match_status: 'IRRELEVANT_DOCUMENT',
+        confidence: 'LOW',
+        document_id: 'doc_old_1',
+        filename: '01_M1-Q1_Unrelated.pdf',
+        reasoning: 'Unrelated File',
+      },
+      {
+        run_id: 'run_old_1',
+        ref_id: 'M1-Q2',
+        module: 'M1',
+        raw_score: 5,
+        weighted_score: 6.25,
+        match_status: 'VERIFIED_MATCH',
+        confidence: 'HIGH',
+        document_id: 'doc_old_2',
+        filename: '02_M1-Q2_Fixed.pdf',
+        reasoning: 'Fixed price verified',
+      },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsForRun').mockResolvedValueOnce([
+      { doc_id: 'doc_old_1', run_id: 'run_old_1', evaluation_id: 'eval_old_1', vendor_id: 'vend_clone', filename: '01_M1-Q1_Unrelated.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_key: 'k1', storage_provider: 'r2', storage_available: true },
+      { doc_id: 'doc_old_2', run_id: 'run_old_1', evaluation_id: 'eval_old_1', vendor_id: 'vend_clone', filename: '02_M1-Q2_Fixed.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_key: 'k2', storage_provider: 'r2', storage_available: true },
+    ]);
+    const saveSnapshotSpy = jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValueOnce('run_new_snapshot');
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => ({ ...p, id: p.id || 'eval_new_2' }));
+
+    const cloneRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        id: 'eval_new_2',
+        previous_evaluation_id: 'eval_old_1',
+        run_id: 'run_old_1',
+        retained_ref_ids: ['M1-Q2'],
+        removed_ref_ids: ['M1-Q1'],
+        documents: [{ name: '02_M1-Q2_Fixed.pdf', type: 'Fixed Price Contract (12 Mo)' }],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 0, attachmentName: '', remarks: '' },
+          { refId: 'M1-Q2', score: 5, attachmentName: '02_M1-Q2_Fixed.pdf', remarks: '' },
+        ],
+      });
+    expect(cloneRes.status).toBe(201);
+    expect(cloneRes.body.data.id).toBe('eval_new_2');
+    expect(cloneRes.body.data.overallScore).toBe(6.25);
+    expect(cloneRes.body.data.criterionReviews).toEqual({});
+    expect(cloneRes.body.data.evidenceRun.run_id).not.toBe('run_old_1');
+    expect(cloneRes.body.data.evidenceRun.security_flags).toEqual([]);
+    expect(cloneRes.body.data.evidenceRun.uploaded_documents.map((d) => d.filename)).toEqual(['02_M1-Q2_Fixed.pdf']);
+    const q1AfterClone = cloneRes.body.data.evidenceRun.criteria_results.find((c) => c.ref_id === 'M1-Q1');
+    expect(q1AfterClone.filename).toBeNull();
+    expect(q1AfterClone.match_status).toBe('NOT_FOUND');
+    expect(saveSnapshotSpy).toHaveBeenCalledTimes(1);
+
+    // Issue #6: Submitting eval_3 with retained_ref_ids: [] links NO run & yields 0% with empty reviews
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => ({ ...p, id: 'eval_new_3' }));
+    const emptySubmitRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        id: 'eval_new_3',
+        previous_evaluation_id: 'eval_new_2',
+        run_id: 'run_old_1',
+        retained_ref_ids: [],
+        removed_ref_ids: ['M1-Q1', 'M1-Q2'],
+        documents: [{ name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        questionBreakdown: [{ refId: 'M1-Q1', score: 0, attachmentName: '', remarks: 'fresh remark' }],
+      });
+    expect(emptySubmitRes.status).toBe(201);
+    expect(emptySubmitRes.body.data.overallScore).toBe(0);
+    expect(emptySubmitRes.body.data.evidenceRun).toBeNull();
+    expect(emptySubmitRes.body.data.criterionReviews).toEqual({});
+
+    // Issue #5a: GET /api/evaluations overlays criterionReviews manual override onto evidenceRun & filters excluded_ref_ids
+    jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([
+      {
+        id: 'eval_ov_1',
+        vendorId: 'vend_clone',
+        overallScore: 12.5,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-30T12:00:00Z',
+        excluded_ref_ids: ['M1-Q3'],
+        documents: [{ name: '02_M1-Q2_Fixed.pdf', type: 'Fixed Price Contract (12 Mo)' }],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 5, weightedScore: 6.25, attachmentName: '01_M1-Q1.pdf', remarks: 'please check' },
+          { refId: 'M1-Q2', score: 5, weightedScore: 6.25, attachmentName: '02_M1-Q2_Fixed.pdf', remarks: '' },
+        ],
+      },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(
+      new Map([['eval_ov_1', { run_id: 'run_ov_1', evaluation_id: 'eval_ov_1', rubric_version: 'v1.0', verified_overall_score: 6.25, evidence_coverage_pct: 4.17, indicator_score_found_only: 100 }]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockResolvedValueOnce(
+      new Map([
+        [
+          'run_ov_1',
+          [
+            { run_id: 'run_ov_1', ref_id: 'M1-Q1', module: 'M1', max_weight: 6.25, raw_score: null, effective_score: 0, weighted_score: 0, match_status: 'IRRELEVANT_DOCUMENT', filename: '01_M1-Q1.pdf' },
+            { run_id: 'run_ov_1', ref_id: 'M1-Q2', module: 'M1', max_weight: 6.25, raw_score: 5, effective_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', filename: '02_M1-Q2_Fixed.pdf' },
+            { run_id: 'run_ov_1', ref_id: 'M1-Q3', module: 'M1', max_weight: 6.25, raw_score: 5, effective_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', filename: '03_M1-Q3_Removed.pdf' },
+          ],
+        ],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockResolvedValueOnce(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValueOnce(
+      new Map([
+        [
+          'eval_ov_1',
+          {
+            'M1-Q1': {
+              evaluation_id: 'eval_ov_1',
+              ref_id: 'M1-Q1',
+              vendor_remarks: 'please check',
+              remark_status: 'APPROVED',
+              reviewer_note: 'Override 5/5',
+              manual_override_raw_score: 5,
+              manual_override_weighted_score: 6.25,
+              reviewed_by_name: 'CM Admin',
+              reviewed_at: '2026-12-30T12:30:00Z',
+            },
+          },
+        ],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValueOnce(
+      new Map([
+        [
+          'eval_ov_1',
+          [
+            { doc_id: 'd_q1', filename: '01_M1-Q1.pdf', storage_available: true },
+            { doc_id: 'd_q2', filename: '02_M1-Q2_Fixed.pdf', storage_available: true },
+            { doc_id: 'd_q3', filename: '03_M1-Q3_Removed.pdf', storage_available: true },
+          ],
+        ],
+      ])
+    );
+
+    const getRes = await request(vendorApp).get('/api/evaluations?limit=20');
+    expect(getRes.status).toBe(200);
+    const rec = getRes.body.data[0];
+    expect(rec.verifiedOverallScore).toBe(12.5);
+    expect(rec.evidenceRun.verified_overall_score).toBe(12.5);
+    expect(rec.evidenceRun.criteria_results.find((c) => c.ref_id === 'M1-Q1').weighted_score).toBe(6.25);
+    expect(rec.evidenceRun.criteria_results.find((c) => c.ref_id === 'M1-Q1').override.overridden_score).toBe(5);
+    expect(rec.evidenceRun.criteria_results.find((c) => c.ref_id === 'M1-Q3').filename).toBeNull();
+    expect(rec.evidenceRun.uploaded_documents.map((d) => d.filename)).not.toContain('03_M1-Q3_Removed.pdf');
+  });
+
+  it('covers storeService retention metadata and evaluationController clone/filter/override edge branches', async () => {
+    // storeService._buildEvaluationRecord optional metadata branches (pushes storeService.js >= 90% branches)
+    const builtWithMeta = storeService._buildEvaluationRecord({
+      vendorId: 'vend_meta',
+      vendorName: 'Meta Co',
+      retained_ref_ids: ['M1-Q1'],
+      excluded_ref_ids: ['M1-Q2'],
+      previous_evaluation_id: 'eval_prev',
+    });
+    expect(builtWithMeta.retained_ref_ids).toEqual(['M1-Q1']);
+    expect(builtWithMeta.excluded_ref_ids).toEqual(['M1-Q2']);
+    expect(builtWithMeta.previous_evaluation_id).toBe('eval_prev');
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const vendorApp = createTestApp({ role: 'vendor', email: 'edgecov@example.com', name: 'Edge Vendor' });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_edge',
+      name: 'Edge Vendor Pvt Ltd',
+      email: 'edgecov@example.com',
+    });
+
+    // Multi-run clone snapshot with non-string/duplicate ref ids, doc dedup, and excluded ref stripping
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById')
+      .mockResolvedValueOnce({
+        run_id: 'run_m1',
+        evaluation_id: 'eval_prev_m',
+        vendor_id: 'vend_edge',
+        rubric_version: 'v1.0',
+        prompt_version: 'v2.0',
+        model_id: 'mock',
+        threshold_config_version: 'v1.0',
+        identity_status: 'PARTIAL_MATCH',
+        verified_overall_score: 0,
+        security_flags: ['Old flag 1'],
+      })
+      .mockResolvedValueOnce({
+        run_id: 'run_m2',
+        evaluation_id: 'eval_prev_m',
+        vendor_id: 'vend_edge',
+        rubric_version: 'v1.0',
+        prompt_version: 'v2.0',
+        model_id: 'mock',
+        threshold_config_version: 'v1.0',
+        identity_status: 'MATCHED',
+        verified_overall_score: 6.25,
+        security_flags: ['Old flag 2'],
+      });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun')
+      .mockResolvedValueOnce([
+        { run_id: 'run_m1', ref_id: 'M1-Q1', module: 'M1', raw_score: null, weighted_score: 0, match_status: 'OCR_REQUIRED', filename: 'bad_q1.pdf', document_id: 'doc_m1' },
+      ])
+      .mockResolvedValueOnce([
+        { run_id: 'run_m2', ref_id: 'M1-Q2', module: 'M1', raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', filename: 'good_q2.pdf', document_id: 'doc_m2' },
+      ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsForRun')
+      .mockResolvedValueOnce([
+        { doc_id: 'doc_m1', filename: 'bad_q1.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k1', storage_provider: 'r2', storage_available: true },
+        { doc_id: 'doc_dup', filename: 'good_q2.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k2', storage_provider: 'r2', storage_available: true },
+      ])
+      .mockResolvedValueOnce([
+        { doc_id: 'doc_dup', filename: 'good_q2.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k2', storage_provider: 'r2', storage_available: true },
+        { doc_id: 'doc_drop', filename: 'dropped.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: null, storage_provider: 'unavailable', storage_available: false },
+      ]);
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValueOnce('run_m_snap');
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => ({ ...p, id: 'eval_m_new' }));
+
+    const multiCloneRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        id: 'eval_m_new',
+        previous_evaluation_id: 'eval_prev_m',
+        run_ids: ['run_m1', 'run_m2'],
+        retained_ref_ids: ['M1-Q2', 'M1-Q2', '', 123],
+        removed_ref_ids: ['M1-Q1'],
+        documents: [{ name: 'good_q2.pdf', type: 'Fixed Price Contract (12 Mo)' }, { name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        questionBreakdown: [{ refId: 'M1-Q2', score: 5, attachmentName: 'good_q2.pdf' }],
+      });
+    expect(multiCloneRes.status).toBe(201);
+    expect(multiCloneRes.body.data.overallScore).toBe(6.25);
+    expect(multiCloneRes.body.data.evidenceRun.uploaded_documents.map((d) => d.doc_id)).toEqual(['doc_dup'].map(() => expect.any(String)));
+
+    // Fresh unlinked single run hydrates criteria_results from getLatestRunForEvaluation
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'run_fresh_1',
+      evaluation_id: null,
+      vendor_id: 'vend_edge',
+      rubric_version: 'v1.0',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 0,
+      security_flags: [],
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockResolvedValueOnce([
+      { run_id: 'run_fresh_1', ref_id: 'M1-Q1', module: 'M1', raw_score: null, weighted_score: 0, match_status: 'NOT_FOUND', filename: null, document_id: null },
+    ]);
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => ({ ...p, id: 'eval_fresh_1' }));
+    jest.spyOn(evaluationEvidenceQueries, 'linkRunAndDocumentsToEvaluation').mockResolvedValueOnce({
+      linked: true,
+      run: { run_id: 'run_fresh_1', evaluation_id: 'eval_fresh_1', rubric_version: 'v1.0', verified_overall_score: 0 },
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValueOnce({
+      run_id: 'run_fresh_1',
+      evaluation_id: 'eval_fresh_1',
+      rubric_version: 'v1.0',
+      evidence: [
+        { ref_id: 'M1-Q1', module: 'M1', raw_score: null, weighted_score: 0, match_status: 'NOT_FOUND' },
+        { ref_id: 'CUSTOM-X', module: 'M1', parameter: 'Custom X', max_weight: 2, raw_score: null, weighted_score: 0, match_status: 'NOT_FOUND' },
+      ],
+    });
+    const freshRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        id: 'eval_fresh_1',
+        run_id: 'run_fresh_1',
+        documents: [{ name: 'doc.pdf' }],
+        questionBreakdown: [{ refId: 'M1-Q1', score: 0, attachmentName: 'doc.pdf' }],
+      });
+    expect(freshRes.status).toBe(201);
+    expect(freshRes.body.data.evidenceRun.criteria_results).toHaveLength(2);
+
+    // GET /api/evaluations: retained_ref_ids [] -> null run; retained_ref_ids with fallback doc & unverified item; override w/o weighted_score/note/name
+    jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([
+      {
+        id: 'eval_ret_empty',
+        vendorId: 'vend_edge',
+        overallScore: 0,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-30T14:00:00Z',
+        retained_ref_ids: [],
+        documents: [],
+        questionBreakdown: [],
+      },
+      {
+        id: 'eval_ret_partial',
+        vendorId: 'vend_edge',
+        overallScore: 0,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-30T13:00:00Z',
+        retained_ref_ids: ['M1-Q2', 'UNK-OVR'],
+        documents: [{ name: 'fallback_doc.pdf', type: 'Fixed Price Contract (12 Mo)' }, { name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        questionBreakdown: [],
+      },
+      {
+        id: 'eval_ret_zero',
+        vendorId: 'vend_edge',
+        overallScore: 0,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-30T12:00:00Z',
+        retained_ref_ids: ['M1-Q1'],
+        documents: [],
+        questionBreakdown: [],
+      },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(
+      new Map([
+        ['eval_ret_empty', { run_id: 'r_empty', evaluation_id: 'eval_ret_empty', rubric_version: 'v1.0', verified_overall_score: 0 }],
+        ['eval_ret_partial', { run_id: 'r_part', evaluation_id: 'eval_ret_partial', rubric_version: 'v1.0', verified_overall_score: 0 }],
+        ['eval_ret_zero', { run_id: 'r_zero', evaluation_id: 'eval_ret_zero', rubric_version: 'v1.0', verified_overall_score: 0 }],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockResolvedValueOnce(
+      new Map([
+        ['r_empty', []],
+        [
+          'r_part',
+          [
+            { run_id: 'r_part', ref_id: 'M1-Q2', module: 'M1', max_weight: 6.25, raw_score: null, effective_score: 0, weighted_score: 0, match_status: 'NOT_FOUND', filename: null },
+            { run_id: 'r_part', ref_id: 'UNK-OVR', module: 'M1', raw_score: null, effective_score: 0, weighted_score: 1, match_status: 'NOT_FOUND', filename: null },
+          ],
+        ],
+        ['r_zero', []],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockResolvedValueOnce(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValueOnce(
+      new Map([
+        [
+          'eval_ret_partial',
+          {
+            'M1-Q2': { evaluation_id: 'eval_ret_partial', ref_id: 'M1-Q2', manual_override_raw_score: 4, manual_override_weighted_score: null, reviewed_by_role: 'admin' },
+            'UNK-OVR': { evaluation_id: 'eval_ret_partial', ref_id: 'UNK-OVR', manual_override_raw_score: 3, manual_override_weighted_score: null, reviewed_by_name: null, reviewed_by_role: null },
+          },
+        ],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValueOnce(
+      new Map([
+        ['eval_ret_partial', [null, { doc_id: 'd_fb', filename: 'fallback_doc.pdf', storage_available: true }]],
+      ])
+    );
+
+    const edgeGet = await request(vendorApp).get('/api/evaluations?limit=20');
+    expect(edgeGet.status).toBe(200);
+    const byId = new Map(edgeGet.body.data.map((e) => [e.id, e]));
+    expect(byId.get('eval_ret_empty').evidenceRun).toBeNull();
+    expect(byId.get('eval_ret_partial').evidenceRun.verified_overall_score).toBe(6);
+    expect(byId.get('eval_ret_partial').evidenceRun.uploaded_documents.map((d) => d.filename)).toEqual(['fallback_doc.pdf']);
+    expect(byId.get('eval_ret_zero').evidenceRun.evidence_coverage_pct).toBe(0);
+    expect(byId.get('eval_ret_zero').evidenceRun.indicator_score_found_only).toBeNull();
+  });
+
+  it('POST /api/evaluations enforces N/A mandatory remarks, blocks all-24 N/A, overrides stale verified score, and reduces M2 denominator (11.25 / 96.25 = 11.69%)', async () => {
+    const { getRubric } = require('../src/config/evaluationRubricRegistry');
+    const allRefs = getRubric('v1.0').criteria.map((c) => c.refId);
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const vendorApp = createTestApp({ role: 'vendor', email: 'na-vendor@example.com', name: 'NA Vendor' });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_na',
+      name: 'NA Vendor Pvt Ltd',
+      email: 'na-vendor@example.com',
+    });
+
+    // 1. Blank/whitespace N/A remark -> 400 listing offending refId
+    const blankRemarkRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        documents: [{ name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        self_scores: { 'M1-Q1': 'NA', 'M1-Q2': 5 },
+        not_applicable_ref_ids: ['M1-Q1'],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 0, is_not_applicable: true, compliance_status: 'NOT_APPLICABLE', remarks: '   ' },
+          { refId: 'M1-Q2', score: 5, remarks: '' },
+        ],
+      });
+    expect(blankRemarkRes.status).toBe(400);
+    expect(blankRemarkRes.body.missingRemarkRefIds).toContain('M1-Q1');
+
+    // 2. All 24 N/A -> 400
+    const allNaRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        documents: [{ name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        not_applicable_ref_ids: allRefs,
+        questionBreakdown: allRefs.map((refId) => ({
+          refId,
+          score: 0,
+          is_not_applicable: true,
+          compliance_status: 'NOT_APPLICABLE',
+          remarks: 'Not applicable',
+        })),
+      });
+    expect(allNaRes.status).toBe(400);
+    expect(allNaRes.body.error).toMatch(/At least one evaluation criterion must be applicable/i);
+
+    // 3. Valid M2-Q1 N/A with stale verified score on M2-Q1 ignored -> M2-Q2..Q4 5/5 each = 5.00 -> 15.00 / 15 = 15% overall
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'run_m2_stale',
+      evaluation_id: 'eval_prev_na',
+      vendor_id: 'vend_na',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'mock',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 15,
+      security_flags: [],
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockResolvedValueOnce([
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q1', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'stale_q1.pdf', document_id: 'd1' },
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q2', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'q2.pdf', document_id: 'd2' },
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q3', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'q3.pdf', document_id: 'd3' },
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q4', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'q4.pdf', document_id: 'd4' },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsForRun').mockResolvedValueOnce([
+      { doc_id: 'd1', filename: 'stale_q1.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k1', storage_provider: 'r2', storage_available: true },
+      { doc_id: 'd2', filename: 'q2.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k2', storage_provider: 'r2', storage_available: true },
+      { doc_id: 'd3', filename: 'q3.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k3', storage_provider: 'r2', storage_available: true },
+      { doc_id: 'd4', filename: 'q4.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k4', storage_provider: 'r2', storage_available: true },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValueOnce('run_m2_snap');
+    let persistedPayload = null;
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => {
+      persistedPayload = p;
+      return { ...p, id: 'eval_na_ok' };
+    });
+
+    const okRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        previous_evaluation_id: 'eval_prev_na',
+        run_ids: ['run_m2_stale'],
+        documents: [
+          { name: 'q2.pdf', type: 'Equipment Automation' },
+          { name: 'q3.pdf', type: 'In-House R&D / Testing' },
+          { name: 'q4.pdf', type: '24/7 Technical Support' },
+        ],
+        not_applicable_ref_ids: ['M2-Q1'],
+        retained_ref_ids: ['M2-Q2', 'M2-Q3', 'M2-Q4'],
+        removed_ref_ids: [],
+        questionBreakdown: [
+          { refId: 'M2-Q1', score: 0, is_not_applicable: true, compliance_status: 'NOT_APPLICABLE', remarks: 'No physical BOQ' },
+          { refId: 'M2-Q2', score: 5, attachmentName: 'q2.pdf', remarks: '' },
+          { refId: 'M2-Q3', score: 5, attachmentName: 'q3.pdf', remarks: '' },
+          { refId: 'M2-Q4', score: 5, attachmentName: 'q4.pdf', remarks: '' },
+        ],
+      });
+    expect(okRes.status).toBe(201);
+    expect(okRes.body.data.overallScore).toBe(11.69);
+    expect(persistedPayload.not_applicable_ref_ids).toEqual(['M2-Q1']);
+    expect(persistedPayload.questionBreakdown.find((q) => q.refId === 'M2-Q1')).toMatchObject({
+      is_not_applicable: true,
+      compliance_status: 'NOT_APPLICABLE',
+      weightedScore: 0,
+    });
+    expect(okRes.body.data.evidenceRun.criteria_results.find((c) => c.ref_id === 'M2-Q1')).toMatchObject({
+      is_not_applicable: true,
+      match_status: 'NOT_APPLICABLE',
+      weighted_score: 0,
+    });
+    expect(okRes.body.data.evidenceRun.criteria_results.find((c) => c.ref_id === 'M2-Q2')).toMatchObject({
+      max_weight: 3.75,
+      weighted_score: 3.75,
+    });
+    expect(okRes.body.data.evidenceRun.applicable_max_weight).toBe(96.25);
+
+    // 4. Cover vendor_remarks, missing remarks field, and filterRunByRetainedRefs with retained=[] + NA set
+    const noRemarkFieldRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        documents: [{ name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        not_applicable_ref_ids: ['M1-Q1', 'M1-Q2'],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 0, is_not_applicable: true, vendor_remarks: 'Valid vendor remark' },
+          { refId: 'M1-Q2', score: 0, is_not_applicable: true },
+        ],
+      });
+    expect(noRemarkFieldRes.status).toBe(400);
+    expect(noRemarkFieldRes.body.missingRemarkRefIds).toEqual(['M1-Q2']);
+
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'run_na_vr',
+      evaluation_id: 'eval_prev_vr',
+      vendor_id: 'vend_na',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'mock',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 0,
+      security_flags: [],
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockResolvedValueOnce([
+      { run_id: 'run_na_vr', ref_id: 'M1-Q1', module: 'M1', raw_score: 4, weighted_score: 5, match_status: 'VERIFIED_MATCH', filename: 'old.pdf', document_id: 'd_old' },
+      { run_id: 'run_na_vr', ref_id: 'M1-Q2', module: 'M1', raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', filename: 'q2.pdf', document_id: 'd_q2' },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsForRun').mockResolvedValueOnce([
+      { doc_id: 'd_q2', filename: 'q2.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k2', storage_provider: 'r2', storage_available: true },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValueOnce('run_na_vr_snap');
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => ({ ...p, id: 'eval_na_vr' }));
+    const vrRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        previous_evaluation_id: 'eval_prev_vr',
+        run_ids: ['run_na_vr'],
+        documents: [{ name: 'q2.pdf', type: 'Fixed Price Contract (12 Mo)' }],
+        not_applicable_ref_ids: ['M1-Q1'],
+        retained_ref_ids: ['M1-Q2'],
+        removed_ref_ids: [],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 0, is_not_applicable: true, vendor_remarks: 'NA via vendor_remarks' },
+          { refId: 'M1-Q2', score: 5, attachmentName: 'q2.pdf', remarks: '' },
+        ],
+      });
+    expect(vrRes.status).toBe(201);
+    expect(vrRes.body.data.evidenceRun.criteria_results.find((c) => c.ref_id === 'M1-Q1').match_status).toBe('NOT_APPLICABLE');
+    expect(vrRes.body.data.evidenceRun.criteria_results.find((c) => c.ref_id === 'M1-Q2').weighted_score).toBe(6.25);
+
+    // 5. Cover filterRunByRetainedRefs with retained=[] + NA set and excluded ref with raw_score=5
+    jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([
+      {
+        id: 'eval_na_only',
+        vendorId: 'vend_na',
+        email: 'na-vendor@example.com',
+        overallScore: 0,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-31T06:00:00Z',
+        retained_ref_ids: [],
+        not_applicable_ref_ids: ['M1-Q1'],
+        documents: [],
+        questionBreakdown: [{ refId: 'M1-Q1', score: 0, is_not_applicable: true, remarks: 'NA only' }],
+      },
+      {
+        id: 'eval_na_excl',
+        vendorId: 'vend_na',
+        email: 'na-vendor@example.com',
+        overallScore: 0,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-31T05:00:00Z',
+        excluded_ref_ids: ['M1-Q2'],
+        not_applicable_ref_ids: ['M1-Q1'],
+        documents: [{ name: 'keep.pdf', type: 'T' }, { name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        questionBreakdown: [{ refId: 'M1-Q1', score: 0, is_not_applicable: true, remarks: 'NA' }],
+      },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(
+      new Map([
+        ['eval_na_only', { run_id: 'r_only', rubric_version: 'v1.0', verified_overall_score: 0, identity_status: 'MATCHED' }],
+        ['eval_na_excl', { run_id: 'r_excl', rubric_version: 'v1.0', verified_overall_score: 0, identity_status: 'MATCHED' }],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockResolvedValueOnce(
+      new Map([
+        ['r_only', [{ run_id: 'r_only', ref_id: 'M1-Q1', module: 'M1', max_weight: 6.25, raw_score: null, weighted_score: 0, match_status: 'NOT_FOUND' }]],
+        ['r_excl', [
+          { run_id: 'r_excl', ref_id: 'M1-Q1', module: 'M1', max_weight: 6.25, raw_score: 4, weighted_score: 5, match_status: 'VERIFIED_MATCH' },
+          { run_id: 'r_excl', ref_id: 'M1-Q2', module: 'M1', max_weight: 6.25, raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH' },
+        ]],
+      ])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockResolvedValueOnce(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValueOnce(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValueOnce(
+      new Map([['eval_na_excl', [{ doc_id: 'dk', filename: 'keep.pdf', storage_available: true }]]])
+    );
+    const naGetRes = await request(vendorApp).get('/api/evaluations');
+    expect(naGetRes.status).toBe(200);
+
+    // 6. Cover markNotApplicableItem remarks fallback + filterRunByRetainedRefs all-NA & document_id fallback
+    const { getRubric: getRubricCov } = require('../src/config/evaluationRubricRegistry');
+    const allRefsCov = getRubricCov('v1.0').criteria.map((c) => c.refId);
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'run_na_rmk',
+      evaluation_id: 'eval_prev_rmk',
+      vendor_id: 'vend_na',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'mock',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 0,
+      security_flags: [],
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockResolvedValueOnce([
+      { run_id: 'run_na_rmk', ref_id: 'M1-Q1', module: 'M1', raw_score: 4, weighted_score: 5, match_status: 'VERIFIED_MATCH', filename: 'old.pdf', document_id: 'd_old' },
+      { run_id: 'run_na_rmk', ref_id: 'M1-Q2', module: 'M1', raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH', filename: 'q2.pdf', document_id: 'd_q2' },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsForRun').mockResolvedValueOnce([
+      { document_id: 'd_q2', filename: 'q2.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k2', storage_provider: 'r2', storage_available: true },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValueOnce('run_na_rmk_snap');
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => ({ ...p, id: 'eval_na_rmk' }));
+    const rmkRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        previous_evaluation_id: 'eval_prev_rmk',
+        run_ids: ['run_na_rmk'],
+        documents: [{ name: 'q2.pdf', type: 'Fixed Price Contract (12 Mo)' }],
+        not_applicable_ref_ids: ['M1-Q1'],
+        retained_ref_ids: ['M1-Q2'],
+        removed_ref_ids: [],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 0, is_not_applicable: true, remarks: 'NA via remarks' },
+          { refId: 'M1-Q2', score: 5, attachmentName: 'q2.pdf', remarks: '' },
+        ],
+      });
+    expect(rmkRes.status).toBe(201);
+
+    jest.spyOn(storeService, 'getVendorEvaluationsDurably').mockResolvedValueOnce([
+      {
+        id: 'eval_all_na_get',
+        vendorId: 'vend_na',
+        email: 'na-vendor@example.com',
+        overallScore: 0,
+        status: 'DISQUALIFIED SUPPLIER',
+        submissionDate: '2026-12-31T06:30:00Z',
+        not_applicable_ref_ids: allRefsCov,
+        documents: [{ name: 'keep.pdf', type: 'T' }],
+        questionBreakdown: [{ refId: 'M1-Q1', score: 0, is_not_applicable: true, remarks: 'NA' }],
+      },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValueOnce(
+      new Map([['eval_all_na_get', { run_id: 'r_all_na', rubric_version: 'v1.0', verified_overall_score: 0, identity_status: 'MATCHED' }]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockResolvedValueOnce(
+      new Map([['r_all_na', [
+        { run_id: 'r_all_na', ref_id: 'M1-Q1', module: 'M1', max_weight: 6.25, raw_score: 4, weighted_score: null, match_status: 'VERIFIED_MATCH', document_id: 'doc_x', filename: 'keep.pdf' },
+        { run_id: 'r_all_na', ref_id: 'M1-Q2', module: 'M1', max_weight: 0, raw_score: 4, weighted_score: null, match_status: 'VERIFIED_MATCH', filename: null },
+      ]]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockResolvedValueOnce(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValueOnce(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValueOnce(
+      new Map([['eval_all_na_get', [{ document_id: 'doc_x', filename: 'keep.pdf', storage_available: true }]]])
+    );
+    const allNaGet = await request(vendorApp).get('/api/evaluations');
+    expect(allNaGet.status).toBe(200);
   });
 });

@@ -382,7 +382,8 @@ describe('Modals.tsx', () => {
       expect(screen.queryByText('₹0')).not.toBeInTheDocument();
       expect(screen.queryByText('Net 30 Days')).not.toBeInTheDocument();
       expect(screen.queryByText('Purchasing Entity')).not.toBeInTheDocument();
-      expect(screen.getAllByText(UI_STRINGS.recordPlaceholders.notAvailable).length).toBeGreaterThanOrEqual(4);
+      expect(screen.getAllByText(UI_STRINGS.recordPlaceholders.notAvailable).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText('NA').length).toBeGreaterThanOrEqual(2);
       expect(screen.getAllByText(UI_STRINGS.recordPlaceholders.notRecorded).length).toBeGreaterThanOrEqual(3);
 
       fireEvent.click(screen.getByText(/Export PDF/));

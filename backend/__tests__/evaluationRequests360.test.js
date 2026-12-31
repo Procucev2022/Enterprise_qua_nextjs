@@ -247,18 +247,20 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
       total: 3,
       completed: 2,
       pending: 1,
+      pendingReview: 2,
       withDocuments: 2,
       avgScore: 80,
     });
     expect(cmRes.body.data).toHaveLength(3);
 
-    // Chronological newest first: eval-completed-1 (Nov 29) -> vnd-pending-1 (Nov 28) -> eval-standalone-2 (Nov 26)
+    // Submitted evaluations appear FIRST (newest ISO submission DESC), unsubmitted requests below:
+    // eval-completed-1 (Nov 29) -> eval-standalone-2 (Nov 26) -> vnd-pending-1 (Nov 28, unsubmitted)
     expect(cmRes.body.data[0].vendorName).toBe('Sigma Electricals');
     expect(cmRes.body.data[0].hasEvaluation).toBe(true);
     expect(cmRes.body.data[0].overallScore).toBe(88);
     expect(cmRes.body.data[0].buyerCompanyName).toBe('Reliance Retail');
 
-    const apex = cmRes.body.data[1];
+    const apex = cmRes.body.data[2];
     expect(apex.vendorName).toBe('Apex Valves Pvt Ltd');
     expect(apex.hasEvaluation).toBe(false);
     expect(apex.evaluationStatus).toBe('PENDING');
@@ -692,5 +694,130 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
     storeService.getVendorByIdWithDBFallback = origFallback;
     expect(fbVendorSpy).toHaveBeenCalledWith('v-fallback-1', 100);
     expect(fbRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: [expect.objectContaining({ id: 'ev-fb-1', vendorId: 'v-fallback-1' })] }));
+  });
+
+  test('GET /api/evaluations/pending-review-count and requests sort submitted ISO newest first and exclude unsubmitted requests', async () => {
+    const evalCtrl = require('../src/controllers/evaluationController');
+    const evaluationEvidenceQueries = require('../src/db/evaluationEvidenceQueries');
+
+    // Non-admin/CM roles receive 403
+    for (const forbiddenRole of ['vendor', 'buyer']) {
+      const forbRes = await request(app)
+        .get('/api/evaluations/pending-review-count')
+        .set(authHeader(forbiddenRole));
+      expect(forbRes.status).toBe(403);
+    }
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const unsubmitted = Array.from({ length: 25 }, (_, i) => ({
+      id: `v-pending-${i}`,
+      name: `Pending Vendor ${i}`,
+      email: `p${i}@vendor.test`,
+      evaluationRequested: true,
+      evaluationRequestedAt: '2026-12-31T23:00:00.000Z',
+    }));
+    const evalOld = {
+      id: 'ev-sub-old',
+      vendorId: 'v-sub-old',
+      vendorName: 'Alpha Old Corp',
+      email: 'old@vendor.test',
+      overallScore: 60,
+      submissionDate: '2026-12-30T10:00:00.000Z',
+      updatedAt: '2026-12-31T23:59:59.000Z', // Reviewing an older vendor must NOT bump them ahead of a newer submission
+      questionBreakdown: [{ refId: 'M1-Q1', pillarId: 'M1', remark_status: 'PENDING_REVIEW' }],
+    };
+    const evalNewest = {
+      id: 'ev-sub-new',
+      vendorId: 'v-sub-new',
+      vendorName: 'Zeta New Corp',
+      email: 'new@vendor.test',
+      overallScore: 70,
+      submissionDate: '2026-12-31T14:50:00.000Z',
+      questionBreakdown: [{ refId: 'M1-Q1', pillarId: 'M1', remark_status: 'PENDING_REVIEW' }],
+    };
+    const evalReviewed = {
+      id: 'ev-sub-done',
+      vendorId: 'v-sub-done',
+      vendorName: 'Beta Done Corp',
+      email: 'done@vendor.test',
+      overallScore: 90,
+      submissionDate: '2026-12-31T12:00:00.000Z',
+      questionBreakdown: [{ refId: 'M1-Q1', pillarId: 'M1', remark_status: 'APPROVED' }],
+    };
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue(unsubmitted);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([evalOld, evalNewest, evalReviewed]);
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValue({ accounts: [] });
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValue([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValue([]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValue(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValue(
+      new Map([['ev-sub-done', { 'M1-Q1': { remark_status: 'APPROVED' } }]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValue(new Map());
+
+    const badgeRes = await request(app)
+      .get('/api/evaluations/pending-review-count')
+      .set(authHeader('category_manager'));
+    expect(badgeRes.status).toBe(200);
+    expect(badgeRes.body.data.pendingReviewCount).toBe(2);
+
+    const adminBadgeRes = await request(app)
+      .get('/api/evaluations/pending-review-count')
+      .set(authHeader('admin'));
+    expect(adminBadgeRes.status).toBe(200);
+    expect(adminBadgeRes.body.data.pendingReviewCount).toBe(2);
+
+    const reqRes = await request(app)
+      .get('/api/evaluations/requests')
+      .set(authHeader('category_manager'));
+    expect(reqRes.status).toBe(200);
+    expect(reqRes.body.summary.pending).toBe(25);
+    expect(reqRes.body.summary.pendingReview).toBe(2);
+    // Submitted evaluations MUST appear ahead of unsubmitted requests, ordered by ISO timestamp DESC
+    expect(reqRes.body.data[0].vendorId).toBe('v-sub-new');
+    expect(reqRes.body.data[1].vendorId).toBe('v-sub-done');
+    expect(reqRes.body.data[2].vendorId).toBe('v-sub-old');
+    expect(reqRes.body.data[3].hasEvaluation).toBe(false);
+
+    // Reviewing all criteria decrements count (2 -> 1 -> 0)
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValueOnce(
+      new Map([
+        ['ev-sub-done', { 'M1-Q1': { remark_status: 'APPROVED' } }],
+        ['ev-sub-old', { 'M1-Q1': { remark_status: 'REJECTED' } }],
+      ])
+    );
+    const dec1 = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(dec1.body.data.pendingReviewCount).toBe(1);
+
+    // Helper direct checks: null/empty breakdown and in-memory fallback + error forwarding
+    expect(evalCtrl.isEvaluationAwaitingReview(null)).toBe(false);
+    expect(evalCtrl.isEvaluationAwaitingReview({ overallScore: 50, questionBreakdown: [] })).toBe(true);
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+    storeService.evaluations = [evalOld, evalNewest];
+    const memBadge = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(memBadge.status).toBe(200);
+    expect(memBadge.body.data.pendingReviewCount).toBe(2);
+
+    const nextErr = jest.fn();
+    jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockImplementationOnce(() => {
+      throw new Error('sync fail');
+    });
+    await evalCtrl.getPendingEvaluationReviewCount({ user: { role: 'admin' } }, { status: jest.fn().mockReturnThis(), json: jest.fn() }, nextErr);
+    expect(nextErr).toHaveBeenCalledWith(expect.any(Error));
+
+    // Async DB rejection and null in-memory fallback return 0 gracefully
+    jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockRejectedValueOnce(new Error('async db err'));
+    const rejRes = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(rejRes.status).toBe(200);
+    expect(rejRes.body.data.pendingReviewCount).toBe(0);
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+    jest.spyOn(storeService, 'getEvaluations').mockReturnValueOnce(null);
+    const nullMemRes = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(nullMemRes.status).toBe(200);
+    expect(nullMemRes.body.data.pendingReviewCount).toBe(0);
   });
 });

@@ -622,5 +622,145 @@ describe('PATCH /api/evaluations/:id/criteria/:refId/review', () => {
         questionBreakdown: [null, { refId: 'M1-Q1', vendor_remarks: 'Explicit VR', remark_status: 'APPROVED' }],
       });
     expect(postMix.status).toBe(201);
+
+    // N/A row excluded from denominator on GET & review, then re-added when Admin enters numeric override
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const evalWithNA = {
+      id: 'eval_na_override',
+      vendorId: 'vend_na_ov',
+      email: 'naov@vendor.com',
+      overallScore: 0,
+      not_applicable_ref_ids: ['M1-Q1'],
+      moduleScores: {},
+      questionBreakdown: [
+        { refId: 'M1-Q1', pillarId: 'M1', score: 0, weightedScore: 0, is_not_applicable: true, compliance_status: 'NOT_APPLICABLE', remarks: 'N/A initially' },
+        { refId: 'M1-Q2', pillarId: 'M1', score: 5, weightedScore: 6.25, attachmentName: 'q2.pdf', remarks: '' },
+      ],
+    };
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationById').mockResolvedValue(evalWithNA);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValue({
+      run_id: 'r_na_ov',
+      rubric_version: 'v1.0',
+      threshold_config_version: 'v1.0',
+      evidence: [
+        { ref_id: 'M1-Q1', module: 'M1', is_not_applicable: true, match_status: 'NOT_APPLICABLE', raw_score: null, weighted_score: 0 },
+        { ref_id: 'M1-Q2', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5, weighted_score: 6.25, max_weight: 6.25 },
+      ],
+      overrides: {},
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsForEvaluation').mockResolvedValue({});
+    jest.spyOn(evaluationEvidenceQueries, 'upsertCriterionReviewAndAudit').mockImplementation(async ({ review }) => review);
+    jest.spyOn(domainQueries, 'upsertEvaluationInDB').mockResolvedValue({});
+    jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+    jest.spyOn(domainQueries, 'getVendorByEmailFromDB').mockResolvedValue(null);
+
+    // First approve without score -> M1-Q1 stays N/A, module max = 18.75, overall = 6.25 / 93.75 = 6.67%
+    const stayNaRes = await request(adminApp)
+      .patch('/api/evaluations/eval_na_override/criteria/M1-Q1/review')
+      .send({ action: 'APPROVE', reviewer_note: 'Confirmed N/A' });
+    expect(stayNaRes.status).toBe(200);
+    expect(stayNaRes.body.data.moduleScores.commercial.applicableMaxWeight).toBe(18.75);
+    expect(stayNaRes.body.data.overallScore).toBe(6.67);
+
+    // Now enter numeric override 4/5 -> M1-Q1 re-enters denominator (18.75 -> 25, 93.75 -> 100), overall = 11.25%
+    const reAddRes = await request(adminApp)
+      .patch('/api/evaluations/eval_na_override/criteria/M1-Q1/review')
+      .send({ action: 'UPDATE_SCORE', new_raw_score: 4, reviewer_note: 'Actually applicable' });
+    expect(reAddRes.status).toBe(200);
+    expect(reAddRes.body.data.moduleScores.commercial.applicableMaxWeight).toBe(25);
+    expect(reAddRes.body.data.overallScore).toBe(11.25);
+
+    // GET /api/evaluations also hydrates N/A ref & applies numeric override cleanly
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([evalWithNA]);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunsByEvaluationIds').mockResolvedValue(
+      new Map([['eval_na_override', { run_id: 'r_na_ov', rubric_version: 'v1.0', verified_overall_score: 6.67, evidence_coverage_pct: 4.35, identity_status: 'MATCHED' }]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceByRunIds').mockResolvedValue(
+      new Map([['r_na_ov', [
+        { run_id: 'r_na_ov', ref_id: 'M1-Q1', module: 'M1', max_weight: 6.25, raw_score: null, weighted_score: 0, match_status: 'NOT_APPLICABLE', is_not_applicable: true },
+        { run_id: 'r_na_ov', ref_id: 'M1-Q2', module: 'M1', max_weight: 6.25, raw_score: 5, weighted_score: 6.25, match_status: 'VERIFIED_MATCH' },
+      ]]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getOverridesByRunIds').mockResolvedValue(new Map());
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValue(
+      new Map([['eval_na_override', { 'M1-Q1': { evaluation_id: 'eval_na_override', ref_id: 'M1-Q1', manual_override_raw_score: 4, manual_override_weighted_score: 5, reviewed_by_name: 'Admin' } }]])
+    );
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsByEvaluationIds').mockResolvedValue(new Map());
+    const getNaRes = await request(adminApp).get('/api/evaluations');
+    expect(getNaRes.status).toBe(200);
+    expect(getNaRes.body.data[0].evidenceRun.applicable_max_weight).toBe(100);
+    expect(getNaRes.body.data[0].evidenceRun.verified_overall_score).toBe(11.25);
+
+    // Direct controller guards for lines 2374 (out-of-range score) & 2383 (REJECT without reviewer_note)
+    const badScoreRes = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await evaluationController.reviewCriterionRemark(
+      { user: { role: 'admin' }, params: { id: 'eval_na_override', refId: 'M1-Q1' }, body: { action: 'UPDATE_SCORE', new_raw_score: 6 } },
+      badScoreRes,
+      jest.fn()
+    );
+    expect(badScoreRes.status).toHaveBeenCalledWith(400);
+
+    const noNoteRejectRes = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await evaluationController.reviewCriterionRemark(
+      { user: { role: 'admin' }, params: { id: 'eval_na_override', refId: 'M1-Q1' }, body: { action: 'REJECT', reviewer_note: '   ' } },
+      noNoteRejectRes,
+      jest.fn()
+    );
+    expect(noNoteRejectRes.status).toHaveBeenCalledWith(400);
+  });
+
+  test('syncAttachmentStatusFromReviews syncs Verified/Rejected on existing docs and ignores N/A rows with no attachment', async () => {
+    const evalDocRecord = {
+      id: 'eval_doc_sync',
+      vendorId: 'v_doc_sync',
+      overallScore: 6.25,
+      moduleScores: {},
+      questionBreakdown: [
+        { refId: 'M1-Q1', pillarId: 'M1', criteria: 'Commercial Payment Terms', attachmentName: '01_M1-Q1_Payment_Terms.pdf', attachmentVerified: false, attachmentStatus: 'Pending Review', score: 5, weightedScore: 6.25, remarks: 'Net 60' },
+        { refId: 'M1-Q2', pillarId: 'M1', criteria: 'Fixed Price Contract (12 Mo)', attachmentName: '02_M1-Q2_Fixed.pdf', attachmentVerified: false, attachmentStatus: 'Pending Review', score: 0, weightedScore: 0, remarks: 'Pending' },
+        { refId: 'M6-Q4', pillarId: 'M6', criteria: 'ISO 27001 / GDPR Privacy', attachmentName: '', is_not_applicable: true, compliance_status: 'NOT_APPLICABLE', score: null, weightedScore: 0, remarks: 'Not applicable' },
+      ],
+      documents: [
+        { id: 'd1', name: '01_M1-Q1_Payment_Terms.pdf', type: 'Commercial Payment Terms', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+        { id: 'd2', name: '02_M1-Q2_Fixed.pdf', type: 'Fixed Price Contract (12 Mo)', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+      ],
+    };
+
+    const syncedApprove = evaluationController.syncAttachmentStatusFromReviews(evalDocRecord, {
+      'M1-Q1': { remark_status: 'APPROVED' },
+      'M1-Q2': { remark_status: 'REJECTED' },
+      'M6-Q4': { remark_status: 'APPROVED' },
+    });
+    expect(syncedApprove.documents).toHaveLength(2);
+    expect(syncedApprove.documents[0]).toMatchObject({ verified: true, status: 'Verified' });
+    expect(syncedApprove.documents[1]).toMatchObject({ verified: false, status: 'Rejected' });
+    expect(syncedApprove.questionBreakdown[0]).toMatchObject({ attachmentVerified: true, attachmentStatus: 'Verified' });
+    expect(syncedApprove.questionBreakdown[1]).toMatchObject({ attachmentVerified: false, attachmentStatus: 'Rejected' });
+
+    // Review endpoint returns synced documents and preserves exact document count on N/A approval
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationById').mockResolvedValue(evalDocRecord);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValue(null);
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsForEvaluation').mockResolvedValue({});
+    jest.spyOn(evaluationEvidenceQueries, 'upsertCriterionReviewAndAudit').mockImplementation(async ({ review }) => review);
+    jest.spyOn(domainQueries, 'upsertEvaluationInDB').mockResolvedValue({});
+    jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+
+    const app = createControllerApp({ role: 'category_manager', email: 'cm@procucev.com', name: 'CM' });
+    const appRes = await request(app)
+      .patch('/api/evaluations/eval_doc_sync/criteria/M1-Q1/review')
+      .send({ action: 'APPROVE', new_raw_score: 5, reviewer_note: 'Verified PDF' });
+    expect(appRes.status).toBe(200);
+    expect(appRes.body.data.documents).toHaveLength(2);
+    expect(appRes.body.data.documents[0]).toMatchObject({ verified: true, status: 'Verified' });
+    expect(appRes.body.data.questionItem).toMatchObject({ attachmentVerified: true, attachmentStatus: 'Verified' });
+
+    const naRes = await request(app)
+      .patch('/api/evaluations/eval_doc_sync/criteria/M6-Q4/review')
+      .send({ action: 'APPROVE', reviewer_note: 'N/A accepted' });
+    expect(naRes.status).toBe(200);
+    expect(naRes.body.data.documents).toHaveLength(2);
+
+    expect(evaluationController.syncAttachmentStatusFromReviews(null)).toBeNull();
   });
 });

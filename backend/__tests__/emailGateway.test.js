@@ -2010,8 +2010,7 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
       budget: 500000,
       targetDeliveryDate: '2026-10-20',
       extractedEntities: [
-        { itemName: 'Centrifugal Pump 150 m3/hr', quantity: 4, unit: 'Nos' },
-        { itemName: 'Gate Valve 100mm', quantity: 10, unit: 'Nos' },
+        { id: 'ent-pump-1', itemName: 'Centrifugal Pump 150 m3/hr', quantity: 4, unit: 'Nos' },
       ],
       quotes: [],
       followUpData: {
@@ -2296,7 +2295,7 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
         sampleVendor
       );
       expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
-      expect(outcome.quote.unitPrice).toBe(4286);
+      expect(outcome.quote.unitPrice).toBe(15000);
     });
 
     test('processVendorQuoteMessage derives unitPrice from lineItemQuotes when available', async () => {
@@ -3550,6 +3549,20 @@ describe('emailGatewayService.processVendorQuoteMessage complex-RFQ portal redir
   test('accepts an email bid for an RFQ with exactly ten items', async () => {
     const rfq = complexRfq();
     rfq.extractedEntities = rfq.extractedEntities.slice(0, 10);
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+      success: true,
+      unitPrice: 1200,
+      totalPrice: 1200,
+      lineItemQuotes: [
+        {
+          itemName: rfq.extractedEntities[0].itemName,
+          quantity: rfq.extractedEntities[0].quantity,
+          unitPrice: 1200,
+          totalPrice: 1200 * rfq.extractedEntities[0].quantity,
+          isQuoted: true,
+        },
+      ],
+    });
     const redirectSpy = jest.spyOn(mailerService, 'sendComplexRfqPortalRedirectEmail');
 
     const result = await emailGatewayService.processVendorQuoteMessage(quoteMessage, rfq, vendorRecord);

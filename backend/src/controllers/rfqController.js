@@ -7,6 +7,18 @@ const rfqIngestionService = require('../services/rfqIngestionService');
 const geminiService = require('../services/geminiService');
 const rfqAttachmentService = require('../services/rfqAttachmentService');
 const quoteAttachmentService = require('../services/quoteAttachmentService');
+const {
+  getCanonicalRfqLineItems,
+  matchCanonicalRfqItem,
+  buildUniqueNameIndex,
+  parseUnitPriceToken,
+  parseOptionalPercentToken,
+  parseOptionalNonNegativeToken,
+  computeQuotedLineMath,
+  computeQuoteCompleteness,
+  buildUnquotedLineItem,
+  round2: pqRound2,
+} = require('../services/partialQuoteHelper');
 const rfqSummaryService = require('../services/rfqSummaryService');
 const { logger } = require('../services/loggerService');
 const { getWaitUntil, isD1Overloaded } = require('../db/d1Bridge');
@@ -3454,9 +3466,15 @@ async function addQuote(req, res, next) {
     ) {
       return res.status(400).json({ success: false, error: 'Attach no more than five valid bid documents.' });
     }
-    if (!unitPrice) {
+    const hasIncomingLineItems = Array.isArray(lineItemQuotes) && lineItemQuotes.length > 0;
+    const rawUnitParsed = parseUnitPriceToken(unitPrice);
+    if (rawUnitParsed.status === 'invalid') {
+      logger.warn(`Failed to add quote to RFQ ${id}: Invalid unitPrice`, { id, error: rawUnitParsed.error }, 'RFQ_CONTROLLER');
+      return res.status(400).json({ success: false, error: rawUnitParsed.error });
+    }
+    if (!hasIncomingLineItems && rawUnitParsed.status !== 'quoted') {
       logger.warn(`Failed to add quote to RFQ ${id}: Missing unitPrice`, { id }, 'RFQ_CONTROLLER');
-      return res.status(400).json({ success: false, error: 'unitPrice is required.' });
+      return res.status(400).json({ success: false, error: 'unitPrice is required and must be greater than 0.' });
     }
     // A vendor can only quote an RFQ they were actually eligible to see. An
     // enquiry outside their category (and not one they were invited onto)
@@ -3565,16 +3583,112 @@ async function addQuote(req, res, next) {
       bidAttachments.push(stored.meta);
     }
 
-    const normalizedLineItemQuotesInput = Array.isArray(lineItemQuotes) && lineItemQuotes.length > 0
-      ? lineItemQuotes
-      : null;
+    const canonicalItems = getCanonicalRfqLineItems(targetRfq);
+    const uniqueNameMap = buildUniqueNameIndex(canonicalItems);
+    let normalizedLineItemQuotesInput = null;
+    let resolvedQuoteUnitPrice = rawUnitParsed.status === 'quoted' ? rawUnitParsed.value : null;
+    let resolvedQuoteTotalPrice = null;
+    let resolvedQuoteSubtotal = optionalQuoteNumber(subtotal);
+    let resolvedQuoteDiscountAmount = optionalQuoteNumber(discountAmount);
+    let resolvedQuoteTaxableAmount = optionalQuoteNumber(taxableAmount);
+    let resolvedQuoteTaxAmount = optionalQuoteNumber(taxAmount ?? gstAmount ?? taxes);
+
+    if (hasIncomingLineItems) {
+      const processedLines = [];
+      for (const li of lineItemQuotes) {
+        if (!li || typeof li !== 'object') continue;
+        const matchedCanonical = matchCanonicalRfqItem(li, canonicalItems, uniqueNameMap);
+        const rawLineRate = li.unitPrice ?? li.unitRate;
+        const rateParsed = li.isQuoted === false
+          ? { status: 'unquoted', value: null, explicitNa: true }
+          : parseUnitPriceToken(rawLineRate);
+        if (rateParsed.status === 'invalid') {
+          return res.status(400).json({ success: false, error: rateParsed.error });
+        }
+        if (rateParsed.status !== 'quoted') {
+          processedLines.push(buildUnquotedLineItem(matchedCanonical || li));
+          continue;
+        }
+        const discParsed = parseOptionalPercentToken(li.discountPercent ?? li.discount, 'Discount (%)');
+        if (discParsed.status === 'invalid') {
+          return res.status(400).json({ success: false, error: discParsed.error });
+        }
+        const gstParsed = parseOptionalPercentToken(li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent, 'GST (%)');
+        if (gstParsed.status === 'invalid') {
+          return res.status(400).json({ success: false, error: gstParsed.error });
+        }
+        // Portal quoted rows require an explicit GST % (0 to 99.99); email rate-only replies remain exempt.
+        const isPortalSubmission = req.body?.submissionChannel !== 'email';
+        if (isPortalSubmission && gstParsed.status !== 'value') {
+          const itemLabel = li.itemName || matchedCanonical?.itemName || matchedCanonical?.description || 'line item';
+          return res.status(400).json({
+            success: false,
+            error: `GST required (0–99.99) for "${itemLabel}".`,
+          });
+        }
+        const leadParsed = parseOptionalNonNegativeToken(li.leadTimeDays ?? li.leadTime, 'Lead Time (Days)');
+        if (leadParsed.status === 'invalid') {
+          return res.status(400).json({ success: false, error: leadParsed.error });
+        }
+        const warrantyParsed = parseOptionalNonNegativeToken(li.warrantyYears ?? li.warranty, 'Warranty (Years)');
+        if (warrantyParsed.status === 'invalid') {
+          return res.status(400).json({ success: false, error: warrantyParsed.error });
+        }
+        const qty = Number(matchedCanonical?.quantity ?? li.quantity);
+        const safeQty = Number.isFinite(qty) && qty > 0 ? qty : 1;
+        const discVal = discParsed.status === 'value' ? discParsed.value : null;
+        const gstVal = gstParsed.status === 'value' ? gstParsed.value : null;
+        const math = computeQuotedLineMath(safeQty, rateParsed.value, discVal, gstVal);
+        processedLines.push({
+          ...li,
+          ...(matchedCanonical?.id ? { lineItemId: matchedCanonical.id } : {}),
+          itemName: li.itemName || matchedCanonical?.itemName || matchedCanonical?.description || '',
+          quantity: safeQty,
+          unitPrice: rateParsed.value,
+          discountPercent: discVal,
+          discountAmount: discVal !== null ? math.lineDiscount : null,
+          taxableAmount: math.taxableBase,
+          taxRate: gstVal,
+          gstPercent: gstVal,
+          taxAmount: gstVal !== null ? math.lineGst : null,
+          gstAmount: gstVal !== null ? math.lineGst : null,
+          totalPrice: math.lineTotal,
+          amount: math.lineTotal,
+          ...(leadParsed.status === 'value' ? { leadTimeDays: leadParsed.value } : { leadTimeDays: null }),
+          ...(warrantyParsed.status === 'value' ? { warrantyYears: warrantyParsed.value, warranty: warrantyParsed.value } : { warrantyYears: null }),
+          isQuoted: true,
+        });
+      }
+
+      const quotedLines = processedLines.filter((l) => l.isQuoted === true && l.unitPrice !== null);
+      if (quotedLines.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Please enter a valid unit price (greater than 0) for at least one line item.',
+        });
+      }
+      normalizedLineItemQuotesInput = processedLines;
+      resolvedQuoteSubtotal = pqRound2(quotedLines.reduce((sum, l) => sum + (l.unitPrice * l.quantity), 0));
+      resolvedQuoteDiscountAmount = pqRound2(quotedLines.reduce((sum, l) => sum + (l.discountAmount || 0), 0));
+      resolvedQuoteTaxableAmount = pqRound2(quotedLines.reduce((sum, l) => sum + (l.taxableAmount || 0), 0));
+      resolvedQuoteTaxAmount = pqRound2(quotedLines.reduce((sum, l) => sum + (l.taxAmount || 0), 0));
+      resolvedQuoteTotalPrice = pqRound2(quotedLines.reduce((sum, l) => sum + (l.totalPrice || 0), 0));
+      const totalQuotedQty = quotedLines.reduce((sum, l) => sum + (l.quantity || 0), 0);
+      resolvedQuoteUnitPrice = totalQuotedQty > 0 ? pqRound2(resolvedQuoteTotalPrice / totalQuotedQty) : resolvedQuoteTotalPrice;
+    } else {
+      const numericTotal = optionalQuoteNumber(totalPrice);
+      resolvedQuoteTotalPrice = numericTotal !== null && numericTotal > 0 ? numericTotal : resolvedQuoteUnitPrice;
+    }
+
     const itemLeadTimes = normalizedLineItemQuotesInput
       ? normalizedLineItemQuotesInput
+          .filter((li) => li && li.isQuoted !== false)
           .map((li) => optionalQuoteNumber(li && (li.leadTimeDays ?? li.leadTime)))
           .filter((val) => val !== null)
       : [];
     const itemWarranties = normalizedLineItemQuotesInput
       ? normalizedLineItemQuotesInput
+          .filter((li) => li && li.isQuoted !== false)
           .map((li) => optionalQuoteNumber(li && (li.warrantyYears ?? li.warranty)))
           .filter((val) => val !== null)
       : [];
@@ -3588,6 +3702,7 @@ async function addQuote(req, res, next) {
       resolvedQuoteCurrency,
       req.body?.currencyName || targetRfq.currencyName
     );
+    const submissionChannel = req.body?.submissionChannel === 'email' ? 'email' : 'portal';
     const rawQuote = {
       id: req.body?.id || `quote-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
       vendorId: vendorRecord.id,
@@ -3597,18 +3712,19 @@ async function addQuote(req, res, next) {
       vendorCategory: vendorCategory || 'Client List',
       currency: resolvedQuoteCurrency,
       ...(resolvedQuoteCurrencyName ? { currencyName: resolvedQuoteCurrencyName } : {}),
-      unitPrice,
-      totalPrice: totalPrice || unitPrice,
-      totalAmount: totalPrice || unitPrice,
-      subtotal: optionalQuoteNumber(subtotal),
+      submissionChannel,
+      unitPrice: resolvedQuoteUnitPrice,
+      totalPrice: resolvedQuoteTotalPrice,
+      totalAmount: resolvedQuoteTotalPrice,
+      subtotal: resolvedQuoteSubtotal,
       discountPercent: optionalQuoteNumber(discountPercent),
-      discountAmount: optionalQuoteNumber(discountAmount),
-      taxableAmount: optionalQuoteNumber(taxableAmount),
+      discountAmount: resolvedQuoteDiscountAmount,
+      taxableAmount: resolvedQuoteTaxableAmount,
       taxRate: optionalQuoteNumber(taxRate ?? gstPercent),
       gstPercent: optionalQuoteNumber(gstPercent ?? taxRate),
-      taxAmount: optionalQuoteNumber(taxAmount ?? gstAmount ?? taxes),
-      gstAmount: optionalQuoteNumber(gstAmount ?? taxAmount ?? taxes),
-      taxes: optionalQuoteNumber(taxes ?? taxAmount ?? gstAmount),
+      taxAmount: resolvedQuoteTaxAmount,
+      gstAmount: resolvedQuoteTaxAmount,
+      taxes: resolvedQuoteTaxAmount,
       leadTimeDays: resolvedQuoteLeadTime,
       // No score is computed for a quote submitted through this route, so none is invented here.
       aiMatchScore: null,
@@ -3625,10 +3741,15 @@ async function addQuote(req, res, next) {
       ...(normalizedLineItemQuotesInput ? { lineItemQuotes: normalizedLineItemQuotesInput } : {}),
       ...(bidAttachments.length > 0 ? { attachments: bidAttachments } : {}),
     };
-    const normalizedQuoteLines = normalizeQuoteLineItems(rawQuote);
-    const quote = normalizedQuoteLines
-      ? { ...rawQuote, lineItemQuotes: normalizedQuoteLines }
-      : rawQuote;
+    const completeness = computeQuoteCompleteness(rawQuote, targetRfq);
+    const quote = {
+      ...rawQuote,
+      isPartialQuote: completeness.isPartialQuote,
+      isFullQuote: completeness.isFullQuote,
+      quotedLineItemCount: completeness.quotedLineItemCount,
+      totalLineItemCount: completeness.totalLineItemCount,
+      unquotedLineItemCount: completeness.unquotedLineItemCount,
+    };
     logger.info(`Adding quote from ${quote.vendorName} to RFQ ${id}`, { id, vendorName: quote.vendorName, price: quote.unitPrice }, 'RFQ_CONTROLLER');
     const updatedRFQ = await storeService.submitVendorQuoteDurably(targetRfq.id, quote);
     if (!updatedRFQ) {

@@ -28,6 +28,7 @@ import {
   isFollowUpVendorQuoted,
 } from '@/lib/followUpSchedule';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { computeQuoteCompleteness, UNQUOTED_DISPLAY_TOKEN } from '@/lib/partialQuoteHelper';
 import {
   X,
   FileCheck,
@@ -297,14 +298,15 @@ export function PurchaseOrderModal({
         const rawSpecs = lineItems[idx]?.technicalSpecs || (lq as any).technicalSpecs || '';
         const specs = isPlaceholderSpec(rawSpecs) ? '' : rawSpecs.trim();
         const quantity = lq.quantity || lineItems[idx]?.quantity || null;
-        const lineRate = lq.unitPrice || null;
+        const isUnquotedLine = lq.isQuoted === false || lq.unitPrice == null || Number(lq.unitPrice) === 0;
+        const lineRate = isUnquotedLine ? null : (lq.unitPrice ?? null);
         return {
           id: lq.lineItemId || `item-${idx + 1}`,
           description: lq.itemName || lineItems[idx]?.description || UI_STRINGS.recordPlaceholders.notRecorded,
           quantity,
           unit: lineItems[idx]?.unit || lq.unit || UI_STRINGS.recordPlaceholders.notRecorded,
           unitPrice: lineRate,
-          totalPrice: lq.totalPrice || (lineRate !== null && quantity !== null ? lineRate * quantity : null),
+          totalPrice: isUnquotedLine ? null : (lq.totalPrice ?? (lineRate !== null && quantity !== null ? lineRate * quantity : null)),
           specs,
         };
       });
@@ -499,8 +501,8 @@ export function PurchaseOrderModal({
           </td>
           <td class="center font-mono">${item.quantity ?? UI_STRINGS.recordPlaceholders.notRecorded}</td>
           <td class="center">${item.unit}</td>
-          <td class="right font-mono">${formatPoAmount(item.unitPrice, rfqCurrency)}</td>
-          <td class="right font-mono" style="font-weight: 700;">${formatPoAmount(item.totalPrice, rfqCurrency)}</td>
+          <td class="right font-mono">${item.unitPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.unitPrice, rfqCurrency)}</td>
+          <td class="right font-mono" style="font-weight: 700;">${item.totalPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.totalPrice, rfqCurrency)}</td>
         </tr>
       `).join('')}
     </tbody>
@@ -674,6 +676,17 @@ export function PurchaseOrderModal({
             </div>
           </div>
 
+          {/* Partial Quote Warning Note */}
+          {(() => {
+            const poComp = quote && rfq ? computeQuoteCompleteness(quote, rfq) : null;
+            if (!poComp?.isPartialQuote || !poComp.warningLabel) return null;
+            return (
+              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-semibold">
+                Warning: {poComp.warningLabel}. Unquoted line items are marked {UNQUOTED_DISPLAY_TOKEN}.
+              </div>
+            );
+          })()}
+
           {/* Line Items Table */}
           <div>
             <p className="text-[10px] text-slate-400 dark:text-gray-400 uppercase font-semibold mb-1.5">Line-Item Commercial Breakdown</p>
@@ -697,8 +710,8 @@ export function PurchaseOrderModal({
                       </td>
                       <td className="p-2 text-center mono">{item.quantity ?? UI_STRINGS.recordPlaceholders.notRecorded}</td>
                       <td className="p-2 text-center">{item.unit}</td>
-                      <td className="p-2 text-right mono">{formatPoAmount(item.unitPrice, rfqCurrency)}</td>
-                      <td className="p-2 text-right mono font-bold">{formatPoAmount(item.totalPrice, rfqCurrency)}</td>
+                      <td className="p-2 text-right mono">{item.unitPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.unitPrice, rfqCurrency)}</td>
+                      <td className="p-2 text-right mono font-bold">{item.totalPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.totalPrice, rfqCurrency)}</td>
                     </tr>
                   ))}
                 </tbody>

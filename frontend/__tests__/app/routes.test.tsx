@@ -798,13 +798,14 @@ describe('Role screen routes', () => {
       mockSearchParams.delete('rfq');
     });
 
-    it('qualification form returns to the feed on back and on success', () => {
+    it('qualification form returns to the feed on back and stays on page after submit', () => {
       render(<VendorQualificationFormPage />);
       clickCallback('qualification-form:onBack');
       expect(mockPush).toHaveBeenCalledWith('/vendor/opportunity-feed');
 
-      clickCallback('qualification-form:onSuccess');
-      expect(mockPush).toHaveBeenCalledWith('/vendor/opportunity-feed');
+      mockPush.mockClear();
+      expect(screen.queryByTestId('qualification-form:onSuccess')).not.toBeInTheDocument();
+      expect(mockPush).not.toHaveBeenCalled();
     });
 
     it.each<[string, React.ComponentType, string]>([

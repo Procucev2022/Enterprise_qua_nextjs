@@ -18,7 +18,17 @@ const {
   runEvaluationPipeline,
   scoreEvaluationRun,
 } = require('../services/vendorEvaluationPipeline');
-const { getRubric, getThresholdConfig, resolveQualificationStatus, formatSelectionCapNote } = require('../config/evaluationRubricRegistry');
+const {
+  getRubric,
+  getThresholdConfig,
+  getCriterionRawMax,
+  computeWeightedScore,
+  isNotApplicableValue,
+  isCriterionNotApplicable,
+  computeRubricMeta,
+  resolveQualificationStatus,
+  formatSelectionCapNote,
+} = require('../config/evaluationRubricRegistry');
 const buyerEvaluationPolicy = require('../services/buyerEvaluationPolicy');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
 
@@ -157,11 +167,8 @@ function resolveBuyerDetails(vendor, evaluation, lookups) {
 }
 
 function evaluationTimestampMs(ev) {
-  return Math.max(
-    toTimestampMs(ev.submissionDate),
-    toTimestampMs(ev.updatedAt),
-    toTimestampMs(ev.createdAt)
-  );
+  if (!ev) return 0;
+  return toTimestampMs(ev.submissionDate) || toTimestampMs(ev.createdAt);
 }
 
 function compareEvaluationsNewestFirst(a, b) {
@@ -578,7 +585,16 @@ async function getEvaluationRequests(req, res, next) {
       );
     }
 
-    records.sort((a, b) => toTimestampMs(b.latestActivityAt) - toTimestampMs(a.latestActivityAt));
+    // Submitted evaluations appear first strictly by raw ISO/epoch submission timestamp DESC;
+    // unsubmitted buyer requests appear below ordered by latest request timestamp DESC.
+    records.sort((a, b) => {
+      if (a.hasEvaluation !== b.hasEvaluation) return a.hasEvaluation ? -1 : 1;
+      if (a.hasEvaluation && b.hasEvaluation) {
+        const subDiff = evaluationTimestampMs(b.evaluation) - evaluationTimestampMs(a.evaluation);
+        if (subDiff !== 0) return subDiff;
+      }
+      return toTimestampMs(b.latestActivityAt) - toTimestampMs(a.latestActivityAt);
+    });
 
     const completedRecords = records.filter((r) => r.hasEvaluation);
     const scoredValues = completedRecords
@@ -589,10 +605,26 @@ async function getEvaluationRequests(req, res, next) {
         ? Math.round((scoredValues.reduce((sum, val) => sum + val, 0) / scoredValues.length) * 10) / 10
         : null;
 
+    // Compute pendingReview strictly over vendor-submitted evaluations awaiting CM/Admin review
+    // (excludes unsubmitted buyer requests; recomputed from reviewsMap once enriched).
+    const allCompletedEvalIds = completedRecords.map((r) => r.evaluation?.id).filter(Boolean);
+    let pendingReviewReviewsByEvalId = new Map();
+    if (hasStorage && allCompletedEvalIds.length > 0 && typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
+      try {
+        pendingReviewReviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(allCompletedEvalIds);
+      } catch (err) {
+        logger.warn('Could not load criterion reviews for pendingReview count', { error: err?.message }, 'EVALUATION_CONTROLLER');
+      }
+    }
+    const pendingReview = completedRecords.filter((r) =>
+      isEvaluationAwaitingReview(r.evaluation, pendingReviewReviewsByEvalId.get(r.evaluation?.id) || r.evaluation?.criterionReviews || {})
+    ).length;
+
     const summary = {
       total: records.length,
       completed: completedRecords.length,
       pending: records.length - completedRecords.length,
+      pendingReview,
       withDocuments: records.filter((r) => r.documentsCount > 0).length,
       avgScore,
     };
@@ -602,20 +634,13 @@ async function getEvaluationRequests(req, res, next) {
     // Enrich with latest immutable AI evidence run metrics & criterion reviews (graceful defaults for legacy rows)
     const evalIds = filtered.map((r) => r.evaluation?.id).filter(Boolean);
     let runsByEvalId = new Map();
-    let reviewsByEvalId = new Map();
+    const reviewsByEvalId = pendingReviewReviewsByEvalId;
     let docsByEvalId = new Map();
     if (hasStorage && evalIds.length > 0) {
       try {
         runsByEvalId = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(evalIds);
       } catch (err) {
         logger.warn('Could not load evaluation evidence runs for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
-      }
-      if (typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
-        try {
-          reviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(evalIds);
-        } catch (err) {
-          logger.warn('Could not load criterion reviews for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
-        }
       }
       if (typeof evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds === 'function') {
         try {
@@ -631,25 +656,30 @@ async function getEvaluationRequests(req, res, next) {
       const run = evalId ? runsByEvalId.get(evalId) || null : null;
       const reviewsMap = evalId ? reviewsByEvalId.get(evalId) || {} : {};
       const evalDocs = evalId ? docsByEvalId.get(evalId) || [] : [];
-      const runWithDocs = run ? { ...run, ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}) } : null;
+      const rawRunWithDocs = run ? { ...run, ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}) } : null;
+      const { run: filteredRun, docs: filteredDocs } = filterRunByRetainedRefs(rawRunWithDocs, evalDocs, rec.evaluation);
+      const runRubric = filteredRun ? getRubric(filteredRun.rubric_version) : null;
+      const runWithDocs = filteredRun
+        ? attachRubricMetaToRun(applyCriterionReviewOverridesToRun(filteredRun, reviewsMap, runRubric), runRubric)
+        : null;
       const evaluationWithReviews = rec.evaluation
-        ? mergeCriterionReviewsIntoEvaluation(rec.evaluation, reviewsMap, evalDocs)
+        ? mergeCriterionReviewsIntoEvaluation(rec.evaluation, reviewsMap, filteredDocs)
         : null;
       return {
         ...rec,
         evaluation: evaluationWithReviews,
         evidenceRun: runWithDocs,
         criterionReviews: reviewsMap,
-        verifiedOverallScore: run ? run.verified_overall_score : null,
-        indicatorScoreFoundOnly: run ? run.indicator_score_found_only : null,
-        evidenceCoveragePct: run ? run.evidence_coverage_pct : null,
-        identityStatus: run ? run.identity_status : null,
-        contradictionCount: run ? run.contradiction_count : 0,
-        conflictCount: run ? run.conflict_count : 0,
-        securityFlags: run ? run.security_flags : [],
-        manualReviewRequired: run ? run.manual_review_required : false,
-        rubricVersion: run ? run.rubric_version : null,
-        promptVersion: run ? run.prompt_version : null,
+        verifiedOverallScore: runWithDocs ? runWithDocs.verified_overall_score : null,
+        indicatorScoreFoundOnly: runWithDocs ? runWithDocs.indicator_score_found_only : null,
+        evidenceCoveragePct: runWithDocs ? runWithDocs.evidence_coverage_pct : null,
+        identityStatus: runWithDocs ? runWithDocs.identity_status : null,
+        contradictionCount: runWithDocs ? runWithDocs.contradiction_count : 0,
+        conflictCount: runWithDocs ? runWithDocs.conflict_count : 0,
+        securityFlags: runWithDocs ? runWithDocs.security_flags : [],
+        manualReviewRequired: runWithDocs ? runWithDocs.manual_review_required : false,
+        rubricVersion: runWithDocs ? runWithDocs.rubric_version : null,
+        promptVersion: runWithDocs ? runWithDocs.prompt_version : null,
       };
     });
 
@@ -819,18 +849,19 @@ async function getEvaluations(req, res, next) {
         ? (() => {
             const rubric = getRubric(run.rubric_version);
             const criteriaByRef = new Map((rubric?.criteria || []).map((c) => [c.refId, c]));
-            const availByDocId = new Map(evalDocs.map((d) => [d.doc_id, Boolean(d.storage_available)]));
+            const availByDocId = new Map(evalDocs.filter(Boolean).map((d) => [d.doc_id, Boolean(d.storage_available)]));
             const runOverrides = overridesByRunId.get(run.run_id) || {};
             const rawEvidence = evidenceByRunId.get(run.run_id) || [];
             const enrichedCriteria = rawEvidence.map((item) => {
               const criterion = criteriaByRef.get(item.ref_id);
               const override = runOverrides[item.ref_id] || null;
+              const rawMax = criterion ? getCriterionRawMax(criterion) : item.raw_max;
               const maxWeight = criterion ? Number(criterion.maxWeight) : (typeof item.max_weight === 'number' ? item.max_weight : 0);
               const hasValidAi = typeof item.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(item.match_status);
               const cappedBySelection = !override && Boolean(item.capped_by_selection);
-              const evidenceWeighted = hasValidAi && maxWeight > 0 ? roundTwo((item.raw_score / 5) * maxWeight) : 0;
+              const evidenceWeighted = hasValidAi && maxWeight > 0 ? computeWeightedScore(item.raw_score, maxWeight, rawMax) : 0;
               const cappedWeighted = cappedBySelection && maxWeight > 0
-                ? roundTwo((item.effective_score / 5) * maxWeight)
+                ? computeWeightedScore(item.effective_score, maxWeight, rawMax)
                 : item.weighted_score;
               const cappedNote = cappedBySelection && maxWeight > 0
                 ? formatSelectionCapNote(cappedWeighted, evidenceWeighted, maxWeight)
@@ -839,6 +870,7 @@ async function getEvaluations(req, res, next) {
                 ...item,
                 parameter: criterion?.parameter || item.parameter,
                 max_weight: item.max_weight ?? (criterion ? criterion.maxWeight : undefined),
+                raw_max: item.raw_max ?? rawMax,
                 storage_available: item.document_id ? Boolean(availByDocId.get(item.document_id)) : false,
                 capped_by_selection: cappedBySelection,
                 capped_note: cappedNote,
@@ -847,7 +879,7 @@ async function getEvaluations(req, res, next) {
                   ? {
                       override,
                       effective_score: override.overridden_score,
-                      weighted_score: maxWeight > 0 ? roundTwo((override.overridden_score / 5) * maxWeight) : item.weighted_score,
+                      weighted_score: maxWeight > 0 ? computeWeightedScore(override.overridden_score, maxWeight, rawMax) : item.weighted_score,
                     }
                   : {}),
               };
@@ -856,7 +888,7 @@ async function getEvaluations(req, res, next) {
             const recomputedOverall = hasCappedLegacy
               ? roundTwo(enrichedCriteria.reduce((acc, c) => acc + Number(c.weighted_score || 0), 0))
               : run.verified_overall_score;
-            return {
+            const assembledRun = {
               ...run,
               verified_overall_score: recomputedOverall,
               criteria_results: enrichedCriteria,
@@ -864,22 +896,26 @@ async function getEvaluations(req, res, next) {
               overrides: runOverrides,
               ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}),
             };
+            const { run: filteredRun } = filterRunByRetainedRefs(assembledRun, evalDocs, ev);
+            return filteredRun
+              ? attachRubricMetaToRun(applyCriterionReviewOverridesToRun(filteredRun, reviewsMap, rubric), rubric)
+              : null;
           })()
         : null;
       return {
         ...mergedEv,
         evidenceRun: runWithDocs,
         criterionReviews: reviewsMap,
-        verifiedOverallScore: run ? run.verified_overall_score : null,
-        indicatorScoreFoundOnly: run ? run.indicator_score_found_only : null,
-        evidenceCoveragePct: run ? run.evidence_coverage_pct : null,
-        identityStatus: run ? run.identity_status : null,
-        contradictionCount: run ? run.contradiction_count : 0,
-        conflictCount: run ? run.conflict_count : 0,
-        securityFlags: run ? run.security_flags : [],
-        manualReviewRequired: run ? run.manual_review_required : false,
-        rubricVersion: run ? run.rubric_version : null,
-        promptVersion: run ? run.prompt_version : null,
+        verifiedOverallScore: runWithDocs ? runWithDocs.verified_overall_score : null,
+        indicatorScoreFoundOnly: runWithDocs ? runWithDocs.indicator_score_found_only : null,
+        evidenceCoveragePct: runWithDocs ? runWithDocs.evidence_coverage_pct : null,
+        identityStatus: runWithDocs ? runWithDocs.identity_status : null,
+        contradictionCount: runWithDocs ? runWithDocs.contradiction_count : 0,
+        conflictCount: runWithDocs ? runWithDocs.conflict_count : 0,
+        securityFlags: runWithDocs ? runWithDocs.security_flags : [],
+        manualReviewRequired: runWithDocs ? runWithDocs.manual_review_required : false,
+        rubricVersion: runWithDocs ? runWithDocs.rubric_version : null,
+        promptVersion: runWithDocs ? runWithDocs.prompt_version : null,
       };
     });
 
@@ -935,17 +971,61 @@ async function createEvaluation(req, res, next) {
       category: vendorRecord ? vendorRecord.majorCategory : (body.category || 'Uncategorized'),
     };
 
-    // Collect submitted self-scores from self_scores / responses / questionBreakdown
+    // Collect submitted self-scores & Not Applicable (N/A) selections from self_scores / questionBreakdown / not_applicable_ref_ids
+    const rubricForSubmit = getRubric();
     const submittedSelfScores = {};
+    const notApplicableRefSet = new Set(normalizeRefIdList(body.not_applicable_ref_ids) || []);
     if (body.self_scores && typeof body.self_scores === 'object') {
-      Object.assign(submittedSelfScores, body.self_scores);
-    }
-    if (Array.isArray(body.questionBreakdown)) {
-      for (const q of body.questionBreakdown) {
-        if (q && q.refId && typeof q.score === 'number') {
-          submittedSelfScores[q.refId] = q.score;
+      for (const [k, v] of Object.entries(body.self_scores)) {
+        if (isNotApplicableValue(v)) {
+          notApplicableRefSet.add(k);
+          submittedSelfScores[k] = 'NA';
+        } else {
+          submittedSelfScores[k] = v;
         }
       }
+    }
+    const rawBreakdownList = Array.isArray(body.questionBreakdown) ? body.questionBreakdown : [];
+    const breakdownByRef = new Map();
+    for (const q of rawBreakdownList) {
+      if (!q || !q.refId) continue;
+      breakdownByRef.set(q.refId, q);
+      if (isCriterionNotApplicable(q) || isNotApplicableValue(q.score)) {
+        notApplicableRefSet.add(q.refId);
+        submittedSelfScores[q.refId] = 'NA';
+      } else if (typeof q.score === 'number') {
+        submittedSelfScores[q.refId] = q.score;
+      }
+    }
+
+    // Validate mandatory justification remarks on N/A criteria & ensure >= 1 applicable criterion
+    const missingRemarkNARefs = [];
+    for (const refId of notApplicableRefSet) {
+      const q = breakdownByRef.get(refId);
+      const remarkText =
+        typeof q?.vendor_remarks === 'string' && q.vendor_remarks.trim()
+          ? q.vendor_remarks
+          : typeof q?.remarks === 'string'
+          ? q.remarks
+          : '';
+      if (!remarkText.trim()) {
+        missingRemarkNARefs.push(refId);
+      }
+    }
+    if (missingRemarkNARefs.length > 0) {
+      return res.status(400).json({
+        success: false,
+        error: `Justification remark is required for Not Applicable criteria: ${missingRemarkNARefs.join(', ')}.`,
+        missingRemarkRefIds: missingRemarkNARefs,
+      });
+    }
+    const totalRubricCriteria = Array.isArray(rubricForSubmit?.criteria) ? rubricForSubmit.criteria.length : 24;
+    const applicableSubmitCount = rubricForSubmit.criteria.filter((c) => !notApplicableRefSet.has(c.refId)).length;
+    if (totalRubricCriteria > 0 && applicableSubmitCount === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'At least one evaluation criterion must be applicable before submitting.',
+      });
     }
 
     // Evidence-first hard gate: store self-declared score separately and NEVER let
@@ -954,16 +1034,31 @@ async function createEvaluation(req, res, next) {
     const thresholdConfig = getThresholdConfig();
     const rawRunIds = Array.isArray(body.run_ids) ? body.run_ids : [];
     const incomingRunId = firstText(body.run_id, body.analysisRunId);
-    const candidateRunIds = Array.from(
-      new Set([
-        ...rawRunIds.map((r) => firstText(r)).filter(Boolean),
-        ...(incomingRunId ? [incomingRunId] : []),
-      ])
-    ).slice(0, 50);
+    const retainedRefIds = normalizeRefIdList(body.retained_ref_ids);
+    const excludedRefIds = normalizeRefIdList(body.removed_ref_ids ?? body.excluded_ref_ids);
+    const previousEvaluationId = firstText(body.previous_evaluation_id);
+    const notApplicableRefIds = Array.from(notApplicableRefSet);
+    const hasExplicitExclusions = Boolean(
+      (retainedRefIds !== null && retainedRefIds.length >= 0) ||
+        (excludedRefIds && excludedRefIds.length > 0) ||
+        notApplicableRefIds.length > 0
+    );
+    const hasNoRetainedEvidence = retainedRefIds !== null && retainedRefIds.length === 0;
+    const candidateRunIds = hasNoRetainedEvidence
+      ? []
+      : Array.from(
+          new Set([
+            ...rawRunIds.map((r) => firstText(r)).filter(Boolean),
+            ...(incomingRunId ? [incomingRunId] : []),
+          ])
+        ).slice(0, 50);
 
     // Link-check ALL run_ids BEFORE persisting so official score is derived from server evidence.
+    // A run already linked to the caller's own previous_evaluation_id may ONLY be read in
+    // clone mode to copy retained criteria into a NEW immutable run (never mutated or unlinked).
     const intendedEvalId = firstText(body.id);
     const preCheckedRuns = [];
+    let requiresCloneSnapshot = false;
     if (candidateRunIds.length > 0 && pool.hasStorage()) {
       for (const rid of candidateRunIds) {
         const existingRun = await evaluationEvidenceQueries.getRunById(rid).catch(() => null);
@@ -971,24 +1066,90 @@ async function createEvaluation(req, res, next) {
         if (existingRun.vendor_id && identity.vendorId && existingRun.vendor_id !== identity.vendorId) {
           return res.status(403).json({ success: false, error: 'You cannot link an analysis run owned by another vendor.' });
         }
-        if (existingRun.evaluation_id && (!intendedEvalId || existingRun.evaluation_id !== intendedEvalId)) {
+        const isOwnPreviousRun = Boolean(
+          previousEvaluationId &&
+            existingRun.evaluation_id &&
+            existingRun.evaluation_id === previousEvaluationId &&
+            (!existingRun.vendor_id || (identity.vendorId && existingRun.vendor_id === identity.vendorId))
+        );
+        if (existingRun.evaluation_id && (!intendedEvalId || existingRun.evaluation_id !== intendedEvalId) && !isOwnPreviousRun) {
           return res.status(409).json({
             success: false,
             error: `Analysis run "${rid}" is already linked to another evaluation.`,
           });
         }
+        if (isOwnPreviousRun) requiresCloneSnapshot = true;
         preCheckedRuns.push(existingRun);
       }
     }
 
+    const shouldExcludeRefId = (refId) => {
+      if (excludedRefIds && excludedRefIds.includes(refId)) return true;
+      if (retainedRefIds !== null && !retainedRefIds.includes(refId)) return true;
+      return false;
+    };
+
+    const retainedDocNamesFromBody = new Set(
+      documents
+        .map((d) => (d && typeof d.name === 'string' ? d.name.trim() : ''))
+        .filter((name) => name && name !== 'Self-Assessment Declaration')
+    );
+
+    const markNotApplicableItem = (item) => ({
+      ...clearEvidenceItem(item),
+      is_not_applicable: true,
+      compliance_status: 'NOT_APPLICABLE',
+      match_status: 'NOT_APPLICABLE',
+      reasoning:
+        typeof breakdownByRef.get(item.ref_id)?.vendor_remarks === 'string' && breakdownByRef.get(item.ref_id).vendor_remarks.trim()
+          ? breakdownByRef.get(item.ref_id).vendor_remarks.trim()
+          : typeof breakdownByRef.get(item.ref_id)?.remarks === 'string'
+          ? breakdownByRef.get(item.ref_id).remarks.trim()
+          : 'Not applicable',
+    });
+
+    const filterEvidenceForSubmit = (evRows) => {
+      if (!hasExplicitExclusions) return evRows;
+      return evRows.map((item) => {
+        if (notApplicableRefSet.has(item.ref_id)) return markNotApplicableItem(item);
+        return shouldExcludeRefId(item.ref_id) ? clearEvidenceItem(item) : item;
+      });
+    };
+
+    const hasFilteredOutEvidence = (evRows) =>
+      hasExplicitExclusions &&
+      evRows.some(
+        (item) =>
+          (shouldExcludeRefId(item.ref_id) || notApplicableRefSet.has(item.ref_id)) &&
+          Boolean(item.document_id || item.filename || item.match_status !== 'NOT_FOUND' || typeof item.raw_score === 'number')
+      );
+
     let preCheckedSummary = null;
+    let preCheckedEvidence = [];
+    let preCheckedDocs = [];
     if (preCheckedRuns.length === 1) {
       const singleRun = preCheckedRuns[0];
       const hasSubmittedSelfScores = Object.keys(submittedSelfScores).length > 0;
-      const singleEvidence =
-        hasSubmittedSelfScores && typeof evaluationEvidenceQueries.getEvidenceForRun === 'function'
+      const rawSingleEvidence =
+        (hasSubmittedSelfScores || hasExplicitExclusions || requiresCloneSnapshot) &&
+        typeof evaluationEvidenceQueries.getEvidenceForRun === 'function'
           ? await evaluationEvidenceQueries.getEvidenceForRun(singleRun.run_id).catch(() => [])
           : [];
+      if (hasFilteredOutEvidence(rawSingleEvidence)) requiresCloneSnapshot = true;
+      const singleEvidence = filterEvidenceForSubmit(rawSingleEvidence);
+      preCheckedEvidence = singleEvidence;
+      if (requiresCloneSnapshot && typeof evaluationEvidenceQueries.getEvaluationDocumentsForRun === 'function') {
+        const rawDocs = await evaluationEvidenceQueries.getEvaluationDocumentsForRun(singleRun.run_id).catch(() => []);
+        const retainedFilenames = new Set([
+          ...retainedDocNamesFromBody,
+          ...singleEvidence.map((e) => e.filename).filter(Boolean),
+        ]);
+        const retainedDocIds = new Set(singleEvidence.map((e) => e.document_id).filter(Boolean));
+        preCheckedDocs = rawDocs.filter((d) => {
+          const id = d?.doc_id || d?.document_id;
+          return Boolean((id && retainedDocIds.has(id)) || (d?.filename && retainedFilenames.has(d.filename)));
+        });
+      }
       if (singleEvidence.length > 0) {
         preCheckedSummary = scoreEvaluationRun({
           rubric: getRubric(singleRun.rubric_version),
@@ -996,7 +1157,7 @@ async function createEvaluation(req, res, next) {
           criteriaEvidence: singleEvidence,
           selfScores: submittedSelfScores,
           identityStatus: singleRun.identity_status,
-          securityFlags: singleRun.security_flags || [],
+          securityFlags: requiresCloneSnapshot ? [] : (singleRun.security_flags || []),
           hasOcrRequired: singleEvidence.some((e) =>
             ['EMPTY_FILE', 'INVALID_PDF', 'OCR_REQUIRED', 'PARSE_ERROR'].includes(e.match_status)
           ),
@@ -1006,13 +1167,35 @@ async function createEvaluation(req, res, next) {
       }
     } else if (preCheckedRuns.length > 1) {
       const runsWithEv = [];
+      const docsCollected = [];
       for (const r of preCheckedRuns) {
-        const evRows = await evaluationEvidenceQueries.getEvidenceForRun(r.run_id).catch(() => []);
-        runsWithEv.push({ run: r, evidence: evRows });
+        const rawEvRows = await evaluationEvidenceQueries.getEvidenceForRun(r.run_id).catch(() => []);
+        if (hasFilteredOutEvidence(rawEvRows)) requiresCloneSnapshot = true;
+        runsWithEv.push({ run: r, evidence: filterEvidenceForSubmit(rawEvRows) });
+        if (requiresCloneSnapshot && typeof evaluationEvidenceQueries.getEvaluationDocumentsForRun === 'function') {
+          const rDocs = await evaluationEvidenceQueries.getEvaluationDocumentsForRun(r.run_id).catch(() => []);
+          docsCollected.push(...rDocs);
+        }
       }
       const mergedEv = evaluationEvidenceQueries.mergeEvidenceEntries(runsWithEv);
+      preCheckedEvidence = mergedEv;
+      if (requiresCloneSnapshot && docsCollected.length > 0) {
+        const retainedFilenames = new Set([
+          ...retainedDocNamesFromBody,
+          ...mergedEv.map((e) => e.filename).filter(Boolean),
+        ]);
+        const retainedDocIds = new Set(mergedEv.map((e) => e.document_id).filter(Boolean));
+        const seenDocIds = new Set();
+        preCheckedDocs = docsCollected.filter((d) => {
+          const id = d?.doc_id || d?.document_id;
+          if (id && seenDocIds.has(id)) return false;
+          const keep = Boolean((id && retainedDocIds.has(id)) || (d?.filename && retainedFilenames.has(d.filename)));
+          if (keep && id) seenDocIds.add(id);
+          return keep;
+        });
+      }
       const latestRun = preCheckedRuns[preCheckedRuns.length - 1];
-      const allFlags = Array.from(new Set(preCheckedRuns.flatMap((r) => r.security_flags || [])));
+      const allFlags = requiresCloneSnapshot ? [] : Array.from(new Set(preCheckedRuns.flatMap((r) => r.security_flags || [])));
       const hasOcrReq = mergedEv.some((e) =>
         ['EMPTY_FILE', 'INVALID_PDF', 'OCR_REQUIRED', 'PARSE_ERROR'].includes(e.match_status)
       );
@@ -1035,9 +1218,12 @@ async function createEvaluation(req, res, next) {
       (v) => Number.isFinite(Number(v)) && Number(v) > 0
     ).length;
 
+    const rubricByRef = new Map((rubricForSubmit?.criteria || []).map((c) => [c.refId, c]));
     const normalizedBreakdown = Array.isArray(body.questionBreakdown)
       ? body.questionBreakdown.map((item) => {
           if (!item || typeof item !== 'object') return item;
+          const isNA = notApplicableRefSet.has(item.refId);
+          const criterionDef = rubricByRef.get(item.refId);
           const remarkText = typeof item.vendor_remarks === 'string'
             ? item.vendor_remarks
             : (typeof item.remarks === 'string' ? item.remarks : '');
@@ -1046,6 +1232,19 @@ async function createEvaluation(req, res, next) {
             (remarkText.trim().length > 0 ? 'PENDING_REVIEW' : 'NONE');
           return {
             ...item,
+            ...(isNA
+              ? {
+                  score: 0,
+                  weightedScore: 0,
+                  attachmentName: '',
+                  is_not_applicable: true,
+                  compliance_status: 'NOT_APPLICABLE',
+                }
+              : {
+                  is_not_applicable: false,
+                  compliance_status: 'APPLICABLE',
+                  ...(criterionDef ? { effective_max_weight: criterionDef.maxWeight } : {}),
+                }),
             remarks: remarkText,
             vendor_remarks: remarkText,
             remark_status: nextStatus,
@@ -1057,6 +1256,10 @@ async function createEvaluation(req, res, next) {
       ...body,
       ...identity,
       questionBreakdown: normalizedBreakdown,
+      ...(notApplicableRefIds.length > 0 ? { not_applicable_ref_ids: notApplicableRefIds } : {}),
+      ...(retainedRefIds !== null ? { retained_ref_ids: retainedRefIds } : {}),
+      ...(excludedRefIds !== null ? { excluded_ref_ids: excludedRefIds } : {}),
+      ...(previousEvaluationId ? { previous_evaluation_id: previousEvaluationId } : {}),
       self_declared_score: selfDeclaredScore,
       overallScore: preCheckedSummary ? Number(preCheckedSummary.verified_overall_score || 0) : 0,
       status: preCheckedSummary
@@ -1083,47 +1286,127 @@ async function createEvaluation(req, res, next) {
     let linkedRun = null;
     if (candidateRunIds.length > 0 && pool.hasStorage()) {
       try {
-        const linkRes =
-          candidateRunIds.length === 1
-            ? await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
-                runId: candidateRunIds[0],
-                evaluationId: created.id,
-                vendorId: identity.vendorId || null,
-                submittedSelfScores,
-              })
-            : await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({
-                runIds: candidateRunIds,
-                evaluationId: created.id,
-                vendorId: identity.vendorId || null,
-                submittedSelfScores,
-                scoreEvaluationRunFn: scoreEvaluationRun,
-                getRubricFn: getRubric,
-                getThresholdConfigFn: getThresholdConfig,
-                consolidatedRunId: `run_${crypto.randomUUID()}`,
-              });
-        if (linkRes.reason === 'ALREADY_LINKED') {
-          return res.status(409).json({
-            success: false,
-            error: `Analysis run "${linkRes.runId || candidateRunIds[0]}" is already linked to another evaluation.`,
+        if (requiresCloneSnapshot && preCheckedSummary) {
+          const latestSourceRun = preCheckedRuns[preCheckedRuns.length - 1];
+          const snapshotRunId = `run_${crypto.randomUUID()}`;
+          const snapshotVendorId = identity.vendorId || latestSourceRun.vendor_id || null;
+          const snapshotDocs = preCheckedDocs.map((d) => ({
+            ...d,
+            doc_id: `doc_${crypto.randomUUID()}`,
+            run_id: snapshotRunId,
+            evaluation_id: created.id,
+            vendor_id: snapshotVendorId,
+            storage_available: Boolean(d.storage_available && d.storage_key),
+          }));
+          const origDocToNewDoc = new Map();
+          preCheckedDocs.forEach((d, idx) => {
+            const oldId = d.doc_id || d.document_id;
+            if (oldId) origDocToNewDoc.set(oldId, snapshotDocs[idx].doc_id);
           });
-        }
-        if (linkRes.reason === 'VENDOR_MISMATCH') {
-          logger.warn('Rejected linking analysis run owned by a different vendor', {
-            evaluationId: created.id,
-            runId: linkRes.runId || candidateRunIds[0],
-            vendorId: identity.vendorId,
-          }, 'EVALUATION_CONTROLLER');
-        } else if (linkRes.linked) {
-          linkedRun = linkRes.run;
+          const snapshotCriteria = preCheckedSummary.criteria_results.map((c) => {
+            const mappedDocId = c.document_id ? origDocToNewDoc.get(c.document_id) || c.document_id : null;
+            return mappedDocId !== c.document_id ? { ...c, document_id: mappedDocId } : c;
+          });
+          const snapshotRun = {
+            run_id: snapshotRunId,
+            evaluation_id: created.id,
+            vendor_id: snapshotVendorId,
+            rubric_version: latestSourceRun.rubric_version,
+            prompt_version: latestSourceRun.prompt_version,
+            model_id: latestSourceRun.model_id,
+            threshold_config_version: latestSourceRun.threshold_config_version,
+            identity_status: preCheckedSummary.identity_status || latestSourceRun.identity_status,
+            identity_details: latestSourceRun.identity_details || null,
+            verified_overall_score: preCheckedSummary.verified_overall_score,
+            indicator_score_found_only: preCheckedSummary.indicator_score_found_only,
+            evidence_coverage_pct: preCheckedSummary.evidence_coverage_pct,
+            status: preCheckedSummary.status,
+            contradiction_count: preCheckedSummary.contradiction_count,
+            conflict_count: preCheckedSummary.conflict_count,
+            security_flags: preCheckedSummary.security_flags,
+            manual_review_required: Boolean(preCheckedSummary.manual_review_required),
+            criteria_results: snapshotCriteria,
+            extracted_facts: [],
+          };
+          await evaluationEvidenceQueries.saveEvaluationRunAndDocuments(
+            snapshotRun,
+            snapshotDocs,
+            { evaluationId: created.id, vendorId: snapshotVendorId }
+          );
+          const availByDocId = new Map(snapshotDocs.map((d) => [d.doc_id, d.storage_available]));
+          const hydratedCriteria = snapshotCriteria.map((c) => ({
+            ...c,
+            storage_available: c.document_id ? Boolean(availByDocId.get(c.document_id)) : false,
+          }));
+          linkedRun = {
+            ...snapshotRun,
+            evidence: hydratedCriteria,
+            criteria_results: hydratedCriteria,
+            uploaded_documents: snapshotDocs,
+          };
+        } else {
+          const linkRes =
+            candidateRunIds.length === 1
+              ? await evaluationEvidenceQueries.linkRunAndDocumentsToEvaluation({
+                  runId: candidateRunIds[0],
+                  evaluationId: created.id,
+                  vendorId: identity.vendorId || null,
+                  submittedSelfScores,
+                })
+              : await evaluationEvidenceQueries.linkMultipleRunsToEvaluation({
+                  runIds: candidateRunIds,
+                  evaluationId: created.id,
+                  vendorId: identity.vendorId || null,
+                  submittedSelfScores,
+                  scoreEvaluationRunFn: scoreEvaluationRun,
+                  getRubricFn: getRubric,
+                  getThresholdConfigFn: getThresholdConfig,
+                  consolidatedRunId: `run_${crypto.randomUUID()}`,
+                });
+          if (linkRes.reason === 'ALREADY_LINKED') {
+            return res.status(409).json({
+              success: false,
+              error: `Analysis run "${linkRes.runId || candidateRunIds[0]}" is already linked to another evaluation.`,
+            });
+          }
+          if (linkRes.reason === 'VENDOR_MISMATCH') {
+            logger.warn('Rejected linking analysis run owned by a different vendor', {
+              evaluationId: created.id,
+              runId: linkRes.runId || candidateRunIds[0],
+              vendorId: identity.vendorId,
+            }, 'EVALUATION_CONTROLLER');
+          } else if (linkRes.linked) {
+            linkedRun = linkRes.run;
+            if (linkedRun && !Array.isArray(linkedRun.criteria_results) && typeof evaluationEvidenceQueries.getLatestRunForEvaluation === 'function') {
+              const hydrated = await evaluationEvidenceQueries.getLatestRunForEvaluation(created.id).catch(() => null);
+              if (hydrated) {
+                const rubric = getRubric(hydrated.rubric_version);
+                const criteriaByRef = new Map((rubric?.criteria || []).map((c) => [c.refId, c]));
+                const enrichedCriteria = (hydrated.evidence || []).map((item) => ({
+                  ...item,
+                  parameter: criteriaByRef.get(item.ref_id)?.parameter || item.parameter,
+                  max_weight: item.max_weight ?? criteriaByRef.get(item.ref_id)?.maxWeight,
+                }));
+                linkedRun = {
+                  ...hydrated,
+                  criteria_results: enrichedCriteria,
+                  evidence: enrichedCriteria,
+                };
+              }
+            }
+          }
         }
       } catch (err) {
         logger.warn('Failed to link evaluation evidence run', { evaluationId: created.id, runIds: candidateRunIds, error: err?.message }, 'EVALUATION_CONTROLLER');
       }
     }
 
+    const finalLinkedRun = linkedRun ? attachRubricMetaToRun(linkedRun) : null;
     res.status(201).json({
       success: true,
-      data: linkedRun ? { ...created, evidenceRun: linkedRun, run_id: linkedRun.run_id } : created,
+      data: finalLinkedRun
+        ? { ...created, evidenceRun: finalLinkedRun, run_id: finalLinkedRun.run_id, criterionReviews: {} }
+        : { ...created, evidenceRun: null, criterionReviews: {} },
     });
   } catch (err) {
     logger.error('Error creating vendor evaluation', err, 'EVALUATION_CONTROLLER');
@@ -1737,6 +2020,311 @@ function roundTwo(value) {
   return Math.round(Number(value || 0) * 100) / 100;
 }
 
+function normalizeRefIdList(raw) {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function buildExcludedRefSet(evaluation) {
+  const excluded = new Set(normalizeRefIdList(evaluation?.excluded_ref_ids) || []);
+  const retainedList = normalizeRefIdList(evaluation?.retained_ref_ids);
+  return {
+    excluded,
+    retained: retainedList !== null ? new Set(retainedList) : null,
+  };
+}
+
+function clearEvidenceItem(item) {
+  return {
+    ...item,
+    raw_score: null,
+    evidence_raw_score: null,
+    effective_score: 0,
+    weighted_score: 0,
+    capped_by_selection: false,
+    capped_note: null,
+    selected_option: null,
+    extracted_value: null,
+    match_status: 'NOT_FOUND',
+    confidence: 'LOW',
+    doc_authority: null,
+    document_id: null,
+    filename: null,
+    unit_type: null,
+    unit_ref: null,
+    evidence_quote: null,
+    quote_verified: false,
+    storage_available: false,
+    expiry_date: null,
+    conflict_notes: null,
+    reasoning: '',
+    is_contradiction: false,
+    override: null,
+  };
+}
+
+function buildNotApplicableRefSet(evaluation) {
+  const naSet = new Set(normalizeRefIdList(evaluation?.not_applicable_ref_ids) || []);
+  if (Array.isArray(evaluation?.questionBreakdown)) {
+    for (const q of evaluation.questionBreakdown) {
+      if (q?.refId && isCriterionNotApplicable(q)) {
+        naSet.add(q.refId);
+      }
+    }
+  }
+  return naSet;
+}
+
+function filterRunByRetainedRefs(run, evalDocs, evaluation) {
+  if (!run) return { run: null, docs: evalDocs };
+  const { excluded, retained } = buildExcludedRefSet(evaluation);
+  const naSet = buildNotApplicableRefSet(evaluation);
+  const rawCriteria = run.criteria_results || run.evidence || [];
+  if (excluded.size === 0 && retained === null && naSet.size === 0) {
+    return { run, docs: evalDocs };
+  }
+  if (retained !== null && retained.size === 0 && naSet.size === 0) {
+    return { run: null, docs: [] };
+  }
+
+  const shouldExcludeRef = (refId) => excluded.has(refId) || (retained !== null && !retained.has(refId));
+
+  const filteredCriteria = rawCriteria.map((item) => {
+    if (naSet.has(item.ref_id)) {
+      return {
+        ...clearEvidenceItem(item),
+        is_not_applicable: true,
+        compliance_status: 'NOT_APPLICABLE',
+        match_status: 'NOT_APPLICABLE',
+      };
+    }
+    return shouldExcludeRef(item.ref_id) ? clearEvidenceItem(item) : item;
+  });
+  const retainedFilenames = new Set(filteredCriteria.map((c) => c.filename).filter(Boolean));
+  const retainedDocIds = new Set(filteredCriteria.map((c) => c.document_id).filter(Boolean));
+  if (retained !== null && Array.isArray(evaluation?.documents)) {
+    for (const d of evaluation.documents) {
+      if (d?.name && d.name !== 'Self-Assessment Declaration') retainedFilenames.add(d.name);
+    }
+  }
+  const filteredDocs = evalDocs.filter((d) => {
+    if (!d) return false;
+    const docId = d.doc_id || d.document_id;
+    return Boolean((docId && retainedDocIds.has(docId)) || (d.filename && retainedFilenames.has(d.filename)));
+  });
+
+  const rubric = getRubric(run.rubric_version);
+  const rubricMeta = computeRubricMeta(rubric, filteredCriteria);
+  const totalWeighted = roundTwo(
+    filteredCriteria.reduce((acc, c) => acc + (isCriterionNotApplicable(c) ? 0 : Number(c.weighted_score || 0)), 0)
+  );
+  const verifiedItems = filteredCriteria.filter(
+    (c) =>
+      !isCriterionNotApplicable(c) &&
+      Boolean(c.override || (typeof c.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(c.match_status)))
+  );
+  const matchedMaxWeight = verifiedItems.reduce((acc, c) => acc + Number(c.max_weight || 0), 0);
+  const foundOnly =
+    verifiedItems.length > 0 && matchedMaxWeight > 0
+      ? Math.round((totalWeighted / matchedMaxWeight) * 1000) / 10
+      : null;
+  const coveragePct =
+    rubricMeta.applicable_count > 0 ? roundTwo((verifiedItems.length / rubricMeta.applicable_count) * 100) : 0;
+  const overallPct =
+    rubricMeta.applicable_max_weight > 0
+      ? roundTwo((totalWeighted / rubricMeta.applicable_max_weight) * 100)
+      : 0;
+
+  return {
+    run: {
+      ...run,
+      verified_overall_score: overallPct,
+      verified_earned_points: totalWeighted,
+      overall_max_weight: rubricMeta.overall_max_weight,
+      applicable_max_weight: rubricMeta.applicable_max_weight,
+      applicable_count: rubricMeta.applicable_count,
+      indicator_score_found_only: foundOnly,
+      evidence_coverage_pct: coveragePct,
+      criteria_results: filteredCriteria,
+      evidence: filteredCriteria,
+      uploaded_documents: filteredDocs,
+    },
+    docs: filteredDocs,
+  };
+}
+
+function applyCriterionReviewOverridesToRun(run, reviewsMap, rubric) {
+  const criteriaList = run.criteria_results || run.evidence || [];
+  const criteriaByRef = new Map((rubric?.criteria || []).map((c) => [c.refId, c]));
+  let hasAnyReviewOverride = false;
+
+  const nextCriteria = criteriaList.map((item) => {
+    const rev = reviewsMap[item.ref_id];
+    const hasManualRaw =
+      rev &&
+      rev.manual_override_raw_score !== null &&
+      rev.manual_override_raw_score !== undefined &&
+      Number.isFinite(Number(rev.manual_override_raw_score));
+    if (!hasManualRaw) return item;
+    hasAnyReviewOverride = true;
+    const rawOverride = Number(rev.manual_override_raw_score);
+    const criterion = criteriaByRef.get(item.ref_id);
+    const maxWeight = criterion ? Number(criterion.maxWeight) : Number(item.max_weight || 0);
+    const rawMax = criterion ? getCriterionRawMax(criterion) : item.raw_max;
+    const weightedOverride =
+      rev.manual_override_weighted_score !== null &&
+      rev.manual_override_weighted_score !== undefined &&
+      Number.isFinite(Number(rev.manual_override_weighted_score))
+        ? roundTwo(Number(rev.manual_override_weighted_score))
+        : (maxWeight > 0 ? computeWeightedScore(rawOverride, maxWeight, rawMax) : Number(item.weighted_score || 0));
+    return {
+      ...item,
+      is_not_applicable: false,
+      compliance_status: 'APPLICABLE',
+      match_status: item.match_status === 'NOT_APPLICABLE' ? 'VERIFIED_MATCH' : item.match_status,
+      effective_score: rawOverride,
+      weighted_score: weightedOverride,
+      capped_by_selection: false,
+      capped_note: null,
+      override: {
+        run_id: run.run_id,
+        evaluation_id: rev.evaluation_id,
+        ref_id: item.ref_id,
+        overridden_score: rawOverride,
+        overridden_by: rev.reviewed_by_name || rev.reviewed_by_role || 'reviewer',
+        override_reason: rev.reviewer_note || 'Approved by reviewer',
+        overridden_at: rev.reviewed_at || null,
+      },
+    };
+  });
+
+  if (!hasAnyReviewOverride) return run;
+
+  const resolvedRubric = rubric || getRubric(run.rubric_version);
+  const rubricMeta = computeRubricMeta(resolvedRubric, nextCriteria);
+  const totalWeighted = roundTwo(
+    nextCriteria.reduce((acc, c) => acc + (isCriterionNotApplicable(c) ? 0 : Number(c.weighted_score || 0)), 0)
+  );
+  const verifiedItems = nextCriteria.filter(
+    (c) =>
+      !isCriterionNotApplicable(c) &&
+      Boolean(c.override || (typeof c.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(c.match_status)))
+  );
+  const verifiedMaxWeight = verifiedItems.reduce((acc, c) => acc + Number(c.max_weight || 0), 0);
+  const foundOnly =
+    verifiedItems.length > 0 && verifiedMaxWeight > 0
+      ? Math.round((totalWeighted / verifiedMaxWeight) * 1000) / 10
+      : null;
+  const coveragePct =
+    rubricMeta.applicable_count > 0 ? roundTwo((verifiedItems.length / rubricMeta.applicable_count) * 100) : 0;
+  const overallPct =
+    rubricMeta.applicable_max_weight > 0
+      ? roundTwo((totalWeighted / rubricMeta.applicable_max_weight) * 100)
+      : 0;
+
+  return {
+    ...run,
+    verified_overall_score: overallPct,
+    verified_earned_points: totalWeighted,
+    applicable_max_weight: rubricMeta.applicable_max_weight,
+    applicable_count: rubricMeta.applicable_count,
+    indicator_score_found_only: foundOnly,
+    evidence_coverage_pct: coveragePct,
+    criteria_results: nextCriteria,
+    evidence: nextCriteria,
+  };
+}
+
+function isEvaluationAwaitingReview(evaluation, reviewsMap = {}) {
+  if (!evaluation || typeof evaluation.overallScore !== 'number') return false;
+  const breakdown = Array.isArray(evaluation.questionBreakdown) ? evaluation.questionBreakdown : [];
+  if (breakdown.length === 0) return true;
+  return breakdown.some((item) => {
+    if (!item || typeof item !== 'object' || !item.refId) return false;
+    const rev = reviewsMap[item.refId];
+    const status = String(rev?.remark_status || item.remark_status || '').toUpperCase();
+    return status !== 'APPROVED' && status !== 'REJECTED';
+  });
+}
+
+function syncAttachmentStatusFromReviews(evaluation, reviewsMap = {}) {
+  if (!evaluation || typeof evaluation !== 'object') return evaluation;
+  const rawBreakdown = Array.isArray(evaluation.questionBreakdown) ? evaluation.questionBreakdown : [];
+  const docStatusByFilename = new Map();
+  const docStatusByCriteria = new Map();
+
+  const nextBreakdown = rawBreakdown.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const rev = item.refId ? reviewsMap[item.refId] : null;
+    const remarkStatus = String(rev?.remark_status || item.remark_status || '').toUpperCase();
+    const hasAttachment = Boolean(
+      typeof item.attachmentName === 'string' &&
+        item.attachmentName.trim() &&
+        !isCriterionNotApplicable(item)
+    );
+    let attachmentVerified = Boolean(item.attachmentVerified);
+    let attachmentStatus = item.attachmentStatus || (attachmentVerified ? 'Verified' : 'Pending Review');
+    if (hasAttachment) {
+      if (remarkStatus === 'APPROVED') {
+        attachmentVerified = true;
+        attachmentStatus = 'Verified';
+      } else if (remarkStatus === 'REJECTED') {
+        attachmentVerified = false;
+        attachmentStatus = 'Rejected';
+      } else {
+        attachmentVerified = false;
+        attachmentStatus = 'Pending Review';
+      }
+      docStatusByFilename.set(item.attachmentName.trim().toLowerCase(), {
+        verified: attachmentVerified,
+        status: attachmentStatus,
+      });
+      if (typeof item.criteria === 'string' && item.criteria.trim()) {
+        docStatusByCriteria.set(item.criteria.trim().toLowerCase(), {
+          verified: attachmentVerified,
+          status: attachmentStatus,
+        });
+      }
+    }
+    return {
+      ...item,
+      attachmentVerified,
+      attachmentStatus,
+    };
+  });
+
+  // Update only EXISTING document rows — never create phantom entries for N/A or unattached rows.
+  const nextDocuments = Array.isArray(evaluation.documents)
+    ? evaluation.documents.map((doc) => {
+        if (!doc || typeof doc !== 'object') return doc;
+        const nameKey = typeof doc.name === 'string' ? doc.name.trim().toLowerCase() : '';
+        const typeKey = typeof doc.type === 'string' ? doc.type.trim().toLowerCase() : '';
+        const match = (nameKey && docStatusByFilename.get(nameKey)) || (typeKey && docStatusByCriteria.get(typeKey)) || null;
+        if (!match) return doc;
+        return {
+          ...doc,
+          verified: match.verified,
+          status: match.status,
+        };
+      })
+    : [];
+
+  return {
+    ...evaluation,
+    questionBreakdown: nextBreakdown,
+    documents: nextDocuments,
+  };
+}
+
 function mergeCriterionReviewsIntoEvaluation(evaluation, reviewsMap = {}, evalDocs = []) {
   if (!evaluation || typeof evaluation !== 'object') return evaluation;
   const docsByFilename = new Map();
@@ -1776,19 +2364,51 @@ function mergeCriterionReviewsIntoEvaluation(evaluation, reviewsMap = {}, evalDo
         };
       })
     : [];
+  return syncAttachmentStatusFromReviews(
+    {
+      ...evaluation,
+      questionBreakdown: breakdown,
+      criterionReviews: reviewsMap,
+    },
+    reviewsMap
+  );
+}
+
+function attachRubricMetaToRun(run, rubric) {
+  if (!run) return run;
+  const resolvedRubric = rubric || getRubric(run.rubric_version);
+  const criteriaList = run.criteria_results || run.evidence || [];
+  const meta = computeRubricMeta(resolvedRubric, criteriaList);
+  const modulesById = new Map(meta.modules.map((m) => [m.id, m]));
+  const criteriaByRef = new Map((resolvedRubric?.criteria || []).map((c) => [c.refId, c]));
+  const enrichedCriteria = criteriaList.map((item) => {
+    const criterion = criteriaByRef.get(item.ref_id);
+    const modMeta = modulesById.get(item.module || criterion?.module);
+    return {
+      ...item,
+      max_weight: item.max_weight ?? (criterion ? criterion.maxWeight : undefined),
+      raw_max: item.raw_max ?? (criterion ? getCriterionRawMax(criterion) : undefined),
+      module_max_weight: modMeta ? modMeta.module_max_weight : item.module_max_weight,
+    };
+  });
   return {
-    ...evaluation,
-    questionBreakdown: breakdown,
-    criterionReviews: reviewsMap,
+    ...run,
+    overall_max_weight: meta.overall_max_weight,
+    applicable_max_weight: meta.applicable_max_weight,
+    applicable_count: meta.applicable_count,
+    total_count: meta.total_count,
+    rubric_meta: meta,
+    criteria_results: enrichedCriteria,
+    evidence: enrichedCriteria,
   };
 }
 
-function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight) {
+function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight, rawMaxOverride) {
   if (overrideItem && Number.isFinite(Number(overrideItem.overridden_score))) {
     const raw = Number(overrideItem.overridden_score);
     return {
       raw_score: raw,
-      weighted_score: roundTwo((raw / 5) * maxWeight),
+      weighted_score: computeWeightedScore(raw, maxWeight, rawMaxOverride),
     };
   }
   if (
@@ -1806,7 +2426,7 @@ function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight) 
     const effectiveRaw = hasSelf ? Math.max(0, Math.min(rawAi, Number(evidenceItem.self_claimed_score))) : rawAi;
     return {
       raw_score: effectiveRaw,
-      weighted_score: roundTwo((effectiveRaw / 5) * maxWeight),
+      weighted_score: computeWeightedScore(effectiveRaw, maxWeight, rawMaxOverride),
     };
   }
   return null;
@@ -1911,7 +2531,8 @@ async function reviewCriterionRemark(req, res, next) {
             ? existingBreakdownItem.vendor_remarks
             : (existingBreakdownItem?.remarks || ''));
 
-    const verifiedAiTarget = resolveVerifiedAiCriterionScore(targetEvidence, targetOverride, criterion.maxWeight);
+    const criterionRawMax = getCriterionRawMax(criterion);
+    const verifiedAiTarget = resolveVerifiedAiCriterionScore(targetEvidence, targetOverride, criterion.maxWeight, criterionRawMax);
     const originalAiRawScore =
       existingReview?.original_ai_raw_score ??
       (verifiedAiTarget ? verifiedAiTarget.raw_score : null);
@@ -1930,7 +2551,7 @@ async function reviewCriterionRemark(req, res, next) {
       nextRemarkStatus = 'REJECTED';
       if (hasNewScore) {
         manualOverrideRawScore = parsedNewScore;
-        manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+        manualOverrideWeightedScore = computeWeightedScore(parsedNewScore, criterion);
       } else {
         manualOverrideRawScore = null;
         manualOverrideWeightedScore = null;
@@ -1939,12 +2560,12 @@ async function reviewCriterionRemark(req, res, next) {
       nextRemarkStatus = 'APPROVED';
       if (hasNewScore) {
         manualOverrideRawScore = parsedNewScore;
-        manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+        manualOverrideWeightedScore = computeWeightedScore(parsedNewScore, criterion);
       }
     } else if (action === 'UPDATE_SCORE') {
       nextRemarkStatus = 'APPROVED';
       manualOverrideRawScore = parsedNewScore;
-      manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+      manualOverrideWeightedScore = computeWeightedScore(parsedNewScore, criterion);
     }
 
     const reviewedAt = new Date().toISOString();
@@ -1972,49 +2593,80 @@ async function reviewCriterionRemark(req, res, next) {
       [refId]: savedReview,
     };
 
-    // Recalculate pillar subtotals & overallScore strictly from:
-    //   1. Explicit manual_override_weighted_score (reviewed items)
-    //   2. Server-verified AI evidence weighted_score (when backed by evidenceRun)
-    //   3. 0.00 otherwise — SAFEGUARD: never sum unverified legacy 5.0 dropdown claims!
+    // Recalculate pillar subtotals & overallScore with fixed per-question weights & N/A denominator reduction strictly from:
+    //   1. Explicit manual_override_raw_score (re-adds N/A rows back into module/overall applicable max!)
+    //   2. Server-verified AI evidence raw_score (when backed by evidenceRun and not N/A)
+    //   3. 0 otherwise — SAFEGUARD: never sum unverified legacy dropdown claims!
+    const evalNaSet = buildNotApplicableRefSet(evaluation);
     const nextModuleScores = { ...(evaluation.moduleScores || {}) };
     const effectiveByRef = new Map();
     let totalWeighted = 0;
+    let totalApplicableMax = 0;
 
     for (const pillar of rubric.pillars) {
       const pillarCriteria = rubric.criteria.filter((c) => c.module === pillar.id);
       let pillarWeighted = 0;
       let pillarRawSum = 0;
+      let pillarMaxWeight = 0;
+      let pillarApplicableMaxWeight = 0;
+      let pillarApplicableCount = 0;
       for (const c of pillarCriteria) {
         const rev = nextReviewsMap[c.refId];
+        const hasManualOv = Boolean(
+          rev &&
+            rev.manual_override_raw_score !== null &&
+            rev.manual_override_raw_score !== undefined &&
+            Number.isFinite(Number(rev.manual_override_raw_score))
+        );
+        const isNA = !hasManualOv && (evalNaSet.has(c.refId) || isCriterionNotApplicable(evidenceByRef.get(c.refId)));
+        pillarMaxWeight += Number(c.maxWeight ?? 0);
         let effRaw = 0;
         let effWeighted = 0;
-        if (rev && rev.manual_override_raw_score !== null && rev.manual_override_raw_score !== undefined && Number.isFinite(Number(rev.manual_override_raw_score))) {
-          effRaw = Number(rev.manual_override_raw_score);
-          effWeighted = roundTwo((effRaw / 5) * c.maxWeight);
-        } else {
-          const verifiedAi = resolveVerifiedAiCriterionScore(evidenceByRef.get(c.refId), overridesByRef[c.refId], c.maxWeight);
-          if (verifiedAi) {
-            effRaw = verifiedAi.raw_score;
-            effWeighted = verifiedAi.weighted_score;
+        if (!isNA) {
+          pillarApplicableMaxWeight += Number(c.maxWeight ?? 0);
+          pillarApplicableCount += 1;
+          if (hasManualOv) {
+            effRaw = Number(rev.manual_override_raw_score);
+            effWeighted = computeWeightedScore(effRaw, c);
+          } else {
+            const verifiedAi = resolveVerifiedAiCriterionScore(evidenceByRef.get(c.refId), overridesByRef[c.refId], c.maxWeight, getCriterionRawMax(c));
+            if (verifiedAi) {
+              effRaw = verifiedAi.raw_score;
+              effWeighted = verifiedAi.weighted_score;
+            }
           }
         }
-        effectiveByRef.set(c.refId, { raw_score: effRaw, weighted_score: effWeighted });
-        pillarRawSum += effRaw;
-        pillarWeighted += effWeighted;
+        effectiveByRef.set(c.refId, {
+          raw_score: effRaw,
+          weighted_score: effWeighted,
+          is_not_applicable: isNA,
+        });
+        if (!isNA) {
+          pillarRawSum += effRaw;
+          pillarWeighted += effWeighted;
+        }
       }
       const roundedPillarWeighted = roundTwo(pillarWeighted);
+      const roundedPillarMax = roundTwo(pillarMaxWeight);
+      const roundedPillarApplicableMax = roundTwo(pillarApplicableMaxWeight);
       totalWeighted += roundedPillarWeighted;
+      totalApplicableMax += roundedPillarApplicableMax;
       nextModuleScores[pillar.key] = {
         ...(nextModuleScores[pillar.key] || {}),
-        score: pillarCriteria.length > 0 ? Math.round((pillarRawSum / pillarCriteria.length) * 10) / 10 : 0,
-        maxScore: 5,
-        weight: pillar.weight,
+        score: pillarApplicableCount > 0 ? Math.round((pillarRawSum / pillarApplicableCount) * 10) / 10 : 0,
+        maxScore: pillarCriteria.length > 0 ? getCriterionRawMax(pillarCriteria[0]) : 5,
+        weight: roundedPillarApplicableMax,
+        moduleMaxWeight: roundedPillarMax,
+        applicableMaxWeight: roundedPillarApplicableMax,
         weightedScore: roundedPillarWeighted,
       };
     }
 
     const previousOverallScore = Number(evaluation.overallScore ?? 0);
-    const newOverallScore = roundTwo(Math.max(0, Math.min(100, totalWeighted)));
+    const newOverallScore =
+      totalApplicableMax > 0
+        ? roundTwo(Math.max(0, Math.min(100, (totalWeighted / totalApplicableMax) * 100)))
+        : 0;
     const thresholdConfig = getThresholdConfig(latestRun?.threshold_config_version || undefined);
     const { status: nextStatus, systemAction: nextSystemAction } = resolveQualificationStatus(newOverallScore, thresholdConfig);
     const originalOverallScore =
@@ -2041,24 +2693,38 @@ async function reviewCriterionRemark(req, res, next) {
         reviewed_by_name: reviewerName,
         reviewed_at: reviewedAt,
         ...(shouldUpdateDisplayedScore && eff
-          ? { score: eff.raw_score, weightedScore: eff.weighted_score }
+          ? {
+              score: eff.raw_score,
+              weightedScore: eff.weighted_score,
+              is_not_applicable: eff.is_not_applicable,
+              compliance_status: eff.is_not_applicable ? 'NOT_APPLICABLE' : 'APPLICABLE',
+            }
           : action === 'REJECT' && !hasNewScore && eff
-          ? { score: eff.raw_score, weightedScore: eff.weighted_score }
+          ? {
+              score: eff.raw_score,
+              weightedScore: eff.weighted_score,
+              is_not_applicable: eff.is_not_applicable,
+              compliance_status: eff.is_not_applicable ? 'NOT_APPLICABLE' : 'APPLICABLE',
+            }
           : {}),
       };
       return updatedBreakdownItem;
     });
 
-    const updatedEvaluation = {
-      ...evaluation,
-      overallScore: newOverallScore,
-      ...(originalOverallScore !== null ? { original_overall_score: originalOverallScore } : {}),
-      status: nextStatus,
-      systemAction: nextSystemAction,
-      moduleScores: nextModuleScores,
-      questionBreakdown: nextBreakdown,
-      criterionReviews: nextReviewsMap,
-    };
+    const updatedEvaluation = syncAttachmentStatusFromReviews(
+      {
+        ...evaluation,
+        overallScore: newOverallScore,
+        ...(originalOverallScore !== null ? { original_overall_score: originalOverallScore } : {}),
+        status: nextStatus,
+        systemAction: nextSystemAction,
+        moduleScores: nextModuleScores,
+        questionBreakdown: nextBreakdown,
+        criterionReviews: nextReviewsMap,
+      },
+      nextReviewsMap
+    );
+    updatedBreakdownItem = updatedEvaluation.questionBreakdown.find((q) => q && q.refId === refId) || updatedBreakdownItem;
 
     if (hasStorage) {
       await evaluationEvidenceQueries.upsertCriterionReviewAndAudit({
@@ -2151,7 +2817,8 @@ async function reviewCriterionRemark(req, res, next) {
         moduleScores: nextModuleScores,
         criterionReview: savedReview,
         questionItem: updatedBreakdownItem,
-        questionBreakdown: nextBreakdown,
+        questionBreakdown: updatedEvaluation.questionBreakdown,
+        documents: updatedEvaluation.documents,
         criterionReviews: nextReviewsMap,
       },
     });
@@ -2189,13 +2856,62 @@ async function getBuyerEvaluationQuota(req, res, next) {
   }
 }
 
+async function getPendingEvaluationReviewCount(req, res, next) {
+  try {
+    const role = String(req.user?.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'category_manager') {
+      return res.status(403).json({ success: false, error: 'Forbidden.' });
+    }
+    const hasStorage = pool.hasStorage();
+    const rawEvals = hasStorage
+      ? await domainQueries.getEvaluationsFromDB(500).catch(() => [])
+      : (storeService.getEvaluations(500) || []);
+    const sortedEvals = [...(Array.isArray(rawEvals) ? rawEvals : [])]
+      .filter((e) => e && typeof e.overallScore === 'number')
+      .sort(compareEvaluationsNewestFirst);
+
+    // Deduplicate to each vendor's latest submitted evaluation
+    const latestByVendor = [];
+    const seenKeys = new Set();
+    for (const ev of sortedEvals) {
+      const key = normalizeLower(ev.vendorId) || normalizeLower(ev.email) || normalizeLower(ev.vendorName) || ev.id;
+      if (key && seenKeys.has(key)) continue;
+      if (key) seenKeys.add(key);
+      latestByVendor.push(ev);
+    }
+
+    const evalIds = latestByVendor.map((e) => e.id).filter(Boolean);
+    let reviewsByEvalId = new Map();
+    if (hasStorage && evalIds.length > 0 && typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
+      reviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(evalIds).catch(() => new Map());
+    }
+
+    const count = latestByVendor.filter((ev) =>
+      isEvaluationAwaitingReview(ev, reviewsByEvalId.get(ev.id) || ev.criterionReviews || {})
+    ).length;
+
+    return res.json({
+      success: true,
+      data: {
+        pendingReviewCount: count,
+      },
+    });
+  } catch (err) {
+    logger.error('Error fetching pending evaluation review count', err, 'EVALUATION_CONTROLLER');
+    return next(err);
+  }
+}
+
 module.exports = {
   getEvaluations,
   getBuyerEvaluationQuota,
+  getPendingEvaluationReviewCount,
   getEvaluationRequests,
   createEvaluation,
   analyzeDocuments,
   overrideEvidence,
   reviewCriterionRemark,
   downloadEvaluationDocument,
+  isEvaluationAwaitingReview,
+  syncAttachmentStatusFromReviews,
 };
