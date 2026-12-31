@@ -100,6 +100,7 @@ const zohoWebhookQueriesModule = await import('./db/zohoWebhookQueries.js');
 const rfqChaserSchedulerModule = await import('./services/rfqChaserScheduler.js');
 const eventOutboxModule = await import('./services/eventOutboxService.js');
 const dailyRfqReportModule = await import('./services/dailyRfqReportService.js');
+const portalDailyRfqSummaryModule = await import('./services/portalDailyRfqSummaryService.js');
 const vendorStatSnapshotModule = await import('./db/vendorStatSnapshotQueries.js');
 const vendorSearchTextModule = await import('./db/vendorSearchTextQueries.js');
 const userSearchTextModule = await import('./db/userSearchTextQueries.js');
@@ -110,6 +111,7 @@ const zohoWebhookQueries = zohoWebhookQueriesModule.default || zohoWebhookQuerie
 const rfqChaserScheduler = rfqChaserSchedulerModule.default || rfqChaserSchedulerModule;
 const eventOutboxService = eventOutboxModule.default || eventOutboxModule;
 const dailyRfqReportService = dailyRfqReportModule.default || dailyRfqReportModule;
+const portalDailyRfqSummaryService = portalDailyRfqSummaryModule.default || portalDailyRfqSummaryModule;
 const vendorStatSnapshots = vendorStatSnapshotModule.default || vendorStatSnapshotModule;
 const vendorSearchText = vendorSearchTextModule.default || vendorSearchTextModule;
 const userSearchText = userSearchTextModule.default || userSearchTextModule;
@@ -216,6 +218,7 @@ async function scheduled(controller, workerEnv, ctx) {
         await hydrate();
         await dailyRfqReportService.runScheduledDailyRfqReport(scheduledTime);
       },
+      () => portalDailyRfqSummaryService.runScheduledPortalDailyRfqSummary(scheduledTime),
       () => eventOutboxService.purgeExpiredEventOutboxRows(),
       () => zohoWebhookQueries.purgeExpiredWebhookEvents(),
       () => vendorStatSnapshots.refreshVendorTotalsSnapshot(),

@@ -4603,6 +4603,17 @@ async function processBuyerConfirmationReply(message, targetRfq, buyerAccount) {
  * Resolves to the ledger outcome rather than throwing, so one unusable message
  * cannot abort the rest of the batch. Every path records why.
  */
+function pickOptionalCommercialFields(source) {
+  const fields = {};
+  if (source.paymentTerms) fields.paymentTerms = source.paymentTerms;
+  if (source.termsAndConditions) fields.termsAndConditions = source.termsAndConditions;
+  if (source.remarks) fields.remarks = source.remarks;
+  if (Array.isArray(source.otherInformation) && source.otherInformation.length > 0) {
+    fields.otherInformation = source.otherInformation;
+  }
+  return fields;
+}
+
 async function processMessage(rawSource, config = resolveConfig()) {
   const prepared = await emailIngestionService.prepareEmailForExtraction({
     // The gateway holds raw bytes; prepareEmailForExtraction takes base64, the
@@ -5098,6 +5109,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
       deliveryPincode: group.deliveryPincode,
       targetDeliveryDate: group.targetDate,
       ensureFutureDate: true,
+      ...pickOptionalCommercialFields(extraction),
     });
 
     if (classification.accepted === 0) {
@@ -5140,6 +5152,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
       budget: draft.estimatedBudget ?? null,
       currency: draft.currency,
       ...(draft.currencyName ? { currencyName: draft.currencyName } : {}),
+      ...pickOptionalCommercialFields(draft),
       targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
       extractedEntities: draft.extractedEntities,
       hasExplicitLocation: Boolean(group.hasExplicitLocation),
@@ -6363,6 +6376,7 @@ const emailGateway = {
   processCompanyNameOnlyQuoteMessage,
   isManualInternalProxyCandidate,
   resolveProxyTargetVendorFromRemarks,
+  pickOptionalCommercialFields,
 };
 
 function detectEmailNotificationMode(message, sourcingMode) {

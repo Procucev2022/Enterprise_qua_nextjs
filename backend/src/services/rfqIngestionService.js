@@ -694,6 +694,9 @@ function normalizeLineItems(rawItems, options = {}) {
             : String(raw.targetDate || '').trim()),
       technicalSpecs: String(raw.technicalSpecs || raw.specifications || raw.specification || '').trim(),
       brand: String(raw.brand || '').trim(),
+      ...(String(raw.remarks ?? raw.remark ?? raw.rm ?? '').trim()
+        ? { remarks: String(raw.remarks ?? raw.remark ?? raw.rm ?? '').trim() }
+        : {}),
       deliveryCity: String(raw.deliveryCity || '').trim(),
       deliveryState: String(raw.deliveryState || '').trim(),
       deliveryPincode: String(raw.deliveryPincode || '').trim(),
@@ -1161,6 +1164,10 @@ entity.minorCategory = (declaredMinor && isMinorUnderMajor(entity.majorCategory,
     source: payload.source || 'web_portal',
     ...(payload.sourceFileName ? { sourceFileName: payload.sourceFileName } : {}),
     ...(payload.sourceEmail ? { sourceEmail: payload.sourceEmail } : {}),
+    ...(typeof payload.paymentTerms === 'string' && payload.paymentTerms.trim() ? { paymentTerms: payload.paymentTerms.trim() } : {}),
+    ...(typeof payload.termsAndConditions === 'string' && payload.termsAndConditions.trim() ? { termsAndConditions: payload.termsAndConditions.trim() } : {}),
+    ...(typeof payload.remarks === 'string' && payload.remarks.trim() ? { remarks: payload.remarks.trim() } : {}),
+    ...(Array.isArray(payload.otherInformation) && payload.otherInformation.length > 0 ? { otherInformation: payload.otherInformation } : {}),
   };
 
   const classification = {

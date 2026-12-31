@@ -865,6 +865,13 @@ const PERSISTED_RECORD_WRITE_RETRIES = 5;
 const AUDIT_CHAIN_WRITE_MAX_ATTEMPTS = 5;
 const AUDIT_CHAIN_VERIFY_PAGE_SIZE = 500;
 const AUDIT_CHAIN_VERIFY_MAX_ROWS = 20000;
+const PORTAL_DAILY_RFQ_SUMMARY_CONFIG = Object.freeze({
+  TIMEZONE: 'Asia/Kolkata',
+  MIN_RFQ_COUNT_EXCLUSIVE: 5,
+  IDEMPOTENCY_PREFIX: 'portal_daily_rfq_summary',
+  EXCLUDED_SOURCES: Object.freeze(['email_gateway']),
+});
+
 const AUDIT_CHAIN_VERIFY_SNAPSHOT_ATTEMPTS = 3;
 const EVENT_OUTBOX_TYPES = Object.freeze({
   AI_FEED: 'ai_feed',
@@ -889,6 +896,7 @@ const EVENT_OUTBOX_TYPES = Object.freeze({
   RFQ_AUTO_CLOSURE_ACK_EMAIL: 'rfq_auto_closure_ack_email',
   RFQ_VENDOR_INQUIRY_ACK_EMAIL: 'rfq_vendor_inquiry_ack_email',
   DAILY_RFQ_REPORT_EMAIL: 'daily_rfq_report_email',
+  PORTAL_DAILY_RFQ_SUMMARY_EMAIL: 'portal_daily_rfq_summary_email',
   REGISTRATION_DECISION_EMAIL: 'registration_decision_email',
   VENDOR_CATEGORY_UPDATE_EMAIL: 'vendor_category_update_email',
 });
@@ -6283,6 +6291,7 @@ module.exports = {
   AUDIT_CHAIN_VERIFY_MAX_ROWS,
   AUDIT_CHAIN_VERIFY_SNAPSHOT_ATTEMPTS,
   EVENT_OUTBOX_TYPES,
+  PORTAL_DAILY_RFQ_SUMMARY_CONFIG,
   EVENT_OUTBOX_DEFERRED_STATUS,
   EVENT_OUTBOX_MAX_ATTEMPTS,
   EVENT_OUTBOX_MAX_BATCH_SIZE,

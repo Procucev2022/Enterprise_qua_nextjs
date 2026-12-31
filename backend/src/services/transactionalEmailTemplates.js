@@ -1682,6 +1682,89 @@ async function sendTransactionalEmail(identifier, recipientEmail, params = {}, o
   }
 }
 
+/**
+ * Consolidated Daily Summary Email sent when a single buyer creates > 5 portal RFQs
+ * in one IST calendar day (Asia/Kolkata). Inbound email_gateway RFQs are excluded.
+ */
+function buildPortalDailyRfqSummaryTemplate({ buyerName, reportDate, displayDate, rfqs = [] } = {}) {
+  const safeRfqs = Array.isArray(rfqs) ? rfqs : [];
+  const count = safeRfqs.length;
+  const dateLabel = displayDate || reportDate || TEMPLATE_MESSAGES.NOT_SPECIFIED;
+  const portalUrl = `${getPublicFrontendUrl()}/buyer/rfq-summary`;
+  const subject = `Daily Summary: ${count} Portal RFQs Created on ${dateLabel} (Procucev)`;
+
+  const rowsHtml = safeRfqs
+    .map((rfq, idx) => {
+      const rfqId = escapeHtml(rfq.rfqNumber || rfq.id || TEMPLATE_MESSAGES.NOT_SPECIFIED);
+      const title = escapeHtml(rfq.title || TEMPLATE_MESSAGES.NOT_SPECIFIED);
+      const location = escapeHtml(rfq.deliveryLocation || TEMPLATE_MESSAGES.NOT_SPECIFIED);
+      const deliveryDate = escapeHtml(rfq.deliveryDateIst || TEMPLATE_MESSAGES.NOT_SPECIFIED);
+      const itemCount = Number.isFinite(rfq.itemCount) ? String(rfq.itemCount) : '—';
+      const createdIst = escapeHtml(rfq.createdTimeIst || '—');
+      const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      return `<tr style="background:${bg};">
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:12px;font-weight:700;color:#1e293b;white-space:nowrap;">${rfqId}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#0f172a;">${title}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155;">${location}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155;white-space:nowrap;">${deliveryDate}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155;text-align:center;">${itemCount}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#64748b;white-space:nowrap;">${createdIst}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px;font-size:14px;color:#334155;">${escapeHtml(resolveSalutation(buyerName))},</p>
+    <p style="margin:0 0 16px;font-size:14px;line-height:1.55;color:#334155;">
+      You created <strong>${count}</strong> RFQs through the Procucev Portal on <strong>${escapeHtml(dateLabel)}</strong> (IST).
+      Here is your consolidated daily summary:
+    </p>
+    <div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin:0 0 20px;">
+      <table role="presentation" style="width:100%;border-collapse:collapse;text-align:left;">
+        <thead>
+          <tr style="background:#f1f5f9;">
+            <th style="padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;border-bottom:1px solid #cbd5e1;">RFQ ID</th>
+            <th style="padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;border-bottom:1px solid #cbd5e1;">Title</th>
+            <th style="padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;border-bottom:1px solid #cbd5e1;">Delivery Location</th>
+            <th style="padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;border-bottom:1px solid #cbd5e1;">Delivery Date</th>
+            <th style="padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;border-bottom:1px solid #cbd5e1;text-align:center;">Items</th>
+            <th style="padding:10px 12px;font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;border-bottom:1px solid #cbd5e1;">Created (IST)</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+    ${renderCtaButton('View RFQs in Portal', portalUrl)}
+  `;
+
+  const html = wrapQuaAiEmail({
+    title: `${count} Portal RFQs Created`,
+    subtitle: `${dateLabel} (IST)`,
+    innerHtml: bodyHtml,
+  });
+
+  const textLines = [
+    `${resolveSalutation(buyerName)},`,
+    '',
+    `You created ${count} RFQs through the Procucev Portal on ${dateLabel} (IST):`,
+    '',
+    ...safeRfqs.map(
+      (rfq) =>
+        `- ${rfq.rfqNumber || rfq.id || TEMPLATE_MESSAGES.NOT_SPECIFIED} | ${rfq.title || TEMPLATE_MESSAGES.NOT_SPECIFIED} | Location: ${rfq.deliveryLocation || TEMPLATE_MESSAGES.NOT_SPECIFIED} | Delivery Date: ${rfq.deliveryDateIst || TEMPLATE_MESSAGES.NOT_SPECIFIED}${Number.isFinite(rfq.itemCount) ? ` | Items: ${rfq.itemCount}` : ''}${rfq.createdTimeIst ? ` | Created: ${rfq.createdTimeIst} IST` : ''}`
+    ),
+    '',
+    `View RFQs in Portal: ${portalUrl}`,
+  ];
+
+  return {
+    id: 'portal_daily_rfq_summary',
+    name: 'Portal Daily RFQ Summary',
+    subject,
+    html,
+    text: textLines.join('\n'),
+  };
+}
+
 module.exports = {
   escapeHtml,
   resolveSalutation,
@@ -1702,6 +1785,7 @@ module.exports = {
   buildEmail13_CompleteYourProfile,
   buildVendorInvitePortalRedirectTemplate,
   buildCmVendorOnboardingTemplate,
+  buildPortalDailyRfqSummaryTemplate,
   renderTransactionalEmail,
   getAllTransactionalEmailTemplates,
   sendTransactionalEmail,
