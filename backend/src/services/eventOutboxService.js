@@ -1215,12 +1215,17 @@ async function dispatchEvent(job, options = {}) {
       return;
     }
     case EVENT_OUTBOX_TYPES.PORTAL_DAILY_RFQ_SUMMARY_EMAIL: {
+      const buyerKey = typeof job.raw?.buyerKey === 'string' ? job.raw.buyerKey.trim() : '';
       const to = typeof job.raw?.to === 'string' ? job.raw.to.trim() : '';
       const reportDate = typeof job.raw?.reportDate === 'string' ? job.raw.reportDate : '';
-      const displayDate = typeof job.raw?.displayDate === 'string' ? job.raw.displayDate : reportDate;
-      const buyerName = typeof job.raw?.buyerName === 'string' ? job.raw.buyerName : null;
+      const displayDate = typeof job.raw?.displayDate === 'string' && job.raw.displayDate.trim()
+        ? job.raw.displayDate.trim()
+        : reportDate;
+      const buyerName = typeof job.raw?.buyerName === 'string' && job.raw.buyerName.trim()
+        ? job.raw.buyerName.trim()
+        : null;
       const rfqs = Array.isArray(job.raw?.rfqs) ? job.raw.rfqs : [];
-      if (!to || !EMAIL_REGEX.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(reportDate) || rfqs.length === 0) {
+      if (!buyerKey || !to || !EMAIL_REGEX.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(reportDate) || rfqs.length === 0) {
         const error = new Error('Portal daily RFQ summary retry payload is invalid.');
         error.code = 'INVALID_PERSISTED_RECORD';
         throw error;
@@ -1238,6 +1243,7 @@ async function dispatchEvent(job, options = {}) {
         throw error;
       }
       logger.info('Portal daily RFQ summary accepted by a provider', {
+        buyerKey,
         reportDate,
         rfqCount: rfqs.length,
         outboxId: job.id,

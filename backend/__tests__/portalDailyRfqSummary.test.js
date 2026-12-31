@@ -275,6 +275,7 @@ describe('portalDailyRfqSummaryService', () => {
 
     // 1. Success
     claimSpy.mockResolvedValueOnce([claimJob({
+      buyerKey: 'buyer-1',
       to: 'buyer@example.com',
       buyerName: 'Buyer',
       reportDate: '2026-12-30',
@@ -285,12 +286,13 @@ describe('portalDailyRfqSummaryService', () => {
     await eventOutboxService.dispatchDueEventOutboxJobs(1);
     expect(sendSpy).toHaveBeenCalledTimes(1);
 
-    // 2. Invalid payload (missing email/date/rfqs)
-    claimSpy.mockResolvedValueOnce([claimJob({ to: 'bad', reportDate: 'bad', rfqs: [] })]);
+    // 2. Invalid payload (missing buyerKey/email/date/rfqs)
+    claimSpy.mockResolvedValueOnce([claimJob({ buyerKey: '', to: 'bad', reportDate: 'bad', rfqs: [] })]);
     await eventOutboxService.dispatchDueEventOutboxJobs(1);
 
     // 3. Provider did not accept (sent: false) + non-string optional fields
     claimSpy.mockResolvedValueOnce([claimJob({
+      buyerKey: 'buyer-2',
       to: 'buyer@example.com',
       reportDate: '2026-12-30',
       rfqs: [{ rfqNumber: 'RFQ-2', title: 'Pump' }],
@@ -298,6 +300,10 @@ describe('portalDailyRfqSummaryService', () => {
     sendSpy.mockResolvedValueOnce({ sent: false });
     await eventOutboxService.dispatchDueEventOutboxJobs(1);
     expect(rescheduleSpy).toHaveBeenCalled();
+
+    // 4. Rejects invalid IST date input in getIstDayUtcBounds
+    expect(() => getIstDayUtcBounds('bad-date')).toThrow(/Invalid IST calendar date/);
+    expect(() => getIstDayUtcBounds('2026-99-99')).toThrow(/Invalid IST calendar date/);
   });
 
   test('covers location fallbacks, invalid dates, and malformed raw JSON rows', async () => {

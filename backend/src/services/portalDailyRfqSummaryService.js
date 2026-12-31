@@ -33,13 +33,26 @@ function getPreviousIstDateStr(referenceTime, timeZone = PORTAL_DAILY_RFQ_SUMMAR
   return prevUtc.toISOString().slice(0, 10);
 }
 
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function formatUtcSpaceTimestamp(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+}
+
 /**
  * Converts an IST calendar date (YYYY-MM-DD) into exact UTC ISO bounds
  * covering 00:00:00.000+05:30 through 23:59:59.999+05:30.
  */
 function getIstDayUtcBounds(dateStr) {
+  if (typeof dateStr !== 'string' || !ISO_DATE_PATTERN.test(dateStr)) {
+    throw new Error(`Invalid IST calendar date: ${String(dateStr)}. Expected YYYY-MM-DD.`);
+  }
   const start = new Date(`${dateStr}T00:00:00.000+05:30`);
   const end = new Date(`${dateStr}T23:59:59.999+05:30`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    throw new Error(`Invalid IST calendar date value: ${dateStr}.`);
+  }
   const displayDate = new Intl.DateTimeFormat('en-IN', {
     timeZone: PORTAL_DAILY_RFQ_SUMMARY_CONFIG.TIMEZONE,
     day: '2-digit',
@@ -52,6 +65,7 @@ function getIstDayUtcBounds(dateStr) {
     displayDate,
     startIso: start.toISOString(),
     endIso: end.toISOString(),
+    d1SpaceStart: formatUtcSpaceTimestamp(start),
   };
 }
 
@@ -173,10 +187,9 @@ function parseRawRow(row) {
  * then JS filters to exact UTC millisecond bounds.
  */
 async function getPortalRfqsForIstDay(dateStr) {
-  const { startIso, endIso } = getIstDayUtcBounds(dateStr);
+  const { startIso, endIso, d1SpaceStart } = getIstDayUtcBounds(dateStr);
   const startMs = new Date(startIso).getTime();
   const endMs = new Date(endIso).getTime();
-  const d1SpaceStart = startIso.slice(0, 19).replace('T', ' ');
   const pgSql = `
     SELECT id, rfq_number, created_at, raw
     FROM rfqs
