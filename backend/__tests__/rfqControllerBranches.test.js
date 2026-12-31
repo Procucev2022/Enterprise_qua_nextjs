@@ -2083,12 +2083,8 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       }
       expect(resMailFail.statusCode).toBe(201);
       expect(resMailFail.data.data.id).toBe('rfq-created-mailfail');
-      expect(backgroundTasks).toHaveLength(1);
-      expect(loggerErrorSpy).toHaveBeenCalledWith(
-        'Failed to deliver RFQ creation acknowledgement email',
-        { rfqNumber: successfulRFQ.rfqNumber, error: mailError },
-        'RFQ_CONTROLLER'
-      );
+      expect(backgroundTasks).toHaveLength(0);
+      expect(mailerService.sendRfqAcknowledgementEmail).not.toHaveBeenCalled();
 
       mailerService.sendRfqAcknowledgementEmail.mockResolvedValue({ sent: false, reason: 'provider_declined' });
       const refusalTasks = [];
@@ -2117,15 +2113,11 @@ describe('rfqController Comprehensive Branch Coverage', () => {
         else globalThis.__CF_WAIT_UNTIL__ = previousWaitUntil;
       }
       expect(resMailRefused.statusCode).toBe(201);
-      expect(loggerErrorSpy).toHaveBeenLastCalledWith(
+      expect(refusalTasks).toHaveLength(0);
+      expect(mailerService.sendRfqAcknowledgementEmail).not.toHaveBeenCalled();
+      expect(loggerErrorSpy).not.toHaveBeenCalledWith(
         'Failed to deliver RFQ creation acknowledgement email',
-        expect.objectContaining({
-          rfqNumber: successfulRFQ.rfqNumber,
-          error: expect.objectContaining({
-            code: 'EMAIL_DELIVERY_NOT_ACCEPTED',
-            deliveryResultPresent: true,
-          }),
-        }),
+        expect.anything(),
         'RFQ_CONTROLLER'
       );
 

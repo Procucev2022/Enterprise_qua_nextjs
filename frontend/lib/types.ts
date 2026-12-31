@@ -45,6 +45,7 @@ export interface ExtractedEntity {
   itemDescription?: string;
   rawText?: string;
   targetPrice?: number;
+  remarks?: string | null;
   /**
    * Required rather than optional: every producer sets both. Extraction gets them
    * from the taxonomy classifier, and a row keyed by hand starts with empty
@@ -780,6 +781,14 @@ export interface RFQItem {
   deliveryLocation?: string;
   /** Postal code for the delivery location. Indian PIN or an international zip. */
   deliveryPincode?: string;
+  /** Optional RFQ-level commercial payment terms (e.g. Net 30, 50% advance). */
+  paymentTerms?: string | null;
+  /** Optional RFQ-level terms and conditions (warranty, freight, GST, LD). */
+  termsAndConditions?: string | null;
+  /** Optional RFQ-level general buyer remarks or special instructions. */
+  remarks?: string | null;
+  /** Optional additional RFQ-level commercial or compliance notes. */
+  otherInformation?: string[] | string | null;
   /** Supporting documents the buyer attached. Never sent for AI extraction. */
   attachments?: RFQAttachment[];
   /**

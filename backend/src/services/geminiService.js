@@ -138,11 +138,21 @@ Return a SINGLE JSON object with this shape and no surrounding prose or markdown
   "deliveryPincode": "Optional postal code if stated",
   "estimatedBudget": 500000,
   "currency": "Optional 3-letter ISO currency code if explicitly stated (one of INR, USD, EUR, GBP, AED). Default INR.",
+  "paymentTerms": "Optional string for overall RFQ payment terms (e.g. Net 30, 50% advance, LC, credit days) if stated, else null.",
+  "termsAndConditions": "Optional string for overall RFQ commercial terms (warranty, freight, packing/forwarding, GST notes, inspection, LD/penalty clauses) if stated, else null.",
+  "remarks": "Optional string for overall RFQ-level buyer remarks, special instructions, or delivery/dispatch notes if stated, else null.",
+  "otherInformation": ["Optional array of short strings for any other RFQ-level commercial or compliance notes that apply to the whole RFQ rather than one item. Omit or null if none."],
   "requirementImageNames": ["Optional array of image filenames from which requirement line items were extracted"],
   "items": [
     ["itemDescription", quantity, "unit", "specification", unitPrice, totalPrice, "minorCategory"]
   ]
 }
+
+RFQ-LEVEL COMMERCIAL & REMARKS SEPARATION (STRICT)
+- Extract paymentTerms, termsAndConditions, remarks, and otherInformation from BOTH the email body AND any attached PDF/Excel/Word/text files. Keep null when absent — NEVER fabricate.
+- Keep purely technical product specs in item "specification" ("s"). Do NOT bleed payment terms, T&C, or general RFQ notes into line-item "specification".
+- Put item-specific remarks/conditions (e.g. "urgent", "only make X", "partial lot ok", "sample required") into item "remarks" ("rm"); keep null when absent.
+- Do NOT repeat an overall RFQ-level remark on every single line item.
 
 CRITICAL COMPACT ROW ARRAY SPECIFICATION (MANDATORY FOR SPEED & COMPLETE RECALL):
 - Each item in "items" MUST be a compact JSON array of values (NOT a verbose object with repeated null keys):
@@ -179,6 +189,14 @@ const EXTRACTION_RESPONSE_SCHEMA = Object.freeze({
     deliveryPincode: { type: 'STRING', nullable: true },
     estimatedBudget: { type: 'NUMBER', nullable: true },
     currency: { type: 'STRING', nullable: true },
+    paymentTerms: { type: 'STRING', nullable: true },
+    termsAndConditions: { type: 'STRING', nullable: true },
+    remarks: { type: 'STRING', nullable: true },
+    otherInformation: {
+      type: 'ARRAY',
+      items: { type: 'STRING' },
+      nullable: true,
+    },
     requirementImageNames: {
       type: 'ARRAY',
       items: { type: 'STRING' },
@@ -199,6 +217,7 @@ const EXTRACTION_RESPONSE_SCHEMA = Object.freeze({
           b: { type: 'STRING', nullable: true, description: 'Brand / make' },
           dt: { type: 'STRING', nullable: true, description: 'Target delivery date YYYY-MM-DD' },
           loc: { type: 'STRING', nullable: true, description: 'Delivery location' },
+          rm: { type: 'STRING', nullable: true, description: 'Item-specific remark or condition (not overall RFQ remarks or technical specs)' },
         },
         required: ['d'],
       },
@@ -478,6 +497,23 @@ function parseExtractionJson(text) {
   return repairTruncatedJson(candidate);
 }
 
+function normalizeOptionalText(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function normalizeOtherInformation(value) {
+  if (Array.isArray(value)) {
+    const cleaned = value
+      .map((entry) => (entry !== null && entry !== undefined ? String(entry).trim() : ''))
+      .filter(Boolean);
+    return cleaned.length > 0 ? cleaned : null;
+  }
+  const single = normalizeOptionalText(value);
+  return single ? [single] : null;
+}
+
 /**
  * Map the model's item shape onto the raw row shape rfqIngestionService expects.
  *
@@ -494,7 +530,7 @@ function toRawLineItems(parsed) {
   return items
     .map((item) => {
       if (Array.isArray(item)) {
-        let [rawDesc, rawQty, rawUnit, rawSpec, rawUnitPrice, rawTotalPrice, p6, p7, p8, p9] = item;
+        let [rawDesc, rawQty, rawUnit, rawSpec, rawUnitPrice, rawTotalPrice, p6, p7, p8, p9, p10] = item;
         const itemName = typeof rawDesc === 'string' ? rawDesc.trim() : (rawDesc !== null && rawDesc !== undefined ? String(rawDesc).trim() : '');
         if (!itemName || isNonItemSummaryRow(itemName)) return null;
 
@@ -564,6 +600,7 @@ function toRawLineItems(parsed) {
           totalPrice: normalizeAmount(rawTotalPrice),
         };
         if (rawBrand) row.brand = String(rawBrand).trim();
+        if (typeof p10 === 'string' && p10.trim()) row.remarks = p10.trim();
         if (rawLoc || parsed?.deliveryLocation) row.deliveryLocation = String(rawLoc || parsed.deliveryLocation).trim();
         if (parsed?.deliveryCity) row.deliveryCity = String(parsed.deliveryCity).trim();
         if (parsed?.deliveryState) row.deliveryState = String(parsed.deliveryState).trim();
@@ -667,6 +704,10 @@ function toRawLineItems(parsed) {
       const rawObjLoc = item?.loc || item?.deliveryLocation || parsed?.deliveryLocation;
       if (rawObjLoc) {
         row.deliveryLocation = String(rawObjLoc).trim();
+      }
+      const rawObjRemarks = item?.rm ?? item?.remarks ?? item?.remark;
+      if (typeof rawObjRemarks === 'string' && rawObjRemarks.trim()) {
+        row.remarks = rawObjRemarks.trim();
       }
 
       return row;
@@ -1590,6 +1631,10 @@ function finalizeExtractionResponse(parsed, lineItems, meta) {
     currency: resolveExplicitCurrency(safeParsed.currency)
       || detectCurrencyFromText(meta?.sourceText || '')
       || DEFAULT_CURRENCY,
+    paymentTerms: normalizeOptionalText(safeParsed.paymentTerms),
+    termsAndConditions: normalizeOptionalText(safeParsed.termsAndConditions),
+    remarks: normalizeOptionalText(safeParsed.remarks),
+    otherInformation: normalizeOtherInformation(safeParsed.otherInformation),
     requirementImageNames: Array.isArray(safeParsed.requirementImageNames)
       ? safeParsed.requirementImageNames.map((n) => String(n || '').trim()).filter(Boolean)
       : [],
@@ -1613,6 +1658,10 @@ function mergeSpreadsheetMetadata(detMeta, aiMeta) {
     deliveryPincode: str(ai.deliveryPincode, detMeta.deliveryPincode),
     estimatedBudget: normalizeAmount(ai.estimatedBudget) ?? detMeta.estimatedBudget ?? null,
     currency: resolveExplicitCurrency(ai.currency) || detMeta.currency || null,
+    paymentTerms: normalizeOptionalText(ai.paymentTerms) ?? normalizeOptionalText(detMeta.paymentTerms),
+    termsAndConditions: normalizeOptionalText(ai.termsAndConditions) ?? normalizeOptionalText(detMeta.termsAndConditions),
+    remarks: normalizeOptionalText(ai.remarks) ?? normalizeOptionalText(detMeta.remarks),
+    otherInformation: normalizeOtherInformation(ai.otherInformation) ?? normalizeOtherInformation(detMeta.otherInformation),
     requirementImageNames: [],
   };
 }

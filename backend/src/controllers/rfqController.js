@@ -1295,13 +1295,85 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
 }
 
 /**
+ * Redact buyer contact and company identity tokens from free-form RFQ commercial/remarks text
+ * when exposing Mode 3 double-blind RFQs to non-awarded vendors.
+ */
+function redactBlindRfqText(text, sourceRfq) {
+  if (typeof text !== 'string' || !text.trim()) return text;
+  let result = text;
+  // Strip email addresses, URLs, Indian GSTINs, and phone numbers
+  result = result.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted]');
+  result = result.replace(/\bhttps?:\/\/\S+|\bwww\.\S+/gi, '[redacted]');
+  result = result.replace(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/gi, '[redacted]');
+  result = result.replace(/(?:\+?\d[\d\s\-().]{7,}\d)/g, '[redacted]');
+  // Strip trailing email sign-off/signature blocks
+  result = result.replace(/\n\s*(?:thanks\s*(?:&|and)\s*regards|warm\s+regards|best\s+regards|regards|sincerely|cheers)\b[\s\S]*$/i, '').trim();
+
+  // Strip known buyer company/name tokens if present on the source RFQ
+  const identityTokens = [
+    sourceRfq?.buyerCompany,
+    sourceRfq?.buyerAccountName,
+    sourceRfq?.buyerName,
+    sourceRfq?.raisedByName,
+    sourceRfq?.buyerEmail,
+    sourceRfq?.raisedByEmail,
+  ]
+    .map((val) => (typeof val === 'string' ? val.trim() : ''))
+    .filter((val) => val.length >= 3)
+    .sort((a, b) => b.length - a.length);
+
+  for (const token of identityTokens) {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    result = result.replace(new RegExp(escaped, 'gi'), '[redacted]');
+  }
+  return result.trim();
+}
+
+function redactBlindRfqCommercialFields(targetRfq, sourceRfq) {
+  if (!targetRfq) return targetRfq;
+  const next = { ...targetRfq };
+  if (typeof next.paymentTerms === 'string') {
+    next.paymentTerms = redactBlindRfqText(next.paymentTerms, sourceRfq);
+  }
+  if (typeof next.termsAndConditions === 'string') {
+    next.termsAndConditions = redactBlindRfqText(next.termsAndConditions, sourceRfq);
+  }
+  if (typeof next.remarks === 'string') {
+    next.remarks = redactBlindRfqText(next.remarks, sourceRfq);
+  }
+  if (Array.isArray(next.otherInformation)) {
+    next.otherInformation = next.otherInformation
+      .map((entry) => (typeof entry === 'string' ? redactBlindRfqText(entry, sourceRfq).trim() : entry))
+      .filter((entry) => typeof entry === 'string' ? entry.length > 0 : Boolean(entry));
+  }
+  if (Array.isArray(next.extractedEntities)) {
+    next.extractedEntities = next.extractedEntities.map((item) =>
+      item && typeof item.remarks === 'string'
+        ? { ...item, remarks: redactBlindRfqText(item.remarks, sourceRfq) }
+        : item
+    );
+  }
+  if (Array.isArray(next.items)) {
+    next.items = next.items.map((item) =>
+      item && typeof item.remarks === 'string'
+        ? { ...item, remarks: redactBlindRfqText(item.remarks, sourceRfq) }
+        : item
+    );
+  }
+  return next;
+}
+
+/**
  * Everything a vendor receives about an RFQ: buyer contact privacy (below), then only the vendor's
  * own entries from the RFQ's vendor lists. With no resolved vendor record nothing is the viewer's,
  * so no quote, buyer detail or other vendor is shown.
  */
 function applyVendorBuyerPrivacy(rfq, vendorRecord) {
   if (!rfq) return rfq;
-  const sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+  let sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+  if (sanitized && sanitized.buyerDetailsHidden && isMode3SourcingMode(rfq)) {
+    sanitized = redactBlindRfqCommercialFields(sanitized, rfq);
+  }
   if (
     sanitized &&
     isMode3SourcingMode(rfq) &&
@@ -2390,9 +2462,10 @@ async function createRFQ(req, res, next) {
     logger.info(`Creating new RFQ: ${body.title}`, { title: body.title, category: body.category, budget: body.budget }, 'RFQ_CONTROLLER');
 
     const buyerAcknowledgementRecipient = req.user && req.user.email ? req.user.email : body.sourceEmail;
-    const shouldSendBuyerAcknowledgement = Boolean(
-      buyerAcknowledgementRecipient && body.source !== 'email_gateway'
-    );
+    // Per-RFQ immediate acknowledgement emails are disabled for portal-created RFQs.
+    // Buyers who create > 5 portal RFQs in one IST calendar day receive a single
+    // consolidated daily summary email instead. Inbound email_gateway acknowledgements
+    // are handled separately inside emailGatewayService.js and remain untouched.
     // The gateway notification goes to the request's own target, or to the configured intake
     // mailbox (EMAIL_GATEWAY_ADDRESS). With neither, nothing is sent and nothing is invented.
     const shouldSendGatewayNotification = body.source === 'email_gateway' || Boolean(body.targetGatewayEmail);
@@ -2413,7 +2486,6 @@ async function createRFQ(req, res, next) {
         sourceEmail: body.sourceEmail || (req.user && req.user.email) || null,
       }
       : null;
-    const shouldDeferAckUntilVendorPlan = Boolean(shouldSendBuyerAcknowledgement && pool.hasStorage());
     const resolvedCreateCurrency = normalizeCurrencyCode(body.currency || body.currencyCode);
     const resolvedCreateCurrencyName = resolveCurrencyNameForCode(resolvedCreateCurrency, body.currencyName);
     const created = await storeService.createRFQDurably({
@@ -2424,8 +2496,7 @@ async function createRFQ(req, res, next) {
       aiSummary,
       ...(buyerAcknowledgementRecipient ? { buyerEmail: buyerAcknowledgementRecipient } : {}),
       ...(req.user && req.user.name ? { raisedByName: req.user.name } : {}),
-      creationAcknowledgementRequested: shouldSendBuyerAcknowledgement,
-      ...(shouldDeferAckUntilVendorPlan ? { vendorPlanPending: true } : {}),
+      creationAcknowledgementRequested: false,
       ...(gatewayNotificationTarget ? { gatewayNotificationTarget } : {}),
     }, requestingBuyerAccount);
 
@@ -2509,54 +2580,6 @@ async function createRFQ(req, res, next) {
         rfqNumber: finalRFQ.rfqNumber,
         eventType: EVENT_OUTBOX_TYPES.RFQ_GATEWAY_NOTIFICATION_EMAIL,
       }, 'RFQ_CONTROLLER');
-    }
-
-    // Qua AI Email 2: Send RFQ created acknowledgement to registered buyer
-    const buyerEmail = buyerAcknowledgementRecipient;
-    if (shouldSendBuyerAcknowledgement && !pool.hasStorage()) {
-      try {
-        const rawEntities = Array.isArray(finalRFQ.extractedEntities) && finalRFQ.extractedEntities.length > 0
-          ? finalRFQ.extractedEntities
-          : Array.isArray(finalRFQ.items)
-            ? finalRFQ.items
-            : [];
-
-        // Stored values only. A field the RFQ does not have stays null. Nothing is filled in.
-        const normalizedLineItems = rawEntities.map((it) => ({
-          item_name: it.itemName || it.name || it.item_name || null,
-          item_spec: it.technicalSpecs || it.specifications || it.specs || it.description || it.item_spec || null,
-          qty: it.quantity != null ? it.quantity : (it.qty != null ? it.qty : null),
-          uom: it.unit || it.uom || null,
-        }));
-
-        const buyerName = req.user?.name || (requestingBuyerAccount && requestingBuyerAccount.companyName) || null;
-        // The real invited count. With no vendor assigned yet, the known network count, else zero.
-        const suppliersCount = finalRFQ.assignedVendors && finalRFQ.assignedVendors.length > 0
-          ? finalRFQ.assignedVendors.length
-          : (typeof finalRFQ.procucevVendorCount === 'number' ? finalRFQ.procucevVendorCount : 0);
-
-        trackBackgroundRfqEmail(
-          () => mailerService.sendRfqAcknowledgementEmail({
-            to: buyerEmail,
-            buyerName,
-            rfqNumber: finalRFQ.rfqNumber,
-            rfqTitle: finalRFQ.title,
-            category: finalRFQ.category,
-            itemCount: normalizedLineItems.length,
-            deliveryLocation: finalRFQ.deliveryLocation,
-            deliveryDate: finalRFQ.targetDeliveryDate,
-            requiredBy: finalRFQ.targetDeliveryDate,
-            quoteDeadline: finalRFQ.deadline,
-            deadline: finalRFQ.deadline,
-            suppliersInvited: suppliersCount,
-            items: normalizedLineItems,
-          }),
-          'Failed to deliver RFQ creation acknowledgement email',
-          finalRFQ.rfqNumber
-        );
-      } catch (buyerMailErr) {
-        logger.warn('Could not dispatch buyer RFQ created email', { error: buyerMailErr.message }, 'RFQ_CONTROLLER');
-      }
     }
 
     try {

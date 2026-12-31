@@ -43,6 +43,7 @@ import { getMinorCategories, hasMajorCategory } from '@/lib/categoryTaxonomy';
 import { isBuyerUploaded, isProcucevVendor } from './vendor-summary';
 import { downloadBidComparisonExcel, downloadFullQuotesExcel, downloadSingleVendorQuoteExcel } from '@/lib/bidComparisonExport';
 import { computeQuoteCompleteness } from '@/lib/partialQuoteHelper';
+import { resolveRfqRemarksDisplay } from '@/lib/rfqRemarks';
 import type {
   AttachmentPreviewState,
   ExtractedEntity,
@@ -321,6 +322,7 @@ function deliveryCountdown(days: number | null): { label: string; overdue: boole
  * containing a comma or a quote cannot break the column alignment.
  */
 export function lineItemsToCsv(items: ExtractedEntity[]): string {
+  const includeRemarks = items.some((item) => Boolean(item.remarks?.trim()));
   const headers = [
     DETAILS.colItem,
     DETAILS.colSpecs,
@@ -329,10 +331,10 @@ export function lineItemsToCsv(items: ExtractedEntity[]): string {
     DETAILS.colQty,
     DETAILS.colUnit,
     DETAILS.colTargetDate,
+    ...(includeRemarks ? [DETAILS.colRemarks] : []),
   ];
-  // Every ExtractedEntity field this exports is a required, non-nullable string or
-  // number, so no nullish fallback is needed. Doubling embedded quotes is the RFC
-  // 4180 escape, which keeps commas and newlines inside a field intact.
+  // Doubling embedded quotes is the RFC 4180 escape, which keeps commas and
+  // newlines inside a field intact.
   const cell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
 
   return [
@@ -346,6 +348,7 @@ export function lineItemsToCsv(items: ExtractedEntity[]): string {
         item.quantity,
         item.unit,
         item.targetDate,
+        ...(includeRemarks ? [item.remarks?.trim() || ''] : []),
       ]
         .map(cell)
         .join(',')
@@ -1950,6 +1953,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   }
 
   const mode = SOURCING_MODES.find((m) => m.id === activeRfq.sourcingMode);
+  const remarksDisplay = resolveRfqRemarksDisplay(activeRfq, lineItems, {
+    paymentTerms: DETAILS.paymentTermsLabel,
+    termsAndConditions: DETAILS.termsAndConditionsLabel,
+    remarks: DETAILS.generalRemarksLabel,
+    otherInformation: DETAILS.otherInformationLabel,
+  });
   const attachments = activeRfq.attachments || [];
   const quotes = quotesSealed ? [] : (activeRfq.quotes || []);
   const resolvedTargetDeliveryDate =
@@ -2556,20 +2565,46 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           </div>
         }
         footer={
-          lineItems.length > 0 ? (
-            <>
-              <span>
-                {formatString(DETAILS.displayingCount, { shown: filteredItems.length, total: lineItems.length })}
-              </span>
-              <span className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
-                <span className="inline-flex items-center gap-1">
-                  {DETAILS.totalQuantityLabel}
-                  <span className="mono font-bold text-slate-900 dark:text-white tabular-nums">
-                    {totalQuantity}
+          lineItems.length > 0 || remarksDisplay.showBottomRemarks ? (
+            <div className="w-full space-y-2.5">
+              {lineItems.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {formatString(DETAILS.displayingCount, { shown: filteredItems.length, total: lineItems.length })}
                   </span>
-                </span>
-              </span>
-            </>
+                  <span className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
+                    <span className="inline-flex items-center gap-1">
+                      {DETAILS.totalQuantityLabel}
+                      <span className="mono font-bold text-slate-900 dark:text-white tabular-nums">
+                        {totalQuantity}
+                      </span>
+                    </span>
+                  </span>
+                </div>
+              )}
+              {remarksDisplay.showBottomRemarks && (
+                <div
+                  data-testid="rfq-bottom-remarks"
+                  className="rounded-lg border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-950/50 px-3 py-2.5 text-left space-y-1.5"
+                >
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                    {DETAILS.remarksHeading}
+                  </p>
+                  <dl className="space-y-1 text-xs text-slate-700 dark:text-gray-200">
+                    {remarksDisplay.bottomEntries.map((entry) => (
+                      <div key={entry.key} className="flex flex-col sm:flex-row sm:gap-2">
+                        <dt className="font-semibold text-slate-600 dark:text-gray-300 shrink-0">
+                          {entry.label}:
+                        </dt>
+                        <dd className="whitespace-pre-line break-words text-slate-700 dark:text-gray-200">
+                          {entry.value}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+            </div>
           ) : undefined
         }
       >
@@ -2617,6 +2652,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                         direction={sortDirection}
                         onSort={toggleSort}
                       />
+                      {remarksDisplay.showItemRemarksColumn && (
+                        <th scope="col" className="px-3 py-2 font-bold">
+                          {DETAILS.colRemarks}
+                        </th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -2654,12 +2694,17 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                           <span className="block text-[10px] text-slate-500 dark:text-gray-400">{item.unit}</span>
                         </td>
                         <td className="px-3 py-2 mono whitespace-nowrap tabular-nums">{orUnset(formatIndianDate(item.targetDate))}</td>
+                        {remarksDisplay.showItemRemarksColumn && (
+                          <td className="px-3 py-2 max-w-xs text-[11px] text-slate-600 dark:text-gray-300 whitespace-pre-line break-words">
+                            {item.remarks?.trim() || '—'}
+                          </td>
+                        )}
                       </tr>
                     ))}
 
                     {visibleItems.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="px-4 py-10 text-center space-y-2">
+                        <td colSpan={remarksDisplay.showItemRemarksColumn ? 6 : 5} className="px-4 py-10 text-center space-y-2">
                           <span className="block text-slate-400 dark:text-gray-500">{DETAILS.noLineItemMatches}</span>
                           <button
                             onClick={clearFilters}
@@ -2720,6 +2765,13 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                       <CardField label={DETAILS.colTargetDate}>
                         <span className="mono">{orUnset(formatIndianDate(item.targetDate))}</span>
                       </CardField>
+                      {remarksDisplay.showItemRemarksColumn && (
+                        <div className="col-span-2">
+                          <CardField label={DETAILS.colRemarks}>
+                            <span className="whitespace-pre-line break-words">{item.remarks?.trim() || '—'}</span>
+                          </CardField>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))

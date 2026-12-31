@@ -5098,6 +5098,12 @@ async function processMessage(rawSource, config = resolveConfig()) {
       deliveryPincode: group.deliveryPincode,
       targetDeliveryDate: group.targetDate,
       ensureFutureDate: true,
+      ...(extraction.paymentTerms ? { paymentTerms: extraction.paymentTerms } : {}),
+      ...(extraction.termsAndConditions ? { termsAndConditions: extraction.termsAndConditions } : {}),
+      ...(extraction.remarks ? { remarks: extraction.remarks } : {}),
+      ...(Array.isArray(extraction.otherInformation) && extraction.otherInformation.length > 0
+        ? { otherInformation: extraction.otherInformation }
+        : {}),
     });
 
     if (classification.accepted === 0) {
@@ -5140,6 +5146,12 @@ async function processMessage(rawSource, config = resolveConfig()) {
       budget: draft.estimatedBudget ?? null,
       currency: draft.currency,
       ...(draft.currencyName ? { currencyName: draft.currencyName } : {}),
+      ...(draft.paymentTerms ? { paymentTerms: draft.paymentTerms } : {}),
+      ...(draft.termsAndConditions ? { termsAndConditions: draft.termsAndConditions } : {}),
+      ...(draft.remarks ? { remarks: draft.remarks } : {}),
+      ...(Array.isArray(draft.otherInformation) && draft.otherInformation.length > 0
+        ? { otherInformation: draft.otherInformation }
+        : {}),
       targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
       extractedEntities: draft.extractedEntities,
       hasExplicitLocation: Boolean(group.hasExplicitLocation),

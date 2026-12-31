@@ -3978,6 +3978,21 @@ function isVendorConfigured() {
   return isVendorGmailApiConfigured() || Boolean(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS && process.env.VENDOR_SMTP_PASSWORD);
 }
 
+async function sendPortalDailyRfqSummaryEmail({ to, buyerName, reportDate, displayDate, rfqs } = {}) {
+  const { buildPortalDailyRfqSummaryTemplate } = require('./transactionalEmailTemplates');
+  const rendered = buildPortalDailyRfqSummaryTemplate({ buyerName, reportDate, displayDate, rfqs });
+  return deliver(
+    {
+      from: fromAddress(),
+      to,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+    },
+    'Portal Daily RFQ Summary'
+  );
+}
+
 module.exports = {
   getTransporter,
   getVendorTransporter,
@@ -4019,6 +4034,7 @@ module.exports = {
   sendVendorIngestionEmail,
   buildRfqAcknowledgementEmail,
   sendRfqAcknowledgementEmail,
+  sendPortalDailyRfqSummaryEmail,
   sendRfqNotCreatedEmail,
   buildRfqNotCreatedEmail,
   buildQuoteAcknowledgementEmail,

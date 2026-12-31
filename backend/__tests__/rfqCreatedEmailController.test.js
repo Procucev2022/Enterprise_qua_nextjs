@@ -75,7 +75,7 @@ describe('RFQ creation acknowledgement persistence', () => {
     expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
       buyerEmail: buyer.corporateEmail,
       raisedByName: 'Buyer Contact',
-      creationAcknowledgementRequested: true,
+      creationAcknowledgementRequested: false,
     }), buyer);
     expect(emailSpy).not.toHaveBeenCalled();
   });

@@ -1214,6 +1214,36 @@ async function dispatchEvent(job, options = {}) {
       }, 'EVENT_OUTBOX');
       return;
     }
+    case EVENT_OUTBOX_TYPES.PORTAL_DAILY_RFQ_SUMMARY_EMAIL: {
+      const to = typeof job.raw?.to === 'string' ? job.raw.to.trim() : '';
+      const reportDate = typeof job.raw?.reportDate === 'string' ? job.raw.reportDate : '';
+      const displayDate = typeof job.raw?.displayDate === 'string' ? job.raw.displayDate : reportDate;
+      const buyerName = typeof job.raw?.buyerName === 'string' ? job.raw.buyerName : null;
+      const rfqs = Array.isArray(job.raw?.rfqs) ? job.raw.rfqs : [];
+      if (!to || !EMAIL_REGEX.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(reportDate) || rfqs.length === 0) {
+        const error = new Error('Portal daily RFQ summary retry payload is invalid.');
+        error.code = 'INVALID_PERSISTED_RECORD';
+        throw error;
+      }
+      const delivery = await mailerService.sendPortalDailyRfqSummaryEmail({
+        to,
+        buyerName,
+        reportDate,
+        displayDate,
+        rfqs,
+      });
+      if (!delivery?.sent) {
+        const error = new Error('Portal daily RFQ summary email provider did not accept the message.');
+        error.code = 'EMAIL_DELIVERY_NOT_ACCEPTED';
+        throw error;
+      }
+      logger.info('Portal daily RFQ summary accepted by a provider', {
+        reportDate,
+        rfqCount: rfqs.length,
+        outboxId: job.id,
+      }, 'EVENT_OUTBOX');
+      return;
+    }
     case EVENT_OUTBOX_TYPES.REGISTRATION_DECISION_EMAIL: {
       const delivery = await registrationDecisionNotificationService.sendRegistrationDecisionNotification(job.raw);
       if (!delivery?.sent) {
