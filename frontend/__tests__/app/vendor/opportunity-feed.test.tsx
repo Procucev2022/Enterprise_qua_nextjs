@@ -85,6 +85,7 @@ const DIRECT_HVAC_QUOTED: RFQFixture = {
   targetDeliveryDate: '2026-10-01',
   deliveryLocation: 'Chennai',
   buyerAccountName: 'Tata Motors Ltd.',
+  buyerDetailsHidden: false,
   extractedEntities: [
     {
       id: 'ent-hvac',
@@ -928,12 +929,10 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
   test('locks off-roster RFQs below the top tier', async () => {
     await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
 
-    // Two off-roster non-quoted marketplace cards (DIRECT_STEEL and NETWORK_STEEL).
-    // Own-roster RFQs (DIRECT_OWN, NETWORK_OWN) are never locked.
-    // Quoted RFQs (DIRECT_HVAC_QUOTED, NETWORK_HVAC_QUOTED) are not locked when credits exhausted
-    // because isSubmitted/isDownloaded means user can still submit/resubmit quotes.
-    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(2);
-    expect(screen.getAllByText('🔒 Premium Locked')).toHaveLength(2);
+    // Four off-roster non-self-quoted RFQs (00901, 00902, 00903, 00904) lock at 0 credits.
+    // Both own-roster RFQs (DIRECT_OWN mode_1 and NETWORK_OWN mode_3) remain unlocked at 0 credits.
+    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(4);
+    expect(screen.getAllByText('🔒 Premium Locked')).toHaveLength(4);
   });
 
   test('unlocks every RFQ on the Select tier', async () => {
@@ -956,8 +955,8 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
 
     // With 0 credits remaining (insufficient credits): Upgrade button must be displayed
     const r2 = await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
-    // Only 2 non-submitted off-roster RFQs show upgrade button (DIRECT_STEEL, NETWORK_STEEL)
-    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(2);
+    // Four off-roster non-self-quoted RFQs lock; both own-roster Mode 1 & Mode 3 RFQs stay unlocked
+    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(4);
     r2.unmount();
   });
 
@@ -2762,5 +2761,138 @@ describe('OpportunityFeed: Mode 2 Hybrid Sourcing classification and download ga
     expect(screen.queryByRole('button', { name: 'Download RFQ' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Submit Quote' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Upgrade/i })).not.toBeInTheDocument();
+  });
+
+  test('Mode 3 own buyer-uploaded vendor can submit and download at 0 credits without upgrade modal', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_OWN,
+        id: 'rfq-m3-own',
+        rfqNumber: 'RFQ-M3-OWN-01',
+        title: 'Mode 3 Own Buyer Laptops',
+        sourcingMode: 'mode_3',
+        assignedVendors: [],
+        viewerAssignment: {
+          hasAssignedVendors: true,
+          isAssigned: true,
+          isDirectClient: true,
+          source: 'buyer_uploaded',
+        },
+      },
+    ]);
+
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+
+    // Switch to production's default 'All Enquiries' tab to verify Client Exclusive badge
+    fireEvent.click(screen.getByRole('button', { name: /All Enquiries/i }));
+
+    expect(screen.getByText('Client Exclusive')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit Quote' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Upgrade/i })).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+  });
+
+  test('Mode 0 RFQ requires credits even when buyerAccountName matches own buyer', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_OWN,
+        id: 'rfq-m0-own',
+        rfqNumber: 'RFQ-M0-OWN-01',
+        title: 'Mode 0 Public Own Buyer RFQ',
+        sourcingMode: 'mode_0',
+        assignedVendors: [],
+      },
+    ]);
+
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+
+    expect(screen.getByText('🔒 Premium Locked')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Upgrade/i })).toBeInTheDocument();
+  });
+
+  test('shows descriptive toasts on download failure (credits exhausted, 403 forbidden, and server error)', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_OWN,
+        id: 'rfq-dl-err-1',
+        rfqNumber: 'RFQ-DL-ERR-1',
+        title: 'Download Error RFQ',
+        sourcingMode: 'mode_1',
+      },
+    ]);
+    await renderFeed({ subscription: 'connect', downloadsUsed: 0 });
+
+    const baseImpl = (global.fetch as jest.Mock).getMockImplementation()!;
+    const mockDownloadOnce = (status: number, body: Record<string, unknown>) => {
+      (global.fetch as jest.Mock).mockImplementation((url: string, init?: unknown) => {
+        if (typeof url === 'string' && /\/download$/.test(url)) {
+          return Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => body });
+        }
+        return baseImpl(url, init);
+      });
+    };
+
+    // 1. Credits exhausted from server
+    mockDownloadOnce(402, { success: false, exhausted: true, error: 'Free credit allowance exhausted' });
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+    await waitFor(() => expect(screen.getByText('Free Credits Exhausted')).toBeInTheDocument());
+
+    // 2. 403 forbidden from server
+    mockDownloadOnce(403, { success: false, unauthorized: true, error: 'Forbidden RFQ' });
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+    await waitFor(() => expect(screen.getByText('Access Restricted')).toBeInTheDocument());
+
+    // 3. Generic 500 error from server (with and without explicit error message)
+    mockDownloadOnce(500, { success: false, error: 'Spec generator offline' });
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+    await waitFor(() => expect(screen.getByText('Download Failed')).toBeInTheDocument());
+
+    // 4. Server exhaustion without error text falls back cleanly
+    mockDownloadOnce(402, { success: false, exhausted: true });
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+    await waitFor(() => expect(screen.getAllByText('Free Credits Exhausted').length).toBeGreaterThanOrEqual(1));
+
+    // 5. 403 unauthorized without error text falls back cleanly
+    mockDownloadOnce(403, { success: false, unauthorized: true });
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+    await waitFor(() => expect(screen.getAllByText('Access Restricted').length).toBeGreaterThanOrEqual(1));
+  });
+
+  test('Mode 3 non-own vendor with isDirectClient=false sees Open Network and locks at 0 credits', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_OWN,
+        id: 'rfq-m3-net',
+        rfqNumber: 'RFQ-M3-NET-01',
+        title: 'Mode 3 Network RFQ',
+        sourcingMode: 'mode_3',
+        assignedVendors: [],
+        viewerAssignment: {
+          hasAssignedVendors: true,
+          isAssigned: true,
+          isDirectClient: false,
+          source: 'procucev_network',
+        },
+      },
+    ]);
+
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+    fireEvent.click(screen.getByRole('button', { name: /All Enquiries/i }));
+    expect(screen.getByText('🔒 Premium Locked')).toBeInTheDocument();
+    expect(screen.queryByText('Client Exclusive')).not.toBeInTheDocument();
   });
 });

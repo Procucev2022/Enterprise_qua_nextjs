@@ -65,6 +65,7 @@ const {
   VENDOR_BUYER_VISIBILITY_WINDOW_MS,
   RFQ_QUOTES_SEALED_REASON,
   isRfqConcluded,
+  parseRfqTimestampMs,
   resolveRfqBiddingWindowEndMs,
   resolveAttachmentContentType,
   isProcucevCorporateEmail,
@@ -1277,7 +1278,7 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
     hasAssignedVendors: roster.length > 0,
     isAssigned: Boolean(matchedEntry),
   };
-  if (isMode2Rfq(rfq)) {
+  if (isMode2Rfq(rfq) || isMode3SourcingMode(rfq)) {
     const isBuyerMapped = Boolean(
       vendorRecord && storeService.isVendorMappedToRfqBuyer(vendorRecord, rfq, { ignoreInvitations: true })
     );
@@ -1299,9 +1300,9 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
  * own entries from the RFQ's vendor lists. With no resolved vendor record nothing is the viewer's,
  * so no quote, buyer detail or other vendor is shown.
  */
-function applyVendorBuyerPrivacy(rfq, vendorRecord) {
+function applyVendorBuyerPrivacy(rfq, vendorRecord, buyerAccountMap = null) {
   if (!rfq) return rfq;
-  const sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+  const sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord, buyerAccountMap), vendorRecord);
   if (
     sanitized &&
     isMode3SourcingMode(rfq) &&
@@ -1350,10 +1351,6 @@ function isDirectBuyerRfqForVendor(rfq, vendorRecord) {
   return isBuyerMapped;
 }
 
-function isBlindPreAwardSourcingMode(rfq) {
-  return isMode2Rfq(rfq) || isMode3SourcingMode(rfq);
-}
-
 function isVendorAwardedOnRfq(rfq, vendorRecord, vendorQuotes = []) {
   if (!rfq || !vendorRecord) return false;
   const viewer = vendorViewerIdentity(vendorRecord);
@@ -1367,35 +1364,103 @@ function isVendorAwardedOnRfq(rfq, vendorRecord, vendorQuotes = []) {
   return Boolean(awardedVendorName && viewer.name && awardedVendorName === viewer.name);
 }
 
-/**
- * Vendor Dashboard — Buyer Contact Privacy by Sourcing Mode & Award Status.
- * - mode_2 (hybrid) & mode_3 (autonomous AI / double-blind): Mask BOTH Buyer Name
- *   and Buyer Email pre-award across Open and Bid Submitted views; reveal only
- *   after formal award to the viewing vendor.
- * - mode_1 (private vendor roster): Buyer details remain visible.
- * - mode_0 (direct email) & legacy modes: Preserve existing direct/50-hour rules.
- */
-function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
+function getVendorQuotesForPrivacy(rfq, vendorRecord) {
   const vId = vendorRecord?.id ? String(vendorRecord.id).toLowerCase() : null;
   const vEmail = vendorRecord?.email ? String(vendorRecord.email).toLowerCase() : null;
   const vName = vendorRecord?.name ? String(vendorRecord.name).trim().toLowerCase() : null;
 
-  // A quote is the viewer's by vendor id or email. The name match is kept only for legacy quotes
-  // that carry neither, so a supplier never receives a same-named competitor's quote.
-  const vendorQuotes = (Array.isArray(rfq.quotes) ? rfq.quotes : []).filter(
-    (q) => {
-      if (!q) return false;
-      const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
-      const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
-      const qvSubmittedByEmail = q.submittedByEmail ? String(q.submittedByEmail).toLowerCase() : null;
-      const qvName = q.vendorName ? String(q.vendorName).trim().toLowerCase() : null;
-      return Boolean(
-        (vId && qvId === vId) ||
-        (vEmail && (qvEmail === vEmail || qvSubmittedByEmail === vEmail || qvId === vEmail)) ||
-        (!qvId && !qvEmail && !qvSubmittedByEmail && vName && qvName === vName)
-      );
+  return (Array.isArray(rfq?.quotes) ? rfq.quotes : []).filter((q) => {
+    if (!q) return false;
+    const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
+    const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
+    const qvSubmittedByEmail = q.submittedByEmail ? String(q.submittedByEmail).toLowerCase() : null;
+    const qvName = q.vendorName ? String(q.vendorName).trim().toLowerCase() : null;
+    return Boolean(
+      (vId && qvId === vId) ||
+      (vEmail && (qvEmail === vEmail || qvSubmittedByEmail === vEmail || qvId === vEmail)) ||
+      (!qvId && !qvEmail && !qvSubmittedByEmail && vName && qvName === vName)
+    );
+  });
+}
+
+async function hydrateBuyerAccountsForVendorPrivacy(rfqOrList, vendorRecord) {
+  const map = new Map();
+  const hasBatchFn = typeof domainQueries.getBuyerAccountsByIdsFromDB === 'function';
+  const hasSingleFn = typeof domainQueries.getBuyerAccountByIdFromDB === 'function';
+  if (!vendorRecord || (!hasBatchFn && !hasSingleFn)) return map;
+  const list = Array.isArray(rfqOrList) ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
+  const neededIds = new Set();
+  for (const rfq of list) {
+    if (!rfq || !rfq.buyerAccountId || rfq.buyerDetailsHidden) continue;
+    if (rfq.buyerPhone && (rfq.buyerCompany || rfq.buyerAccountName) && rfq.buyerEmail) continue;
+    const cached = typeof storeService.getBuyerAccountById === 'function'
+      ? storeService.getBuyerAccountById(rfq.buyerAccountId)
+      : null;
+    if (cached) {
+      map.set(rfq.buyerAccountId, cached);
+      continue;
     }
-  );
+    const vendorQuotes = getVendorQuotesForPrivacy(rfq, vendorRecord);
+    const submittedQuotes = vendorQuotes.filter(
+      (q) => !q.isDraft && String(q.status || '').toLowerCase().trim() !== 'draft'
+    );
+    const isDirect = isDirectBuyerRfqForVendor(rfq, vendorRecord);
+    const isAwarded = isVendorAwardedOnRfq(rfq, vendorRecord, vendorQuotes);
+    if (!isDirect && !isAwarded) {
+      if (submittedQuotes.length === 0) continue;
+      const submissionTimes = submittedQuotes
+        .map((q) => {
+          const ts = q.submittedAt || q.createdAt || q.timestamp;
+          return ts ? parseRfqTimestampMs(ts) : 0;
+        })
+        .filter((t) => t > 0);
+      const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
+      if (firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS) {
+        continue;
+      }
+    }
+    neededIds.add(rfq.buyerAccountId);
+  }
+  const ids = Array.from(neededIds);
+  if (ids.length === 0) return map;
+  if (hasBatchFn) {
+    try {
+      const accounts = await domainQueries.getBuyerAccountsByIdsFromDB(ids);
+      for (const account of accounts || []) {
+        if (account && account.id) map.set(account.id, account);
+      }
+    } catch (err) {
+      logger.warn('Failed to batch-hydrate buyer accounts for vendor contact reveal', {
+        count: ids.length,
+        error: err?.message,
+      }, 'RFQ_CONTROLLER');
+    }
+    return map;
+  }
+  for (const buyerId of ids) {
+    try {
+      const account = await domainQueries.getBuyerAccountByIdFromDB(buyerId);
+      if (account) map.set(buyerId, account);
+    } catch (err) {
+      logger.warn('Failed to hydrate buyer account for vendor contact reveal', {
+        buyerId,
+        error: err?.message,
+      }, 'RFQ_CONTROLLER');
+    }
+  }
+  return map;
+}
+
+/**
+ * Vendor Dashboard — Two-Way Buyer Privacy (50-Hour Post-Submission Window).
+ * - Direct buyer-invited RFQs (Mode 1 or Mode 2 buyer-roster vendors): buyer details remain visible.
+ * - Before submitting a non-draft quote: strip buyer identity/contact fields (buyerDetailsHidden: true).
+ * - Upon submission: expose buyer details (buyerDetailsHidden: false) for 50 hours from earliest submitted quote.
+ * - After 50 hours have elapsed: re-strip buyer identity/contact fields (buyerDetailsHidden: true).
+ * - Formal award to the viewing vendor keeps buyer details visible.
+ */
+function applyVendorBuyerContactPrivacy(rfq, vendorRecord, buyerAccountMap = null) {
+  const vendorQuotes = getVendorQuotesForPrivacy(rfq, vendorRecord);
 
   if (rfq.buyerDetailsHidden) {
     return {
@@ -1409,16 +1474,6 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
   }
 
   const awardedToViewer = isVendorAwardedOnRfq(rfq, vendorRecord, vendorQuotes);
-  if (isBlindPreAwardSourcingMode(rfq) && !awardedToViewer) {
-    return {
-      ...rfq,
-      quotes: vendorQuotes,
-      ...STRIPPED_BUYER_FIELDS,
-      buyerDetailsHidden: true,
-      buyerDetailsHiddenReason: 'Buyer identity and contact details remain protected until formal award.',
-    };
-  }
-
   const isDirectBuyer = isDirectBuyerRfqForVendor(rfq, vendorRecord);
   const submittedQuotes = vendorQuotes.filter(
     (q) => !q.isDraft && String(q.status || '').toLowerCase().trim() !== 'draft'
@@ -1437,16 +1492,30 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
   const submissionTimes = submittedQuotes
     .map((q) => {
       const ts = q.submittedAt || q.createdAt || q.timestamp;
-      return ts ? new Date(ts).getTime() : 0;
+      return ts ? parseRfqTimestampMs(ts) : 0;
     })
     .filter((t) => t > 0);
 
   const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
+  const hasElapsed50h =
+    firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS;
+
+  if (!isDirectBuyer && !awardedToViewer && hasElapsed50h) {
+    return {
+      ...rfq,
+      quotes: vendorQuotes,
+      ...STRIPPED_BUYER_FIELDS,
+      buyerDetailsHidden: true,
+      buyerDetailsHiddenUntil: undefined,
+      buyerDetailsHiddenReason: 'Buyer contact details visibility window (50 hours post-submission) has elapsed.',
+    };
+  }
 
   const buyerAccount =
-    rfq.buyerAccountId && typeof storeService.getBuyerAccountById === 'function'
+    (rfq.buyerAccountId && buyerAccountMap instanceof Map ? buyerAccountMap.get(rfq.buyerAccountId) : null) ||
+    (rfq.buyerAccountId && typeof storeService.getBuyerAccountById === 'function'
       ? storeService.getBuyerAccountById(rfq.buyerAccountId)
-      : null;
+      : null);
 
   const resolvedCompany =
     rfq.buyerCompany ||
@@ -1612,6 +1681,17 @@ async function getRFQs(req, res, next) {
       await storeService.syncRFQsFromDB(true, null, syncLimit);
     }
     let rfqs = scopedRfqList(scope);
+    if (scope.role === 'vendor' && scope.vendor) {
+      const buyerAccountMap = await hydrateBuyerAccountsForVendorPrivacy(
+        storeService.getRFQs(null).filter((rfq) => canVendorViewRfq(scope.vendor, rfq)),
+        scope.vendor
+      );
+      if (buyerAccountMap.size > 0) {
+        rfqs = storeService.getRFQs(null)
+          .filter((rfq) => canVendorViewRfq(scope.vendor, rfq))
+          .map((rfq) => applyVendorBuyerPrivacy(rfq, scope.vendor, buyerAccountMap));
+      }
+    }
     rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     rfqs = rfqs.slice(0, limit);
     const summaryOnly = req.query && req.query.summary === 'true';
@@ -2154,7 +2234,8 @@ async function getRFQById(req, res, next) {
       : await applyRfqVisibilityWithMasterContacts(rfq, role, req.user || null);
     if (role === 'vendor') {
       const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
-      data = applyVendorBuyerPrivacy(data, vendorRecord);
+      const buyerAccountMap = await hydrateBuyerAccountsForVendorPrivacy(data, vendorRecord);
+      data = applyVendorBuyerPrivacy(data, vendorRecord, buyerAccountMap);
     }
     res.json({ success: true, data });
   } catch (err) {
@@ -3518,9 +3599,15 @@ async function addQuote(req, res, next) {
       }
     }
 
+    const isMode0 = storeService.isV0SourcingMode(normalizeSourcingMode(targetRfq.sourcingMode));
     const isPublic = storeService.isPublicRfq(targetRfq);
     const isUnlimitedVendor = hasUnlimitedQuoteAccess(vendorRecord) || hasUnlimitedQuoteAccess(req.user);
     const isUnlocked = storeService.isRfqUnlockedForVendor(vendorRecord.id, targetRfq.id);
+    const isBuyerMappedForMode = !isMode0 && (
+      typeof storeService._isBuyerMappedForRfq === 'function'
+        ? storeService._isBuyerMappedForRfq(vendorRecord, targetRfq)
+        : storeService.isVendorMappedToRfqBuyer(vendorRecord, targetRfq, { ignoreInvitations: isMode2Rfq(targetRfq) || isMode3SourcingMode(targetRfq) })
+    );
     let requiresMode2NetworkDownload = false;
     if (!isPublic && isMode2Rfq(targetRfq)) {
       const viewer = vendorViewerIdentity(vendorRecord);
@@ -3532,7 +3619,7 @@ async function addQuote(req, res, next) {
         : isBuyerMapped;
       requiresMode2NetworkDownload = !isDirectClient;
     }
-    if ((isPublic || requiresMode2NetworkDownload) && !isUnlocked && !isUnlimitedVendor) {
+    if ((isPublic || requiresMode2NetworkDownload) && !isBuyerMappedForMode && !isUnlocked && !isUnlimitedVendor) {
       logger.warn(
         `Vendor ${vendorRecord.name} (${vendorRecord.id}) attempted to quote RFQ ${id} without downloading/unlocking it first`,
         { id, vendorId: vendorRecord.id },
@@ -3757,7 +3844,8 @@ async function addQuote(req, res, next) {
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
     const updatedVendor = storeService.getVendorById(vendorRecord.id, 'all') || vendorRecord;
-    const finalData = applyVendorBuyerPrivacy(updatedRFQ, vendorRecord);
+    const buyerAccountMap = await hydrateBuyerAccountsForVendorPrivacy(updatedRFQ, vendorRecord);
+    const finalData = applyVendorBuyerPrivacy(updatedRFQ, vendorRecord, buyerAccountMap);
     let quoteFreeCreditsRemaining;
     if (updatedVendor) {
       const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');

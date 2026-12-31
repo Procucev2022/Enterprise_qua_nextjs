@@ -697,8 +697,10 @@ export default function OpportunityFeed({
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
+    const isMode3 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_3;
 
-    if (isMode2 && (isMode2ProcucevAssignment(opp) || isMode2ProcucevAssignment(rfqRecord))) {
+    const assignment = opp.viewerAssignment || rfqRecord?.viewerAssignment;
+    if ((isMode2 || isMode3) && (isMode2ProcucevAssignment(opp) || isMode2ProcucevAssignment(rfqRecord) || (assignment as { isDirectClient?: boolean } | undefined)?.isDirectClient === false)) {
       return false;
     }
 
@@ -713,8 +715,9 @@ export default function OpportunityFeed({
 
     // A vendor's copy of an RFQ lists only its own invite entry, so the server's verdict decides.
     // The list search below is for an RFQ without one.
-    const assignment = opp.viewerAssignment || rfqRecord?.viewerAssignment;
-    if (assignment?.hasAssignedVendors) return assignment.isAssigned;
+    if (assignment?.hasAssignedVendors) {
+      return Boolean(assignment.isAssigned && (assignment as { isDirectClient?: boolean }).isDirectClient !== false);
+    }
     const assignedList = assignment ? undefined : (opp.assignedVendors || rfqRecord?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors);
     if (Array.isArray(assignedList) && assignedList.length > 0) {
       const isAssigned = assignedList.some((v: any) => {
@@ -763,16 +766,8 @@ export default function OpportunityFeed({
     }
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
-    const isPublicMode =
-      mode === 'mode_0' ||
-      mode === 'v0' ||
-      mode === 'version_0' ||
-      mode === 'mode_3' ||
-      mode === 'v3' ||
-      mode === 'version_3' ||
-      Boolean((opp as any)?.isPublic) ||
-      Boolean((rfqRecord as any)?.isPublic);
-    const isDirect = isOwnBuyerRfq(opp) && !isPublicMode;
+    const isV0Mode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
+    const isDirect = !isV0Mode && isOwnBuyerRfq(opp);
 
     // The remaining balance comes from the backend credits. It is null until the credits load,
     // and the server still enforces the quota on download, so null does not block the click here.
@@ -900,14 +895,25 @@ export default function OpportunityFeed({
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
-    const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
+    const isV0Mode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
+    const isPublicMode = isV0Mode || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
     const isSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
-    const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-    const isWithin48h = !isDirectClient && isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
-    const isBuyerHidden = Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as any)?.buyerDetailsHidden) || Boolean(isWithin48h);
-    const canView = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
+    const explicitHidden =
+      opp.buyerDetailsHidden === true || (rfqRecord as any)?.buyerDetailsHidden === true
+        ? true
+        : opp.buyerDetailsHidden === false || (rfqRecord as any)?.buyerDetailsHidden === false
+        ? false
+        : undefined;
+    const visibility = resolveVendorBuyerVisibility({
+      buyerDetailsHidden: explicitHidden,
+      quotes: quote ? [quote as any] : [],
+      isDirectBuyer: isDirectClient,
+      isSubmittedOverride: isSubmitted,
+    });
+    const isBuyerHidden = visibility.isBuyerHidden;
+    const canView = visibility.canViewBuyerDetails;
     const displayBuyer = isBuyerHidden ? 'buyer details protected' : canView ? (opp.buyer || '') : 'procucev';
     const corpus = `${opp.rfqNumber} ${cats.major} ${cats.minor} ${opp.title}`.toLowerCase();
     return corpus.includes(t);
@@ -1222,9 +1228,12 @@ export default function OpportunityFeed({
     });
     const isAlreadyUnlocked = isUnlockedInStore || isUnlockedLocally;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isV0Mode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
-    const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
+    const isMode3 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_3;
+    const isPublicMode = isV0Mode || isMode3 || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
+    const isOwnNonMode0 = !isV0Mode && isOwnBuyerRfq(opp);
 
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
     const isAwardedToViewer = isRfqAwardedToVendor({
@@ -1253,7 +1262,7 @@ export default function OpportunityFeed({
     const buyerCompanyName = isBuyerHidden
       ? 'Protected'
       : canViewBuyer
-      ? (opp.buyer || (rfqRecord as any)?.buyerAccountName || 'Invited Buyer')
+      ? ((rfqRecord as any)?.buyerCompany || (rfqRecord as any)?.buyerAccountName || (opp.buyer && opp.buyer !== 'Procucev' ? opp.buyer : '') || opp.buyer || 'Invited Buyer')
       : 'Procucev';
     const buyerCompanyLogo = canViewBuyer ? ((rfqRecord as any)?.buyerLogo ?? null) : null;
     // For public RFQs, require download. For direct RFQs, download is not required.
@@ -1264,16 +1273,17 @@ export default function OpportunityFeed({
       rfqRecord?.mode3EvaluationRequired === true ||
       rfqRecord?.canDownloadRfq === false
     );
-    const isDownloaded = isDirectClient || isUnlockedInStore || isUnlockedLocally || isSubmitted;
-    // requiresDownload gate: Public RFQs and Mode 2 Procucev network RFQs need download; direct buyer RFQs don't require it
-    const requiresDownload = (isPublicMode || (isMode2 && !isDirect)) && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
+    const isDownloaded = isOwnNonMode0 || isUnlockedInStore || isUnlockedLocally || isSubmitted;
+    // requiresDownload gate: Mode 0 always needs download (even own vendors); Mode 2/3 network vendors need download;
+    // own buyer-uploaded vendors in Mode 1/2/3 do not require download or credits.
+    const requiresDownload = (isV0Mode || ((isMode2 || isMode3 || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic)) && !isOwnNonMode0)) && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
     // isLocked should be TRUE only when:
     // 1. NOT a paid/unlimited vendor AND
-    // 2. NOT an own buyer RFQ AND
+    // 2. NOT an own buyer RFQ in Mode 1/2/3 (Mode 0 always requires credits) AND
     // 3. NO sufficient credits AND
     // 4. NOT already unlocked AND
     // 5. NOT already submitted/downloaded (can submit quote even without credits)
-    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits && !isAlreadyUnlocked && !isDownloaded && !isSubmitted;
+    const isLocked = !isPaidOrUnlimited && !isOwnNonMode0 && !hasSufficientCredits && !isAlreadyUnlocked && !isDownloaded && !isSubmitted;
     // A lock worked out before the plan or the balance has loaded may not hold, so it is not shown yet.
     const isLockPending = isLocked && isAccessCheckLoading;
     const currP = activeDashboardTab === 'public' ? currentPageNet : currentPage;

@@ -2532,7 +2532,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       await rfqController.getRFQById(reqV0Sig, resV0Sig, next);
       expect(resV0Sig.statusCode).toBe(200);
 
-      // Line 268: applyVendorBuyerPrivacy on mode_0 when bidSubmittedAt is > 48h ago -> remains visible
+      // Line 268: applyVendorBuyerPrivacy on mode_0 when bidSubmittedAt is >= 50h ago -> re-masked as Protected
       const oldTime = new Date(Date.now() - 50 * 3600 * 1000).toISOString();
       const rfqOldQuote = {
         id: 'rfq-old-quote',
@@ -2545,7 +2545,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       const resOldQuote = mockRes();
       await rfqController.getRFQById(reqV0Sig, resOldQuote, next);
       expect(resOldQuote.statusCode).toBe(200);
-      expect(resOldQuote.data.data.buyerDetailsHidden).toBe(false);
+      expect(resOldQuote.data.data.buyerDetailsHidden).toBe(true);
 
       // Line 346: getRFQs with summary = 'true'
       jest.spyOn(storeService, 'syncRFQsFromDB').mockResolvedValue(undefined);
