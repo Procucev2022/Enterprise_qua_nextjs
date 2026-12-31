@@ -434,4 +434,45 @@ describe('vendorEvaluation360Client', () => {
     });
     expect(unkErr.error).toContain('Network error saving criterion review');
   });
+
+  it('fetches pending evaluation review count and dispatches review-updated event', async () => {
+    const { fetchPendingEvaluationReviewCount, notifyEvaluationReviewUpdated } = require('@/lib/vendorEvaluation360Client');
+    const { EVALUATION_REVIEW_UPDATED_EVENT } = require('@/lib/evaluationRubric');
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: { pendingReviewCount: 4 } }),
+    });
+    await expect(fetchPendingEvaluationReviewCount()).resolves.toBe(4);
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, status: 403 });
+    await expect(fetchPendingEvaluationReviewCount()).resolves.toBeNull();
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: false }),
+    });
+    await expect(fetchPendingEvaluationReviewCount()).resolves.toBeNull();
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => { throw new Error('bad'); },
+    });
+    await expect(fetchPendingEvaluationReviewCount()).resolves.toBeNull();
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: { pendingReviewCount: -1 } }),
+    });
+    await expect(fetchPendingEvaluationReviewCount()).resolves.toBeNull();
+
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('offline'));
+    await expect(fetchPendingEvaluationReviewCount()).resolves.toBeNull();
+
+    const handler = jest.fn();
+    window.addEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handler);
+    notifyEvaluationReviewUpdated();
+    expect(handler).toHaveBeenCalledTimes(1);
+    window.removeEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handler);
+  });
 });

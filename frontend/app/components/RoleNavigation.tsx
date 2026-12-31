@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { ROLE_SIDEBAR_NAV, ROLE_WORKSPACE_META, SIDEBAR_LAYOUT } from '@/lib/constants';
+import { EVALUATION_REVIEW_UPDATED_EVENT } from '@/lib/evaluationRubric';
+import { fetchPendingEvaluationReviewCount } from '@/lib/vendorEvaluation360Client';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
   RoleNavigationProps,
@@ -80,6 +83,38 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [pendingEvalReviewCount, setPendingEvalReviewCount] = useState<number>(0);
+
+  const role: UserRole = currentRole ?? 'buyer';
+  const canShowEvalReviewBadge = isLoggedIn && (role === 'admin' || role === 'category_manager');
+
+  const refreshPendingEvalReviewCount = useCallback(async () => {
+    if (!canShowEvalReviewBadge) return;
+    const count = await fetchPendingEvaluationReviewCount();
+    if (count !== null) {
+      setPendingEvalReviewCount(count);
+    }
+  }, [canShowEvalReviewBadge]);
+
+  // Fetch CM/Admin Evaluations badge count on mount, when opening Evaluations, after any review action, and on visible interval
+  useEffect(() => {
+    if (!canShowEvalReviewBadge) {
+      setPendingEvalReviewCount(0);
+      return;
+    }
+    void refreshPendingEvalReviewCount();
+    const handleReviewUpdated = () => {
+      void refreshPendingEvalReviewCount();
+    };
+    window.addEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handleReviewUpdated);
+    const stopInterval = startVisibleInterval(() => {
+      void refreshPendingEvalReviewCount();
+    }, 60_000);
+    return () => {
+      window.removeEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handleReviewUpdated);
+      stopInterval();
+    };
+  }, [canShowEvalReviewBadge, pathname, refreshPendingEvalReviewCount]);
 
   // Close off-canvas drawer after Next.js route completion rather than on <Link> click
   // so Link navigation from qualification-form / item-catalogue is never cancelled.
@@ -94,7 +129,6 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
     }));
   };
 
-  const role: UserRole = currentRole ?? 'buyer';
   const workspace = ROLE_WORKSPACE_META[role];
   const navItems = ROLE_SIDEBAR_NAV[role];
 
@@ -151,6 +185,20 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
         <span className="min-w-0 flex-1">
           <span className="truncate text-[12px] font-semibold block">{item.label}</span>
         </span>
+
+        {canShowEvalReviewBadge && item.id === 'vendor_evaluation_summary' && pendingEvalReviewCount > 0 && (
+          <span
+            data-testid="sidebar-eval-review-badge"
+            aria-label={`${pendingEvalReviewCount} pending evaluation reviews`}
+            className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black leading-none shrink-0 ${
+              isActive
+                ? 'bg-white text-teal-700 dark:text-teal-800 shadow-xs'
+                : 'bg-rose-600 text-white shadow-xs'
+            }`}
+          >
+            {pendingEvalReviewCount > 99 ? '99+' : pendingEvalReviewCount}
+          </span>
+        )}
 
         {isActive && (
           <span

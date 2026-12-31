@@ -371,4 +371,22 @@ describe('evaluationRubric', () => {
     expect(rubric.formatEvidenceMismatchLabel({ selfClaimedScore: 5, rawScore: 10, rawMax: 10, maxWeight: 0 })).toContain('5/10');
     expect(rubric.formatVerifiedMatchBadge({ weightedScore: 4, maxWeight: 8, rawMax: 10, rawScore: 5 }).tooltip).toContain('5/10');
   });
+
+  it('resolveAttachmentAuditState resolves Verified, Rejected, and Pending Review consistently across review and explicit fields', () => {
+    const { resolveAttachmentAuditState, EVALUATION_REVIEW_UPDATED_EVENT } = require('@/lib/evaluationRubric');
+    expect(EVALUATION_REVIEW_UPDATED_EVENT).toBe('procucev:evaluation-review-updated');
+    expect(resolveAttachmentAuditState({ attachmentVerified: false, attachmentStatus: 'Pending Review' }, { remark_status: 'APPROVED' })).toEqual({
+      status: 'Verified',
+      verified: true,
+    });
+    expect(resolveAttachmentAuditState({ attachmentVerified: true, attachmentStatus: 'Verified' }, { remark_status: 'REJECTED' })).toEqual({
+      status: 'Rejected',
+      verified: false,
+    });
+    expect(resolveAttachmentAuditState({ attachmentVerified: true })).toEqual({ status: 'Verified', verified: true });
+    expect(resolveAttachmentAuditState({ attachmentStatus: 'Verified' })).toEqual({ status: 'Verified', verified: true });
+    expect(resolveAttachmentAuditState({ attachmentStatus: 'Rejected' })).toEqual({ status: 'Rejected', verified: false });
+    expect(resolveAttachmentAuditState({ attachmentStatus: 'Pending Review' })).toEqual({ status: 'Pending Review', verified: false });
+    expect(resolveAttachmentAuditState(null, null)).toEqual({ status: 'Pending Review', verified: false });
+  });
 });

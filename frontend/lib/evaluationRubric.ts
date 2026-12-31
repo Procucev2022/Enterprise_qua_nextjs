@@ -184,6 +184,37 @@ export const NOT_APPLICABLE_OPTION_VALUE = 'NA' as const;
 export const NOT_APPLICABLE_OPTION_LABEL = 'Not Applicable (N/A)' as const;
 export const NOT_APPLICABLE_TOOLTIP = 'Excluded from section & overall total (0 pts).' as const;
 export const NOT_APPLICABLE_REMARK_PLACEHOLDER = 'Required: Explain why not applicable...' as const;
+export const EVALUATION_REVIEW_UPDATED_EVENT = 'procucev:evaluation-review-updated' as const;
+
+export type ResolvedAttachmentStatus = 'Verified' | 'Rejected' | 'Pending Review';
+
+export function resolveAttachmentAuditState(
+  item?: {
+    attachmentVerified?: boolean;
+    attachmentStatus?: string | null;
+    remark_status?: string | null;
+  } | null,
+  reviewRec?: { remark_status?: string | null } | null
+): {
+  status: ResolvedAttachmentStatus;
+  verified: boolean;
+} {
+  const remarkStatus = String(reviewRec?.remark_status || item?.remark_status || '').toUpperCase();
+  if (remarkStatus === 'APPROVED') {
+    return { status: 'Verified', verified: true };
+  }
+  if (remarkStatus === 'REJECTED') {
+    return { status: 'Rejected', verified: false };
+  }
+  const explicitStatus = String(item?.attachmentStatus || '').trim();
+  if (explicitStatus === 'Verified' || item?.attachmentVerified === true) {
+    return { status: 'Verified', verified: true };
+  }
+  if (explicitStatus === 'Rejected') {
+    return { status: 'Rejected', verified: false };
+  }
+  return { status: 'Pending Review', verified: false };
+}
 
 export function isNotApplicableSelection(value: unknown): boolean {
   if (typeof value !== 'string') return false;

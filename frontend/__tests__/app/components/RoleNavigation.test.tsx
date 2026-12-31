@@ -1,12 +1,17 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import RoleNavigation from '@/app/components/RoleNavigation';
 import * as storeModule from '@/lib/store';
 import { ROLE_SIDEBAR_NAV, SIDEBAR_LAYOUT } from '@/lib/constants';
+import { EVALUATION_REVIEW_UPDATED_EVENT } from '@/lib/evaluationRubric';
+import { fetchPendingEvaluationReviewCount } from '@/lib/vendorEvaluation360Client';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type { UserRole } from '@/lib/types';
 
 jest.mock('@/lib/store');
+jest.mock('@/lib/vendorEvaluation360Client', () => ({
+  fetchPendingEvaluationReviewCount: jest.fn().mockResolvedValue(0),
+}));
 
 // The rail derives its active module from the URL, so the pathname hook is the
 // value under test rather than an activeScreen prop.
@@ -298,5 +303,57 @@ describe('RoleNavigation Sidebar Dashboard', () => {
       '/buyer/profile',
       '/buyer/billing-history',
     ]);
+  });
+
+  it('renders numeric Evaluations badge (1, 2, 99+) strictly for CM and Admin, refreshes on event, and hides when 0 or for Buyer/Vendor', async () => {
+    const mockedFetch = fetchPendingEvaluationReviewCount as jest.MockedFunction<typeof fetchPendingEvaluationReviewCount>;
+    mockedFetch.mockResolvedValueOnce(2);
+    mockStore({ currentRole: 'category_manager' });
+    const { rerender } = render(<RoleNavigation onLogout={mockOnLogout} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('sidebar-eval-review-badge')).toHaveTextContent('2');
+    });
+
+    // Review event updates count to 1
+    mockedFetch.mockResolvedValueOnce(1);
+    fireEvent(window, new CustomEvent(EVALUATION_REVIEW_UPDATED_EVENT));
+    await waitFor(() => {
+      expect(screen.getByTestId('sidebar-eval-review-badge')).toHaveTextContent('1');
+    });
+
+    // >99 formats as 99+
+    mockedFetch.mockResolvedValueOnce(125);
+    fireEvent(window, new CustomEvent(EVALUATION_REVIEW_UPDATED_EVENT));
+    await waitFor(() => {
+      expect(screen.getByTestId('sidebar-eval-review-badge')).toHaveTextContent('99+');
+    });
+
+    // 0 hides badge cleanly
+    mockedFetch.mockResolvedValueOnce(0);
+    fireEvent(window, new CustomEvent(EVALUATION_REVIEW_UPDATED_EVENT));
+    await waitFor(() => {
+      expect(screen.queryByTestId('sidebar-eval-review-badge')).not.toBeInTheDocument();
+    });
+
+    // Admin also gets the badge on mount
+    mockedFetch.mockResolvedValueOnce(3);
+    mockStore({ currentRole: 'admin' });
+    const adminView = render(<RoleNavigation onLogout={mockOnLogout} />);
+    await waitFor(() => {
+      expect(adminView.getByTestId('sidebar-eval-review-badge')).toHaveTextContent('3');
+    });
+    adminView.unmount();
+
+    // Buyer and Vendor never fetch or render the review badge
+    mockedFetch.mockClear();
+    mockStore({ currentRole: 'buyer' });
+    rerender(<RoleNavigation onLogout={mockOnLogout} />);
+    expect(screen.queryByTestId('sidebar-eval-review-badge')).not.toBeInTheDocument();
+    expect(mockedFetch).not.toHaveBeenCalled();
+
+    mockStore({ currentRole: 'vendor' });
+    rerender(<RoleNavigation onLogout={mockOnLogout} />);
+    expect(screen.queryByTestId('sidebar-eval-review-badge')).not.toBeInTheDocument();
+    expect(mockedFetch).not.toHaveBeenCalled();
   });
 });
