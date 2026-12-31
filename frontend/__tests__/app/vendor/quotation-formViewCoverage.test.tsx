@@ -1089,16 +1089,20 @@ describe('bid form', () => {
     expect(within(totalRow).getByText('₹0')).toBeInTheDocument();
 
     fireEvent.change(pumpRate, { target: { value: '1250' } });
+    // Quoted row shows — in TOTAL AMOUNT until GST (0–99.99) is entered
+    expect(within(pumpRow).getAllByText(EM_DASH).length).toBeGreaterThanOrEqual(1);
+    fireEvent.change(screen.getByLabelText('GST for Centrifugal Pump 15HP'), { target: { value: '0' } });
 
     expect(pumpRate).toHaveValue('1250');
     expect(within(pumpRow).getByText('2,500')).toBeInTheDocument();
     expect(within(totalRow).getByText('₹2,500')).toBeInTheDocument();
 
     fireEvent.change(plateRate, { target: { value: '300' } });
+    fireEvent.change(screen.getByLabelText('GST for Mounting Base Plate'), { target: { value: '0' } });
 
     expect(within(plateRow).getByText('1,200')).toBeInTheDocument();
-    // The plate has no unit of measure, so the UOM column shows a dash.
-    expect(within(plateRow).getByText(EM_DASH)).toBeInTheDocument();
+    // The plate has no unit of measure (or specification), so both cells show a dash.
+    expect(within(plateRow).getAllByText(EM_DASH).length).toBeGreaterThanOrEqual(1);
     expect(within(totalRow).getByText('₹3,700')).toBeInTheDocument();
 
     fireEvent.change(pumpRate, { target: { value: '1000' } });

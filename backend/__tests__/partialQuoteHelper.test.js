@@ -127,6 +127,7 @@ describe('partialQuoteHelper (backend)', () => {
         itemName: item.itemName,
         quantity: 1,
         unitPrice: total / 8,
+        gstPercent: 0,
         totalPrice: total / 8,
         isQuoted: true,
       })),
@@ -315,8 +316,8 @@ describe('partialQuoteHelper (backend)', () => {
         ],
       };
       const fullTie = [
-        { vendorId: 'v1', leadTimeDays: 14, lineItemQuotes: [{ lineItemId: 'i1', unitPrice: 50, isQuoted: true }, { lineItemId: 'i2', unitPrice: 50, isQuoted: true }] },
-        { vendorId: 'v2', leadTimeDays: 7, lineItemQuotes: [{ lineItemId: 'i1', unitPrice: 50, isQuoted: true }, { lineItemId: 'i2', unitPrice: 50, isQuoted: true }] },
+        { vendorId: 'v1', leadTimeDays: 14, lineItemQuotes: [{ lineItemId: 'i1', unitPrice: 50, gstPercent: 0, isQuoted: true }, { lineItemId: 'i2', unitPrice: 50, gstPercent: 0, isQuoted: true }] },
+        { vendorId: 'v2', leadTimeDays: 7, lineItemQuotes: [{ lineItemId: 'i1', unitPrice: 50, gstPercent: 0, isQuoted: true }, { lineItemId: 'i2', unitPrice: 50, gstPercent: 0, isQuoted: true }] },
         { vendorId: 'v3', totalPrice: 0, lineItemQuotes: [{ lineItemId: 'i1', unitPrice: 0, isQuoted: false }, { lineItemId: 'i2', unitPrice: 0, isQuoted: false }] },
       ];
       const partTie = [

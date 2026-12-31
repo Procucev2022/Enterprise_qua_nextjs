@@ -424,7 +424,8 @@ describe('partial quote integration (backend services)', () => {
     storeService.updateRFQ(rfq5NullTop.id, {
       assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
     });
-    const rNullTop = mockRes();
+    // 8a. Portal quoted row missing GST % is rejected with 400
+    const rMissingGst = mockRes();
     await rfqController.addQuote({
       params: { id: rfq5NullTop.id },
       user: { role: 'vendor', email: vendorEmail },
@@ -432,6 +433,21 @@ describe('partial quote integration (backend services)', () => {
         unitPrice: null,
         lineItemQuotes: [
           { lineItemId: 'n1', unitPrice: 100, leadTimeDays: 3, warrantyYears: 1 },
+        ],
+      },
+    }, rMissingGst, next);
+    expect(rMissingGst.statusCode).toBe(400);
+    expect(rMissingGst.body.error).toMatch(/GST required/i);
+
+    // 8b. Explicit GST 0% with omitted top-level unitPrice and unmatched NA row succeeds
+    const rNullTop = mockRes();
+    await rfqController.addQuote({
+      params: { id: rfq5NullTop.id },
+      user: { role: 'vendor', email: vendorEmail },
+      body: {
+        unitPrice: null,
+        lineItemQuotes: [
+          { lineItemId: 'n1', unitPrice: 100, gstPercent: 0, leadTimeDays: 3, warrantyYears: 1 },
           { itemName: 'Unmatched Unquoted Item', unitPrice: 'NA' },
         ],
       },

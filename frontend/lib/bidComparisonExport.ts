@@ -22,6 +22,10 @@ import {
 } from './constants';
 import { UI_STRINGS, formatString } from './uiStrings';
 import {
+  GST_PENDING_BADGE_TEXT,
+  GST_PENDING_RANK_LABEL,
+  NM_LEGEND_TEXT,
+  NOT_MENTIONED_TOKEN,
   NOT_RANKED_LABEL,
   UNQUOTED_DISPLAY_TOKEN,
   findQuoteLineItemForRfqItem,
@@ -748,7 +752,7 @@ export function rankComparisonQuotes(
   rfq: RFQItem | null | undefined,
   quotes: QuoteComparison[]
 ): Map<string, BidComparisonVendorRank> {
-  const { fullQuotes, partialQuotes } = partitionAndRankQuotes(rfq, quotes);
+  const { fullQuotes, gstPendingQuotes, partialQuotes } = partitionAndRankQuotes(rfq, quotes);
   const rankMap = new Map<string, BidComparisonVendorRank>();
 
   fullQuotes.forEach((entry) => {
@@ -762,9 +766,26 @@ export function rankComparisonQuotes(
       badgeText,
       comparableTotal: entry.totals.totalAmount,
       isPartialQuote: false,
+      hasMissingGst: false,
       quotedLineItemCount: entry.completeness.quotedLineItemCount,
       totalLineItemCount: entry.completeness.totalLineItemCount,
       warningLabel: null,
+    });
+  });
+
+  gstPendingQuotes.forEach((entry) => {
+    const originalIdx = (quotes || []).indexOf(entry.quote);
+    const key = entry.quote.vendorId || `idx-${originalIdx}`;
+    rankMap.set(key, {
+      rank: null,
+      label: GST_PENDING_RANK_LABEL,
+      badgeText: GST_PENDING_BADGE_TEXT,
+      comparableTotal: entry.totals.totalAmount,
+      isPartialQuote: false,
+      hasMissingGst: true,
+      quotedLineItemCount: entry.completeness.quotedLineItemCount,
+      totalLineItemCount: entry.completeness.totalLineItemCount,
+      warningLabel: GST_PENDING_RANK_LABEL,
     });
   });
 
@@ -777,6 +798,7 @@ export function rankComparisonQuotes(
       badgeText: NOT_RANKED_LABEL,
       comparableTotal: entry.totals.totalAmount,
       isPartialQuote: true,
+      hasMissingGst: Boolean(entry.hasMissingGst),
       quotedLineItemCount: entry.completeness.quotedLineItemCount,
       totalLineItemCount: entry.completeness.totalLineItemCount,
       warningLabel: entry.completeness.warningLabel,
@@ -934,7 +956,7 @@ export function buildBidComparisonWorksheet(
         initialUnitPrice !== null ? initialUnitPrice : unquotedCell,
         finalUnitPrice !== null ? finalUnitPrice : (hasPricedItem ? QM.naValue : unquotedCell),
         hasPricedItem ? formatDiscountPercentLabel(discountPercent, UNQUOTED_DISPLAY_TOKEN) : unquotedCell,
-        hasPricedItem ? formatGstPercentLabel(gstPercent, UNQUOTED_DISPLAY_TOKEN) : unquotedCell
+        hasPricedItem ? formatGstPercentLabel(gstPercent, NOT_MENTIONED_TOKEN) : unquotedCell
       );
       if (includeWarrantyAndLeadTime) {
         row.push(warrantyLabel, leadTimeLabel);
@@ -984,7 +1006,13 @@ export function buildBidComparisonWorksheet(
   );
   addMergedVendorRow(
     QM.rowTotalAmount,
-    (_q, qIdx) => (quoteSummaries[qIdx].totalAmount !== null ? formatCurrency(quoteSummaries[qIdx].totalAmount as number, currencyCode) : ''),
+    (q, qIdx) => {
+      const total = quoteSummaries[qIdx].totalAmount;
+      if (total === null) return '';
+      const formatted = formatCurrency(total, currencyCode);
+      const rInfo = rankMap.get(q.vendorId || `idx-${qIdx}`);
+      return rInfo?.hasMissingGst ? `${formatted} (Excl. GST — ${NOT_MENTIONED_TOKEN})` : formatted;
+    },
     true
   );
   if (!includeWarrantyAndLeadTime) {
@@ -995,6 +1023,10 @@ export function buildBidComparisonWorksheet(
   addMergedVendorRow(QM.rowPaymentTerms, (q) => q.paymentTerms || EMPTY_CELL);
   addMergedVendorRow(QM.rowSubmitted, (q) => formatIndianSlashDate(q.submittedAt) || EMPTY_CELL);
   addMergedVendorRow(QM.rowRemarks, (q) => q.remarks || EMPTY_CELL);
+
+  if (partitioned.gstPendingQuotes.length > 0 || safeQuotes.some((q, idx) => Boolean(rankMap.get(q.vendorId || `idx-${idx}`)?.hasMissingGst))) {
+    aoa.push(['', NM_LEGEND_TEXT, '', '']);
+  }
 
   const worksheet = XLSX.utils.aoa_to_sheet(aoa);
   worksheet['!merges'] = merges;

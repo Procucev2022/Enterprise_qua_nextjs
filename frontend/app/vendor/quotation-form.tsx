@@ -39,6 +39,7 @@ import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import Pagination from '@/app/components/Pagination';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import DualExcelDownloadMenu from '@/app/components/DualExcelDownloadMenu';
+import FloatingCellPopover from '@/app/components/FloatingCellPopover';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type { LineItemBid, LineItemQuote, QuoteComparison, RFQItem, RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import {
@@ -77,6 +78,8 @@ import {
   Tag,
   Filter,
   MapPin,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 
 /**
@@ -100,6 +103,47 @@ interface RawLineEntity {
   description?: string;
   quantity?: number;
   unit?: string | null;
+  technicalSpecs?: string;
+  specifications?: string;
+  specification?: string;
+  specs?: string;
+  make?: string;
+  brand?: string;
+}
+
+/** Extracts read-only specification & make metadata matching /buyer/rfq-details without duplication. */
+function resolveSpecsAndMake(
+  li: { id?: string; description?: string; technicalSpecs?: string; make?: string },
+  rfqRecord?: RFQItem | null
+): { specText: string; makeText: string; previewText: string; secondaryLabel: string } {
+  const entities: RawLineEntity[] = Array.isArray(rfqRecord?.extractedEntities)
+    ? (rfqRecord.extractedEntities as RawLineEntity[])
+    : Array.isArray(rfqRecord?.lineItems)
+    ? (rfqRecord.lineItems as RawLineEntity[])
+    : [];
+  const matched =
+    entities.find((ent) => li.id && ent.id && ent.id === li.id) ||
+    entities.find((ent) => {
+      const a = normalizeItemName(ent.itemName || ent.description || '');
+      const b = normalizeItemName(li.description || '');
+      return Boolean(a && b && a === b);
+    });
+  const specText = String(
+    li.technicalSpecs ||
+      matched?.technicalSpecs ||
+      matched?.specifications ||
+      matched?.specification ||
+      matched?.specs ||
+      ''
+  ).trim();
+  const rawMake = String(li.make || matched?.make || matched?.brand || '').trim();
+  const makeAlreadyInSpec =
+    Boolean(rawMake && specText) &&
+    specText.toLowerCase().includes(rawMake.toLowerCase());
+  const makeText = makeAlreadyInSpec ? '' : rawMake;
+  const previewText = specText && makeText ? `${specText} • Make: ${makeText}` : specText || (makeText ? `Make: ${makeText}` : '');
+  const secondaryLabel = makeText ? `Make: ${makeText}` : '';
+  return { specText, makeText, previewText, secondaryLabel };
 }
 
 /** Converts extracted RFQ entities into bid line items with empty vendor rates. */
@@ -109,6 +153,8 @@ function mapEntitiesToLineItems(entities: RawLineEntity[], fallbackTitle: string
     description: ent.itemName || ent.description || fallbackTitle,
     quantity: typeof ent.quantity === 'number' ? ent.quantity : Number(ent.quantity) || 0,
     unit: ent.unit || undefined,
+    technicalSpecs: String(ent.technicalSpecs || ent.specifications || ent.specification || ent.specs || '').trim() || undefined,
+    make: String(ent.make || ent.brand || '').trim() || undefined,
     unitPrice: 0,
     leadTimeDays: 0,
     marketBandStatus: 'optimal',
@@ -1081,6 +1127,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     totalCount: number;
     autoFilledCount: number;
   } | null>(null);
+  const [isBidModalMaximized, setIsBidModalMaximized] = useState(false);
   const [submitModalSuccess, setSubmitModalSuccess] = useState<{
     rfqNumber: string;
     totalPrice: number;
@@ -1301,12 +1348,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     setPendingPartialConfirm(null);
     setSubmitModalError(null);
     setSubmitModalSuccess(null);
+    setIsBidModalMaximized(false);
   };
 
   // Closes quotation form modal and cleanly resets all form state.
   const closeBidForm = () => {
     if (isSubmittingQuote) return;
     setBiddingOn(null);
+    setIsBidModalMaximized(false);
     setBidUnitPrice('');
     setBidDiscountPercent('');
     setBidGstPercent('');
@@ -1435,9 +1484,12 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         if (discParsed.status === 'invalid') {
           nextRowErrors[li.id] = discParsed.error;
         }
-        const gstParsed = parseOptionalPercentToken(bidLineItemGst[li.id], 'GST (%)');
+        const rawGstVal = bidLineItemGst[li.id];
+        const gstParsed = parseOptionalPercentToken(rawGstVal, 'GST (%)');
         if (gstParsed.status === 'invalid') {
           nextRowErrors[li.id] = gstParsed.error;
+        } else if (gstParsed.status !== 'value') {
+          nextRowErrors[li.id] = `GST required (0–99.99) for "${li.description}".`;
         }
         const leadParsed = itemWiseWarrantyLeadTime
           ? parseOptionalNonNegativeToken(bidLineItemLeadTimes[li.id], 'Lead Time (Days)')
@@ -1547,9 +1599,10 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           };
         }
         const price = row.rateParsed.value;
-        const discOrNull = row.discParsed.status === 'value' ? row.discParsed.value : null;
-        const gstOrNull = row.gstParsed.status === 'value' ? row.gstParsed.value : null;
-        const math = computeQuotedLineMath(row.li.quantity, price, discOrNull, gstOrNull);
+        // Discount is optional and defaults to 0% on quoted rows.
+        const discOrZero = row.discParsed.status === 'value' ? row.discParsed.value : 0;
+        const gstVal = row.gstParsed.status === 'value' ? row.gstParsed.value : 0;
+        const math = computeQuotedLineMath(row.li.quantity, price, discOrZero, gstVal);
         const leadDays = itemWiseWarrantyLeadTime && row.leadParsed.status === 'value' ? row.leadParsed.value : undefined;
         const warrantyVal = itemWiseWarrantyLeadTime && row.warrantyParsed.status === 'value' ? row.warrantyParsed.value : undefined;
         return {
@@ -1559,13 +1612,13 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           unitPrice: price,
           totalPrice: math.lineTotal,
           isQuoted: true,
-          discountPercent: discOrNull,
-          discountAmount: discOrNull !== null ? math.lineDiscount : null,
+          discountPercent: discOrZero,
+          discountAmount: math.lineDiscount,
           taxableAmount: math.taxableBase,
-          taxRate: gstOrNull,
-          gstPercent: gstOrNull,
-          taxAmount: gstOrNull !== null ? math.lineGst : null,
-          gstAmount: gstOrNull !== null ? math.lineGst : null,
+          taxRate: gstVal,
+          gstPercent: gstVal,
+          taxAmount: math.lineGst,
+          gstAmount: math.lineGst,
           ...(leadDays !== undefined ? { leadTimeDays: leadDays } : {}),
           ...(warrantyVal !== undefined ? { warrantyYears: warrantyVal, warranty: warrantyVal } : {}),
         };
@@ -2906,28 +2959,51 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       {biddingOn && (
         <div
           onClick={createBackdropClickHandler(closeBidForm)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+          className={`fixed inset-0 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm animate-fade-in ${
+            isBidModalMaximized ? 'z-[100] p-0' : 'z-50 p-4'
+          }`}
         >
-          <div className="bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 rounded-2xl p-4 sm:p-6 max-w-6xl max-h-[92vh] overflow-y-auto w-full shadow-2xl space-y-4 text-xs text-slate-800 dark:text-gray-200 animate-scale-up">
-            <div className="flex items-start justify-between pb-3 border-b border-slate-100 dark:border-gray-800">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400">
+          <div
+            data-testid="submit-quotation-modal"
+            data-maximized={isBidModalMaximized ? 'true' : 'false'}
+            className={`bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 w-full shadow-2xl text-xs text-slate-800 dark:text-gray-200 animate-scale-up flex flex-col transition-all duration-150 ${
+              isBidModalMaximized
+                ? 'w-screen h-screen max-w-none max-h-none rounded-none border-0'
+                : 'rounded-2xl max-w-6xl max-h-[92vh]'
+            }`}
+          >
+            <div className="shrink-0 flex items-start justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-slate-100 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-t-2xl">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 shrink-0">
                   <Send size={20} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">Submit Quotation</h3>
-                  <span className="text-[10px] text-slate-400 mono">{biddingOn.rfqNumber} — {biddingOn.title}</span>
+                  <span className="text-[10px] text-slate-400 mono block truncate">{biddingOn.rfqNumber} — {biddingOn.title}</span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={closeBidForm}
-                title="Close"
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
-              >
-                <X size={16} />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsBidModalMaximized((prev) => !prev)}
+                  title={isBidModalMaximized ? UI_STRINGS.vendorQuotationPage.modalRestore : UI_STRINGS.vendorQuotationPage.modalMaximize}
+                  aria-label={isBidModalMaximized ? UI_STRINGS.vendorQuotationPage.modalRestore : UI_STRINGS.vendorQuotationPage.modalMaximize}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
+                >
+                  {isBidModalMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeBidForm}
+                  title="Close"
+                  aria-label="Close"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
 
             {/* Closed RFQ Check */}
             {(biddingOn.status === 'Closed' || biddingOn.status === 'Expired') && (
@@ -3076,32 +3152,35 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           />
                         </div>
                       </div>
-                      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+                      <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
                         <table
                           className={`w-full ${
-                            itemWiseWarrantyLeadTime ? 'min-w-[860px]' : ''
+                            itemWiseWarrantyLeadTime ? 'min-w-[1080px]' : 'min-w-[900px]'
                           } text-left text-[11px] border-collapse`}
                         >
                           <thead>
                             <tr className="bg-slate-50 dark:bg-gray-950/60 text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold">
+                              <th className={`px-2 py-2 text-[10px] uppercase font-bold ${isBidModalMaximized ? 'min-w-[180px] w-[18%]' : 'min-w-[150px] max-w-[190px]'}`}>
                                 {UI_STRINGS.vendorQuotationPage.colItem}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold text-right">
+                              <th className={`px-2 py-2 text-[10px] uppercase font-bold ${isBidModalMaximized ? 'min-w-[300px] w-[32%]' : 'min-w-[230px] w-[28%]'}`}>
+                                {UI_STRINGS.vendorQuotationPage.colSpecsMake}
+                              </th>
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold text-right w-[56px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colQty}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[56px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colUom}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[6.25rem]">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[125px] whitespace-nowrap">
                                 {formatString(UI_STRINGS.vendorQuotationPage.colRate, {
                                   tag: getCurrencyHeaderTag(biddingOn.currency, biddingOn.currencyName),
                                 })}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[4.75rem]">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[90px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colDiscount}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[4.75rem]">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[92px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colGst}
                               </th>
                               {itemWiseWarrantyLeadTime && (
@@ -3132,17 +3211,38 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                               const discParsed = parseOptionalPercentToken(rawDisc);
                               const gstParsed = parseOptionalPercentToken(rawGst);
                               const disc = isQuotedRow && discParsed.status === 'value' ? discParsed.value : 0;
-                              const gst = isQuotedRow && gstParsed.status === 'value' ? gstParsed.value : 0;
-                              const math = isQuotedRow ? computeQuotedLineMath(li.quantity, rate, disc, gst) : null;
+                              const hasValidGst = gstParsed.status === 'value';
+                              const gst = isQuotedRow && hasValidGst ? gstParsed.value : 0;
+                              const math = isQuotedRow && hasValidGst ? computeQuotedLineMath(li.quantity, rate, disc, gst) : null;
                               const lineTotal = math ? math.lineTotal : 0;
                               const isExplicitUnquoted = rateParsed.status === 'unquoted' && rateParsed.explicitNa;
                               const rowError = lineItemErrors[li.id];
+                              const isGstError = Boolean(isQuotedRow && rowError && /gst/i.test(rowError));
+                              const activeRfqRecord = rfqs.find((r) => r.rfqNumber === biddingOn.rfqNumber);
+                              const { specText, previewText, secondaryLabel } = resolveSpecsAndMake(li, activeRfqRecord);
                               return (
                                 <tr key={li.id} className={isExplicitUnquoted ? 'bg-amber-50/30 dark:bg-amber-950/10' : ''}>
-                                  <td className="px-2 py-1.5 text-slate-700 dark:text-gray-300 max-w-[180px]" title={li.description}>
-                                    <div className="truncate">{li.description}</div>
+                                  <td className={`px-2 py-1.5 text-slate-700 dark:text-gray-300 ${isBidModalMaximized ? 'max-w-[280px]' : 'max-w-[190px]'}`}>
+                                    <FloatingCellPopover fullText={li.description} ariaLabel={`Full item name for ${li.description}`}>
+                                      <div className="truncate font-medium">{li.description}</div>
+                                    </FloatingCellPopover>
                                     {rowError && (
                                       <div className="text-[10px] font-medium text-rose-600 dark:text-rose-400 mt-0.5">{rowError}</div>
+                                    )}
+                                  </td>
+                                  <td className={`px-2 py-1.5 text-slate-500 dark:text-gray-400 ${isBidModalMaximized ? 'min-w-[300px] max-w-[440px]' : 'min-w-[230px] max-w-[320px]'}`}>
+                                    {previewText ? (
+                                      <FloatingCellPopover
+                                        fullText={specText}
+                                        secondaryLabel={secondaryLabel}
+                                        ariaLabel={`Specifications for ${li.description}`}
+                                      >
+                                        <div className="line-clamp-2 text-[10.5px] leading-snug break-words">
+                                          {previewText}
+                                        </div>
+                                      </FloatingCellPopover>
+                                    ) : (
+                                      <span className="text-slate-400 dark:text-gray-600">—</span>
                                     )}
                                   </td>
                                   <td className="px-2 py-1.5 text-right mono text-slate-600 dark:text-gray-300">{li.quantity}</td>
@@ -3179,7 +3279,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                       }}
                                       disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
                                       placeholder=""
-                                      className={`w-24 px-2 py-1.5 rounded-lg border ${rowError ? 'border-rose-400 dark:border-rose-600' : 'border-slate-200 dark:border-gray-800'} text-[12px] font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
+                                      className={`w-[115px] px-2 py-1.5 rounded-lg border ${rowError && !isGstError ? 'border-rose-400 dark:border-rose-600' : 'border-slate-200 dark:border-gray-800'} text-[12px] font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
                                     />
                                   </td>
                                   <td className="px-2 py-1.5">
@@ -3212,15 +3312,19 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                         );
                                       }}
                                       disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                      placeholder=""
-                                      className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                                      placeholder={isQuotedRow ? '0' : ''}
+                                      className="w-[80px] px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                                     />
                                   </td>
                                   <td className="px-2 py-1.5">
                                     <input
                                       type="text"
                                       inputMode="decimal"
+                                      min={0}
+                                      max={99.99}
+                                      step="0.01"
                                       aria-label={`GST for ${li.description}`}
+                                      aria-invalid={isGstError || undefined}
                                       value={rawGst}
                                       onFocus={() => {
                                         if (isNaToken(bidLineItemGst[li.id])) {
@@ -3235,19 +3339,39 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                         delete wasNaOnFocusRef.current[`gst:${li.id}`];
                                       }}
                                       onChange={(e) =>
-                                        applyPercentOrNaInput(e.target.value, (val) =>
-                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }))
-                                        )
+                                        applyPercentOrNaInput(e.target.value, (val) => {
+                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }));
+                                          const parsedNext = parseOptionalPercentToken(val, 'GST (%)');
+                                          if (parsedNext.status === 'value') {
+                                            setLineItemErrors((prev) => {
+                                              if (!prev[li.id] || !/gst/i.test(prev[li.id])) return prev;
+                                              const copy = { ...prev };
+                                              delete copy[li.id];
+                                              return copy;
+                                            });
+                                          }
+                                        })
                                       }
                                       onPaste={(e) => {
                                         e.preventDefault();
-                                        applyPercentOrNaInput(e.clipboardData.getData('text'), (val) =>
-                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }))
-                                        );
+                                        applyPercentOrNaInput(e.clipboardData.getData('text'), (val) => {
+                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }));
+                                          const parsedNext = parseOptionalPercentToken(val, 'GST (%)');
+                                          if (parsedNext.status === 'value') {
+                                            setLineItemErrors((prev) => {
+                                              if (!prev[li.id] || !/gst/i.test(prev[li.id])) return prev;
+                                              const copy = { ...prev };
+                                              delete copy[li.id];
+                                              return copy;
+                                            });
+                                          }
+                                        });
                                       }}
                                       disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                      placeholder=""
-                                      className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                                      placeholder={isQuotedRow ? '0–99.99' : ''}
+                                      className={`w-[80px] px-2 py-1.5 rounded-lg border ${
+                                        isGstError ? 'border-rose-500 dark:border-rose-500 ring-1 ring-rose-400/40' : 'border-slate-200 dark:border-gray-800'
+                                      } text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
                                     />
                                   </td>
                                   {itemWiseWarrantyLeadTime && (
@@ -3293,7 +3417,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                     </>
                                   )}
                                   <td className="px-2 py-1.5 text-right mono font-bold text-slate-900 dark:text-white">
-                                    {isQuotedRow && lineTotal > 0 ? (
+                                    {isQuotedRow && !hasValidGst ? (
+                                      <span className="text-slate-400 dark:text-gray-500">—</span>
+                                    ) : isQuotedRow && lineTotal > 0 ? (
                                       <div>
                                         <div>{formatCurrencyNumber(lineTotal, biddingOn.currency, { maximumFractionDigits: 2 })}</div>
                                         {(disc > 0 || gst > 0) && (
@@ -3317,7 +3443,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           <tfoot>
                             {(() => {
                               const lineItems = biddingOn.lineItems || [];
-                              const summaryColSpan = itemWiseWarrantyLeadTime ? 8 : 6;
+                              const summaryColSpan = itemWiseWarrantyLeadTime ? 9 : 7;
                               const subtotal = lineItems.reduce((sum, li) => sum + (Number(bidLineItemPrices[li.id]) || 0) * li.quantity, 0);
                               const totalDisc = lineItems.reduce((sum, li) => {
                                 const rate = Number(bidLineItemPrices[li.id]) || 0;
@@ -3487,7 +3613,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                               applyBoundedPercentInput(e.clipboardData.getData('text'), setBidGstPercent);
                             }}
                             disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                            placeholder="18"
+                            placeholder="0–99.99"
                             className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                           />
                         </div>
@@ -3720,8 +3846,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     </button>
                   </div>
                 )}
-              </div>
             </div>
+          </div>
+        </div>
         )}
 
         {/* Upgrade Subscription Modal */}

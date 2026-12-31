@@ -32,6 +32,8 @@ const {
   parseOptionalPercentToken,
   parseUnitPriceToken,
 } = require('./partialQuoteHelper');
+// Per-process idempotency guard so retried webhooks only send one missing-GST ack per messageId.
+const missingGstAckSentKeys = new Set();
 const crypto = require('crypto');
 const geminiService = require('./geminiService');
 const rfqIngestionService = require('./rfqIngestionService');
@@ -3340,7 +3342,10 @@ async function processCompanyNameOnlyQuoteMessage(message, targetRfq, attributio
   }
 
   const effectiveDiscount = extraction.discountPercent != null ? Number(extraction.discountPercent) : (existingQuote?.discountPercent ?? 0);
-  const effectiveGst = extraction.gstPercent != null ? Number(extraction.gstPercent) : (existingQuote?.gstPercent ?? 0);
+  const parsedCompanyGst = extraction.gstPercent != null ? parseOptionalPercentToken(extraction.gstPercent, 'GST (%)') : { status: 'empty', value: null };
+  const effectiveGst = parsedCompanyGst.status === 'value'
+    ? parsedCompanyGst.value
+    : (parsedCompanyGst.status === 'invalid' ? null : (existingQuote?.gstPercent ?? null));
   const totalPrice = (Number(extraction.totalPrice) > 0 ? Number(extraction.totalPrice) : null) ?? (
     rfqQty > 0
       ? Math.round(unitPriceNum * rfqQty * (1 - Math.max(0, Math.min(100, Number(effectiveDiscount) || 0)) / 100) * (1 + Math.max(0, Number(effectiveGst) || 0) / 100) * 100) / 100
@@ -3993,8 +3998,12 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   // Automatic backend Total Amount calculation when omitted:
   // Match strictly by lineItemId or unique normalized itemName — NEVER positional index rfqItems[idx].
   const effectiveDiscount = extraction.discountPercent != null ? Number(extraction.discountPercent) : (existingVendorQuote?.discountPercent ?? null);
-  const effectiveGst = extraction.gstPercent != null ? Number(extraction.gstPercent) : (existingVendorQuote?.gstPercent ?? null);
+  const topGstParsed = extraction.gstPercent != null ? parseOptionalPercentToken(extraction.gstPercent, 'GST (%)') : { status: 'empty', value: null };
+  const effectiveGst = topGstParsed.status === 'value'
+    ? topGstParsed.value
+    : (topGstParsed.status === 'invalid' ? null : (existingVendorQuote?.gstPercent ?? null));
   const uniqueNameMap = buildUniqueNameIndex(rfqItems);
+  const invalidGstItemsMap = new Map();
   const computedLines = incomingEmailLines.length > 0
     ? incomingEmailLines
         .map((lq) => {
@@ -4020,9 +4029,17 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
           const safeQty = Number.isFinite(qty) && qty > 0 ? qty : 1;
           const rate = parsedUnit.value;
           const discParsed = parseOptionalPercentToken(lq.discountPercent ?? lq.discount);
-          const gstParsed = parseOptionalPercentToken(lq.gstPercent ?? lq.taxRate ?? lq.gstRate);
+          const gstParsed = parseOptionalPercentToken(lq.gstPercent ?? lq.taxRate ?? lq.gstRate, 'GST (%)');
           const discVal = discParsed.status === 'value' ? discParsed.value : (effectiveDiscount !== null ? effectiveDiscount : null);
-          const gstVal = gstParsed.status === 'value' ? gstParsed.value : (effectiveGst !== null ? effectiveGst : null);
+          let gstVal = null;
+          if (gstParsed.status === 'value') {
+            gstVal = gstParsed.value;
+          } else if (gstParsed.status === 'invalid') {
+            gstVal = null;
+            invalidGstItemsMap.set(matchedRfqItem?.id || lq.itemName || 'item', gstParsed.error);
+          } else if (effectiveGst !== null) {
+            gstVal = effectiveGst;
+          }
           const math = computeQuotedLineMath(safeQty, rate, discVal, gstVal);
           return {
             ...lq,
@@ -4290,6 +4307,75 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
         quoteId: quote.id || quoteSubmission?.quoteId || null,
         recipient: buyerEmail || null,
       }, 'EMAIL_GATEWAY');
+    }
+  }
+
+  // Send a single idempotent ack email when any quoted row in the merged saved quote has missing/invalid GST (gstPercent === null).
+  const savedMergedQuote = (Array.isArray(updatedRFQ?.quotes)
+    ? updatedRFQ.quotes.find((q) => q && (q.id === quote.id || q.vendorId === vendorRecord.id))
+    : null) || quote;
+  const savedLinesForGst = Array.isArray(savedMergedQuote.lineItemQuotes) ? savedMergedQuote.lineItemQuotes : [];
+  const missingGstItems = savedLinesForGst.length > 0
+    ? savedLinesForGst
+        .filter((l) => l && l.isQuoted !== false && Number(l.unitPrice) > 0 && l.gstPercent === null)
+        .map((l) => ({
+          itemName: l.itemName || 'Line Item',
+          quantity: l.quantity ?? null,
+          unitPrice: l.unitPrice,
+          discountPercent: l.discountPercent ?? null,
+          invalidReason: invalidGstItemsMap.get(l.lineItemId || l.itemName || 'item') || null,
+        }))
+    : (Number(savedMergedQuote.unitPrice) > 0 && savedMergedQuote.gstPercent === null
+        ? [{
+            itemName: targetRfq.title || targetRfq.rfqNumber,
+            quantity: rfqQty || 1,
+            unitPrice: savedMergedQuote.unitPrice,
+            discountPercent: savedMergedQuote.discountPercent ?? null,
+            invalidReason: topGstParsed.status === 'invalid' ? topGstParsed.error : null,
+          }]
+        : []);
+
+  const missingGstAckKey = message.messageId
+    ? `gst-nm:${targetRfq.id}:${vendorRecord.id}:${message.messageId}`
+    : null;
+  let alreadySentGstAck = Boolean(missingGstAckKey && missingGstAckSentKeys.has(missingGstAckKey));
+  if (!alreadySentGstAck && missingGstAckKey && pool.hasStorage() && typeof emailGatewayQueries.hasProcessed === 'function') {
+    alreadySentGstAck = await emailGatewayQueries.hasProcessed(missingGstAckKey).catch(() => false);
+  }
+  if (
+    missingGstItems.length > 0 &&
+    typeof mailerService.sendMissingGstAcknowledgementEmail === 'function' &&
+    !isBounceOrAutoReplyMessage(message) &&
+    !alreadySentGstAck &&
+    message.fromAddress
+  ) {
+    if (missingGstAckKey) missingGstAckSentKeys.add(missingGstAckKey);
+    try {
+      await mailerService.sendMissingGstAcknowledgementEmail(message.fromAddress, {
+        rfq: targetRfq,
+        rfqNumber: targetRfq.rfqNumber,
+        rfqTitle: targetRfq.title,
+        vendorName: vendorRecord.name,
+        missingItems: missingGstItems,
+        inReplyTo: message.messageId || undefined,
+        references: [message.references, message.messageId].filter(Boolean).join(' ') || undefined,
+      });
+      if (missingGstAckKey && pool.hasStorage() && typeof emailGatewayQueries.recordProcessed === 'function') {
+        await emailGatewayQueries.recordProcessed({
+          messageId: missingGstAckKey,
+          fromAddress: message.fromAddress,
+          subject: message.subject || '',
+          status: 'GST_NM_ACK_SENT',
+          rfqNumber: targetRfq.rfqNumber,
+          detail: `Sent missing-GST acknowledgment for ${missingGstItems.length} item(s).`,
+        }).catch(() => {});
+      }
+    } catch (ackErr) {
+      logger.warn(
+        `Missing GST acknowledgement email failed for ${targetRfq.rfqNumber}: ${ackErr?.message || ackErr}`,
+        { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id },
+        'EMAIL_GATEWAY'
+      );
     }
   }
 

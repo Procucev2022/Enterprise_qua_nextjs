@@ -3153,6 +3153,7 @@ Extract and return ONLY a JSON object with this EXACT structure:
 }
 
 If a value is not stated in the email or attachments, return null for it. Never estimate a value or substitute a default (do NOT fabricate 18% GST or default discount values).
+If GST (%) is missing or not mentioned for a quoted line item, return null (NEVER 0). Return 0 ONLY when the vendor explicitly states 0, 0%, 0.00, or GST-exempt.
 ONLY unitPrice / unit rate (> 0) is mandatory for a new quote. Missing Total Amount, GST (%), Discount (%), Warranty, Lead Time, Payment Terms, Remarks, Qty, UOM, or Specs must NEVER cause a quote to be discarded or flagged invalid — simply return null for omitted optional fields and keep every priced line item in lineItemQuotes.
 Do NOT include markdown fences, prose or explanation outside the JSON object.`;
 

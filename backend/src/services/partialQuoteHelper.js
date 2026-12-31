@@ -14,7 +14,12 @@
  */
 
 const UNQUOTED_DISPLAY_TOKEN = 'NA';
+const NOT_MENTIONED_TOKEN = 'NM';
+const NOT_MENTIONED_LABEL = 'Not Mentioned';
+const NM_LEGEND_TEXT = 'NM = Not Mentioned (GST missing)';
 const NOT_RANKED_LABEL = 'Not Ranked';
+const GST_PENDING_RANK_LABEL = 'Not Ranked — GST Pending (NM)';
+const GST_PENDING_BADGE_TEXT = 'GST Pending (NM)';
 const LOWEST_ITEM_RATE_LABEL = 'Lowest Item Rate';
 
 const NA_TOKEN_REGEX = /^n\/?a$/i;
@@ -411,9 +416,50 @@ function computeComparableTotals(quote, rfq) {
 }
 
 /**
+ * Returns true if any quoted line item (or quote-level rate when no line items exist)
+ * is missing a valid GST percentage (0–99.99). Explicit 0 is VALID and returns false.
+ */
+function hasMissingGstOnQuotedRows(quote, rfq) {
+  if (!quote) return false;
+  const rfqItems = getCanonicalRfqLineItems(rfq);
+  const lines = Array.isArray(quote?.lineItemQuotes) ? quote.lineItemQuotes : [];
+  const quoteHasGstPct = parseOptionalPercentToken(quote?.gstPercent ?? quote?.taxRate).status === 'value';
+  const quoteHasTaxAmount =
+    (quote?.gstAmount !== null && quote?.gstAmount !== undefined && Number.isFinite(Number(quote.gstAmount)) && Number(quote.gstAmount) > 0) ||
+    (quote?.taxAmount !== null && quote?.taxAmount !== undefined && Number.isFinite(Number(quote.taxAmount)) && Number(quote.taxAmount) > 0);
+
+  if (rfqItems.length === 0) {
+    const unit = parseUnitPriceToken(quote?.unitPrice);
+    if (unit.status !== 'quoted') return false;
+    return !quoteHasGstPct && !quoteHasTaxAmount;
+  }
+
+  for (const rfqItem of rfqItems) {
+    const matched = findQuoteLineItemForRfqItem(quote, rfqItem, rfqItems);
+    if (matched && isLineItemQuoted(matched)) {
+      const explicitNull = matched.gstPercent === null && matched.taxRate == null && matched.gstRate == null && matched.taxPercent == null;
+      const gstRaw = matched.gstPercent ?? matched.taxRate ?? matched.gstRate ?? matched.taxPercent;
+      const lineHasGstPct = parseOptionalPercentToken(gstRaw).status === 'value';
+      const lineTaxRaw = matched.gstAmount ?? matched.taxAmount ?? matched.tax;
+      const lineHasTaxAmt = lineTaxRaw !== null && lineTaxRaw !== undefined && Number.isFinite(Number(lineTaxRaw)) && Number(lineTaxRaw) > 0;
+      if (explicitNull && !lineHasTaxAmt) return true;
+      if (!lineHasGstPct && !lineHasTaxAmt && !quoteHasGstPct && !quoteHasTaxAmount) return true;
+    } else if (lines.length === 0) {
+      const unit = parseUnitPriceToken(quote?.unitPrice);
+      if (unit.status === 'quoted' && !quoteHasGstPct && !quoteHasTaxAmount) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Partitions and ranks quotes:
- * - Full quotes first: sorted ascending by totalAmount (tie-break leadTimeDays asc),
+ * - Complete full quotes first: sorted ascending by totalAmount (tie-break leadTimeDays asc),
  *   graded L1, L2, L3, ...
+ * - Full quotes with missing GST (NM) next: held OUT of L-ranking so omitted-GST quotes
+ *   never undercut GST-inclusive vendors for L1; labeled "Not Ranked — GST Pending (NM)".
  * - Partial quotes after/below: sorted descending by quotedLineItemCount
  *   (7/8 -> 3/8 -> 1/8), tie-break ascending by totalAmount, labeled "Not Ranked".
  */
@@ -422,17 +468,19 @@ function partitionAndRankQuotes(rfq, quotes) {
   const enriched = list.map((quote) => {
     const completeness = computeQuoteCompleteness(quote, rfq);
     const totals = computeComparableTotals(quote, rfq);
+    const hasMissingGst = hasMissingGstOnQuotedRows(quote, rfq);
     const leadTime = Number(quote?.leadTimeDays);
     return {
       quote,
       completeness,
       totals,
+      hasMissingGst,
       leadTime: Number.isFinite(leadTime) && leadTime >= 0 ? leadTime : Number.MAX_SAFE_INTEGER,
     };
   });
 
   const fullEntries = enriched
-    .filter((entry) => !entry.completeness.isPartialQuote)
+    .filter((entry) => !entry.completeness.isPartialQuote && !entry.hasMissingGst)
     .sort((a, b) => {
       const av = a.totals.totalAmount > 0 ? a.totals.totalAmount : Number.MAX_SAFE_INTEGER;
       const bv = b.totals.totalAmount > 0 ? b.totals.totalAmount : Number.MAX_SAFE_INTEGER;
@@ -444,6 +492,21 @@ function partitionAndRankQuotes(rfq, quotes) {
       rank: idx + 1,
       rankLabel: `L${idx + 1}`,
       badgeText: idx === 0 ? 'L1' : `L${idx + 1}`,
+    }));
+
+  const gstPendingEntries = enriched
+    .filter((entry) => !entry.completeness.isPartialQuote && entry.hasMissingGst)
+    .sort((a, b) => {
+      const av = a.totals.totalAmount > 0 ? a.totals.totalAmount : Number.MAX_SAFE_INTEGER;
+      const bv = b.totals.totalAmount > 0 ? b.totals.totalAmount : Number.MAX_SAFE_INTEGER;
+      if (av !== bv) return av - bv;
+      return a.leadTime - b.leadTime;
+    })
+    .map((entry) => ({
+      ...entry,
+      rank: null,
+      rankLabel: GST_PENDING_RANK_LABEL,
+      badgeText: GST_PENDING_BADGE_TEXT,
     }));
 
   const partialEntries = enriched
@@ -466,8 +529,9 @@ function partitionAndRankQuotes(rfq, quotes) {
 
   return {
     fullQuotes: fullEntries,
+    gstPendingQuotes: gstPendingEntries,
     partialQuotes: partialEntries,
-    orderedQuotes: [...fullEntries, ...partialEntries],
+    orderedQuotes: [...fullEntries, ...gstPendingEntries, ...partialEntries],
   };
 }
 
@@ -527,8 +591,14 @@ function mergeEmailLineItemQuotes(existingLines, incomingLines, rfqItems = []) {
 
 module.exports = {
   UNQUOTED_DISPLAY_TOKEN,
+  NOT_MENTIONED_TOKEN,
+  NOT_MENTIONED_LABEL,
+  NM_LEGEND_TEXT,
   NOT_RANKED_LABEL,
+  GST_PENDING_RANK_LABEL,
+  GST_PENDING_BADGE_TEXT,
   LOWEST_ITEM_RATE_LABEL,
+  hasMissingGstOnQuotedRows,
   round2,
   normalizeItemName,
   isNaToken,

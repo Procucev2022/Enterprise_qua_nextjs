@@ -9,7 +9,10 @@
 const zlib = require('zlib');
 const {
   UNQUOTED_DISPLAY_TOKEN,
+  NOT_MENTIONED_TOKEN,
+  NM_LEGEND_TEXT,
   NOT_RANKED_LABEL,
+  GST_PENDING_RANK_LABEL,
   findQuoteLineItemForRfqItem,
   isLineItemQuoted,
   partitionAndRankQuotes,
@@ -239,9 +242,12 @@ function buildRankedQuotes(quotes, rfqItems) {
     quote: entry.quote,
     totals: entry.totals,
     completeness: entry.completeness,
+    hasMissingGst: Boolean(entry.hasMissingGst),
     rank: entry.rank,
     rankLabel: entry.completeness.isPartialQuote
       ? `${NOT_RANKED_LABEL} — ${entry.completeness.warningLabel}`
+      : entry.hasMissingGst
+      ? GST_PENDING_RANK_LABEL
       : (entry.rank === 1 ? 'L1 - Best Price' : `L${entry.rank}`),
   }));
 }
@@ -358,7 +364,10 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
         rowCells.push({ value: UNQUOTED_DISPLAY_TOKEN, style: 10 });
       }
       rowCells.push({ value: pricing.discPct !== null && pricing.discPct > 0 ? `${pricing.discPct}%` : UNQUOTED_DISPLAY_TOKEN, style: 8 });
-      rowCells.push({ value: pricing.gstPct !== null && pricing.gstPct > 0 ? `${pricing.gstPct}%` : UNQUOTED_DISPLAY_TOKEN, style: 8 });
+      rowCells.push({
+        value: pricing.gstPct != null && Number.isFinite(Number(pricing.gstPct)) ? `${pricing.gstPct}%` : NOT_MENTIONED_TOKEN,
+        style: 8,
+      });
 
       if (includeItemWiseWarrantyLeadTime) {
         rowCells.push({ value: formatWarrantyText(li, rv.quote), style: 8 });
@@ -411,10 +420,13 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
   }));
   pushMergedSummaryRow(
     'Total Amount',
-    (rv) => ({
-      value: formatCurrencyValue(rv.totals.totalAmount, currencyCode),
-      style: 12,
-    }),
+    (rv) => {
+      const formatted = formatCurrencyValue(rv.totals.totalAmount, currencyCode);
+      return {
+        value: rv.hasMissingGst ? `${formatted} (Excl. GST — ${NOT_MENTIONED_TOKEN})` : formatted,
+        style: 12,
+      };
+    },
     12,
     13
   );
@@ -442,6 +454,15 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
     value: rv.quote.remarks || '—',
     style: 7,
   }));
+
+  if (rankedVendors.some((rv) => rv.hasMissingGst)) {
+    rows.push([
+      { value: '', style: 7 },
+      { value: NM_LEGEND_TEXT, style: 7 },
+      { value: '', style: 7 },
+      { value: '', style: 7 },
+    ]);
+  }
 
   const colWidths = [8, 42, 10, 10];
   rankedVendors.forEach(() => {

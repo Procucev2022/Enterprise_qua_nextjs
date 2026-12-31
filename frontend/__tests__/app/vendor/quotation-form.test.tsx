@@ -5,6 +5,7 @@ import {
   fireEvent,
   act,
   waitFor,
+  within,
 } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import QuotationForm from "@/app/vendor/quotation-form";
@@ -774,6 +775,8 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     fireEvent.change(itemPriceInputs[0], { target: { value: "1000" } });
     fireEvent.change(itemPriceInputs[1], { target: { value: "200" } });
+    fireEvent.change(screen.getByLabelText("GST for Centrifugal Pump 15HP"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("GST for Mounting Base Plate"), { target: { value: "0" } });
 
     // Amount per row and the running Total recompute live as rates are typed.
     expect(screen.getByText("2,000")).toBeInTheDocument(); // 1000 * qty 2
@@ -906,6 +909,7 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     const rateInput = screen.getByLabelText(/Rate for Business Laptops/i);
     fireEvent.change(rateInput, { target: { value: "50000" } });
+    fireEvent.change(screen.getByLabelText(/GST for Business Laptops/i), { target: { value: "0" } });
     expect(screen.getAllByText(/5,00,000/).length).toBeGreaterThanOrEqual(2);
 
     // Default Single-Line Mode collects Lead Time (Days) and Warranty (Years) below the 7-column table
@@ -1941,7 +1945,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     const textInputs = screen.getAllByRole("textbox");
     // Discount & GST inputs
     const discInput = screen.getByPlaceholderText("0");
-    const gstInput = screen.getByPlaceholderText("18");
+    const gstInput = screen.getByPlaceholderText("0–99.99");
     fireEvent.change(discInput, { target: { value: "20" } });
     fireEvent.change(gstInput, { target: { value: "18" } });
 
@@ -2060,9 +2064,24 @@ describe("QuotationForm Comprehensive Suite", () => {
     fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
     expect(await screen.findByText(/at least one line item/i)).toBeInTheDocument();
 
-    // Quote Row 1 only, leave Row 2 blank, click Submit Quotation -> fills NA & pauses on confirm banner
+    // Quote Row 1 only, leave Row 2 blank — missing GST on quoted Row 1 must block submit
     fireEvent.change(rate1, { target: { value: "1000" } });
     fireEvent.change(screen.getByLabelText(/Lead Time \(Days\)/i), { target: { value: "7" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
+    expect((await screen.findAllByText(/GST required \(0–99\.99\)/i)).length).toBeGreaterThanOrEqual(1);
+
+    // Clearing Unit Price clears the inline GST error immediately
+    fireEvent.change(rate1, { target: { value: "" } });
+    expect(screen.queryAllByText(/GST required \(0–99\.99\)/i)).toHaveLength(1); // only stale form banner remains until next submit
+
+    // Re-enter Rate + invalid GST (100) -> blocked; valid GST (0) -> proceeds to NA confirm banner
+    fireEvent.change(rate1, { target: { value: "1000" } });
+    const gst1 = screen.getByLabelText("GST for Cisco Phone") as HTMLInputElement;
+    fireEvent.change(gst1, { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
+    expect((await screen.findAllByText(/between 0 and 99\.99/i)).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.change(gst1, { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
 
     expect(await screen.findByText(/Confirm & Submit/i)).toBeInTheDocument();
@@ -2126,5 +2145,136 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(body.lineItemQuotes[0].isQuoted).toBe(true);
     expect(body.lineItemQuotes[1].isQuoted).toBe(false);
     expect(body.lineItemQuotes[1].unitPrice).toBeNull();
+  });
+
+  test("renders SPECIFICATIONS / MAKE column with portal popover and toggles Maximize/Restore preserving form state", async () => {
+    const specRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-specs-max-1",
+      rfqNumber: "RFQ-SPECS-MAX-1",
+      lineItems: [
+        {
+          id: "sp-1",
+          itemName: "CISCO UC PHONE 6901",
+          quantity: 20,
+          unit: "Units",
+          targetDate: "",
+          technicalSpecs: "Single-line IP phone, PoE Class 1, RJ-45 10/100 Ethernet, wall mountable",
+          make: "Cisco",
+          confidence: 1,
+          category: "IT",
+          minorCategory: "Phones",
+        },
+        {
+          id: "sp-2",
+          itemName: "GENERIC CABLE",
+          quantity: 5,
+          unit: "Nos",
+          targetDate: "",
+          technicalSpecs: "",
+          confidence: 1,
+          category: "IT",
+          minorCategory: "Cables",
+        },
+      ],
+      extractedEntities: [
+        {
+          id: "sp-1",
+          itemName: "CISCO UC PHONE 6901",
+          quantity: 20,
+          unit: "Units",
+          targetDate: "",
+          technicalSpecs: "Single-line IP phone, PoE Class 1, RJ-45 10/100 Ethernet, wall mountable",
+          make: "Cisco",
+          confidence: 1,
+          category: "IT",
+          minorCategory: "Phones",
+        },
+        {
+          id: "sp-2",
+          itemName: "GENERIC CABLE",
+          quantity: 5,
+          unit: "Nos",
+          targetDate: "",
+          technicalSpecs: "",
+          confidence: 1,
+          category: "IT",
+          minorCategory: "Cables",
+        },
+      ],
+    };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [specRfq] }) });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const submitBtns = await waitFor(() => {
+      const btns = screen.getAllByRole("button", { name: /Submit Quote$/i });
+      expect(btns.length).toBeGreaterThan(0);
+      return btns;
+    });
+    fireEvent.click(submitBtns[0]);
+
+    // SPECIFICATIONS / MAKE header appears directly after ITEM and before QTY inside the modal table
+    const modal = screen.getByTestId("submit-quotation-modal");
+    const headers = within(modal).getAllByRole("columnheader").map((th) => th.textContent?.trim());
+    expect(headers[0]).toBe(UI_STRINGS.vendorQuotationPage.colItem);
+    expect(headers[1]).toBe(UI_STRINGS.vendorQuotationPage.colSpecsMake);
+    expect(headers[2]).toBe(UI_STRINGS.vendorQuotationPage.colQty);
+
+    // Populated spec text renders; missing spec falls back to —
+    expect(within(modal).getByText(/Single-line IP phone/i)).toBeInTheDocument();
+    expect(within(modal).getAllByText("—").length).toBeGreaterThanOrEqual(1);
+
+    // Hovering SPECIFICATIONS / MAKE cell shows portal popover with full untruncated text
+    const specTrigger = within(modal).getByLabelText("Specifications for CISCO UC PHONE 6901");
+    fireEvent.mouseEnter(specTrigger);
+    const popover = screen.getByTestId("floating-cell-popover");
+    expect(popover).toHaveTextContent("Single-line IP phone, PoE Class 1, RJ-45 10/100 Ethernet, wall mountable");
+    fireEvent.mouseLeave(specTrigger);
+
+    // Type values, Maximize, verify preserved & expanded, Restore, verify preserved
+    const rateInput = within(modal).getByLabelText("Rate for CISCO UC PHONE 6901") as HTMLInputElement;
+    const discInput = within(modal).getByLabelText("Discount for CISCO UC PHONE 6901") as HTMLInputElement;
+    const gstInput = within(modal).getByLabelText("GST for CISCO UC PHONE 6901") as HTMLInputElement;
+    fireEvent.change(rateInput, { target: { value: "1000" } });
+    fireEvent.change(discInput, { target: { value: "6" } });
+    fireEvent.change(gstInput, { target: { value: "9" } });
+
+    expect(modal).toHaveAttribute("data-maximized", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: UI_STRINGS.vendorQuotationPage.modalMaximize }));
+    expect(modal).toHaveAttribute("data-maximized", "true");
+    expect(rateInput.value).toBe("1000");
+    expect(discInput.value).toBe("6");
+    expect(gstInput.value).toBe("9");
+
+    fireEvent.click(screen.getByRole("button", { name: UI_STRINGS.vendorQuotationPage.modalRestore }));
+    expect(modal).toHaveAttribute("data-maximized", "false");
+    expect(rateInput.value).toBe("1000");
+    expect(discInput.value).toBe("6");
+    expect(gstInput.value).toBe("9");
+
+    // Submit quote and ensure UI-only technicalSpecs / make fields are NOT sent in the payload
+    fireEvent.change(within(modal).getByLabelText("Rate for GENERIC CABLE"), { target: { value: "200" } });
+    fireEvent.change(within(modal).getByLabelText("GST for GENERIC CABLE"), { target: { value: "0" } });
+    fireEvent.change(within(modal).getByLabelText(/Lead Time \(Days\)/i), { target: { value: "7" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
+    });
+    const quoteCall = (global.fetch as jest.Mock).mock.calls.find(([url, opts]) =>
+      /\/api\/rfqs\/[^/]+\/quotes$/.test(url) && opts?.method === "POST",
+    );
+    expect(quoteCall).toBeDefined();
+    const payload = JSON.parse(quoteCall![1].body);
+    expect(payload.lineItemQuotes[0]).not.toHaveProperty("technicalSpecs");
+    expect(payload.lineItemQuotes[0]).not.toHaveProperty("make");
   });
 });

@@ -1111,8 +1111,14 @@ describe('deep-linked opportunity', () => {
 describe('quote submission', () => {
   const quoteAccepted: FetchHandler = () => ({ body: { success: true, data: {} } });
   const pdf = (name = 'spec.pdf', content = 'abc'): File => new File([content], name, { type: 'application/pdf' });
-  const fillPrice = (value: string): boolean =>
-    fireEvent.change(screen.getByLabelText('Rate for Centrifugal Pump'), { target: { value } });
+  const fillPrice = (value: string): boolean => {
+    const res = fireEvent.change(screen.getByLabelText('Rate for Centrifugal Pump'), { target: { value } });
+    if (Number(value) > 0) {
+      const gst = screen.queryByLabelText('GST for Centrifugal Pump') as HTMLInputElement | null;
+      if (gst && !gst.value) fireEvent.change(gst, { target: { value: '0' } });
+    }
+    return res;
+  };
   const fillBlanketPrice = (value: string): boolean =>
     fireEvent.change(screen.getByPlaceholderText('e.g. 25000'), { target: { value } });
   // Lead time is a required quote term, so every bid that is submitted states one.
@@ -1428,6 +1434,7 @@ describe('quote submission', () => {
       ]);
 
       fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '100' } });
+      fireEvent.change(screen.getByLabelText('GST for Pump'), { target: { value: '0' } });
       fireEvent.click(submitQuotationButton());
 
       expect(
@@ -1445,7 +1452,9 @@ describe('quote submission', () => {
       ]);
 
       fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '100' } });
+      fireEvent.change(screen.getByLabelText('GST for Pump'), { target: { value: '0' } });
       fireEvent.change(screen.getByLabelText('Rate for Valve'), { target: { value: '50' } });
+      fireEvent.change(screen.getByLabelText('GST for Valve'), { target: { value: '0' } });
       fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
       fireEvent.change(screen.getByLabelText('Lead time for Pump'), { target: { value: '10' } });
       // Leave Valve lead time blank
@@ -1467,7 +1476,9 @@ describe('quote submission', () => {
       ]);
 
       fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '100' } });
+      fireEvent.change(screen.getByLabelText('GST for Pump'), { target: { value: '0' } });
       fireEvent.change(screen.getByLabelText('Rate for Valve'), { target: { value: '50' } });
+      fireEvent.change(screen.getByLabelText('GST for Valve'), { target: { value: '0' } });
       fireEvent.click(submitQuotationButton());
 
       expect((await screen.findAllByText(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage)).length).toBeGreaterThanOrEqual(1);
@@ -1487,7 +1498,9 @@ describe('quote submission', () => {
       ]);
 
       fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '100' } });
+      fireEvent.change(screen.getByLabelText('GST for Pump'), { target: { value: '0' } });
       fireEvent.change(screen.getByLabelText('Rate for Valve'), { target: { value: '50' } });
+      fireEvent.change(screen.getByLabelText('GST for Valve'), { target: { value: '0' } });
       fillLeadTime();
       fireEvent.click(submitQuotationButton());
 
@@ -1503,7 +1516,9 @@ describe('quote submission', () => {
       ]);
 
       fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '10' } });
+      fireEvent.change(screen.getByLabelText('GST for Pump'), { target: { value: '0' } });
       fireEvent.change(screen.getByLabelText('Rate for Valve'), { target: { value: '20' } });
+      fireEvent.change(screen.getByLabelText('GST for Valve'), { target: { value: '0' } });
       fillLeadTime();
       fireEvent.click(submitQuotationButton());
 

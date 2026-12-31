@@ -62,6 +62,10 @@ export interface LineItemBid {
   quantity: number;
   /** Unit of measure (e.g. "Nos", "Kg", "Rft") — the RFQ's own extracted unit, shown next to Qty in a bid comparison. */
   unit?: string;
+  /** Read-only RFQ line-item specification text reused from ExtractedEntity.technicalSpecs (never sent in quote payload). */
+  technicalSpecs?: string;
+  /** Read-only RFQ line-item make/brand metadata when supplied separately (never sent in quote payload). */
+  make?: string;
   unitPrice: number;
   leadTimeDays: number;
   uploadedDocument?: string;
@@ -4385,6 +4389,7 @@ export interface BidComparisonVendorRank {
   quotedLineItemCount?: number;
   totalLineItemCount?: number;
   warningLabel?: string | null;
+  hasMissingGst?: boolean;
 }
 
 /** Resolved rate & amount for one RFQ line item and one vendor quote. */

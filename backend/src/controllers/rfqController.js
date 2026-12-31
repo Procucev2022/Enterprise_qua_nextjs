@@ -3617,6 +3617,15 @@ async function addQuote(req, res, next) {
         if (gstParsed.status === 'invalid') {
           return res.status(400).json({ success: false, error: gstParsed.error });
         }
+        // Portal quoted rows require an explicit GST % (0 to 99.99); email rate-only replies remain exempt.
+        const isPortalSubmission = req.body?.submissionChannel !== 'email';
+        if (isPortalSubmission && gstParsed.status !== 'value') {
+          const itemLabel = li.itemName || matchedCanonical?.itemName || matchedCanonical?.description || 'line item';
+          return res.status(400).json({
+            success: false,
+            error: `GST required (0–99.99) for "${itemLabel}".`,
+          });
+        }
         const leadParsed = parseOptionalNonNegativeToken(li.leadTimeDays ?? li.leadTime, 'Lead Time (Days)');
         if (leadParsed.status === 'invalid') {
           return res.status(400).json({ success: false, error: leadParsed.error });

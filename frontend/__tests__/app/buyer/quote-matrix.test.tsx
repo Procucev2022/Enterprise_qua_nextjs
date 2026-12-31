@@ -78,6 +78,7 @@ describe('QuoteMatrix Component Tests', () => {
           vendorName: 'Apex Supplies Ltd.',
           vendorCategory: 'Procucev - AI Rec',
           unitPrice: 12500,
+          gstPercent: 0,
           totalPrice: 75000,
           leadTimeDays: 14,
           aiMatchScore: 98,
@@ -94,6 +95,7 @@ describe('QuoteMatrix Component Tests', () => {
           vendorName: 'Kiran Valve Industries',
           vendorCategory: 'Client List',
           unitPrice: 13200,
+          gstPercent: 0,
           totalPrice: 79200,
           leadTimeDays: 21,
           aiMatchScore: 88,
@@ -1161,6 +1163,7 @@ describe('QuoteMatrix Component Tests', () => {
             vendorName: 'Apex Supplies Ltd.',
             vendorCategory: 'Procucev - AI Rec',
             unitPrice: 12500,
+            gstPercent: 0,
             totalPrice: 75000,
             leadTimeDays: 14,
             aiMatchScore: 94,
@@ -1179,6 +1182,7 @@ describe('QuoteMatrix Component Tests', () => {
             vendorName: 'Global Valves Ltd.',
             vendorCategory: 'Client List',
             unitPrice: 13000,
+            gstPercent: 0,
             totalPrice: 78000,
             leadTimeDays: 10,
             aiMatchScore: 89,
@@ -1197,6 +1201,7 @@ describe('QuoteMatrix Component Tests', () => {
             vendorName: 'Precision Engineering',
             vendorCategory: 'Procucev Network',
             unitPrice: 14000,
+            gstPercent: 0,
             totalPrice: 84000,
             leadTimeDays: 20,
             aiMatchScore: 85,
@@ -1865,9 +1870,9 @@ describe('QuoteMatrix Component Tests', () => {
         expect(item2Cells[7].textContent).not.toContain('₹');
         expect(item2Cells[13].textContent?.trim()).toBe('12.5%');
 
-        // Row 3 (item 3): Alpha unquoted GST (mixed per-line quote) -> 'NA', Beta unquoted item -> 'NA'
+        // Row 3 (item 3): quoted Alpha with omitted GST -> 'NM' (Not Mentioned); unquoted Beta item -> 'NA'
         const item3Cells = within(rows[4]).getAllByRole('cell');
-        expect(item3Cells[7].textContent?.trim()).toBe('NA');
+        expect(item3Cells[7].textContent?.trim()).toBe('NM');
         expect(item3Cells[13].textContent?.trim()).toBe('NA');
 
         // All 9 bottom summary/commercial rows span all 6 sub-columns per vendor
@@ -2159,8 +2164,9 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.getAllByText('Final Total Amount (USD, $)')).toHaveLength(2);
       // Budget & totals formatted in USD
       expect(screen.getByText('$50,000')).toBeInTheDocument();
-      // First-submission vendor shows NA in Final Unit Price, Final Total Amount, and omitted Discount/GST (6 cells total across both vendors)
-      expect(screen.getAllByText('NA')).toHaveLength(6);
+      // First-submission vendor shows NA in Final Unit Price, Final Total Amount, and omitted Discount (4 NA cells) + NM for omitted GST on quoted rows (2 NM badges)
+      expect(screen.getAllByText('NA')).toHaveLength(4);
+      expect(screen.getAllByTestId('gst-not-mentioned-badge')).toHaveLength(2);
       // Resubmitted vendor displays both initial and final values
       expect(screen.getByText('950')).toBeInTheDocument();
       expect(screen.getByText('800')).toBeInTheDocument();

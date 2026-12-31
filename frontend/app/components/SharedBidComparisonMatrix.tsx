@@ -66,7 +66,12 @@ import {
   UNQUOTED_DISPLAY_TOKEN,
   partitionAndRankQuotes,
 } from '@/lib/bidComparisonExport';
-import { LOWEST_ITEM_RATE_LABEL } from '@/lib/partialQuoteHelper';
+import {
+  LOWEST_ITEM_RATE_LABEL,
+  NOT_MENTIONED_LABEL,
+  NOT_MENTIONED_TOKEN,
+} from '@/lib/partialQuoteHelper';
+import FloatingCellPopover from '@/app/components/FloatingCellPopover';
 
 const QM = UI_STRINGS.screens.quoteMatrix;
 const EMPTY_CELL = UI_STRINGS.dataLoad.emptyCell;
@@ -716,7 +721,8 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => {
                     const rankInfo = vendorRankMap.get(quote.vendorId || `idx-${qIdx}`);
                     const isPartial = Boolean(rankInfo?.isPartialQuote);
-                    const isL1 = !isPartial && (rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice));
+                    const isGstPending = !isPartial && Boolean(rankInfo?.hasMissingGst);
+                    const isL1 = !isPartial && !isGstPending && (rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice));
                     const badgeText = isPartial
                       ? NOT_RANKED_LABEL
                       : rankInfo
@@ -902,7 +908,8 @@ export default function SharedBidComparisonMatrix({
                         const quoteItem = quotes[qIdx];
                         const rankInfo = vendorRankMap.get(quoteItem.vendorId || `idx-${qIdx}`);
                         const isPartialCol = Boolean(rankInfo?.isPartialQuote);
-                        const isL1Col = !isPartialCol && (rankInfo ? rankInfo.rank === 1 : Boolean(quoteItem.isBestPrice));
+                        const isGstPendingCol = !isPartialCol && Boolean(rankInfo?.hasMissingGst);
+                        const isL1Col = !isPartialCol && !isGstPendingCol && (rankInfo ? rankInfo.rank === 1 : Boolean(quoteItem.isBestPrice));
                         const isLowestCell =
                           lowestRate !== null && typeof pricing.rate === 'number' && pricing.rate === lowestRate;
                         const resubmitted = hasQuoteResubmitted(quoteItem);
@@ -977,7 +984,20 @@ export default function SharedBidComparisonMatrix({
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
                             >
-                              {hasInitialRate ? formatGstPercentLabel(gstPercent, UNQUOTED_DISPLAY_TOKEN) : missingToken}
+                              {!hasInitialRate ? (
+                                missingToken
+                              ) : gstPercent === null || gstPercent === undefined ? (
+                                <FloatingCellPopover fullText={NOT_MENTIONED_LABEL} ariaLabel="GST Not Mentioned">
+                                  <span
+                                    data-testid="gst-not-mentioned-badge"
+                                    className="inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800"
+                                  >
+                                    {NOT_MENTIONED_TOKEN}
+                                  </span>
+                                </FloatingCellPopover>
+                              ) : (
+                                formatGstPercentLabel(gstPercent, UNQUOTED_DISPLAY_TOKEN)
+                              )}
                             </td>
                             {showItemWiseWarrantyLeadTime && (
                               <>
@@ -1108,7 +1128,8 @@ export default function SharedBidComparisonMatrix({
                     const summary = quoteSummaries[qIdx];
                     const rankInfo = vendorRankMap.get(quote.vendorId || `idx-${qIdx}`);
                     const isPartialCol = Boolean(rankInfo?.isPartialQuote);
-                    const isL1Col = !isPartialCol && (rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice));
+                    const isGstPendingCol = !isPartialCol && Boolean(rankInfo?.hasMissingGst);
+                    const isL1Col = !isPartialCol && !isGstPendingCol && (rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice));
                     return (
                       <td
                         key={quote.vendorId || qIdx}
@@ -1126,6 +1147,11 @@ export default function SharedBidComparisonMatrix({
                           {isPartialCol && rankInfo && (
                             <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
                               Partial Total ({rankInfo.quotedLineItemCount}/{rankInfo.totalLineItemCount} items)
+                            </span>
+                          )}
+                          {rankInfo?.hasMissingGst && (
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              Excl. GST (NM)
                             </span>
                           )}
                         </div>

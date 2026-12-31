@@ -48,6 +48,7 @@ describe('partialQuoteHelper (frontend)', () => {
       itemName: item.itemName,
       quantity: item.quantity,
       unitPrice: total / 8 / item.quantity,
+      gstPercent: 0,
       totalPrice: total / 8,
       isQuoted: true,
     })),
