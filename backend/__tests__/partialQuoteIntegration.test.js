@@ -254,7 +254,10 @@ describe('partial quote integration (backend services)', () => {
       ],
     });
     storeService.updateRFQ(rfq.id, {
-      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+      assignedVendors: [
+        { id: vendor.id, email: vendorEmail, name: vendor.name },
+        { id: 'v-other-edge', email: 'other-edge@example.com', name: 'Other Edge Vendor' },
+      ],
     });
     const reqBase = { params: { id: rfq.id }, user: { role: 'vendor', email: vendorEmail } };
 
@@ -554,7 +557,10 @@ describe('partial quote integration (backend services)', () => {
       ],
     });
     storeService.updateRFQ(rfq.id, {
-      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+      assignedVendors: [
+        { id: vendor.id, email: vendorEmail, name: vendor.name },
+        { id: 'v-other-edge', email: 'other-edge@example.com', name: 'Other Edge Vendor' },
+      ],
     });
 
     const extractSpy = jest.spyOn(geminiService, 'extractQuotationFromEmail');
@@ -629,7 +635,10 @@ describe('partial quote integration (backend services)', () => {
       ],
     });
     storeService.updateRFQ(rfq.id, {
-      assignedVendors: [{ id: vendor.id, email: vendorEmail, name: vendor.name }],
+      assignedVendors: [
+        { id: vendor.id, email: vendorEmail, name: vendor.name },
+        { id: 'v-other-edge', email: 'other-edge@example.com', name: 'Other Edge Vendor' },
+      ],
     });
     const user = { id: `u-${Date.now()}`, email: vendorEmail, role: 'vendor', vendorId: vendor.id, companyName: vendor.name };
     const makeRes = () => {
@@ -732,5 +741,79 @@ describe('partial quote integration (backend services)', () => {
       jest.fn()
     );
     expect(resEmailNoGst.status).not.toHaveBeenCalledWith(400);
+
+    // Covers null line entry, unitRate alias, isQuoted:false, missing itemName fallback,
+    // non-positive quantity fallback, valid leadTime/warranty, and unmatched lineItemId
+    const resNoLabelGst = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 500,
+          lineItemQuotes: [
+            null,
+            { itemName: 'Phantom Unmatched', quantity: 0, unitRate: 500 },
+          ],
+        },
+      },
+      resNoLabelGst,
+      jest.fn()
+    );
+    expect(resNoLabelGst.status).toHaveBeenCalledWith(400);
+
+    const resUnmatchedNoName = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 500,
+          lineItemQuotes: [
+            { quantity: 0, unitRate: 500 },
+          ],
+        },
+      },
+      resUnmatchedNoName,
+      jest.fn()
+    );
+    expect(resUnmatchedNoName.status).toHaveBeenCalledWith(400);
+    expect(resUnmatchedNoName.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.stringContaining('"line item"') })
+    );
+
+    const resLeadWarranty = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 500,
+          lineItemQuotes: [
+            null,
+            { lineItemId: 'ge-1', isQuoted: false, unitPrice: 999 },
+            { quantity: 0, unitRate: 500, discountPercent: 5, gstPercent: 18, leadTime: 10, warranty: 2 },
+          ],
+        },
+      },
+      resLeadWarranty,
+      jest.fn()
+    );
+    expect(resLeadWarranty.status).not.toHaveBeenCalledWith(400);
+
+    const resAllUnquoted = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 0,
+          lineItemQuotes: [{ lineItemId: 'ge-1', isQuoted: false, unitPrice: 100 }],
+        },
+      },
+      resAllUnquoted,
+      jest.fn()
+    );
+    expect(resAllUnquoted.status).toHaveBeenCalledWith(400);
   });
 });
