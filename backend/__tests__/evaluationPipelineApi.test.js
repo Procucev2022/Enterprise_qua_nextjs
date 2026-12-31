@@ -880,7 +880,7 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce([]);
     jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([
       { id: 'ev_o1', email: 'orphan@test.com', overallScore: 15, createdAt: '2026-12-20T10:00:00Z' },
-      { id: 'ev_o2', email: 'orphan@test.com', overallScore: 55, updatedAt: '2026-12-22T10:00:00Z' },
+      { id: 'ev_o2', email: 'orphan@test.com', overallScore: 55, createdAt: '2026-12-22T10:00:00Z' },
       { id: 'ev_o3', vendorName: 'Name Only Vendor', overallScore: 30 },
       { id: 'ev_o4', vendorName: 'Name Only Vendor', overallScore: 40 },
     ]);

@@ -23,6 +23,7 @@ const {
   GEMINI_INLINE_MIME_TYPES,
   DEFAULT_CURRENCY,
   SUPPORTED_CURRENCY_MAP,
+  SPECIFICATION_CONFIG,
   normalizeCurrencyCode,
 } = require('../config/constants');
 const { sanitizeTextForModel } = require('./documentTextSanitizer');
@@ -44,6 +45,7 @@ const {
   parseValidQuantity,
 } = require('./unitNormalization');
 const spreadsheetExtractionService = require('./spreadsheetExtractionService');
+const specificationService = require('./specificationService');
 const pdfBatchService = require('./pdfBatchService');
 const {
   parseSpreadsheetDate,
@@ -88,6 +90,14 @@ const VALID_LINE_ITEM_RULES_STRICT = `- VALID LINE ITEM RULES: Only extract item
 const VALID_LINE_ITEM_RULES_EMAIL = `- VALID LINE ITEM RULES: Extract EVERY procurement line item that has an explicit product description, even if quantity, unit of measure (UOM), or specification is missing.
 - If a line item in the email lacks a quantity, still extract the item and set quantity to null (DO NOT skip the item and DO NOT default the quantity to 1).`;
 
+/** Reminder sent with spreadsheet rows, PDFs and images. */
+const TABLE_ROW_RULES = `TABLE ROW RULES (apply to every row of every table, including the last):
+- "itemDescription" is the text of the row's description or item name column. A part number, item code or catalogue number column is NEVER the itemDescription; write it in "specification".
+- Keep every word and number of the row's description. Whatever you leave out of "itemDescription" MUST appear in "specification".
+- Every other column that describes the item or its supply, including a second or further quantity column (e.g. "QTY 2"), goes in "specification" as "Column: value".
+- NEVER write in "specification": a price, rate, amount or tax; a supplier or vendor name; a requester or approver, cost centre, GL code or department.
+- Read every row the same way as the first row of the table.`;
+
 const EXTRACTION_PROMPT = `You are an enterprise RFQ extraction engine. Extract ONLY procurement line items that are explicitly present in the supplied document.
 
 ACCURACY IS MORE IMPORTANT THAN COMPLETENESS. DO NOT GUESS.
@@ -117,12 +127,21 @@ DESCRIPTION vs SPECIFICATION
 - Splitting only moves text that is already written in the document. Never add a specification that is not stated, and never drop a token: every word of the original description must appear in one field or the other.
 - Example: "Industrial Ball Valve, 2 inch, SS316, Class 150, threaded" becomes itemDescription "Industrial Ball Valve 2 inch" and specification "SS316, Class 150, threaded", because the bore identifies the valve while the material and class qualify it.
 
+SPECIFICATION COMPLETENESS (MANDATORY)
+Vendors quote from "specification", so it must hold every detail the document states about the item itself and how to supply it, beyond its quantity and unit. Omit none of them.
+- This rule only adds to "specification". It does not change "itemDescription": never shorten an item name or move words out of it in order to fill "specification".
+- Include, whenever stated: part number, MPN, item or material code, catalogue or drawing number; manufacturer, make or brand; model or series; every technical attribute (size, dimensions, rating, material, grade, standard, colour, gender, positions or ways, wire gauge, cross-section, plating, finish, protection class and so on); additional or alternate quantities (e.g. "QTY 2"), minimum order quantity, required lead time, packaging, certifications, warranty, remarks and notes; and every other column or field that describes the item or its supply.
+- Write labelled values as "Label: value" using the document's own label, and separate entries with "${SPECIFICATION_CONFIG.SEPARATOR}". Example: "Mfg Part ID: AT06-4S | Manufacturer: AMPHENOL | 4 Way Female, 14-20 AWG, Gray | QTY 2: 500".
+- Include the part number and make even when they also appear in "itemDescription" or in the brand position.
+- Vendors see the specification. NEVER include in it: prices, rates, amounts, budgets or taxes; the names of current, past or quoting suppliers; or the buyer's internal data (requester or approver, email, phone, department, cost centre, GL or WBS codes).
+- Never add anything the document does not state.
+
 MONETARY VALUES
 - Report money as a plain number with no currency symbol, thousands separator or words. "Rs. 1,45,000/-" becomes 145000.
 - DO NOT calculate, estimate or infer a price that is not printed in the document. Omit unstated prices entirely; never invent or calculate them.
 - "estimatedBudget" is only for a stated overall value such as a grand total, total amount, estimated value or budget ceiling. If the document only prices individual lines, omit "estimatedBudget".
 - NEVER extract footer, summary, tax, commercial, or heading rows (e.g. "TOTAL AMOUNT (EXCLUDING GST)", "Grand Total", "Sub-Total", "CGST/SGST/IGST", "Freight Charges", "Discount", "Round Off", "Amount in words", "Terms & Conditions", or bare section headings with no quantity/unit) as line items in "items".
-- For tabular spreadsheets: treat serial/index columns (e.g. "NOS", "S.No", "Sr.No", "1.01", "2.03") as row numbers, NOT quantities. When a sheet has both a short "ITEM" column and a "Description" (or misspelled "Discription") column, keep the short name in "itemDescription" and put the full technical paragraph in "specification". Preserve any "MAKE"/"Brand" value in "brand" and/or "specification". For dependent sub-rows starting with "(" or "Same as above", inherit the parent item name and put the detail in "specification". Ignore lines marked "[CONTEXT ONLY - DO NOT RE-EXTRACT PREVIOUS ITEM]".
+- For tabular spreadsheets: treat serial/index columns (e.g. "NOS", "S.No", "Sr.No", "1.01", "2.03") as row numbers, NOT quantities. A part number, item code or catalogue number column is never the item name: take "itemDescription" from the description or item name column and put the code in "specification". Read every row of a table the same way as its first row. When a sheet has both a short "ITEM" column and a "Description" (or misspelled "Discription") column, keep the short name in "itemDescription" and put the full technical paragraph in "specification". Preserve any "MAKE"/"Brand" value in "brand" and/or "specification". For dependent sub-rows starting with "(" or "Same as above", inherit the parent item name and put the detail in "specification". Ignore lines marked "[CONTEXT ONLY - DO NOT RE-EXTRACT PREVIOUS ITEM]".
 
 OUTPUT JSON SPECIFICATION:
 Return a SINGLE JSON object with this shape and no surrounding prose or markdown:
@@ -157,11 +176,12 @@ RFQ-LEVEL COMMERCIAL & REMARKS SEPARATION (STRICT)
 CRITICAL COMPACT ROW ARRAY SPECIFICATION (MANDATORY FOR SPEED & COMPLETE RECALL):
 - Each item in "items" MUST be a compact JSON array of values (NOT a verbose object with repeated null keys):
   ["itemDescription", quantity, "unit", "specification", unitPrice, totalPrice, "minorCategory"]
+- Every item array has its values in exactly these positions, with null for an unstated one. Never add an extra element.
 - Field positions in each item array:
   1. itemDescription (String, REQUIRED): Product or material name including size, dimension, bore or model token.
   2. quantity (Number or null): Stated purchase quantity as a plain number. Never guess or default to 1. Return null if unstated.
   3. unit (String or null): Unit of measure (e.g. "Nos", "Mtr", "Set", "Kg", "Units") if stated.
-  4. specification (String or null): Technical specifications, material grade, standard, rating or details if stated.
+  4. specification (String or null): Every detail stated for the item, as described under SPECIFICATION COMPLETENESS. Null only when the document states nothing beyond the name, quantity and unit.
   5. unitPrice (Number or null): Stated unit price as a plain number if stated.
   6. totalPrice (Number or null): Stated line total price as a plain number if stated.
   7. minorCategory (String, MANDATORY): Choose the single best-fitting minor category for this line item copied exactly from the Minor categories in the CATEGORY LIST.
@@ -512,6 +532,28 @@ function normalizeOtherInformation(value) {
   }
   const single = normalizeOptionalText(value);
   return single ? [single] : null;
+/** A written calendar date, matched strictly because `new Date()` also accepts text like "Grade 8". */
+const COMPACT_ROW_DATE_PATTERN =
+  /^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}[\s-][a-z]{3,9}[\s-]\d{2,4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{5})$/i;
+
+/**
+ * Read the optional trailing slots of a compact item row. The prompt asks for
+ * [minorCategory, brand, targetDate, deliveryLocation]; a row that leads with the
+ * brand is also accepted when a category or a date follows it.
+ */
+function readTrailingSlots([first, second, third, fourth]) {
+  const isCategory = (value) => Boolean(value && (taxonomyPairForMinor(value) || canonicalMajor(value)));
+  const isDate = (value) => COMPACT_ROW_DATE_PATTERN.test(value);
+  const leadsWithOther = Boolean(first) && !isCategory(first);
+
+  if (leadsWithOther && isCategory(second)) return { rawBrand: first, rawCat: second, rawDate: third, rawLoc: fourth };
+  if (leadsWithOther && isDate(second)) return { rawBrand: first, rawCat: '', rawDate: second, rawLoc: third };
+
+  // An unrecognised value in the category slot is a wrong category, never a brand.
+  const rawCat = isCategory(first) ? first : '';
+  if (second && !isDate(second)) return { rawCat, rawBrand: second, rawDate: third, rawLoc: fourth };
+  if (!second && isDate(third)) return { rawCat, rawBrand: '', rawDate: third, rawLoc: fourth };
+  return { rawCat, rawBrand: '', rawDate: second, rawLoc: third || fourth };
 }
 
 /**
@@ -534,32 +576,9 @@ function toRawLineItems(parsed) {
         const itemName = typeof rawDesc === 'string' ? rawDesc.trim() : (rawDesc !== null && rawDesc !== undefined ? String(rawDesc).trim() : '');
         if (!itemName || isNonItemSummaryRow(itemName)) return null;
 
-        let rawBrand = '';
-        let rawCat = '';
-        let rawDate = '';
-        let rawLoc = '';
-
-        if (p6 !== undefined && p6 !== null) {
-          const str6 = String(p6).trim();
-          if (taxonomyPairForMinor(str6) || canonicalMajor(str6)) {
-            rawCat = str6;
-            if (p7) rawDate = String(p7).trim();
-            if (p8) rawLoc = String(p8).trim();
-          } else {
-            rawBrand = str6;
-            if (p7 !== undefined && p7 !== null) {
-              const str7 = String(p7).trim();
-              if (taxonomyPairForMinor(str7) || canonicalMajor(str7)) {
-                rawCat = str7;
-                if (p8) rawDate = String(p8).trim();
-                if (p9) rawLoc = String(p9).trim();
-              } else {
-                rawDate = str7;
-                if (p8) rawLoc = String(p8).trim();
-              }
-            }
-          }
-        }
+        const { rawCat, rawBrand, rawDate, rawLoc } = readTrailingSlots(
+          [p6, p7, p8, p9].map((slot) => (slot ? String(slot).trim() : ''))
+        );
 
         let qty = typeof rawQty === 'number' && Number.isFinite(rawQty) ? (rawQty > 0 ? rawQty : null) : parseValidQuantity(rawQty);
         let unit = typeof rawUnit === 'string' ? rawUnit.trim() : (rawUnit !== null && rawUnit !== undefined ? String(rawUnit).trim() : '');
@@ -593,7 +612,7 @@ function toRawLineItems(parsed) {
           itemName,
           quantity: qty,
           unit,
-          technicalSpecs: typeof rawSpec === 'string' ? rawSpec.trim() : '',
+          technicalSpecs: specificationService.toSpecificationText(rawSpec),
           category: rawCat,
           targetDate: typeof rawDate === 'string' && rawDate.trim() ? rawDate.trim() : docDate,
           unitPrice: normalizeAmount(rawUnitPrice),
@@ -676,7 +695,7 @@ function toRawLineItems(parsed) {
         itemName,
         quantity: qty,
         unit,
-        technicalSpecs: typeof rawObjSpec === 'string' ? rawObjSpec.trim() : '',
+        technicalSpecs: specificationService.toSpecificationText(rawObjSpec),
         category: typeof item?.category === 'string' ? item.category.trim() : (typeof rawObjMinor === 'string' ? rawObjMinor.trim() : ''),
         targetDate: typeof rawObjDate === 'string' && rawObjDate.trim() ? rawObjDate.trim() : docDate,
         unitPrice: normalizeAmount(item?.up ?? item?.unitPrice ?? item?.rate ?? item?.price),
@@ -809,7 +828,7 @@ function inferMinorCategoryFromLineItems(lineItems = [], resolvedMajor = null) {
  * taxonomy) and compact row-array JSON mode (avoiding constrained-decoding
  * early-termination collapse on multi-page PDFs while cutting output tokens ~3x).
  */
-function buildRequestBody({ documentText, inlineData, mimeType, fileName, additionalInlineParts = [], pageRangeLabel = '', allowMissingQuantity = false }) {
+function buildRequestBody({ documentText, inlineData, mimeType, fileName, additionalInlineParts = [], pageRangeLabel = '', allowMissingQuantity = false, isSpreadsheet = false }) {
   const promptTemplate = allowMissingQuantity
     ? EXTRACTION_PROMPT.replace(VALID_LINE_ITEM_RULES_STRICT, VALID_LINE_ITEM_RULES_EMAIL)
     : EXTRACTION_PROMPT;
@@ -827,6 +846,10 @@ function buildRequestBody({ documentText, inlineData, mimeType, fileName, additi
     parts.push({
       text: 'Extract EVERY SINGLE procurement line item across ALL pages and sections of the supplied document. Do NOT stop after page 1, do NOT truncate, and do NOT summarize.',
     });
+  }
+  // Stated next to the rows: the same rules in the long system prompt alone are often missed.
+  if (isSpreadsheet || inlineData) {
+    parts.push({ text: TABLE_ROW_RULES });
   }
   if (documentText) {
     parts.push({ text: `DOCUMENT TEXT:\n${documentText}` });
@@ -1531,8 +1554,7 @@ async function callModel(
  */
 /**
  * Resolve taxonomy categories and assemble the canonical SUCCESS extraction result.
- * Shared across deterministic spreadsheet, AI schema-mapped spreadsheet, chunked text,
- * and standard multimodal Gemini extraction paths.
+ * Shared across the spreadsheet, chunked text, PDF batch and single-request Gemini paths.
  */
 function resolveExplicitCurrency(value) {
   if (typeof value !== 'string') return null;
@@ -1596,7 +1618,7 @@ function finalizeExtractionResponse(parsed, lineItems, meta) {
   const docDate =
     typeof safeParsed.deliveryDate === 'string' && safeParsed.deliveryDate.trim()
       ? parseSpreadsheetDate(safeParsed.deliveryDate.trim())
-      : lineItems.find((it) => it && it.targetDate)?.targetDate || meta.fallbackDeliveryDate || null;
+      : lineItems.find((it) => it && it.targetDate)?.targetDate || null;
 
   const docLocation = typeof safeParsed.deliveryLocation === 'string' && safeParsed.deliveryLocation.trim() ? safeParsed.deliveryLocation.trim() : null;
   const docCity = typeof safeParsed.deliveryCity === 'string' && safeParsed.deliveryCity.trim() ? safeParsed.deliveryCity.trim() : null;
@@ -1610,6 +1632,8 @@ function finalizeExtractionResponse(parsed, lineItems, meta) {
     if (!it.deliveryCity && docCity) it.deliveryCity = docCity;
     if (!it.deliveryState && docState) it.deliveryState = docState;
     if (!it.deliveryPincode && docPincode) it.deliveryPincode = docPincode;
+    // The buyer form has no brand field, so a make returned on its own would be lost.
+    it.technicalSpecs = specificationService.finalizeSpecification(it.technicalSpecs, it.brand);
   });
 
   return {
@@ -1642,10 +1666,13 @@ function finalizeExtractionResponse(parsed, lineItems, meta) {
   };
 }
 
-/** Merge deterministic spreadsheet cover metadata with lightweight Gemini metadata output. */
-function mergeSpreadsheetMetadata(detMeta, aiMeta) {
-  const ai = aiMeta || {};
-  const str = (val, fallback) => (typeof val === 'string' && val.trim() ? val.trim() : fallback || null);
+/** A batched extraction with a failed part is reported as a failure, never returned as a shorter list. */
+function incompleteBatchResult(base, { fileName, failures, failedCount, batchCount, extractionMethod, startedAt }) {
+  logger.warn(
+    `[GEMINI] ${failedCount} of ${batchCount} batches failed for "${fileName || 'document'}"; rejecting the partial result`,
+    { fileName, failedCount, batchCount, extractionMethod, failures },
+    'GEMINI'
+  );
   return {
     documentTitle: str(ai.documentTitle, detMeta.documentTitle),
     category: ai.category || null,
@@ -1663,45 +1690,44 @@ function mergeSpreadsheetMetadata(detMeta, aiMeta) {
     remarks: normalizeOptionalText(ai.remarks) ?? normalizeOptionalText(detMeta.remarks),
     otherInformation: normalizeOtherInformation(ai.otherInformation) ?? normalizeOtherInformation(detMeta.otherInformation),
     requirementImageNames: [],
+    ...base,
+    status: resolveExtractionFailureStatus(failures),
+    extractionMethod,
+    durationMs: Date.now() - startedAt,
+    error: [`Gemini could not read ${failedCount} of ${batchCount} parts of the document`, ...failures].join(' | '),
   };
 }
 
-/** Resolve spreadsheet extraction mode dynamically so CF Worker bindings and env overrides take effect cleanly. */
-function resolveSpreadsheetExtractionMode() {
-  const raw =
-    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.SPREADSHEET_EXTRACTION_MODE) ||
-    (typeof process !== 'undefined' && process.env && process.env.SPREADSHEET_EXTRACTION_MODE) ||
-    SPREADSHEET_EXTRACTION_CONFIG.EXTRACTION_MODE ||
-    'full_ai';
-  const mode = String(raw).trim().toLowerCase();
-  return mode === 'full_ai' || mode === 'deterministic' || mode === 'hybrid' ? mode : 'full_ai';
+/** True when a sheet or table with enough rows came back with under half of them. */
+function isTruncated(expected, returned) {
+  const { MIN_ROWS_FOR_COMPLETENESS_CHECK, MIN_COMPLETENESS_RATIO } = SPREADSHEET_EXTRACTION_CONFIG;
+  return expected >= MIN_ROWS_FOR_COMPLETENESS_CHECK && returned < Math.ceil(expected * MIN_COMPLETENESS_RATIO);
 }
 
-/** Resolve maximum total rows allowed for Full AI spreadsheet extraction in hybrid mode. */
-function resolveSpreadsheetFullAiMaxRows() {
-  const raw =
-    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.SPREADSHEET_FULL_AI_MAX_ROWS) ||
-    (typeof process !== 'undefined' && process.env && process.env.SPREADSHEET_FULL_AI_MAX_ROWS) ||
-    SPREADSHEET_EXTRACTION_CONFIG.FULL_AI_MAX_ROWS;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 200;
+/** The failure reported for an answer that visibly left rows out. */
+function truncatedResult(base, { fileName, returned, expected, part, model, extractionMethod, startedAt }) {
+  const error = `Gemini returned only ${returned} of about ${expected} rows${part ? ` in ${part}` : ''}`;
+  logger.warn(`[GEMINI] ${error}; rejecting the partial result`, { fileName, returned, expected }, 'GEMINI');
+  return { ...base, status: EXTRACTION_STATUS.AI_FAILED, model, extractionMethod, durationMs: Date.now() - startedAt, error };
 }
 
 /**
- * Full AI spreadsheet extraction using header-repeating chunks so continuation
- * chunks never lose column alignment or parent item context.
+ * Spreadsheet and digital PDF table extraction: Gemini reads every row, in header-repeating
+ * chunks so continuation chunks never lose column alignment or parent item context.
+ * Returns null when there are no data rows to send.
  */
-async function runFullAiSpreadsheetExtraction({
+async function runSpreadsheetExtraction({
   det,
+  base,
   fileName,
   startedAt,
   deadline,
-  extractionTier = 'extraction',
-  perModelTimeoutMs = null,
-  allowMissingQuantity = false,
+  extractionTier,
+  allowMissingQuantity,
+  source = 'spreadsheet',
 }) {
   const chunks = spreadsheetExtractionService.splitSpreadsheetIntoChunks(
-    det.sheets,
+    spreadsheetExtractionService.redactPrivateColumns(det.sheets),
     SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS,
     SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES
   );
@@ -1719,217 +1745,61 @@ async function runFullAiSpreadsheetExtraction({
         fileName: safeFileName,
         pageRangeLabel: label,
         allowMissingQuantity,
+        isSpreadsheet: true,
       }),
     };
   });
 
-  const { succeeded } = await runExtractionBatchPool(specs, {
+  logger.info(
+    `[GEMINI] Extracting spreadsheet "${fileName || 'spreadsheet'}" in ${specs.length} batch(es)`,
+    { fileName, sheetsCount: det.sheets.length, batchCount: specs.length },
+    'GEMINI'
+  );
+
+  const { succeeded, failedCount, failures } = await runExtractionBatchPool(specs, {
     concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
     deadline,
-    label: 'Spreadsheet Full AI',
+    label: 'Spreadsheet',
     tier: extractionTier,
-    perModelTimeoutMs,
   });
-
-  const mergedItems = succeeded.flatMap((c) => c.items);
-  const mergedAiMeta = mergeBatchMetadata(succeeded);
-  if (mergedItems.length === 0) return { result: null, aiMeta: mergedAiMeta };
-
-  // Safety guard against lazy LLM truncation on medium BOQs (e.g. returning 10 items out of 100).
-  if (
-    det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD &&
-    det.items.length >= 20 &&
-    mergedItems.length < Math.ceil(det.items.length * 0.5)
-  ) {
-    logger.warn(
-      `[GEMINI] Full AI spreadsheet extraction returned ${mergedItems.length} items vs ${det.items.length} deterministic items; falling back to deterministic rows to prevent truncation`,
-      { fileName, aiItemCount: mergedItems.length, deterministicItemCount: det.items.length },
-      'GEMINI'
-    );
-    return { result: null, aiMeta: mergedAiMeta };
+  const extractionMethod = specs.length > 1 ? `gemini_${source}_chunked` : `gemini_${source}`;
+  if (failedCount > 0) {
+    return incompleteBatchResult(base, { fileName, failures, failedCount, batchCount: specs.length, extractionMethod, startedAt });
   }
 
-  const mergedMeta = mergeSpreadsheetMetadata(det.metadata, mergedAiMeta);
-  return {
-    result: finalizeExtractionResponse(mergedMeta, mergedItems, {
-      model: succeeded[0].model,
-      extractionMethod: chunks.length > 1 ? 'gemini_spreadsheet_chunked' : 'gemini_spreadsheet',
-      durationMs: Date.now() - startedAt,
-      fallbackDeliveryDate: det.metadata.deliveryDate,
-      sourceText: det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n'),
-    }),
-    aiMeta: mergedAiMeta,
-  };
-}
+  const items = succeeded.flatMap((c) => c.items);
+  const { model } = succeeded[0];
 
-/**
- * Size-tiered hybrid extraction pipeline for spreadsheets (and legacy deterministic
- * mode when `modeOverride === 'deterministic'` is supplied for digital PDF tables):
- * - hybrid (default): Full AI (header-repeating chunks) for <= FULL_AI_MAX_ROWS,
- *   Always-AI 20-row Schema-Mapper above that threshold, with deterministic fallback.
- * - full_ai: always Full AI with deterministic fallback.
- * - deterministic: regex-first deterministic + tiny metadata call (or 20-row schema map if low confidence).
- */
-async function tryHybridSpreadsheetExtraction({
-  spreadsheetData,
-  fileName,
-  startedAt,
-  deadline,
-  preParsed,
-  deterministicMethod = 'deterministic_spreadsheet',
-  schemaMappedMethod = 'ai_schema_mapped_spreadsheet',
-  metadataTier = 'fast',
-  modeOverride = null,
-}) {
-  const hasStructuredPayload = Boolean(
-    spreadsheetData && Array.isArray(spreadsheetData.sheets) && spreadsheetData.sheets.length > 0
-  );
-  const det = preParsed;
-  const effectiveMode = modeOverride || resolveSpreadsheetExtractionMode();
-  const fullAiMaxRows = resolveSpreadsheetFullAiMaxRows();
-  const totalRows = det.sheets.reduce((sum, s) => sum + (Array.isArray(s.rows) ? s.rows.length : 0), 0);
-  const isEmailTier = metadataTier === 'email';
-  const extractionTier = isEmailTier ? 'email' : 'extraction';
-  const fastTimeoutBase = isEmailTier
-    ? (GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS || 180000)
-    : (GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS || 12000);
-  const remainingBudgetMs = deadline !== null ? Math.max(1000, deadline - Date.now()) : undefined;
-  const metaTimeout = remainingBudgetMs ? Math.min(fastTimeoutBase, remainingBudgetMs) : fastTimeoutBase;
-  const catBlock = categoryPromptBlock();
-  const sampleSourceText = det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n');
-
-  const runDeterministicWithMetadata = async () => {
-    logger.info(
-      `[GEMINI] High-confidence deterministic spreadsheet extraction (${det.items.length} items, confidence=${det.confidence}); running lightweight metadata pass`,
-      { fileName, itemCount: det.items.length, confidence: det.confidence, tablesDetected: det.tablesDetected },
-      'GEMINI'
+  // A batch that came back empty, or cut to under half of its rows, has lost rows. The model
+  // is told to skip rows without a quantity, so only rows that state one are expected.
+  const shortIndex = succeeded.findIndex(({ items: batchItems }, i) => {
+    const expected = chunks[i].quantifiedRows;
+    return (
+      isTruncated(expected, batchItems.length) ||
+      (batchItems.length === 0 && expected >= SPREADSHEET_EXTRACTION_CONFIG.MIN_ROWS_FOR_EMPTY_BATCH_CHECK)
     );
-
-    const metaPrompt = spreadsheetExtractionService.buildSpreadsheetMetadataPrompt(
-      det.items,
-      det.metadata.coverLines,
+  });
+  if (shortIndex >= 0) {
+    return truncatedResult(base, {
       fileName,
-      det.sheets.map((s) => s.name),
-      ''
-    );
-
-    const aiMetaRes = await generateJson({
-      prompt: metaPrompt,
-      systemInstruction: catBlock ? `You classify procurement RFQs strictly using the CATEGORY LIST.${catBlock}` : undefined,
-      responseSchema: spreadsheetExtractionService.SPREADSHEET_METADATA_RESPONSE_SCHEMA,
-      tier: metadataTier,
-      label: 'spreadsheet-metadata',
-      budgetMs: remainingBudgetMs,
-      perModelTimeoutMs: metaTimeout,
-    });
-
-    const isAiOk = aiMetaRes.status === EXTRACTION_STATUS.SUCCESS;
-    const mergedMeta = mergeSpreadsheetMetadata(det.metadata, isAiOk ? aiMetaRes.data : null);
-
-    return finalizeExtractionResponse(mergedMeta, det.items, {
-      model: isAiOk ? aiMetaRes.model : 'deterministic-spreadsheet',
-      extractionMethod: isAiOk ? deterministicMethod : `${deterministicMethod}_fallback`,
-      durationMs: Date.now() - startedAt,
-      fallbackDeliveryDate: det.metadata.deliveryDate,
-      sourceText: sampleSourceText,
-    });
-  };
-
-  const buildDeterministicFallbackResult = (aiMeta = null) =>
-    finalizeExtractionResponse(mergeSpreadsheetMetadata(det.metadata, aiMeta), det.items, {
-      model: 'deterministic-spreadsheet',
-      extractionMethod: `${deterministicMethod}_fallback`,
-      durationMs: Date.now() - startedAt,
-      fallbackDeliveryDate: det.metadata.deliveryDate,
-      sourceText: sampleSourceText,
-    });
-
-  const runSchemaMapper = async (reason) => {
-    logger.info(
-      `[GEMINI] ${reason}; invoking 20-row AI Schema-Mapper`,
-      { fileName, sheetsCount: det.sheets.length, totalRows, confidence: det.confidence, mode: effectiveMode },
-      'GEMINI'
-    );
-
-    const schemaPrompt = spreadsheetExtractionService.buildSchemaMapPrompt(det.sheets, fileName, '');
-    const schemaRes = await generateJson({
-      prompt: schemaPrompt,
-      systemInstruction: catBlock ? `You map spreadsheet BOQ columns and classify RFQs strictly using the CATEGORY LIST.${catBlock}` : undefined,
-      responseSchema: spreadsheetExtractionService.SPREADSHEET_SCHEMA_MAP_RESPONSE_SCHEMA,
-      tier: metadataTier,
-      label: 'spreadsheet-schema-map',
-      budgetMs: remainingBudgetMs,
-      perModelTimeoutMs: metaTimeout,
-    });
-
-    if (schemaRes.status === EXTRACTION_STATUS.SUCCESS && schemaRes.data) {
-      const mergedMeta = mergeSpreadsheetMetadata(det.metadata, schemaRes.data);
-      const mappedItems = spreadsheetExtractionService.applyAiSchemaMapToSheets(
-        det.sheets,
-        schemaRes.data,
-        mergedMeta.deliveryDate || ''
-      );
-      if (mappedItems.length > 0) {
-        return finalizeExtractionResponse(mergedMeta, mappedItems, {
-          model: schemaRes.model,
-          extractionMethod: schemaMappedMethod,
-          durationMs: Date.now() - startedAt,
-          fallbackDeliveryDate: mergedMeta.deliveryDate,
-          sourceText: sampleSourceText,
-        });
-      }
-    }
-    return null;
-  };
-
-  // Explicit deterministic mode (and digital PDF table fast-path): regex-first + tiny metadata call.
-  if (effectiveMode === 'deterministic') {
-    if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
-      return runDeterministicWithMetadata();
-    }
-    if (hasStructuredPayload) {
-      return runSchemaMapper(`Low deterministic spreadsheet confidence (${det.confidence})`);
-    }
-    return null;
-  }
-
-  // Size-tiered hybrid (<= FULL_AI_MAX_ROWS) or forced full_ai mode: Full AI with header-repeating chunks.
-  if (effectiveMode === 'full_ai' || totalRows <= fullAiMaxRows) {
-    logger.info(
-      `[GEMINI] Running Full AI spreadsheet extraction (${totalRows} rows across ${det.sheets.length} sheet(s), mode=${effectiveMode}, maxRows=${fullAiMaxRows})`,
-      { fileName, totalRows, sheetsCount: det.sheets.length, mode: effectiveMode, fullAiMaxRows },
-      'GEMINI'
-    );
-    const fullAiOutcome = await runFullAiSpreadsheetExtraction({
-      det,
-      fileName,
+      returned: succeeded[shortIndex].items.length,
+      expected: chunks[shortIndex].quantifiedRows,
+      part: `part ${shortIndex + 1} of ${specs.length}`,
+      model,
+      extractionMethod,
       startedAt,
-      deadline,
-      extractionTier,
-      allowMissingQuantity: isEmailTier,
     });
-    if (fullAiOutcome && fullAiOutcome.result) return fullAiOutcome.result;
-
-    logger.warn(
-      `[GEMINI] Full AI spreadsheet extraction did not produce complete items for "${fileName || 'spreadsheet'}"; attempting fallback`,
-      { fileName, totalRows, confidence: det.confidence, deterministicItems: det.items.length },
-      'GEMINI'
-    );
-    if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
-      return buildDeterministicFallbackResult(fullAiOutcome ? fullAiOutcome.aiMeta : null);
-    }
-    return null;
+  }
+  if (items.length === 0) {
+    return { ...base, status: EXTRACTION_STATUS.NO_ITEMS_FOUND, model, extractionMethod, durationMs: Date.now() - startedAt };
   }
 
-  // Large spreadsheets (> FULL_AI_MAX_ROWS) in hybrid mode: Always-AI 20-row Schema-Mapper first.
-  if (hasStructuredPayload) {
-    const mappedRes = await runSchemaMapper(`Large spreadsheet (${totalRows} rows > ${fullAiMaxRows})`);
-    if (mappedRes) return mappedRes;
-  }
-  if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
-    return buildDeterministicFallbackResult();
-  }
-  return null;
+  return finalizeExtractionResponse(mergeBatchMetadata(succeeded), items, {
+    model,
+    extractionMethod,
+    durationMs: Date.now() - startedAt,
+    sourceText: det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n'),
+  });
 }
 
 /**
@@ -1982,8 +1852,9 @@ async function runExtractionBatchPool(
       ? (configuredTimeout > 0 ? Math.min(configuredTimeout, Number(perModelTimeoutMs)) : Number(perModelTimeoutMs))
       : configuredTimeout;
   let poolModelIndex = getTierModelIndex(tier) % chain.length;
+  const failures = [];
 
-  const executeOne = async (spec) => {
+  const executeOne = async (spec, errors) => {
     const startIdx = poolModelIndex % chain.length;
     for (let a = 0; a < chain.length; a++) {
       if (deadline !== null && deadline - Date.now() <= getMinimumAttemptMs()) {
@@ -1998,6 +1869,7 @@ async function runExtractionBatchPool(
         return { parsed, items: toRawLineItems(parsed), model };
       } catch (err) {
         const errMsg = err?.message || String(err);
+        errors.push(`${model}: ${errMsg}`);
         if (/503|overloaded|unavailable|429|quota|resource_exhausted/i.test(errMsg) && poolModelIndex === modelIdx) {
           poolModelIndex = (modelIdx + 1) % chain.length;
           if (getTierModelIndex(tier) === modelIdx) {
@@ -2018,10 +1890,12 @@ async function runExtractionBatchPool(
     while (nextIdx < requestSpecs.length) {
       const idx = nextIdx;
       nextIdx += 1;
-      let result = await executeOne(requestSpecs[idx]);
+      const errors = [];
+      let result = await executeOne(requestSpecs[idx], errors);
       if (!result && (deadline === null || deadline - Date.now() > getMinimumAttemptMs())) {
-        result = await executeOne(requestSpecs[idx]);
+        result = await executeOne(requestSpecs[idx], errors);
       }
+      if (!result) failures.push(...errors);
       outputs[idx] = result;
     }
   });
@@ -2029,17 +1903,26 @@ async function runExtractionBatchPool(
 
   const succeeded = outputs.filter(Boolean);
   const failedCount = outputs.length - succeeded.length;
-  return { outputs, succeeded, failedCount };
+  return { outputs, succeeded, failedCount, failures };
+}
+
+/** True when the rebuilt PDF rows form a consistent table of at least five rows. */
+function isTabularPdf(rows) {
+  const multiColRows = rows.filter((r) => Array.isArray(r) && r.length >= 3);
+  if (multiColRows.length < 5) return false;
+  const maxCols = Math.max(...multiColRows.map((r) => r.length));
+  return multiColRows.filter((r) => r.length >= maxCols - 1).length / multiColRows.length >= 0.8;
 }
 
 /**
  * Extract line items from a document.
  *
+ * Gemini reads every line item; there is no code-based reader to fall back to.
  * Never throws: every failure mode is reported as a status the caller can act on.
  *
  * @param {Object} input
  * @param {string} [input.documentText] flattened text extracted by the client
- * @param {Object} [input.spreadsheetData] structured 2D workbook payload for fast deterministic extraction
+ * @param {Object} [input.spreadsheetData] structured 2D workbook payload
  * @param {string} [input.inlineData] base64 document body for PDFs and images
  * @param {string} [input.mimeType] required when inlineData is supplied
  * @param {string} [input.fileName]
@@ -2154,31 +2037,28 @@ async function extractLineItems(input = {}) {
   // Loaded before any prompt is built so the category list is current.
   await ensureTaxonomyLoaded();
 
-  // Fast hybrid path for Excel / CSV / TSV spreadsheets — skips row-by-row LLM generation.
-  // Run deterministic parsing synchronously so non-spreadsheet / headerless inputs incur
-  // zero extra microtasks before dispatching to the primary extraction chain.
+  // Spreadsheets (and pipe-delimited tables in text) go to Gemini in header-repeating chunks.
+  // The header scan runs synchronously so other inputs dispatch without extra microtasks.
   if (!hasInline && (hasStructuredSpreadsheet || (trimmedText && (trimmedText.includes('SHEET:') || trimmedText.includes('|'))))) {
     const det = spreadsheetExtractionService.parseSpreadsheetDeterministically({
       spreadsheetData,
       documentText: trimmedText,
     });
-    const shouldUseHybrid =
+    const isSpreadsheet =
       det.sheets.length > 0 &&
       (hasStructuredSpreadsheet ||
         (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0));
-    if (shouldUseHybrid) {
-      const hybridResult = await tryHybridSpreadsheetExtraction({
-        spreadsheetData,
-        documentText: trimmedText,
+    if (isSpreadsheet) {
+      const result = await runSpreadsheetExtraction({
+        det,
+        base,
         fileName,
         startedAt,
         deadline,
-        preParsed: det,
-        metadataTier,
+        extractionTier,
+        allowMissingQuantity: isEmailTier,
       });
-      if (hybridResult) {
-        return hybridResult;
-      }
+      if (result) return result;
     }
   }
 
@@ -2191,12 +2071,11 @@ async function extractLineItems(input = {}) {
   const sanitizedDocument = sanitizeTextForModel(effectiveText, GEMINI_CONFIG.MAX_DOCUMENT_TEXT_CHARS);
   const safeFileName = sanitizeTextForModel(fileName || '').text || undefined;
 
-  // PDF fast-track & multi-page batching pipeline:
-  // 1) Digital PDFs: reconstruct (x, y) column-aligned tables via unpdf -> if high-confidence
-  //    tabular, extract 100% of items locally in ~200ms + 1 tiny metadata call (~2s total!).
-  //    If digital non-tabular multi-page text, run bounded-parallel 50-line text chunks.
-  // 2) Scanned / image-heavy multi-page PDFs (> 4 pages): split into 4-page sub-PDFs via
-  //    pdf-lib and run bounded-parallel multimodal extraction (no page-1 lazy-stopping!).
+  // PDFs:
+  // 1) Digital tables go to Gemini as rows, like a spreadsheet. Page batches of the PDF
+  //    itself have returned long tables with rows missing and no error.
+  // 2) Long digital prose is chunked as text, so nothing is lost in one oversized turn.
+  // 3) Everything else, including scans, is read from the PDF itself, in page batches when long.
   // Guard with synchronous signature check so non-PDF/mock inputs incur zero extra microtasks.
   if (
     hasInline &&
@@ -2206,71 +2085,64 @@ async function extractLineItems(input = {}) {
     pdfBatchService.hasPdfSignature(pdfBatchService.toPdfBytes(inlineData))
   ) {
     const pdfContent = await pdfBatchService.extractPdfStructuredContent(inlineData);
-    if (pdfContent.isDigitalText && pdfContent.rows.length > 0) {
-      const pdfSheetPayload = { sheets: [{ name: 'PDF', rows: pdfContent.rows }] };
+    const isTable = pdfContent.isDigitalText && isTabularPdf(pdfContent.rows);
+    if (isTable) {
       const det = spreadsheetExtractionService.parseSpreadsheetDeterministically({
-        spreadsheetData: pdfSheetPayload,
+        spreadsheetData: { sheets: [{ name: 'PDF', rows: pdfContent.rows }] },
       });
-      const multiColRows = pdfContent.rows.filter((r) => Array.isArray(r) && r.length >= 3);
-      const colCounts = multiColRows.map((r) => r.length);
-      const maxCols = colCounts.length > 0 ? Math.max(...colCounts) : 0;
-      const consistentColRows = colCounts.filter((len) => len >= maxCols - 1).length;
-      const isConsistentTable = multiColRows.length >= 5 && consistentColRows / multiColRows.length >= 0.8;
-      const looksTabular =
-        isConsistentTable && det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0;
-      const looksAmbiguousTable =
-        !looksTabular && isConsistentTable && pdfContent.rows.length >= 5 && multiColRows.length / pdfContent.rows.length >= 0.45;
-
-      if (looksTabular || looksAmbiguousTable) {
-        const hybridPdfResult = await tryHybridSpreadsheetExtraction({
-          spreadsheetData: pdfSheetPayload,
+      if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
+        const result = await runSpreadsheetExtraction({
+          det,
+          base,
           fileName,
           startedAt,
           deadline,
-          preParsed: det,
-          deterministicMethod: 'deterministic_pdf_table',
-          schemaMappedMethod: 'ai_schema_mapped_pdf',
-          metadataTier,
-          modeOverride: 'deterministic',
+          extractionTier,
+          allowMissingQuantity: isEmailTier,
+          source: 'pdf_table',
         });
-        if (hybridPdfResult) {
-          return hybridPdfResult;
-        }
+        if (result) return result;
       }
-
-      // Long non-tabular digital PDF: chunk clean text cleanly into 50-line batches
-      // rather than burning vision tokens or hitting single-turn lazy-stopping.
-      if (pdfContent.text.length >= 1500 || pdfContent.pageCount > SPREADSHEET_EXTRACTION_CONFIG.PDF_PAGES_PER_BATCH) {
-        const pdfTextChunks = splitTextIntoChunks(
-          sanitizeTextForModel(pdfContent.text, GEMINI_CONFIG.MAX_DOCUMENT_TEXT_CHARS).text,
-          SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS,
-          SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES
-        );
-        if (pdfTextChunks.length > 1) {
-          const textSpecs = pdfTextChunks.map((chunkText, idx) => ({
-            tag: `pdf-text ${idx + 1}/${pdfTextChunks.length}`,
-            body: buildRequestBody({
-              documentText: `[PART ${idx + 1} OF ${pdfTextChunks.length}]\n${chunkText}`,
-              fileName: safeFileName,
-              pageRangeLabel: `PART ${idx + 1} OF ${pdfTextChunks.length}`,
-            }),
-          }));
-          const { succeeded } = await runExtractionBatchPool(textSpecs, {
-            concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
-            deadline,
-            label: 'Digital PDF text chunk',
-            tier: metadataTier,
-            perModelTimeoutMs: batchTimeoutMs,
-          });
-          const mergedItems = succeeded.flatMap((c) => c.items);
-          if (mergedItems.length > 0) {
-            const mergedMeta = mergeBatchMetadata(succeeded);
-            return finalizeExtractionResponse(mergedMeta, mergedItems, {
-              model: succeeded[0].model,
-              extractionMethod: 'gemini_pdf_text_chunked',
-              durationMs: Date.now() - startedAt,
+    }
+    const isLongProse =
+      pdfContent.isDigitalText &&
+      pdfContent.rows.length > 0 &&
+      !isTable &&
+      (pdfContent.text.length >= 1500 || pdfContent.pageCount > SPREADSHEET_EXTRACTION_CONFIG.PDF_PAGES_PER_BATCH);
+    if (isLongProse) {
+      const pdfTextChunks = splitTextIntoChunks(
+        sanitizeTextForModel(pdfContent.text, GEMINI_CONFIG.MAX_DOCUMENT_TEXT_CHARS).text,
+        SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS,
+        SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES
+      );
+      if (pdfTextChunks.length > 1) {
+        const textSpecs = pdfTextChunks.map((chunkText, idx) => ({
+          tag: `pdf-text ${idx + 1}/${pdfTextChunks.length}`,
+          body: buildRequestBody({
+            documentText: `[PART ${idx + 1} OF ${pdfTextChunks.length}]\n${chunkText}`,
+            fileName: safeFileName,
+            pageRangeLabel: `PART ${idx + 1} OF ${pdfTextChunks.length}`,
+          }),
+        }));
+        const { succeeded, failedCount, failures } = await runExtractionBatchPool(textSpecs, {
+          concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
+          deadline,
+          label: 'Digital PDF text chunk',
+          tier: metadataTier,
+          perModelTimeoutMs: batchTimeoutMs,
+        });
+        const mergedItems = succeeded.flatMap((c) => c.items);
+        if (mergedItems.length > 0) {
+          if (failedCount > 0) {
+            return incompleteBatchResult(base, {
+              fileName, failures, failedCount, batchCount: textSpecs.length, extractionMethod: 'gemini_pdf_text_chunked', startedAt,
             });
           }
+          return finalizeExtractionResponse(mergeBatchMetadata(succeeded), mergedItems, {
+            model: succeeded[0].model,
+            extractionMethod: 'gemini_pdf_text_chunked',
+            durationMs: Date.now() - startedAt,
+          });
         }
       }
     }
@@ -2286,11 +2158,12 @@ async function extractLineItems(input = {}) {
           inlineData: b.base64,
           mimeType: 'application/pdf',
           fileName: safeFileName,
-          pageRangeLabel: `PAGES ${b.startPage} TO ${b.endPage} OF ${b.totalPages}`,
+          // The attachment holds only these pages; naming them alone made the model look for pages it was not sent.
+          pageRangeLabel: `THE ATTACHED FILE IS PAGES ${b.startPage} TO ${b.endPage} OF ${b.totalPages} of a longer document`,
         }),
       }));
 
-      const { succeeded, failedCount } = await runExtractionBatchPool(batchSpecs, {
+      const { succeeded, failedCount, failures } = await runExtractionBatchPool(batchSpecs, {
         concurrency: SPREADSHEET_EXTRACTION_CONFIG.PDF_BATCH_CONCURRENCY,
         deadline,
         label: 'PDF batch',
@@ -2314,6 +2187,11 @@ async function extractLineItems(input = {}) {
       );
 
       if (mergedItems.length > 0) {
+        if (failedCount > 0) {
+          return incompleteBatchResult(base, {
+            fileName, failures, failedCount, batchCount: batchSpecs.length, extractionMethod: 'gemini_pdf_batched', startedAt,
+          });
+        }
         const mergedMeta = mergeBatchMetadata(succeeded);
         return finalizeExtractionResponse(mergedMeta, mergedItems, {
           model: succeeded[0].model,
@@ -2361,7 +2239,7 @@ async function extractLineItems(input = {}) {
         }),
       }));
 
-      const { succeeded } = await runExtractionBatchPool(chunkSpecs, {
+      const { succeeded, failedCount, failures } = await runExtractionBatchPool(chunkSpecs, {
         concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
         deadline,
         label: 'Text chunk',
@@ -2370,6 +2248,11 @@ async function extractLineItems(input = {}) {
 
       const mergedItems = succeeded.flatMap((c) => c.items);
       if (mergedItems.length > 0) {
+        if (failedCount > 0) {
+          return incompleteBatchResult(base, {
+            fileName, failures, failedCount, batchCount: chunkSpecs.length, extractionMethod: 'gemini_chunked', startedAt,
+          });
+        }
         const mergedMeta = mergeBatchMetadata(succeeded);
         return finalizeExtractionResponse(mergedMeta, mergedItems, {
           model: succeeded[0].model,
@@ -3397,6 +3280,4 @@ module.exports = {
   inferMinorCategoryFromLineItems,
   getBackoffMs,
   parseSpreadsheetDate,
-  resolveSpreadsheetExtractionMode,
-  resolveSpreadsheetFullAiMaxRows,
 };

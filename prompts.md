@@ -12161,6 +12161,21 @@ fix(buyer-ui): per-row eval request state, move View 360 to Profile, center Acti
 ```text
 fix(buyer-ui): ... PR #768 ... All checks have passed ... solve the conversations
 ```
+## 2026-12-31T10:23:22+05:30
+```text
+In the AI extraction process, in the specifications field, much data is missing, specification should have all data which could be important, does skip any important data, add that in specifications field about that line item. Make sure we have each & every important information in specifications field. [Document: TE Parts (1)]
+```
+## 2026-12-31T11:24:39+05:30
+```text
+The AI extraction for excel should happen with AI only, right? is it non AI, right now?
+```
+## 2026-12-31T12:59:42+05:30
+```text
+I want complete AI
+```
+## 2026-12-31T16:32:06+05:30
+```text
+ok
 
 ## 2026-12-31T11:51:01+05:30
 ```text

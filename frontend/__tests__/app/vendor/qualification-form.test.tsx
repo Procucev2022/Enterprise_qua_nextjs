@@ -1966,8 +1966,13 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       });
       expect(screen.getByTestId('low-match-10s-note')).toHaveTextContent('Want to reach a 100% score?');
       expect(screen.getByTestId('low-match-10s-note')).toHaveTextContent(
-        'Your document for M1-Q2 was verified at 80% Match (below 95%). Add all supporting details and justification in the Remarks column — our Category Manager or Admin will review it and can update your score up to 100%.'
+        'Your document for M1-Q2 was verified at 80% Match (below 95%). Provide supporting details and justification in the Remarks column — our review team will verify it and update your score accordingly.'
       );
+      expect(screen.getByTestId('remark-input-M1-Q2')).toHaveAttribute(
+        'placeholder',
+        'Provide supporting details and justification for verification.'
+      );
+      expect(document.body.textContent || '').not.toMatch(/Admin\/CM|Admin \/ CM/i);
       expect(screen.getByTestId('low-match-progress-bar')).toBeInTheDocument();
 
       // Auto-dismisses cleanly after 10,000 ms
@@ -1984,7 +1989,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         expect(screen.getByTestId('low-match-10s-note')).toBeInTheDocument();
       });
       expect(screen.getByTestId('low-match-10s-note')).toHaveTextContent(
-        'Your documents for M1-Q3, M1-Q4 matched below 95%. Add all supporting details and justification in the Remarks column so our Category Manager or Admin can review and update your score up to 100%.'
+        'Your documents for M1-Q3, M1-Q4 matched below 95%. Provide supporting details and justification in the Remarks column so our review team can verify them and update your score accordingly.'
       );
 
       // Manual close button dismisses early

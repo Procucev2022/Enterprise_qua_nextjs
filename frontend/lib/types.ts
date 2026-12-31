@@ -1145,7 +1145,7 @@ export interface VendorEvaluationDocument {
   type: string;
   uploadDate: string;
   verified: boolean;
-  status: 'Verified' | 'Pending Review' | 'Missing';
+  status: 'Verified' | 'Rejected' | 'Pending Review' | 'Missing';
 }
 
 export type CriterionRemarkStatus = 'NONE' | 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
@@ -1174,6 +1174,7 @@ export interface QuestionEvaluationItem {
   criteria: string;
   attachmentName: string;
   attachmentVerified: boolean;
+  attachmentStatus?: 'Verified' | 'Rejected' | 'Pending Review' | string;
   score: number;
   weightedScore: number;
   is_not_applicable?: boolean;
@@ -1236,6 +1237,9 @@ export interface VendorEvaluationSelectOption {
   isBuyerUploaded: boolean;
   overallScore: number | null;
   buyerAttribution?: string | null;
+  hasEvaluation?: boolean;
+  latestSubmittedAt?: string | null;
+  latestActivityAt?: string | null;
 }
 
 /** Props of the buyer evaluation summary screen. */
@@ -3243,6 +3247,7 @@ export interface VendorEvaluation360Summary {
   total: number;
   completed: number;
   pending: number;
+  pendingReview?: number;
   withDocuments: number;
   avgScore: number | null;
 }

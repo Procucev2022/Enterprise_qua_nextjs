@@ -14,7 +14,7 @@ function geminiReply(payloadObj) {
   };
 }
 
-describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapping', () => {
+describe('spreadsheetExtractionService — preparing sheets for AI extraction', () => {
   const originalKey = GEMINI_CONFIG.API_KEY;
   const originalFetch = global.fetch;
   const originalModels = [...GEMINI_CONFIG.MODELS];
@@ -243,38 +243,6 @@ describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapp
       expect(raw.map((r) => r.itemName)).toEqual(['Frosted Film', 'Honeycomb Workstations']);
     });
 
-    test('applyAiSchemaMapToSheets supports remarksCol and additionalSpecCols without dropping specs', () => {
-      const sheets = [
-        {
-          name: 'Custom',
-          rows: [
-            ['No', 'Work', 'Details', 'Finish', 'Notes', 'Qty', 'UOM'],
-            ['1.01', 'Glass Partition', '12mm toughened', 'Frosted', 'Alkom or equivalent', '176', 'Sq.Ft'],
-            ['', 'TOTAL AMOUNT (EXCLUDING GST)', '', '', '', '', ''],
-          ],
-        },
-      ];
-      const items = spreadsheetService.applyAiSchemaMapToSheets(sheets, {
-        layout: 'tabular',
-        tables: [
-          {
-            sheetIndex: 0,
-            headerRowIndex: 0,
-            dataStartRowIndex: 1,
-            itemDescriptionCol: 1,
-            specificationCol: 2,
-            additionalSpecCols: [3, 1, 2, -1],
-            remarksCol: 4,
-            quantityCol: 5,
-            unitCol: 6,
-          },
-        ],
-      });
-      expect(items).toHaveLength(1);
-      expect(items[0].itemName).toBe('Glass Partition');
-      expect(items[0].technicalSpecs).toBe('12mm toughened | Frosted | Alkom or equivalent');
-    });
-
     test('handles Civil & Interior BOQ shape: NOS col 0, Discription typo, ITEM+Discription split, MAKE preservation, narrow merges, and blank-ITEM sub-rows', () => {
       const result = spreadsheetService.parseSpreadsheetDeterministically({
         spreadsheetData: {
@@ -467,418 +435,257 @@ describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapp
     });
   });
 
-  describe('Hybrid Gemini fast path (metadata-only & 20-row AI Schema-Mapper)', () => {
-    test('high-confidence spreadsheet skips row-by-row Gemini transcription and only sends tiny metadata prompt to FAST_MODELS in deterministic mode', async () => {
-      const prevMode = process.env.SPREADSHEET_EXTRACTION_MODE;
-      process.env.SPREADSHEET_EXTRACTION_MODE = 'deterministic';
-      try {
-        const rows = [['Item Description', 'Qty', 'Unit', 'Specification']];
-        for (let i = 1; i <= 150; i++) {
-          rows.push([`Ball Valve Model ${i}`, String(i + 5), 'Nos', `SS316 PN16`]);
-        }
+  describe('AI-only spreadsheet extraction', () => {
+    const userPrompt = (opts) => JSON.parse(opts.body).contents[0].parts.map((p) => p.text || '').join('\n');
+    const failure = (status, detail) => ({ ok: false, status, statusText: 'Error', text: async () => detail });
+    const sheet = (rows, name = 'Sheet1') => ({ fileName: `${name}.xlsx`, spreadsheetData: { sheets: [{ name, rows }] } });
+    const numberedRows = (count) => [
+      ['Item Description', 'Qty', 'Unit'],
+      ...Array.from({ length: count }, (_, i) => [`Item ${i + 1}`, String(i + 1), 'Nos']),
+    ];
+    // Answers like the model: one item for every numbered data row in the prompt.
+    const echoRows = (opts) =>
+      geminiReply({
+        items: [...userPrompt(opts).matchAll(/^(Item \d+) \| (\d+) \|/gm)].map((m) => [m[1], Number(m[2]), 'Nos']),
+      });
 
-        let capturedUrl = '';
-        let capturedBody = null;
-        global.fetch = jest.fn(async (url, opts) => {
-          capturedUrl = url;
-          capturedBody = JSON.parse(opts.body);
-          return geminiReply({
-            documentTitle: 'Valves Annual Rate Contract',
-            majorCategory: 'Engineering Spares - Mechanical',
-            minorCategory: 'Valves',
-            deliveryDate: '2026-12-30',
-            deliveryLocation: 'Pune Plant',
-          });
-        });
-
-        const res = await gemini.extractLineItems({
-          fileName: 'valves_150.xlsx',
-          spreadsheetData: { sheets: [{ name: 'Sheet1', rows }] },
-        });
-
-        expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(res.extractionMethod).toBe('deterministic_spreadsheet');
-        expect(res.lineItems).toHaveLength(150);
-        expect(res.lineItems[149].itemName).toBe('Ball Valve Model 150');
-        expect(res.documentTitle).toBe('Valves Annual Rate Contract');
-        expect(res.deliveryDate).toBe('2026-12-30');
-        expect(res.deliveryLocation).toBe('Pune Plant');
-
-        // Only 1 fast-tier call made, prompt did NOT include all 150 rows, and Gemini 3 thinkingLevel is MINIMAL
-        expect(global.fetch).toHaveBeenCalledTimes(1);
-        expect(capturedUrl).toContain(GEMINI_CONFIG.FAST_MODELS[0]);
-        expect(capturedBody.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'MINIMAL' });
-        expect(capturedBody.generationConfig.response_schema).toEqual(
-          spreadsheetService.SPREADSHEET_METADATA_RESPONSE_SCHEMA
-        );
-        const userPrompt = capturedBody.contents[0].parts[0].text;
-        expect(userPrompt).toContain('Ball Valve Model 1');
-        expect(userPrompt).not.toContain('Ball Valve Model 150');
-      } finally {
-        if (prevMode === undefined) delete process.env.SPREADSHEET_EXTRACTION_MODE;
-        else process.env.SPREADSHEET_EXTRACTION_MODE = prevMode;
+    test('sends every row to Gemini in header-repeating chunks with parent context', async () => {
+      const rows = [['NOS', 'ITEM', 'MAKE', 'Discription', 'UNIT', 'Total Qty']];
+      for (let i = 1; i <= 65; i++) {
+        rows.push([String(i), `Interior Item ${i}`, 'Nitco', `Spec detail for item ${i}`, 'sqft', String(i * 10)]);
       }
+      const prompts = [];
+      global.fetch = jest.fn(async (url, opts) => {
+        const prompt = userPrompt(opts);
+        prompts.push(prompt);
+        const ids = [...prompt.matchAll(/^\d+ \| Interior Item (\d+) \|/gm)].map((m) => m[1]);
+        return geminiReply({ items: ids.map((id) => [`Interior Item ${id}`, Number(id) * 10, 'sqft', 'MAKE: Nitco']) });
+      });
+
+      const res = await gemini.extractLineItems(sheet(rows, 'Civil & Interior (2)'));
+
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+      expect(res.extractionMethod).toBe('gemini_spreadsheet_chunked');
+      expect(res.lineItems).toHaveLength(65);
+      expect(prompts).toHaveLength(2);
+      const continuation = prompts.find((p) => p.includes('[CONTEXT ONLY - DO NOT RE-EXTRACT PREVIOUS ITEM]'));
+      expect(continuation).toContain('SHEET: Civil & Interior (2)');
+      expect(continuation).toContain('NOS | ITEM | MAKE | Discription | UNIT | Total Qty');
     });
 
-    test('size-tiered hybrid mode routes <=200-row spreadsheets to Full AI with header-repeating chunks and >200-row spreadsheets to Always-AI Schema-Mapper', async () => {
-      const prevMode = process.env.SPREADSHEET_EXTRACTION_MODE;
-      const prevMax = process.env.SPREADSHEET_FULL_AI_MAX_ROWS;
-      delete process.env.SPREADSHEET_EXTRACTION_MODE;
-      delete process.env.SPREADSHEET_FULL_AI_MAX_ROWS;
+    test('reads a large sheet with unfamiliar headers entirely through Gemini', async () => {
+      const rows = [['Col_A_Ref', 'Col_B_Thing', 'Col_C_HowMany']];
+      for (let i = 1; i <= 210; i++) rows.push([`REF-${i}`, `Hydraulic Hose ${i}`, String(i)]);
+      global.fetch = jest.fn(async (url, opts) =>
+        geminiReply({
+          items: [...userPrompt(opts).matchAll(/^REF-\d+ \| (Hydraulic Hose \d+) \| (\d+)/gm)].map((m) => [m[1], Number(m[2]), 'Nos']),
+        })
+      );
 
-      try {
-        expect(gemini.resolveSpreadsheetExtractionMode()).toBe('full_ai');
-        expect(gemini.resolveSpreadsheetFullAiMaxRows()).toBe(200);
+      const res = await gemini.extractLineItems(sheet(rows, 'Export'));
 
-        process.env.SPREADSHEET_EXTRACTION_MODE = 'invalid-mode';
-        process.env.SPREADSHEET_FULL_AI_MAX_ROWS = '-5';
-        expect(gemini.resolveSpreadsheetExtractionMode()).toBe('full_ai');
-        expect(gemini.resolveSpreadsheetFullAiMaxRows()).toBe(200);
-        delete process.env.SPREADSHEET_EXTRACTION_MODE;
-        delete process.env.SPREADSHEET_FULL_AI_MAX_ROWS;
-
-        // 1) Small/medium BOQ (65 rows) -> Full AI chunked with repeated header & context line
-        const mediumRows = [['NOS', 'ITEM', 'MAKE', 'Discription', 'UNIT', 'Total Qty']];
-        for (let i = 1; i <= 65; i++) {
-          mediumRows.push([String(i), `Interior Item ${i}`, 'Nitco', `Spec detail for item ${i}`, 'sqft', String(i * 10)]);
-        }
-        const capturedPrompts = [];
-        global.fetch = jest.fn(async (url, opts) => {
-          const body = JSON.parse(opts.body);
-          const promptText = body.contents[0].parts.map((p) => p.text || '').join('\n');
-          capturedPrompts.push(promptText);
-          const itemMatches = [...promptText.matchAll(/Interior Item (\d+)/g)];
-          const uniqueIds = [...new Set(itemMatches.map((m) => m[1]))];
-          const items = uniqueIds.map((id) => [`Interior Item ${id}`, Number(id) * 10, 'sqft', `Spec detail for item ${id} | Brand: Nitco`]);
-          return geminiReply({
-            documentTitle: 'Interior BOQ',
-            majorCategory: 'Civil Works',
-            minorCategory: 'Flooring Material',
-            items,
-          });
-        });
-
-        const hybridSmallRes = await gemini.extractLineItems({
-          fileName: 'sag_boq.xlsx',
-          spreadsheetData: { sheets: [{ name: 'Civil & Interior (2)', rows: mediumRows }] },
-        });
-        expect(hybridSmallRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(hybridSmallRes.extractionMethod).toBe('gemini_spreadsheet_chunked');
-        expect(capturedPrompts.length).toBeGreaterThanOrEqual(2);
-        // Every continuation chunk repeats SHEET + table header + previous-item context marker
-        expect(capturedPrompts[1]).toContain('SHEET: Civil & Interior (2)');
-        expect(capturedPrompts[1]).toContain('NOS | ITEM | MAKE | Discription | UNIT | Total Qty');
-        expect(capturedPrompts[1]).toContain('[CONTEXT ONLY - DO NOT RE-EXTRACT PREVIOUS ITEM]');
-
-        // 2) Forced full_ai mode works even when row count exceeds threshold
-        process.env.SPREADSHEET_EXTRACTION_MODE = 'full_ai';
-        process.env.SPREADSHEET_FULL_AI_MAX_ROWS = '1';
-        expect(gemini.resolveSpreadsheetExtractionMode()).toBe('full_ai');
-        expect(gemini.resolveSpreadsheetFullAiMaxRows()).toBe(1);
-        global.fetch = jest.fn(async () =>
-          geminiReply({
-            documentTitle: 'Tiny Forced BOQ',
-            items: [
-              ['Valve A', 5, 'Nos'],
-              ['Valve B', 3, 'Nos'],
-            ],
-          })
-        );
-        const forcedRes = await gemini.extractLineItems({
-          fileName: 'tiny_forced.xlsx',
-          spreadsheetData: {
-            sheets: [
-              {
-                name: 'Items',
-                rows: [
-                  ['Item', 'Qty', 'Unit'],
-                  ['Valve A', '5', 'Nos'],
-                  ['Valve B', '3', 'Nos'],
-                ],
-              },
-            ],
-          },
-        });
-        expect(forcedRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(forcedRes.extractionMethod).toBe('gemini_spreadsheet');
-
-        // 3) >200 rows in hybrid mode routes directly to Always-AI 20-row Schema-Mapper
-        process.env.SPREADSHEET_EXTRACTION_MODE = 'hybrid';
-        process.env.SPREADSHEET_FULL_AI_MAX_ROWS = '200';
-        const largeRows = [['Col_A_Ref', 'Col_B_Thing', 'Col_C_HowMany', 'Col_D_Measure', 'Col_E_Tech']];
-        for (let i = 1; i <= 210; i++) {
-          largeRows.push([`REF-${i}`, `Hydraulic Hose ${i}`, String(i), 'Pcs', '3000 PSI']);
-        }
-        let schemaBody = null;
-        global.fetch = jest.fn(async (url, opts) => {
-          schemaBody = JSON.parse(opts.body);
-          return geminiReply({
-            layout: 'tabular',
-            documentTitle: 'Large Hydraulic BOQ',
-            majorCategory: 'Engineering Spares - Mechanical',
-            minorCategory: 'Hardwares',
-            tables: [
-              {
-                sheetIndex: 0,
-                headerRowIndex: 0,
-                dataStartRowIndex: 1,
-                itemCodeCol: 0,
-                itemDescriptionCol: 1,
-                quantityCol: 2,
-                unitCol: 3,
-                specificationCol: 4,
-              },
-            ],
-          });
-        });
-        const largeRes = await gemini.extractLineItems({
-          fileName: 'large_210.xlsx',
-          spreadsheetData: { sheets: [{ name: 'Export', rows: largeRows }] },
-        });
-        expect(largeRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(largeRes.extractionMethod).toBe('ai_schema_mapped_spreadsheet');
-        expect(largeRes.lineItems).toHaveLength(210);
-        expect(schemaBody.contents[0].parts[0].text).not.toContain('Hydraulic Hose 200');
-
-        // 4) Large high-confidence spreadsheet falls back deterministically if Schema-Mapper fails with 503
-        const largeDetRows = [['Item Description', 'Qty', 'Unit']];
-        for (let i = 1; i <= 210; i++) {
-          largeDetRows.push([`Standard Bolt ${i}`, String(i), 'Nos']);
-        }
-        global.fetch = jest.fn(async () => ({
-          ok: false,
-          status: 503,
-          statusText: 'Service Unavailable',
-          text: async () => 'overloaded',
-        }));
-        const largeFallbackRes = await gemini.extractLineItems({
-          fileName: 'large_fallback.xlsx',
-          spreadsheetData: { sheets: [{ name: 'BOQ', rows: largeDetRows }] },
-        });
-        expect(largeFallbackRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(largeFallbackRes.extractionMethod).toBe('deterministic_spreadsheet_fallback');
-        expect(largeFallbackRes.lineItems).toHaveLength(210);
-
-        // 5) splitSpreadsheetIntoChunks handles empty input, blank rows, mid-sheet headers, array bannerRows, and quote-section stop
-        expect(spreadsheetService.splitSpreadsheetIntoChunks([])).toEqual([]);
-        const chunked = spreadsheetService.splitSpreadsheetIntoChunks(
-          [
-            { name: 'Empty', rows: [] },
-            {
-              name: 'Multi',
-              bannerRows: [0],
-              rows: [
-                ['SECTION A'],
-                ['Project Title', 'Plant Expansion'],
-                ['Item Description', 'Qty', 'Unit'],
-                ['', '', ''],
-                ['Pump A', '5', 'Nos'],
-                ['Pump B', '6', 'Nos'],
-                ['Item Description', 'Qty', 'Unit'],
-                ['Valve A', '10', 'Nos'],
-                ['Vendor Quote Comparison', ''],
-                ['Vendor X', '99', 'Nos'],
-              ],
-            },
-          ],
-          6000,
-          50
-        );
-        expect(chunked.length).toBe(2);
-        expect(chunked[0].text).toContain('Pump A');
-        expect(chunked[1].text).toContain('Valve A');
-        expect(chunked[1].text).not.toContain('Vendor X');
-
-        // 6) CF Worker binding overrides and low-confidence fallthrough branches
-        const prevCfEnv = globalThis.__CF_ENV__;
-        try {
-          globalThis.__CF_ENV__ = { SPREADSHEET_EXTRACTION_MODE: 'full_ai', SPREADSHEET_FULL_AI_MAX_ROWS: '42' };
-          expect(gemini.resolveSpreadsheetExtractionMode()).toBe('full_ai');
-          expect(gemini.resolveSpreadsheetFullAiMaxRows()).toBe(42);
-        } finally {
-          globalThis.__CF_ENV__ = prevCfEnv;
-        }
-
-        // Large low-confidence spreadsheet (>200 rows) where Schema-Mapper fails falls through to chunked Gemini
-        process.env.SPREADSHEET_EXTRACTION_MODE = 'hybrid';
-        process.env.SPREADSHEET_FULL_AI_MAX_ROWS = '200';
-        const largeWeirdRows = [['ColX', 'ColY']];
-        for (let i = 1; i <= 210; i++) {
-          largeWeirdRows.push([`Widget ${i}`, `${i}`]);
-        }
-        let callNum = 0;
-        global.fetch = jest.fn(async () => {
-          callNum += 1;
-          if (callNum <= GEMINI_CONFIG.FAST_MODELS.length) {
-            return { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'overloaded' };
-          }
-          return geminiReply({ items: [['Widget 1', 1, 'Nos']] });
-        });
-        const largeWeirdRes = await gemini.extractLineItems({
-          fileName: 'large_weird.xlsx',
-          spreadsheetData: { sheets: [{ name: 'Weird', rows: largeWeirdRows }] },
-        });
-        expect(largeWeirdRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-
-        // Large non-structured pipe-delimited text (>200 rows) skips Schema-Mapper and falls back to deterministic rows
-        const pipeLines = ['Item Description | Qty | Unit'];
-        for (let i = 1; i <= 210; i++) pipeLines.push(`Pipe Valve ${i} | ${i} | Nos`);
-        const pipeLargeRes = await gemini.extractLineItems({
-          fileName: 'pipe_large.csv',
-          documentText: pipeLines.join('\n'),
-        });
-        expect(pipeLargeRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(pipeLargeRes.extractionMethod).toBe('deterministic_spreadsheet_fallback');
-        expect(pipeLargeRes.lineItems).toHaveLength(210);
-
-        // Deterministic mode with non-structured low-confidence text falls through cleanly
-        process.env.SPREADSHEET_EXTRACTION_MODE = 'deterministic';
-        global.fetch = jest.fn(async () => geminiReply({ items: [['Fallback Item', 3, 'Nos']] }));
-        const detLowTextRes = await gemini.extractLineItems({
-          fileName: 'det_low.csv',
-          documentText: 'Alpha | Beta\nFallback Item | 3',
-        });
-        expect(detLowTextRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(detLowTextRes.lineItems[0].itemName).toBe('Fallback Item');
-
-        // Empty-chunk sheet (only quote section) in full_ai mode returns null cleanly from runFullAiSpreadsheetExtraction
-        process.env.SPREADSHEET_EXTRACTION_MODE = 'full_ai';
-        const quoteOnlyRes = await gemini.extractLineItems({
-          fileName: 'quote_only.xlsx',
-          spreadsheetData: {
-            sheets: [{ name: 'S1', rows: [['Vendor Quote Comparison', ''], ['Vendor X', '10']] }],
-          },
-        });
-        expect(quoteOnlyRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-      } finally {
-        if (prevMode === undefined) delete process.env.SPREADSHEET_EXTRACTION_MODE;
-        else process.env.SPREADSHEET_EXTRACTION_MODE = prevMode;
-        if (prevMax === undefined) delete process.env.SPREADSHEET_FULL_AI_MAX_ROWS;
-        else process.env.SPREADSHEET_FULL_AI_MAX_ROWS = prevMax;
-      }
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+      expect(res.lineItems).toHaveLength(210);
+      expect(global.fetch).toHaveBeenCalledTimes(5);
     });
 
-    test('high-confidence spreadsheet degrades gracefully to deterministic items if Gemini metadata call fails with 503', async () => {
-      global.fetch = jest.fn(async () => ({
-        ok: false,
-        status: 503,
-        statusText: 'Service Unavailable',
-        text: async () => 'overloaded',
-      }));
-
+    test('treats a pipe-delimited table in plain text as a spreadsheet', async () => {
+      global.fetch = jest.fn(async (url, opts) => echoRows(opts));
       const res = await gemini.extractLineItems({
-        fileName: 'pumps.xlsx',
-        spreadsheetData: {
-          sheets: [
-            {
-              name: 'BOQ',
-              rows: [
-                ['Item Description', 'Quantity', 'Unit'],
-                ['Centrifugal Pump', '5', 'Nos'],
-                ['Submersible Pump', '2', 'Nos'],
-              ],
-            },
+        fileName: 'mail.csv',
+        documentText: numberedRows(3).map((row) => row.join(' | ')).join('\n'),
+      });
+      expect(res.extractionMethod).toBe('gemini_spreadsheet');
+      expect(res.lineItems).toHaveLength(3);
+    });
+
+    test('reports a failure and returns no rows when Gemini is unavailable', async () => {
+      global.fetch = jest.fn(async () => failure(503, 'overloaded'));
+      const res = await gemini.extractLineItems(sheet(numberedRows(2)));
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+      expect(res.lineItems).toEqual([]);
+      expect(res.error).toContain('Gemini could not read 1 of 1 parts');
+    });
+
+    test('names the quota as the cause when every attempt is rate limited', async () => {
+      global.fetch = jest.fn(async () => failure(429, 'RESOURCE_EXHAUSTED quota'));
+      const res = await gemini.extractLineItems(sheet(numberedRows(2)));
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.QUOTA_EXCEEDED);
+    });
+
+    test('rejects the whole sheet, not just the missing rows, when one batch fails', async () => {
+      global.fetch = jest.fn(async (url, opts) =>
+        userPrompt(opts).includes('Item 75 |') ? failure(503, 'overloaded') : echoRows(opts)
+      );
+      const res = await gemini.extractLineItems(sheet(numberedRows(80)));
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+      expect(res.extractionMethod).toBe('gemini_spreadsheet_chunked');
+      expect(res.lineItems).toEqual([]);
+      expect(res.error).toContain('Gemini could not read 1 of 2 parts');
+    });
+
+    test('rejects a batch cut to under half of the rows that state a quantity', async () => {
+      global.fetch = jest.fn(async () => geminiReply({ items: [['Item 1', 1, 'Nos']] }));
+      const truncated = await gemini.extractLineItems(sheet(numberedRows(30)));
+      expect(truncated.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+      expect(truncated.lineItems).toEqual([]);
+      expect(truncated.error).toBe('Gemini returned only 1 of about 30 rows in part 1 of 1');
+
+      // The model is told to skip rows without a quantity, so they are not expected.
+      const mixed = [...numberedRows(24), ...Array.from({ length: 20 }, (_, i) => [`Spare ${i}`, '', 'Nos'])];
+      global.fetch = jest.fn(async () =>
+        geminiReply({ items: Array.from({ length: 12 }, (_, i) => [`Item ${i + 1}`, i + 1, 'Nos']) })
+      );
+      const accepted = await gemini.extractLineItems(sheet(mixed));
+      expect(accepted.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+      expect(accepted.lineItems).toHaveLength(12);
+    });
+
+    test('rejects the sheet when one batch comes back empty', async () => {
+      global.fetch = jest.fn(async (url, opts) =>
+        userPrompt(opts).includes('Item 75 |') ? geminiReply({ items: [] }) : echoRows(opts)
+      );
+      const res = await gemini.extractLineItems(sheet(numberedRows(80)));
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+      expect(res.lineItems).toEqual([]);
+      expect(res.error).toBe('Gemini returned only 0 of about 30 rows in part 2 of 2');
+    });
+
+    test('counts the rows with a stated quantity in each chunk', () => {
+      const chunks = spreadsheetService.splitSpreadsheetIntoChunks(
+        [
+          {
+            name: 'S',
+            rows: [
+              ['Item Description', 'Qty', 'Unit'],
+              ['Pump', '5', 'Nos'],
+              ['Spare', '', 'Nos'],
+              ['Grand Total', '5', ''],
+              ['Item Description', 'Qty', 'Unit'],
+              ['Valve', '2', 'Nos'],
+            ],
+          },
+          { name: 'Headerless', rows: [['Pipe', '3']] },
+        ],
+        6000,
+        50
+      );
+      expect(chunks.map((chunk) => chunk.quantifiedRows)).toEqual([1, 1, 0]);
+    });
+
+    test('asks for the description, not the part number, with every batch of rows', async () => {
+      global.fetch = jest.fn(async (url, opts) => echoRows(opts));
+      await gemini.extractLineItems(sheet(numberedRows(80)));
+      for (const [, opts] of global.fetch.mock.calls) {
+        expect(userPrompt(opts)).toContain('TABLE ROW RULES');
+        expect(userPrompt(opts)).toContain('is NEVER the itemDescription');
+      }
+    });
+
+    test('reports no items when Gemini finds none', async () => {
+      global.fetch = jest.fn(async () => geminiReply({ items: [] }));
+      const res = await gemini.extractLineItems(sheet(numberedRows(2)));
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.NO_ITEMS_FOUND);
+    });
+
+    test('takes delivery details from Gemini alone, never from the cover cells', async () => {
+      const rows = [['Delivery Location', 'Pune Plant'], ['Item Description', 'Qty', 'Unit'], ['Pump', '5', 'Nos']];
+      global.fetch = jest.fn(async () =>
+        geminiReply({
+          deliveryDate: '2026-12-28',
+          deliveryLocation: 'Plant B',
+          deliveryCity: 'Pune',
+          deliveryState: 'Maharashtra',
+          deliveryPincode: '411001',
+          estimatedBudget: 50000,
+          items: [['Pump', 5, 'Nos']],
+        })
+      );
+      const res = await gemini.extractLineItems(sheet(rows));
+      expect(res.deliveryLocation).toBe('Plant B');
+      expect(res.estimatedBudget).toBe(50000);
+      expect(res.lineItems[0]).toMatchObject({ deliveryCity: 'Pune', deliveryState: 'Maharashtra', deliveryPincode: '411001' });
+      expect(userPrompt(global.fetch.mock.calls[0][1])).toContain('Delivery Location | Pune Plant');
+
+      global.fetch = jest.fn(async () => geminiReply({ items: [['Pump', 5, 'Nos']] }));
+      const silent = await gemini.extractLineItems(sheet(rows));
+      expect(silent.deliveryLocation).toBeNull();
+    });
+
+    test('never shows the model supplier, staff or accounting cells, but keeps price columns', async () => {
+      let sent = '';
+      global.fetch = jest.fn(async (url, opts) => {
+        sent = userPrompt(opts);
+        return geminiReply({ items: [['Connector 3 Way', 500, 'EA', 'Mfg Part ID: DT06-3S', 42.5]] });
+      });
+
+      const res = await gemini.extractLineItems(
+        sheet([
+          ['Project', 'Line 4 upgrade'],
+          ['Mfg Part ID', 'Description', 'UOM', 'Qty', 'Unit Price', 'Currency', 'Last Vendor', 'Requester Email',
+            'Cost Center', 'GST %'],
+          ['DT06-3S', 'Connector 3 Way', 'EA', '500', '42.5', 'INR', 'Acme Traders', 'r@buyer.example', 'CC-4410', '18'],
+        ])
+      );
+
+      expect(sent).toContain('DT06-3S | Connector 3 Way | EA | 500 | 42.5 | INR');
+      for (const hidden of ['Acme Traders', 'r@buyer.example', 'CC-4410', '| 18']) {
+        expect(sent).not.toContain(hidden);
+      }
+      expect(res.lineItems[0].technicalSpecs).toBe('Mfg Part ID: DT06-3S');
+      expect(res.lineItems[0].unitPrice).toBe(42.5);
+    });
+
+    test('tells private columns apart from item columns with similar headers', () => {
+      const [redacted] = spreadsheetService.redactPrivateColumns([
+        {
+          name: 'S',
+          rows: [
+            ['Description', 'Qty', 'UOM', 'Approved By', 'Requested By Date', 'Approved Make', 'Supply Rate',
+              'Flow Rate', 'Value', 'Value', 'Supplier Part No'],
+            ['Junction box', '10', 'Nos', 'P Iyer', '2026-12-01', 'Baliga', '1,200', '50', '10K', '1200', 'SP-1'],
           ],
         },
-      });
-
-      expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-      expect(res.extractionMethod).toBe('deterministic_spreadsheet_fallback');
-      expect(res.model).toBe('deterministic-spreadsheet');
-      expect(res.lineItems).toHaveLength(2);
+      ]);
+      expect(redacted.rows[1]).toEqual(['Junction box', '10', 'Nos', '', '2026-12-01', 'Baliga', '', '50', '10K', '', 'SP-1']);
     });
 
-    test('low-confidence unfamiliar Excel headers trigger 20-row AI Schema-Mapper and apply mapping deterministically to all 80 rows in deterministic mode', async () => {
-      const prevMode = process.env.SPREADSHEET_EXTRACTION_MODE;
-      process.env.SPREADSHEET_EXTRACTION_MODE = 'deterministic';
-      try {
-        // Unfamiliar localized/abbreviated headers that matchHeaderField cannot recognize deterministically
-        const rows = [['Col_A_Ref', 'Col_B_Thing', 'Col_C_HowMany', 'Col_D_Measure', 'Col_E_Tech']];
-        for (let i = 1; i <= 80; i++) {
-          rows.push([`REF-${i}`, `Hydraulic Hose Assembly ${i}`, String(i * 3), 'Pcs', `3000 PSI`]);
-        }
-
-        let capturedBody = null;
-        global.fetch = jest.fn(async (url, opts) => {
-          capturedBody = JSON.parse(opts.body);
-          return geminiReply({
-            layout: 'tabular',
-            documentTitle: 'Hydraulic Spares BOQ',
-            majorCategory: 'Engineering Spares - Mechanical',
-            minorCategory: 'Hardwares',
-            tables: [
-              {
-                sheetIndex: 0,
-                headerRowIndex: 0,
-                dataStartRowIndex: 1,
-                itemCodeCol: 0,
-                itemDescriptionCol: 1,
-                quantityCol: 2,
-                unitCol: 3,
-                specificationCol: 4,
-                headerQuantityUnit: 'Pcs',
-              },
-            ],
-          });
-        });
-
-        const res = await gemini.extractLineItems({
-          fileName: 'custom_erp.xlsx',
-          spreadsheetData: { sheets: [{ name: 'Export', rows }] },
-        });
-
-        expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(res.extractionMethod).toBe('ai_schema_mapped_spreadsheet');
-        expect(res.lineItems).toHaveLength(80);
-        expect(res.lineItems[0].itemName).toBe('Hydraulic Hose Assembly 1');
-        expect(res.lineItems[0].quantity).toBe(3);
-        expect(res.lineItems[0].unit).toBe('Pcs');
-        expect(res.lineItems[0].technicalSpecs).toContain('3000 PSI');
-        expect(res.lineItems[0].technicalSpecs).toContain('Code: REF-1');
-        expect(res.lineItems[79].itemName).toBe('Hydraulic Hose Assembly 80');
-
-        // Only 1 call, only first 20 rows sent in sample prompt!
-        expect(global.fetch).toHaveBeenCalledTimes(1);
-        const sentText = capturedBody.contents[0].parts[0].text;
-        expect(sentText).toContain('Row 0:');
-        expect(sentText).not.toContain('Hydraulic Hose Assembly 50');
-      } finally {
-        if (prevMode === undefined) delete process.env.SPREADSHEET_EXTRACTION_MODE;
-        else process.env.SPREADSHEET_EXTRACTION_MODE = prevMode;
-      }
-    });
-
-    test('unstructured spreadsheet falls through cleanly from schema-mapper to full Gemini extraction', async () => {
-      const rows = [
-        ['Please arrange 10 Nos of 2 inch SS316 Ball Valves urgently for Chennai plant.'],
-        ['Also supply 5 Sets of Flange Gaskets.'],
-      ];
-
-      let callNum = 0;
-      global.fetch = jest.fn(async () => {
-        callNum += 1;
-        if (callNum === 1) {
-          return geminiReply({ layout: 'unstructured', tables: [] });
-        }
-        return geminiReply({
-          documentTitle: 'Chennai Urgent Requirement',
-          majorCategory: 'Engineering Spares - Mechanical',
-          minorCategory: 'Valves',
-          items: [
-            { itemDescription: 'Ball Valve 2 inch', quantity: 10, unit: 'Nos', specification: 'SS316' },
-            { itemDescription: 'Flange Gaskets', quantity: 5, unit: 'Set' },
-          ],
-        });
-      });
-
-      const res = await gemini.extractLineItems({
-        fileName: 'notes.xlsx',
-        spreadsheetData: { sheets: [{ name: 'Notes', rows }] },
-      });
-
+    test('sends a workbook with no data rows to Gemini as plain text', async () => {
+      global.fetch = jest.fn(async () => geminiReply({ items: [['Vendor item', 1, 'Nos']] }));
+      const res = await gemini.extractLineItems(sheet([['Vendor Quote Comparison', ''], ['Vendor X', '10']], 'S1'));
       expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
       expect(res.extractionMethod).toBe('gemini_text');
-      expect(res.lineItems).toHaveLength(2);
+    });
+
+    test('chunks handle empty input, blank rows, mid-sheet headers, banners and a quote section', () => {
+      expect(spreadsheetService.splitSpreadsheetIntoChunks([])).toEqual([]);
+      const chunked = spreadsheetService.splitSpreadsheetIntoChunks(
+        [
+          { name: 'Empty', rows: [] },
+          {
+            name: 'Multi',
+            bannerRows: [0],
+            rows: [
+              ['SECTION A'],
+              ['Project Title', 'Plant Expansion'],
+              ['Item Description', 'Qty', 'Unit'],
+              ['', '', ''],
+              ['Pump A', '5', 'Nos'],
+              ['Pump B', '6', 'Nos'],
+              ['Item Description', 'Qty', 'Unit'],
+              ['Valve A', '10', 'Nos'],
+              ['Vendor Quote Comparison', ''],
+              ['Vendor X', '99', 'Nos'],
+            ],
+          },
+        ],
+        6000,
+        50
+      );
+      expect(chunked).toHaveLength(2);
+      expect(chunked[0].text).toContain('Pump A');
+      expect(chunked[1].text).toContain('Valve A');
+      expect(chunked[1].text).not.toContain('Vendor X');
     });
   });
 
@@ -999,33 +806,19 @@ describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapp
       expect(res.lineItems.length).toBeGreaterThanOrEqual(2);
     });
 
-    test('applyAiSchemaMapToSheets handles invalid schemaMap, invalid sheetIndex, quote-section break, and banner rows', () => {
-      expect(spreadsheetService.applyAiSchemaMapToSheets([], null)).toEqual([]);
-      expect(spreadsheetService.applyAiSchemaMapToSheets([], { layout: 'unstructured', tables: [] })).toEqual([]);
-
-      const sheets = [
-        {
-          name: 'Sheet1',
-          bannerRows: new Set([1]),
-          rows: [
-            ['H1', 'H2'],
-            ['BANNER ROW'],
-            ['Pump A', '5'],
-            ['Vendor Quote Comparison', ''],
-            ['Vendor X', '10'],
-          ],
-        },
-      ];
-      const items = spreadsheetService.applyAiSchemaMapToSheets(sheets, {
-        layout: 'tabular',
-        tables: [
-          { sheetIndex: 99, headerRowIndex: 0, dataStartRowIndex: 1, itemDescriptionCol: 0, quantityCol: 1 },
-          { sheetIndex: 0, headerRowIndex: 0, dataStartRowIndex: 1, itemDescriptionCol: -1, quantityCol: 1 },
-          { sheetIndex: 0, headerRowIndex: 0, dataStartRowIndex: 1, itemDescriptionCol: 0, quantityCol: 1 },
-        ],
+    test('rejects a large text document when one of its batches fails', async () => {
+      const bigText = Array.from({ length: 120 }, (_, i) => `Requirement line ${i + 1}: supply pump unit`).join('\n');
+      global.fetch = jest.fn(async (url, opts) => {
+        const prompt = JSON.parse(opts.body).contents[0].parts.map((p) => p.text || '').join('\n');
+        return prompt.includes('[PART 2 OF 3]')
+          ? { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'overloaded' }
+          : geminiReply({ items: [['Pump unit', 1, 'Nos']] });
       });
-      expect(items).toHaveLength(1);
-      expect(items[0].itemName).toBe('Pump A');
+      const res = await gemini.extractLineItems({ fileName: 'tender.docx', documentText: bigText });
+      expect(res.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+      expect(res.extractionMethod).toBe('gemini_chunked');
+      expect(res.lineItems).toEqual([]);
+      expect(res.error).toContain('Gemini could not read 1 of 3 parts');
     });
 
     test('covers buildRequestBody empty fallback, fast-tier isolation, chunk failure fallback, and defaultAiClassifier fast tier', async () => {
@@ -1187,80 +980,26 @@ describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapp
       }
     });
 
-    test('covers hybrid metadata propagation (city/state/pincode), DISABLE_TIMEOUT, empty taxonomy, and timeout=0 branches', async () => {
+    test('works with timeouts disabled and no taxonomy loaded', async () => {
       const origDisable = GEMINI_CONFIG.DISABLE_TIMEOUT;
       const origExtractionBudget = GEMINI_CONFIG.EXTRACTION_BUDGET_MS;
-      const origFastTimeout = GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS;
-      const prevMode = process.env.SPREADSHEET_EXTRACTION_MODE;
-
       try {
         GEMINI_CONFIG.DISABLE_TIMEOUT = true;
         GEMINI_CONFIG.EXTRACTION_BUDGET_MS = 0;
-        GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS = 0;
         GEMINI_CONFIG.PER_MODEL_TIMEOUT_MS = 0;
-        process.env.SPREADSHEET_EXTRACTION_MODE = 'deterministic';
-
         ingestion.resetTaxonomyIndex();
-        global.fetch = jest.fn(async () =>
-          geminiReply({
-            documentTitle: 'Pune Delivery BOQ',
-            deliveryDate: '2026-12-28',
-            deliveryLocation: 'Plant B',
-            deliveryCity: 'Pune',
-            deliveryState: 'Maharashtra',
-            deliveryPincode: '411001',
-            estimatedBudget: 50000,
-          })
-        );
-
+        global.fetch = jest.fn(async () => geminiReply({ items: [['Industrial Pump', 5, 'Nos']] }));
         const res = await gemini.extractLineItems({
           fileName: 'pune.xlsx',
           spreadsheetData: {
-            sheets: [
-              {
-                name: 'Items',
-                rows: [
-                  ['Item Description', 'Qty', 'Unit'],
-                  ['Industrial Pump', '5', 'Nos'],
-                ],
-              },
-            ],
+            sheets: [{ name: 'Items', rows: [['Item Description', 'Qty', 'Unit'], ['Industrial Pump', '5', 'Nos']] }],
           },
         });
-
         expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(res.lineItems[0].deliveryCity).toBe('Pune');
-        expect(res.lineItems[0].deliveryState).toBe('Maharashtra');
-        expect(res.lineItems[0].deliveryPincode).toBe('411001');
-        expect(res.lineItems[0].deliveryLocation).toBe('Plant B');
-        expect(res.estimatedBudget).toBe(50000);
-
-        // Structured spreadsheet with unfamiliar headers where schema-mapper fails -> falls back cleanly to standard Gemini with serialized text
-        let schemaAttempt = 0;
-        global.fetch = jest.fn(async () => {
-          schemaAttempt += 1;
-          if (schemaAttempt <= GEMINI_CONFIG.FAST_MODELS.length) {
-            return { ok: false, status: 503, statusText: 'Unavailable', text: async () => 'overloaded' };
-          }
-          return geminiReply({
-            items: [{ itemDescription: 'Fallback Motor', quantity: 2, unit: 'Nos' }],
-          });
-        });
-
-        const fallbackRes = await gemini.extractLineItems({
-          fileName: 'weird.xlsx',
-          spreadsheetData: {
-            sheets: [{ name: 'Weird', rows: [['Alpha', 'Beta'], ['Fallback Motor', '2']] }],
-          },
-        });
-        expect(fallbackRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        expect(fallbackRes.lineItems[0].itemName).toBe('Fallback Motor');
+        expect(res.lineItems).toHaveLength(1);
       } finally {
-        if (prevMode === undefined) delete process.env.SPREADSHEET_EXTRACTION_MODE;
-        else process.env.SPREADSHEET_EXTRACTION_MODE = prevMode;
         GEMINI_CONFIG.DISABLE_TIMEOUT = origDisable;
         GEMINI_CONFIG.EXTRACTION_BUDGET_MS = origExtractionBudget;
-        GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS = origFastTimeout;
         ingestion.primeTaxonomyIndex(CATEGORY_TAXONOMY_FIXTURE);
       }
     });

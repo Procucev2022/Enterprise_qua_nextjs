@@ -2848,7 +2848,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 : isMissingNARemark
                                 ? 'Required: Explain why this criterion is not applicable.'
                                 : isLowMatchHighlighted
-                                ? 'Add details & justification for Admin/CM review to reach 100%'
+                                ? 'Provide supporting details and justification for verification.'
                                 : undefined;
                               return (
                                 <div className="flex items-center gap-1 min-w-0 w-full" title={remarkTooltip}>
@@ -2865,7 +2865,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                         isRowNA
                                           ? NOT_APPLICABLE_REMARK_PLACEHOLDER
                                           : isLowMatchHighlighted
-                                          ? 'Add details & justification for Admin/CM review to reach 100%'
+                                          ? 'Provide supporting details and justification for verification.'
                                           : 'Add remark...'
                                       }
                                       className={`h-8 w-full min-w-0 truncate px-2 text-[11px] font-medium rounded-md border bg-white dark:bg-gray-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
@@ -3216,8 +3216,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               </div>
               <p className="text-[11px] leading-relaxed text-slate-600 dark:text-gray-300">
                 {lowMatchNote.items.length === 1
-                  ? `Your document for ${lowMatchNote.items[0].refId} was verified at ${lowMatchNote.items[0].pct}% Match (below 95%). Add all supporting details and justification in the Remarks column — our Category Manager or Admin will review it and can update your score up to 100%.`
-                  : `Your documents for ${lowMatchNote.items.map((i) => i.refId).join(', ')} matched below 95%. Add all supporting details and justification in the Remarks column so our Category Manager or Admin can review and update your score up to 100%.`}
+                  ? `Your document for ${lowMatchNote.items[0].refId} was verified at ${lowMatchNote.items[0].pct}% Match (below 95%). Provide supporting details and justification in the Remarks column — our review team will verify it and update your score accordingly.`
+                  : `Your documents for ${lowMatchNote.items.map((i) => i.refId).join(', ')} matched below 95%. Provide supporting details and justification in the Remarks column so our review team can verify them and update your score accordingly.`}
               </p>
             </div>
             <button

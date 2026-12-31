@@ -1952,7 +1952,7 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
 
       try {
         render(<VendorEvaluationSummary portalMode="management" evaluationRecord={evalWithDoc} />);
-        expect(screen.getByText('Rejected')).toBeInTheDocument();
+        expect(screen.getAllByText('Rejected').length).toBeGreaterThanOrEqual(2);
         expect(screen.getByText(/Old rejection/)).toBeInTheDocument();
 
         // Quick approve failure surfaces toast without crashing
@@ -2234,6 +2234,329 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       await waitFor(() => {
         expect(setEvaluationAccessError).toHaveBeenCalledWith(null);
       });
+    });
+
+    it('auto-selects latest submitted vendor by ISO timestamp DESC, supports per-row pending state, back-to-back Approve/Reject, failure recovery, and syncs attachment statuses + X/14 VERIFIED', async () => {
+      const origFetch = global.fetch;
+      const showToast = jest.fn();
+      const make360 = (overrides: Partial<VendorEvaluation360Record> = {}): VendorEvaluation360Record => ({
+        id: 'eval360_x',
+        vendorId: 'v-x',
+        vendorCode: null,
+        vendorName: 'Vendor X',
+        contactPerson: null,
+        majorCategory: 'Mechanical',
+        minorCategories: [],
+        gstin: null,
+        city: null,
+        state: null,
+        pincode: null,
+        location: null,
+        rating: null,
+        vendorEmail: 'x@test.local',
+        vendorPhone: '+919000000000',
+        vendorSource: 'buyer_uploaded',
+        vendorStatus: 'active',
+        buyerId: 'b1',
+        buyerCompanyName: 'Buyer One',
+        buyerName: 'Buyer Rep',
+        buyerEmail: 'rep@buyer.local',
+        buyerPhone: null,
+        evaluationNotes: null,
+        hasEvaluation: true,
+        evaluationStatus: 'COMPLETED',
+        evaluationGradeStatus: 'DISQUALIFIED SUPPLIER',
+        overallScore: 25,
+        documentsCount: 0,
+        documents: [],
+        requestedAt: null,
+        evaluatedAt: '2026-12-31T00:00:00.000Z',
+        vendorCreatedAt: null,
+        latestActivityAt: '2026-12-31T00:00:00.000Z',
+        evaluation: null,
+        ...overrides,
+      });
+
+      const olderEval = buildRecord({
+        id: 'eval-older',
+        vendorId: 'v-older',
+        vendorName: 'Alpha Older Vendor',
+        submissionDate: '2026-12-30T22:04:00.000Z',
+        overallScore: 40,
+      });
+      const newerQuestions: QuestionEvaluationItem[] = [
+        {
+          refId: 'M1-Q1',
+          pillarId: 'M1',
+          pillarName: 'Commercial Terms',
+          criteria: 'Commercial Payment Terms',
+          attachmentName: '01_M1-Q1_Payment.pdf',
+          attachmentVerified: false,
+          attachmentStatus: 'Pending Review',
+          score: 5,
+          weightedScore: 6.25,
+          remarks: 'Signed addendum',
+          remark_status: 'PENDING_REVIEW',
+        },
+        {
+          refId: 'M1-Q2',
+          pillarId: 'M1',
+          pillarName: 'Commercial Terms',
+          criteria: 'Fixed Price Contract (12 Mo)',
+          attachmentName: '02_M1-Q2_Fixed.pdf',
+          attachmentVerified: false,
+          attachmentStatus: 'Pending Review',
+          score: 0,
+          weightedScore: 0,
+          remarks: 'Uploaded MSA',
+          remark_status: 'PENDING_REVIEW',
+        },
+        {
+          refId: 'M6-Q4',
+          pillarId: 'M6',
+          pillarName: 'Governance & ESG',
+          criteria: 'ISO 27001 / GDPR Privacy',
+          attachmentName: '',
+          attachmentVerified: false,
+          is_not_applicable: true,
+          compliance_status: 'NOT_APPLICABLE',
+          score: 0,
+          weightedScore: 0,
+          remarks: 'Not applicable',
+          remark_status: 'PENDING_REVIEW',
+        },
+      ];
+      const newerEval = buildRecord({
+        id: 'eval-newer',
+        vendorId: 'v-newer',
+        vendorName: 'Zeta Newer Vendor',
+        submissionDate: '2026-12-31T14:50:00.000Z',
+        overallScore: 25,
+        moduleScores: {
+          commercial: { score: 25, maxScore: 100, weight: 25, weightedScore: 6.25 },
+          technical: { score: 0, maxScore: 100, weight: 15, weightedScore: 0 },
+          quality: { score: 0, maxScore: 100, weight: 20, weightedScore: 0 },
+          delivery: { score: 0, maxScore: 100, weight: 20, weightedScore: 0 },
+          financial: { score: 0, maxScore: 100, weight: 10, weightedScore: 0 },
+          governance: { score: 0, maxScore: 100, weight: 10, weightedScore: 0 },
+        },
+        questionBreakdown: newerQuestions,
+        documents: [
+          { id: 'doc-1', name: '01_M1-Q1_Payment.pdf', type: 'Commercial Payment Terms', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+          { id: 'doc-2', name: '02_M1-Q2_Fixed.pdf', type: 'Fixed Price Contract (12 Mo)', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+          { id: 'doc-3', name: 'unmatched-name.pdf', type: 'Commercial Payment Terms', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+        ],
+      });
+
+      mockedFetchEval360.mockResolvedValue({
+        records: [
+          make360({ id: 'r-old', vendorId: 'v-older', vendorName: 'Alpha Older Vendor', hasEvaluation: true, evaluation: olderEval, latestActivityAt: '2026-12-30T22:04:00.000Z' }),
+          make360({ id: 'r-new', vendorId: 'v-newer', vendorName: 'Zeta Newer Vendor', hasEvaluation: true, evaluation: newerEval, latestActivityAt: '2026-12-31T14:50:00.000Z' }),
+          make360({ id: 'r-pend', vendorId: 'v-pend', vendorName: 'AAA Unsubmitted Vendor', hasEvaluation: false, evaluation: null, latestActivityAt: '2026-12-31T23:59:00.000Z' }),
+        ],
+        summary: { total: 3, completed: 2, pending: 1, pendingReview: 2, withDocuments: 1, avgScore: 32.5 },
+      });
+      mockedFetchAllVendors.mockResolvedValue({ success: true, candidates: [], pagination: { page: 1, pageSize: 200, total: 0, totalPages: 1 } });
+      mockStore({
+        currentUserSession: { role: 'category_manager', email: 'cm@procucev.com', name: 'CM' },
+        buyerVendors: [
+          buildVendor({ id: 'v-older', name: 'Alpha Older Vendor' }),
+          buildVendor({ id: 'v-newer', name: 'Zeta Newer Vendor' }),
+          buildVendor({ id: 'v-pend', name: 'AAA Unsubmitted Vendor' }),
+        ],
+        vendorEvaluations: [olderEval, newerEval],
+        showToast,
+      });
+
+      let resolveApproveQ1!: (val: Response) => void;
+      let resolveFailQ2!: (val: Response) => void;
+      let q2CalledOnce = false;
+      global.fetch = jest.fn((url: RequestInfo | URL) => {
+        const target = String(url);
+        if (target.includes('/criteria/M1-Q1/review')) {
+          return new Promise<Response>((resolve) => { resolveApproveQ1 = resolve; });
+        }
+        if (target.includes('/criteria/M1-Q2/review')) {
+          if (q2CalledOnce) {
+            return Promise.resolve({
+              ok: true,
+              json: async () => ({
+                success: true,
+                data: {
+                  evaluation_id: 'eval-newer',
+                  ref_id: 'M1-Q2',
+                  overallScore: 6.25,
+                  original_overall_score: 6.25,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  systemAction: 'Review',
+                  moduleScores: newerEval.moduleScores,
+                  criterionReview: { evaluation_id: 'eval-newer', ref_id: 'M1-Q2', remark_status: 'REJECTED', reviewer_note: 'Blurry PDF' },
+                  questionItem: { ...newerQuestions[1], remark_status: 'REJECTED', reviewer_note: 'Blurry PDF', attachmentVerified: false, attachmentStatus: 'Rejected' },
+                  questionBreakdown: newerQuestions,
+                  documents: newerEval.documents,
+                  criterionReviews: { 'M1-Q2': { evaluation_id: 'eval-newer', ref_id: 'M1-Q2', remark_status: 'REJECTED', reviewer_note: 'Blurry PDF' } },
+                },
+              }),
+            } as unknown as Response);
+          }
+          q2CalledOnce = true;
+          return new Promise<Response>((resolve) => { resolveFailQ2 = resolve; });
+        }
+        if (target.includes('/criteria/M6-Q4/review')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                evaluation_id: 'eval-newer',
+                ref_id: 'M6-Q4',
+                overallScore: 6.25,
+                original_overall_score: 6.25,
+                status: 'DISQUALIFIED SUPPLIER',
+                systemAction: 'Review',
+                moduleScores: newerEval.moduleScores,
+                criterionReview: { evaluation_id: 'eval-newer', ref_id: 'M6-Q4', remark_status: 'APPROVED' },
+                questionItem: { ...newerQuestions[2], remark_status: 'APPROVED' },
+                questionBreakdown: newerQuestions,
+                documents: newerEval.documents,
+                criterionReviews: { 'M6-Q4': { evaluation_id: 'eval-newer', ref_id: 'M6-Q4', remark_status: 'APPROVED' } },
+              },
+            }),
+          } as unknown as Response);
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response);
+      }) as jest.Mock;
+
+      try {
+        render(<VendorEvaluationSummary portalMode="management" />);
+
+        // Wait for auto-selection of the newest SUBMITTED vendor (NOT AAA Unsubmitted, NOT Alpha Older)
+        await waitFor(() => {
+          expect(within(screen.getByTestId('vendor-evaluation-summary-table')).getByText('Zeta Newer Vendor')).toBeInTheDocument();
+        });
+        expect(screen.getByText('0/3 Verified')).toBeInTheDocument();
+        expect(screen.getByText('0/2 verified')).toBeInTheDocument();
+
+        // Filter to M1 before approving -> must NOT reset active module filter after Approve
+        fireEvent.click(screen.getByRole('button', { name: 'M1' }));
+        expect(screen.getByTestId('approve-remark-M1-Q1')).toBeInTheDocument();
+        expect(screen.queryByTestId('approve-remark-M6-Q4')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: SUMMARY.filterAll }));
+
+        // Click M1-Q1 Approve -> ONLY M1-Q1 is disabled while M1-Q2 & M6-Q4 stay enabled
+        fireEvent.click(screen.getByTestId('approve-remark-M1-Q1'));
+        expect(screen.getByTestId('approve-remark-M1-Q1')).toBeDisabled();
+        expect(screen.getByTestId('approve-remark-M1-Q1')).toHaveTextContent('Saving...');
+        expect(screen.getByTestId('approve-remark-M1-Q2')).not.toBeDisabled();
+        expect(screen.getByTestId('reject-remark-M1-Q2')).not.toBeDisabled();
+        expect(screen.getByTestId('approve-remark-M6-Q4')).not.toBeDisabled();
+
+        // Trigger concurrent Approve on M1-Q2 that fails -> clears ONLY M1-Q2 pending flag and preserves prior row status
+        fireEvent.click(screen.getByTestId('approve-remark-M1-Q2'));
+        expect(screen.getByTestId('approve-remark-M1-Q2')).toBeDisabled();
+
+        resolveFailQ2({
+          ok: false,
+          status: 500,
+          json: async () => ({ error: 'Network hiccup' }),
+        } as unknown as Response);
+        await waitFor(() => {
+          expect(screen.getByTestId('approve-remark-M1-Q2')).not.toBeDisabled();
+        });
+        expect(screen.getByTestId('approve-remark-M1-Q1')).toBeDisabled();
+
+        // Resolve M1-Q1 Approve -> updates inline pill, audit table, 1/2 Verified, pillar 1/2 verified; no Company Selected toast
+        resolveApproveQ1({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              evaluation_id: 'eval-newer',
+              ref_id: 'M1-Q1',
+              overallScore: 6.25,
+              original_overall_score: 6.25,
+              status: 'DISQUALIFIED SUPPLIER',
+              systemAction: 'Review',
+              moduleScores: newerEval.moduleScores,
+              criterionReview: { evaluation_id: 'eval-newer', ref_id: 'M1-Q1', remark_status: 'APPROVED' },
+              questionItem: { ...newerQuestions[0], remark_status: 'APPROVED', attachmentVerified: true, attachmentStatus: 'Verified' },
+              questionBreakdown: newerQuestions,
+              documents: [
+                { id: 'doc-1', name: '01_M1-Q1_Payment.pdf', type: 'Commercial Payment Terms', uploadDate: '2026-12-31', verified: true, status: 'Verified' },
+                { id: 'doc-2', name: '02_M1-Q2_Fixed.pdf', type: 'Fixed Price Contract (12 Mo)', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+              ],
+              criterionReviews: { 'M1-Q1': { evaluation_id: 'eval-newer', ref_id: 'M1-Q1', remark_status: 'APPROVED' } },
+            },
+          }),
+        } as unknown as Response);
+        await waitFor(() => {
+          expect(screen.getByText('2/3 Verified')).toBeInTheDocument();
+          expect(screen.getByTestId('approve-remark-M1-Q1')).not.toBeDisabled();
+        });
+        expect(screen.getByText('1/2 verified')).toBeInTheDocument();
+        expect(showToast).not.toHaveBeenCalledWith(SUMMARY.companySelectedTitle, expect.anything(), expect.anything());
+
+        // Reject M1-Q2 via modal -> marks Rejected (red badge) without incrementing 2/3 Verified
+        fireEvent.click(screen.getByTestId('reject-remark-M1-Q2'));
+        fireEvent.change(screen.getByTestId('reviewer-note-input'), { target: { value: 'Blurry PDF' } });
+        fireEvent.click(screen.getByTestId('modal-reject-remark-btn'));
+        await waitFor(() => {
+          expect(screen.queryByTestId('criterion-review-modal')).not.toBeInTheDocument();
+        });
+        // Still 2/3 Verified (Reject did NOT increment), and BOTH M1-Q1 Approved + M1-Q2 Rejected remain intact!
+        expect(screen.getByText('2/3 Verified')).toBeInTheDocument();
+        expect(screen.getAllByText('Rejected').length).toBeGreaterThanOrEqual(2);
+        expect(screen.getAllByText('Approved').length).toBeGreaterThanOrEqual(1);
+
+        // Approving N/A row with no attachment (M6-Q4) leaves total document count strictly at 3 (no phantom row)
+        fireEvent.click(screen.getByTestId('approve-remark-M6-Q4'));
+        await waitFor(() => {
+          expect(screen.getByText('2/3 Verified')).toBeInTheDocument();
+        });
+        expect(screen.getByText(/MANDATORY FILE ATTACHMENTS AUDIT STATUS \(3 FILES\)/i)).toBeInTheDocument();
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('respects explicit ?vendorId= deep link on initial management load', async () => {
+      const origPath = window.location.pathname + window.location.search;
+      window.history.replaceState({}, '', '/category-manager/vendor-evaluation-summary?vendorId=v-older');
+      const olderEval = buildRecord({
+        id: 'eval-older-dl',
+        vendorId: 'v-older',
+        vendorName: 'Alpha Older Vendor',
+        submissionDate: '2026-12-30T22:04:00.000Z',
+        overallScore: 40,
+      });
+      const newerEval = buildRecord({
+        id: 'eval-newer-dl',
+        vendorId: 'v-newer',
+        vendorName: 'Zeta Newer Vendor',
+        submissionDate: '2026-12-31T14:50:00.000Z',
+        overallScore: 25,
+      });
+      mockedFetchEval360.mockResolvedValue({
+        records: [],
+        summary: { total: 2, completed: 2, pending: 0, pendingReview: 2, withDocuments: 0, avgScore: 32.5 },
+      });
+      mockedFetchAllVendors.mockResolvedValue({ success: true, candidates: [], pagination: { page: 1, pageSize: 200, total: 0, totalPages: 1 } });
+      mockStore({
+        currentUserSession: { role: 'category_manager', email: 'cm@procucev.com', name: 'CM' },
+        buyerVendors: [
+          buildVendor({ id: 'v-older', name: 'Alpha Older Vendor' }),
+          buildVendor({ id: 'v-newer', name: 'Zeta Newer Vendor' }),
+        ],
+        vendorEvaluations: [olderEval, newerEval],
+      });
+      try {
+        render(<VendorEvaluationSummary portalMode="management" />);
+        await waitFor(() => {
+          expect(within(screen.getByTestId('vendor-evaluation-summary-table')).getByText('Alpha Older Vendor')).toBeInTheDocument();
+        });
+      } finally {
+        window.history.replaceState({}, '', origPath || '/');
+      }
     });
   });
 });

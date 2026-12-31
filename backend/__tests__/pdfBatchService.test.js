@@ -7,8 +7,8 @@
  *  - Digital text quality gating (scanned/garbled rejection vs clean text acceptance)
  *  - Multi-page PDF splitting via pdf-lib (including maxBatches cap & error fallbacks)
  *  - Gemini extractLineItems PDF pipelines:
- *      1) deterministic_pdf_table (digital columnar BOQ -> 100% items locally + tiny metadata call)
- *      2) ai_schema_mapped_pdf (digital columnar BOQ with unfamiliar headers)
+ *      1) gemini_pdf_table (digital columnar BOQ rows read by Gemini in header-repeating batches)
+ *      2) gemini_multimodal (tables without recognisable headers, read from the PDF itself)
  *      3) gemini_pdf_text_chunked (long non-tabular digital PDF)
  *      4) gemini_pdf_batched (scanned/image multi-page PDF with parallel 4-page batches,
  *         503 failover propagation, empty cover/T&C batch handling, retry-once, NO_ITEMS_FOUND)
@@ -290,70 +290,102 @@ describe('Gemini Service PDF fast-track & multi-page batching integration', () =
     jest.restoreAllMocks();
   });
 
-  test('extracts 65-item multi-page columnar digital PDF with 0 rows lost across repeated page headers via deterministic_pdf_table', async () => {
-    const pdfBuf = await createColumnarPdf(65);
-    let fetchCalls = 0;
-    global.fetch = jest.fn(async () => {
-      fetchCalls += 1;
-      return geminiReply({
-        documentTitle: 'Industrial Spares RFQ',
-        majorCategory: 'Engineering Spares - Mechanical',
-        minorCategory: 'Fasteners',
-        deliveryDate: '2026-12-30',
-        deliveryLocation: 'Pune Plant',
-        deliveryCity: 'Pune',
-        deliveryState: 'Maharashtra',
-        deliveryPincode: '411001',
-        estimatedBudget: 500000,
-      });
+  // Answers like the model: one item for every numbered data row in the batch.
+  const echoPdfRows = (opts) => {
+    const prompt = JSON.parse(opts.body).contents[0].parts.map((p) => p.text || '').join('\n');
+    return geminiReply({
+      items: [...prompt.matchAll(/^\d+ \| \S+ \| (Hex Bolt[^|]*?) \|.*?\| (\d+) \| Nos/gm)].map((m) => [m[1], Number(m[2]), 'Nos']),
     });
-
-    const res = await gemini.extractLineItems({
-      inlineData: pdfBuf.toString('base64'),
-      mimeType: 'application/pdf',
-      fileName: 'RFQ_65_items.pdf',
-    });
-
-    expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-    expect(res.extractionMethod).toBe('deterministic_pdf_table');
-    expect(res.lineItems).toHaveLength(65);
-    expect(res.lineItems[0].itemName).toBe('Hex Bolt M12x60 Type-1');
-    expect(res.lineItems[64].itemName).toBe('Hex Bolt M12x60 Type-65');
-    expect(fetchCalls).toBe(1); // Only 1 tiny metadata call!
+  };
+  const digitalPdf = async (items, options) => ({
+    inlineData: (await createColumnarPdf(items, options)).toString('base64'),
+    mimeType: 'application/pdf',
+    fileName: `RFQ_${items}_items.pdf`,
   });
 
-  test('routes digital PDF with unfamiliar column headers through ai_schema_mapped_pdf', async () => {
-    const pdfBuf = await createColumnarPdf(12, { unfamiliarHeaders: true });
-    global.fetch = jest.fn(async () =>
-      geminiReply({
-        layout: 'tabular',
-        documentTitle: 'Unfamiliar Header PDF',
-        majorCategory: 'Engineering Spares - Mechanical',
-        minorCategory: 'Fasteners',
-        tables: [
-          {
-            sheetIndex: 0,
-            headerRowIndex: 3,
-            dataStartRowIndex: 4,
-            itemDescriptionCol: 2,
-            specificationCol: 3,
-            quantityCol: 4,
-            unitCol: 5,
-            itemCodeCol: 1,
-          },
-        ],
-      })
-    );
+  test('has Gemini read every row of a long digital PDF table in header-repeating batches', async () => {
+    global.fetch = jest.fn(async (url, opts) => echoPdfRows(opts));
+
+    const res = await gemini.extractLineItems(await digitalPdf(65));
+
+    expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+    expect(res.extractionMethod).toBe('gemini_pdf_table_chunked');
+    expect(res.lineItems).toHaveLength(65);
+    for (const [, opts] of global.fetch.mock.calls) {
+      const prompt = JSON.parse(opts.body).contents[0].parts.map((p) => p.text || '').join('\n');
+      expect(prompt).toContain('TABLE ROW RULES');
+      expect(prompt).toContain('Item Description');
+    }
+  });
+
+  test('rejects a digital PDF table when a batch of its rows comes back empty', async () => {
+    let call = 0;
+    global.fetch = jest.fn(async (url, opts) => {
+      call += 1;
+      return call === 1 ? echoPdfRows(opts) : geminiReply({ items: [] });
+    });
+
+    const res = await gemini.extractLineItems(await digitalPdf(65));
+
+    expect(res.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+    expect(res.extractionMethod).toBe('gemini_pdf_table_chunked');
+    expect(res.lineItems).toEqual([]);
+  });
+
+  test('has Gemini read a table without recognisable headers from the PDF itself', async () => {
+    let sentParts = [];
+    global.fetch = jest.fn(async (url, opts) => {
+      sentParts = JSON.parse(opts.body).contents[0].parts;
+      return geminiReply({ items: [['Hex Bolt Type-1', 1, 'Nos']] });
+    });
+
+    const res = await gemini.extractLineItems(await digitalPdf(12, { unfamiliarHeaders: true }));
+
+    expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+    expect(res.extractionMethod).toBe('gemini_multimodal');
+    expect(sentParts.some((part) => part.inline_data?.mime_type === 'application/pdf')).toBe(true);
+    expect(sentParts.some((part) => part.text?.startsWith('TABLE ROW RULES'))).toBe(true);
+  });
+
+  test('rejects a scanned PDF outright when one page batch cannot be read', async () => {
+    const scannedPdf = await createBlankMultiPagePdf(10);
+    global.fetch = jest.fn(async (url, opts) => {
+      const prompt = JSON.parse(opts.body).contents[0].parts.map((p) => p.text || '').join('\n');
+      return prompt.includes('IS PAGES 5 TO 8 OF')
+        ? { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'overloaded' }
+        : geminiReply({ items: [['Coarse River Sand', 100, 'Cu.M']] });
+    });
+
+    const res = await gemini.extractLineItems({
+      inlineData: scannedPdf.toString('base64'),
+      mimeType: 'application/pdf',
+      fileName: 'Scanned_BOQ.pdf',
+    });
+
+    expect(res.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+    expect(res.extractionMethod).toBe('gemini_pdf_batched');
+    expect(res.lineItems).toEqual([]);
+    expect(res.error).toContain('Gemini could not read 1 of 3 parts');
+  });
+
+  test('rejects a long prose PDF outright when one text batch cannot be read', async () => {
+    const pdfBuf = await createProseMultiPagePdf(6, 15);
+    global.fetch = jest.fn(async (url, opts) => {
+      const prompt = JSON.parse(opts.body).contents[0].parts.map((p) => p.text || '').join('\n');
+      return prompt.includes('[PART 2 OF')
+        ? { ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'overloaded' }
+        : geminiReply({ items: [['Industrial Valve', 10, 'Nos']] });
+    });
 
     const res = await gemini.extractLineItems({
       inlineData: pdfBuf.toString('base64'),
       mimeType: 'application/pdf',
-      fileName: 'RFQ_unfamiliar.pdf',
+      fileName: 'Prose_RFQ.pdf',
     });
 
-    expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-    expect(res.extractionMethod).toBe('ai_schema_mapped_pdf');
-    expect(res.lineItems).toHaveLength(12);
+    expect(res.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+    expect(res.extractionMethod).toBe('gemini_pdf_text_chunked');
+    expect(res.lineItems).toEqual([]);
   });
 
   test('chunks long non-tabular multi-page digital PDF text via gemini_pdf_text_chunked', async () => {
@@ -402,7 +434,7 @@ describe('Gemini Service PDF fast-track & multi-page batching integration', () =
         };
       }
       // Batch 1 (pages 1-4): cover metadata + 0 items (valid empty cover batch!)
-      if (userPrompt.includes('PAGES 1 TO 4')) {
+      if (userPrompt.includes('IS PAGES 1 TO 4 OF')) {
         return geminiReply({
           documentTitle: 'Scanned BOQ Cover',
           deliveryDate: '2026-11-15',
@@ -412,7 +444,7 @@ describe('Gemini Service PDF fast-track & multi-page batching integration', () =
           items: [],
         });
       }
-      if (userPrompt.includes('PAGES 5 TO 8')) {
+      if (userPrompt.includes('IS PAGES 5 TO 8 OF')) {
         return geminiReply({
           items: [
             ['OPC 53 Grade Cement', 500, 'Bags', 'IS 12269'],
@@ -441,9 +473,9 @@ describe('Gemini Service PDF fast-track & multi-page batching integration', () =
       'TMT Steel Bar 16mm',
       'Coarse River Sand',
     ]);
-    expect(seenPrompts.some((p) => p.includes('PAGES 1 TO 4 OF 10'))).toBe(true);
-    expect(seenPrompts.some((p) => p.includes('PAGES 5 TO 8 OF 10'))).toBe(true);
-    expect(seenPrompts.some((p) => p.includes('PAGES 9 TO 10 OF 10'))).toBe(true);
+    expect(seenPrompts.some((p) => p.includes('IS PAGES 1 TO 4 OF 10'))).toBe(true);
+    expect(seenPrompts.some((p) => p.includes('IS PAGES 5 TO 8 OF 10'))).toBe(true);
+    expect(seenPrompts.some((p) => p.includes('IS PAGES 9 TO 10 OF 10'))).toBe(true);
 
     // When all scanned batches return valid HTTP 200 with items: [] -> NO_ITEMS_FOUND
     global.fetch = jest.fn(async () => geminiReply({ items: [] }));
@@ -520,7 +552,7 @@ describe('Gemini Service PDF fast-track & multi-page batching integration', () =
     expect(chunks[2].split('\n')).toHaveLength(20);
   });
 
-  test('ragged wrapped digital PDF bypasses ai_schema_mapped_pdf and uses multimodal PDF extraction', async () => {
+  test('ragged wrapped digital PDF uses multimodal PDF extraction', async () => {
     const pdfBuf = await createColumnarPdf(4, { unfamiliarHeaders: true });
     jest.spyOn(pdfBatchService, 'extractPdfStructuredContent').mockResolvedValueOnce({
       isDigitalText: true,
@@ -551,8 +583,7 @@ describe('Gemini Service PDF fast-track & multi-page batching integration', () =
       fileName: 'RFQ-TEST-04.pdf',
     });
     expect(res.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-    expect(res.extractionMethod).not.toBe('ai_schema_mapped_pdf');
-    expect(res.extractionMethod).not.toBe('deterministic_pdf_table');
+    expect(res.extractionMethod).toBe('gemini_multimodal');
     expect(res.lineItems).toHaveLength(2);
     expect(res.lineItems[0].unit).toBe('Units');
   });

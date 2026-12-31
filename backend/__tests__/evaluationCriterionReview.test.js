@@ -708,4 +708,59 @@ describe('PATCH /api/evaluations/:id/criteria/:refId/review', () => {
     );
     expect(noNoteRejectRes.status).toHaveBeenCalledWith(400);
   });
+
+  test('syncAttachmentStatusFromReviews syncs Verified/Rejected on existing docs and ignores N/A rows with no attachment', async () => {
+    const evalDocRecord = {
+      id: 'eval_doc_sync',
+      vendorId: 'v_doc_sync',
+      overallScore: 6.25,
+      moduleScores: {},
+      questionBreakdown: [
+        { refId: 'M1-Q1', pillarId: 'M1', criteria: 'Commercial Payment Terms', attachmentName: '01_M1-Q1_Payment_Terms.pdf', attachmentVerified: false, attachmentStatus: 'Pending Review', score: 5, weightedScore: 6.25, remarks: 'Net 60' },
+        { refId: 'M1-Q2', pillarId: 'M1', criteria: 'Fixed Price Contract (12 Mo)', attachmentName: '02_M1-Q2_Fixed.pdf', attachmentVerified: false, attachmentStatus: 'Pending Review', score: 0, weightedScore: 0, remarks: 'Pending' },
+        { refId: 'M6-Q4', pillarId: 'M6', criteria: 'ISO 27001 / GDPR Privacy', attachmentName: '', is_not_applicable: true, compliance_status: 'NOT_APPLICABLE', score: null, weightedScore: 0, remarks: 'Not applicable' },
+      ],
+      documents: [
+        { id: 'd1', name: '01_M1-Q1_Payment_Terms.pdf', type: 'Commercial Payment Terms', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+        { id: 'd2', name: '02_M1-Q2_Fixed.pdf', type: 'Fixed Price Contract (12 Mo)', uploadDate: '2026-12-31', verified: false, status: 'Pending Review' },
+      ],
+    };
+
+    const syncedApprove = evaluationController.syncAttachmentStatusFromReviews(evalDocRecord, {
+      'M1-Q1': { remark_status: 'APPROVED' },
+      'M1-Q2': { remark_status: 'REJECTED' },
+      'M6-Q4': { remark_status: 'APPROVED' },
+    });
+    expect(syncedApprove.documents).toHaveLength(2);
+    expect(syncedApprove.documents[0]).toMatchObject({ verified: true, status: 'Verified' });
+    expect(syncedApprove.documents[1]).toMatchObject({ verified: false, status: 'Rejected' });
+    expect(syncedApprove.questionBreakdown[0]).toMatchObject({ attachmentVerified: true, attachmentStatus: 'Verified' });
+    expect(syncedApprove.questionBreakdown[1]).toMatchObject({ attachmentVerified: false, attachmentStatus: 'Rejected' });
+
+    // Review endpoint returns synced documents and preserves exact document count on N/A approval
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationById').mockResolvedValue(evalDocRecord);
+    jest.spyOn(evaluationEvidenceQueries, 'getLatestRunForEvaluation').mockResolvedValue(null);
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsForEvaluation').mockResolvedValue({});
+    jest.spyOn(evaluationEvidenceQueries, 'upsertCriterionReviewAndAudit').mockImplementation(async ({ review }) => review);
+    jest.spyOn(domainQueries, 'upsertEvaluationInDB').mockResolvedValue({});
+    jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+
+    const app = createControllerApp({ role: 'category_manager', email: 'cm@procucev.com', name: 'CM' });
+    const appRes = await request(app)
+      .patch('/api/evaluations/eval_doc_sync/criteria/M1-Q1/review')
+      .send({ action: 'APPROVE', new_raw_score: 5, reviewer_note: 'Verified PDF' });
+    expect(appRes.status).toBe(200);
+    expect(appRes.body.data.documents).toHaveLength(2);
+    expect(appRes.body.data.documents[0]).toMatchObject({ verified: true, status: 'Verified' });
+    expect(appRes.body.data.questionItem).toMatchObject({ attachmentVerified: true, attachmentStatus: 'Verified' });
+
+    const naRes = await request(app)
+      .patch('/api/evaluations/eval_doc_sync/criteria/M6-Q4/review')
+      .send({ action: 'APPROVE', reviewer_note: 'N/A accepted' });
+    expect(naRes.status).toBe(200);
+    expect(naRes.body.data.documents).toHaveLength(2);
+
+    expect(evaluationController.syncAttachmentStatusFromReviews(null)).toBeNull();
+  });
 });
