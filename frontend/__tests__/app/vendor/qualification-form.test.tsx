@@ -935,9 +935,10 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       });
       expect(screen.queryByText(/Previously Submitted Evaluation:/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/DISQUALIFIED SUPPLIER/i)).not.toBeInTheDocument();
-      // Verified score is 0% (unscanned) while self-claim is shown separately
+      // Verified score is 0% (unscanned); "Your Selection: X% (not checked)" banner text is removed for all vendors
       expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
-      expect(screen.getByTestId('banner-self-claim-score')).toHaveTextContent(/Your Selection:\s*\d+%\s*\(not checked\)/i);
+      expect(screen.queryByTestId('banner-self-claim-score')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Your Selection:\s*\d+%\s*\(not checked\)/i)).not.toBeInTheDocument();
       // Descriptive subtitle paragraph removed
       expect(screen.queryByText(/Complete your 360° AI Self-Evaluation/i)).not.toBeInTheDocument();
       expect(screen.getAllByText(/0 \/ 6\.25/i).length).toBeGreaterThan(0);
