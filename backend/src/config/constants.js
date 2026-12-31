@@ -2261,20 +2261,58 @@ const GEMINI_CONFIG = {
 };
 
 // ==============================================================================
-// HYBRID SPREADSHEET EXTRACTION CONFIGURATION
+// LINE ITEM SPECIFICATIONS
 // ==============================================================================
-// Excel/CSV/TSV extraction configuration shared across portal uploads and
-// pipe-delimited tabular text:
-// - full_ai (default): Full AI (with header-repeating chunking) for all row
-//   counts, with truncation guard and deterministic fallback on AI failure.
-// - hybrid: Full AI for <= FULL_AI_MAX_ROWS, Always-AI 20-row Schema-Mapper above.
-// - deterministic: regex-first deterministic extraction + metadata call (legacy).
+// Vendors see a line item's specification. The patterns below name the columns that
+// are blanked before the extraction model reads a sheet, and whose entries are
+// dropped from its answer. All but the rate patterns are matched against the header
+// with everything but letters and digits removed.
+const SPECIFICATION_CONFIG = Object.freeze({
+  SEPARATOR: ' | ',
+  BRAND_LABEL: 'Brand',
+  // A short label followed by a colon, as in "Cost Center: CC-12", and the comma
+  // that separates one such entry from the text before it.
+  LABELLED_ENTRY_PATTERN: /^([^:,]{1,40}):\s*(.*)$/,
+  INLINE_ENTRY_SPLIT_PATTERN: /,\s*(?=[^,:]{1,40}:)/,
+  // Dashes and dots typed into an empty cell carry no information.
+  PLACEHOLDER_VALUE_PATTERN: /^[-–—_.*/\\\s]+$/,
+  // Buyer prices, budgets and taxes stay private.
+  PRIVATE_HEADER_PATTERNS: Object.freeze([
+    /price|amount|cost|budget/,
+    /^mrp/,
+    /^(?:total|est|estimated|po|basic|net|gross|order|purchase|last)value/,
+    /^(?:unit|basic|target|est|estimated|last|previous|purchase|order|po|net|landed|expected|approx|current|quoted|l1)*rate(?:inr|rs|usd|perunit)?$/,
+    /^(?:gst|igst|cgst|sgst|utgst|vat|tds|tax|taxes|discount|currency|lpp|lpr)(?:rate|percent|percentage|amount|type)?$/,
+    /^(?:quoted|vendorquoted|supplierquoted|variance|meetstarget)/,
+  ]),
+  // Headers that are private only when the cell holds money: a "Value" column in an
+  // electronics BOM is the component value (10K, 100nF) and must be kept.
+  AMBIGUOUS_MONEY_HEADER_PATTERN: /^(?:value|total|target|inr|usd)$/,
+  MONEY_VALUE_PATTERN: /^(?:rs\.?|inr|usd)?\s*[₹$€£]?\s*[\d,]+(?:\.\d+)?\s*(?:\/-)?$/i,
+  // "Supply Rate" or "Installation Rate" holding money is a price; "Flow Rate" is not.
+  RATE_HEADER_PATTERN: /\brates?\b/i,
+  TECHNICAL_RATE_PATTERN: /(?:flow|baud|bit|data|burn|sampling|frame|refresh|compression|leak|transfer|feed|discharge|speed)\s*rate/i,
+  // Buyer staff, their contact details and internal accounting codes are not about the item.
+  INTERNAL_HEADER_PATTERN:
+    /requester|requestor(?!d)|requestedby(?!date)|requisitioner|indentor|indentedby|(?:created|raised|prepared|approved)by|^approver|email|^(?:phone|mobile)(?:no|number)?$|contact(?:person|name|details)|^contact(?:no|number)$|^buyer(?:name)?$|^gl(?:code|account|no|number)?$|costcent|profitcent|^wbs|accountassignment|^(?:department|dept)(?:name|code)?$/,
+  // A vendor/supplier column names the incumbent unless it holds their part number.
+  VENDOR_HEADER_PATTERN: /vendor|supplier|purchasedfrom/,
+  VENDOR_PART_HEADER_PATTERN: /part|pn|mpn|model|catalog|sku|drawing|item|material/,
+});
+
+// ==============================================================================
+// AI SPREADSHEET & PDF EXTRACTION CONFIGURATION
+// ==============================================================================
+// Gemini reads every line item. Spreadsheets (and pipe-delimited tabular text)
+// go to it in header-repeating chunks; long PDFs go in page or text batches.
 const SPREADSHEET_EXTRACTION_CONFIG = Object.freeze({
-  EXTRACTION_MODE: String(process.env.SPREADSHEET_EXTRACTION_MODE || 'full_ai').trim().toLowerCase(),
-  FULL_AI_MAX_ROWS: Number(process.env.SPREADSHEET_FULL_AI_MAX_ROWS || 200),
   CONFIDENCE_THRESHOLD: 0.85,
-  AI_SAMPLE_ROWS: 20,
-  METADATA_SAMPLE_ITEMS: 12,
+  // An AI answer with fewer than this share of a sheet's quantified rows is rejected
+  // as truncated, once the sheet has enough rows for the share to mean something.
+  MIN_ROWS_FOR_COMPLETENESS_CHECK: 20,
+  MIN_COMPLETENESS_RATIO: 0.5,
+  // A batch with at least this many quantified rows that returns nothing has skipped them.
+  MIN_ROWS_FOR_EMPTY_BATCH_CHECK: 3,
   MAX_METADATA_HEADER_ROWS: 18,
   MAX_TABLES_PER_SHEET: 20,
   MAX_SHEETS: 30,
@@ -3926,7 +3964,7 @@ const EXTRACTION_REASON_MESSAGES = {
   UNSUPPORTED_TYPE:
     'This file type cannot be read by AI extraction. Upload a spreadsheet, PDF or image, or add the line items manually.',
   AI_FAILED:
-    'AI extraction could not read this document. Add the line items manually to continue.',
+    'AI extraction could not read the whole document, so nothing was imported. Try again, or add the line items manually to continue.',
   QUOTA_EXCEEDED:
     'AI extraction is temporarily unavailable because the Gemini API quota or rate limit was reached. Check the Google AI project quota or retry later; you can also add the line items manually to continue.',
   NO_ITEMS_FOUND:
@@ -6121,6 +6159,7 @@ module.exports = {
   QUOTE_DOCUMENT_EXTRACTOR_CONFIG,
   resolveAttachmentContentType,
   GEMINI_CONFIG,
+  SPECIFICATION_CONFIG,
   SPREADSHEET_EXTRACTION_CONFIG,
   GEMINI_INLINE_MIME_TYPES,
   EXTRACTION_REASON_MESSAGES,
