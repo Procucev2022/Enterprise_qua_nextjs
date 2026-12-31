@@ -1639,4 +1639,214 @@ describe('Vendor Evaluation 3-Stage Pipeline — 12 Golden Fixture Scenarios', (
       expect(imgErrRes.manual_review_required).toBe(true);
     }
   });
+
+  test('dynamic rubric weights: custom maxWeight, rawMax, N/A denominator reduction, non-100 normalization, and meta helpers', () => {
+    const {
+      getRubric,
+      getCriterionRawMax,
+      computeWeightedScore,
+      isCriterionNotApplicable,
+      computeRubricMeta,
+      buildPromptRubricCriteria,
+    } = require('../src/config/evaluationRubricRegistry');
+
+    // Default v1.0 rubric sums cleanly to 100 across 24 criteria
+    const baseMeta = computeRubricMeta(getRubric());
+    expect(baseMeta.weights_sum_valid).toBe(true);
+    expect(baseMeta.overall_max_weight).toBe(100);
+    expect(baseMeta.total_count).toBe(24);
+
+    // Prompt criteria include dynamic max_weight and raw_max
+    const promptCriteria = buildPromptRubricCriteria(getRubric());
+    expect(promptCriteria[0]).toMatchObject({ ref_id: 'M1-Q1', max_weight: 6.25, raw_max: 5 });
+
+    // Custom rubric (non-100 total = 32, custom rawMax = 10 on M3-Q1, M1-Q1 = 8, M3-Q1 = 4)
+    const customRubric = {
+      version: 'v-custom',
+      pillars: [
+        { id: 'M1', key: 'commercial', name: 'Commercial' },
+        { id: 'M3', key: 'quality', name: 'Quality' },
+      ],
+      criteria: [
+        { refId: 'M1-Q1', module: 'M1', pillarKey: 'commercial', parameter: 'Pay', maxWeight: 8, allowedOptions: [{ label: 'Best', score: 5 }, { label: 'None', score: 0 }] },
+        { refId: 'M1-Q2', module: 'M1', pillarKey: 'commercial', parameter: 'Fixed', maxWeight: 8, allowedOptions: [{ label: 'Best', score: 5 }, { label: 'None', score: 0 }] },
+        { refId: 'M3-Q1', module: 'M3', pillarKey: 'quality', parameter: 'ISO', maxWeight: 12, allowedOptions: [{ label: 'Full', score: 10 }, { label: 'None', score: 0 }] },
+        { refId: 'M3-Q2', module: 'M3', pillarKey: 'quality', parameter: 'Defect', maxWeight: 4, allowedOptions: [{ label: 'Low', score: 5 }, { label: 'High', score: 0 }] },
+      ],
+    };
+
+    expect(getCriterionRawMax(customRubric.criteria[2])).toBe(10);
+    expect(computeWeightedScore(5, customRubric.criteria[2])).toBe(6);
+    expect(computeWeightedScore('bad', 8, 5)).toBe(0);
+    expect(isCriterionNotApplicable({ is_not_applicable: true })).toBe(true);
+    expect(isCriterionNotApplicable({ match_status: 'NOT_APPLICABLE' })).toBe(true);
+    expect(isCriterionNotApplicable({ match_status: 'VERIFIED_MATCH' })).toBe(false);
+
+    // Fixed per-question weights with N/A denominator reduction:
+    // M1-Q1 (8) excluded as N/A -> applicable max = 32 - 8 = 24, applicable_count = 3
+    // M1-Q2 = 8 (5/5), M3-Q1 capped at 5/10 = 6 (fixed maxWeight 12), M3-Q2 = 4 (5/5) -> total 18 / 24 = 75% (CONDITIONAL)
+    const scored = scoreEvaluationRun({
+      rubric: customRubric,
+      criteriaEvidence: [
+        { ref_id: 'M1-Q1', module: 'M1', is_not_applicable: true, match_status: 'NOT_APPLICABLE', raw_score: null },
+        { ref_id: 'M1-Q2', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M3-Q1', module: 'M3', match_status: 'VERIFIED_MATCH', raw_score: 10 },
+        { ref_id: 'M3-Q2', module: 'M3', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+      ],
+      selfScores: { 'M1-Q2': 5, 'M3-Q1': 5, 'M3-Q2': 5 },
+    });
+
+    expect(scored.overall_max_weight).toBe(32);
+    expect(scored.applicable_max_weight).toBe(24);
+    expect(scored.applicable_count).toBe(3);
+    expect(scored.total_count).toBe(4);
+    expect(scored.verified_earned_points).toBe(18);
+    expect(scored.verified_overall_score).toBe(75);
+    expect(scored.evidence_coverage_pct).toBe(100);
+    expect(scored.rubric_meta.weights_sum_valid).toBe(false);
+    expect(scored.status).toBe('CONDITIONAL / UNDER REVIEW');
+    expect(scored.criteria_results.find((c) => c.ref_id === 'M3-Q1').weighted_score).toBe(6);
+    expect(scored.criteria_results.find((c) => c.ref_id === 'M3-Q1').capped_by_selection).toBe(true);
+    expect(scored.criteria_results.find((c) => c.ref_id === 'M1-Q1').weighted_score).toBe(0);
+    expect(scored.criteria_results.find((c) => c.ref_id === 'M1-Q2').max_weight).toBe(8);
+  });
+
+  test('fixed-weight N/A denominator reduction across M1, M2, M3, M5, all-4 N/A, raw 0 penalty, and manual override re-entry', () => {
+    const {
+      getRubric,
+      getCriterionRawMax,
+      computeWeightedScore,
+      isNotApplicableValue,
+      isCriterionNotApplicable,
+      computeRubricMeta,
+    } = require('../src/config/evaluationRubricRegistry');
+    const rubric = getRubric('v1.0');
+
+    expect(isNotApplicableValue('NA')).toBe(true);
+    expect(isNotApplicableValue('not_applicable')).toBe(true);
+    expect(isNotApplicableValue('N/A')).toBe(true);
+    expect(isNotApplicableValue(0)).toBe(false);
+    expect(isNotApplicableValue('0')).toBe(false);
+    expect(isCriterionNotApplicable(null)).toBe(false);
+    expect(isCriterionNotApplicable({ is_not_applicable: true, override: { overridden_score: 4 } })).toBe(false);
+    expect(isCriterionNotApplicable({ is_not_applicable: true }, { hasOverride: true })).toBe(false);
+    expect(isCriterionNotApplicable({ selected_option: 'NA' })).toBe(true);
+    expect(computeRubricMeta(rubric, [{ refId: 'M1-Q1', is_not_applicable: true }]).applicable_count).toBe(23);
+    expect(computeRubricMeta({ version: 'v-nopillar', pillars: [], criteria: [{ refId: 'X1', module: 'X', maxWeight: 100 }] }).overall_max_weight).toBe(100);
+    expect(getCriterionRawMax(null)).toBe(5);
+    expect(getCriterionRawMax({ allowedOptions: [{ score: 0 }, { score: 'bad' }] })).toBe(5);
+    expect(computeWeightedScore(3, null)).toBe(0);
+    expect(computeWeightedScore(3, 10)).toBe(6);
+    expect(computeWeightedScore(3, 10, 0)).toBe(6);
+    expect(computeRubricMeta()).toMatchObject({ total_count: 24, overall_max_weight: 100 });
+    expect(computeRubricMeta({ criteria: null, pillars: null })).toMatchObject({ total_count: 0, overall_max_weight: 0 });
+    expect(computeRubricMeta({ pillars: [{ id: 'M1', key: 'm1', name: 'M1' }], criteria: [{ refId: 'A', module: 'M1' }] }).overall_max_weight).toBe(0);
+
+    // M1 (25): 1 N/A -> module max 18.75, overall max 93.75; rows stay 6.25; 5/5, 3/5, 0/5 -> 10 / 93.75 = 10.67%
+    const m1OneNa = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        { ref_id: 'M1-Q2', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M1-Q3', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 3 },
+        { ref_id: 'M1-Q4', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 0 },
+      ],
+      selfScores: { 'M1-Q1': 'NA', 'M1-Q2': 5, 'M1-Q3': 3, 'M1-Q4': 0 },
+    });
+    expect(m1OneNa.applicable_max_weight).toBe(93.75);
+    expect(m1OneNa.rubric_meta.modules.find((m) => m.id === 'M1').applicable_max_weight).toBe(18.75);
+    expect(m1OneNa.verified_earned_points).toBe(10);
+    expect(m1OneNa.verified_overall_score).toBe(10.67);
+    expect(m1OneNa.criteria_results.find((c) => c.ref_id === 'M1-Q1')).toMatchObject({ is_not_applicable: true, weighted_score: 0 });
+    expect(m1OneNa.criteria_results.find((c) => c.ref_id === 'M1-Q2')).toMatchObject({ max_weight: 6.25, weighted_score: 6.25 });
+
+    // M1 (25): 2 N/A -> module max 12.5, overall max 87.5; rows stay 6.25
+    const m1TwoNa = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        { ref_id: 'M1-Q3', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M1-Q4', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+      ],
+      selfScores: { 'M1-Q1': 'NA', 'M1-Q2': 'NA', 'M1-Q3': 5, 'M1-Q4': 5 },
+    });
+    expect(m1TwoNa.applicable_max_weight).toBe(87.5);
+    expect(m1TwoNa.rubric_meta.modules.find((m) => m.id === 'M1').applicable_max_weight).toBe(12.5);
+    expect(m1TwoNa.verified_earned_points).toBe(12.5);
+
+    // M2 (15): M2-Q1 N/A + M2-Q2..Q4 5/5 -> rows stay 3.75, module max 11.25, overall 11.25 / 96.25 = 11.69%
+    const m2Full = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        { ref_id: 'M2-Q2', module: 'M2', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M2-Q3', module: 'M2', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M2-Q4', module: 'M2', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+      ],
+      selfScores: { 'M2-Q1': 'NA', 'M2-Q2': 5, 'M2-Q3': 5, 'M2-Q4': 5 },
+    });
+    expect(m2Full.applicable_max_weight).toBe(96.25);
+    expect(m2Full.rubric_meta.modules.find((m) => m.id === 'M2').applicable_max_weight).toBe(11.25);
+    expect(m2Full.verified_earned_points).toBe(11.25);
+    expect(m2Full.verified_overall_score).toBe(11.69);
+    expect(m2Full.criteria_results.find((c) => c.ref_id === 'M2-Q2').weighted_score).toBe(3.75);
+
+    // M3 (20): 1 N/A -> rows stay 5.00, module max 15, overall max 95
+    const m3Full = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        { ref_id: 'M3-Q2', module: 'M3', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M3-Q3', module: 'M3', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M3-Q4', module: 'M3', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+      ],
+      selfScores: { 'M3-Q1': 'NA', 'M3-Q2': 5, 'M3-Q3': 5, 'M3-Q4': 5 },
+    });
+    expect(m3Full.applicable_max_weight).toBe(95);
+    expect(m3Full.rubric_meta.modules.find((m) => m.id === 'M3').applicable_max_weight).toBe(15);
+    expect(m3Full.verified_earned_points).toBe(15);
+
+    // M5 (10): 1 N/A -> rows stay 2.50, module max 7.5, overall max 97.5
+    const m5Full = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        { ref_id: 'M5-Q2', module: 'M5', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M5-Q3', module: 'M5', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M5-Q4', module: 'M5', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+      ],
+      selfScores: { 'M5-Q1': 'NA', 'M5-Q2': 5, 'M5-Q3': 5, 'M5-Q4': 5 },
+    });
+    expect(m5Full.applicable_max_weight).toBe(97.5);
+    expect(m5Full.rubric_meta.modules.find((m) => m.id === 'M5').applicable_max_weight).toBe(7.5);
+    expect(m5Full.verified_earned_points).toBe(7.5);
+
+    // All 4 of M1 N/A -> overallApplicableMax drops to 75
+    const allM1NA = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        { ref_id: 'M2-Q1', module: 'M2', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M2-Q2', module: 'M2', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M2-Q3', module: 'M2', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M2-Q4', module: 'M2', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+      ],
+      selfScores: { 'M1-Q1': 'NA', 'M1-Q2': 'NA', 'M1-Q3': 'NA', 'M1-Q4': 'NA', 'M2-Q1': 5, 'M2-Q2': 5, 'M2-Q3': 5, 'M2-Q4': 5 },
+    });
+    expect(allM1NA.applicable_max_weight).toBe(75);
+    expect(allM1NA.verified_earned_points).toBe(15);
+    expect(allM1NA.verified_overall_score).toBe(20);
+
+    // Admin/CM manual override on N/A row adds q.maxWeight (6.25) back into moduleApplicableMax (18.75 -> 25) & overall (93.75 -> 100)
+    const reAdded = scoreEvaluationRun({
+      rubric,
+      criteriaEvidence: [
+        { ref_id: 'M1-Q1', module: 'M1', is_not_applicable: true, match_status: 'NOT_APPLICABLE', raw_score: null },
+        { ref_id: 'M1-Q2', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M1-Q3', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+        { ref_id: 'M1-Q4', module: 'M1', match_status: 'VERIFIED_MATCH', raw_score: 5 },
+      ],
+      overridesByRefId: { 'M1-Q1': { overridden_score: 0, overridden_by: 'admin', override_reason: 'Applicable', overridden_at: '2026-12-31T00:00:00Z' } },
+      selfScores: { 'M1-Q1': 'NA', 'M1-Q2': 5, 'M1-Q3': 5, 'M1-Q4': 5 },
+    });
+    expect(reAdded.applicable_count).toBe(24);
+    expect(reAdded.applicable_max_weight).toBe(100);
+    expect(reAdded.rubric_meta.modules.find((m) => m.id === 'M1').applicable_max_weight).toBe(25);
+    expect(reAdded.criteria_results.find((c) => c.ref_id === 'M1-Q1').is_not_applicable).toBe(false);
+    expect(reAdded.verified_earned_points).toBe(18.75);
+  });
 });

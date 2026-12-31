@@ -61,9 +61,11 @@ INPUT JSON SHAPE:
       "ref_id": "string",
       "module": "string",
       "parameter": "string",
+      "max_weight": "number",
+      "raw_max": "integer",
       "requires_reference_field": "string|null",
       "allowed_options": [
-        { "label": "string", "score": "integer(0-5)" }
+        { "label": "string", "score": "integer(0..raw_max)" }
       ]
     }
   ]

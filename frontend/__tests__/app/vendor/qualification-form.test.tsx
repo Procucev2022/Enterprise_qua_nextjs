@@ -4,7 +4,7 @@ import VendorQualificationForm from '@/app/vendor/qualification-form';
 import { AppProvider, useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 
-function QualificationFormWithSession() {
+function QualificationFormWithSession({ onBack = jest.fn() }: { onBack?: () => void } = {}) {
   const { setCurrentUserSession } = useApp();
   React.useEffect(() => {
     setCurrentUserSession({
@@ -17,7 +17,7 @@ function QualificationFormWithSession() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return <VendorQualificationForm onBack={jest.fn()} onSuccess={jest.fn()} />;
+  return <VendorQualificationForm onBack={onBack} onSuccess={jest.fn()} />;
 }
 
 function renderWithProvider(ui: React.ReactElement) {
@@ -520,8 +520,10 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         renderWithProvider(<QualificationFormWithSession />);
       });
       await waitFor(() => {
-        expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
+        expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
+        expect(screen.getByTestId('banner-submission-timestamp')).toBeInTheDocument();
       });
+      expect(screen.queryByText(/Previously Submitted Evaluation:/i)).not.toBeInTheDocument();
       // Stale previous-submission filename absent from active/stored evidenceRun must NOT populate Evidence cell
       expect(screen.queryByTitle('saved-iso.pdf')).not.toBeInTheDocument();
       expect(screen.getAllByText('No file').length).toBeGreaterThan(0);
@@ -929,8 +931,10 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
 
       await waitFor(() => {
         expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
-        expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
+        expect(screen.getByTestId('banner-submission-timestamp')).toBeInTheDocument();
       });
+      expect(screen.queryByText(/Previously Submitted Evaluation:/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/DISQUALIFIED SUPPLIER/i)).not.toBeInTheDocument();
       // Verified score is 0% (unscanned) while self-claim is shown separately
       expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
       expect(screen.getByTestId('banner-self-claim-score')).toHaveTextContent(/Your Selection:\s*\d+%\s*\(not checked\)/i);
@@ -1477,9 +1481,11 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       };
       renderWithProvider(<LegacySessionForm />);
       await waitFor(() => {
-        expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
+        expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
       });
-      expect(screen.getByText(/Previously Submitted Evaluation:/i).closest('span')).toHaveTextContent(/Score\s+0%/i);
+      expect(screen.queryByText(/Previously Submitted Evaluation:/i)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('banner-submission-timestamp')).not.toBeInTheDocument();
     } finally {
       global.fetch = origFetch;
     }
@@ -1581,8 +1587,10 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       };
       renderWithProvider(<SessionForm />);
       await waitFor(() => {
-        expect(screen.getByText(/Previously Submitted Evaluation:/i)).toBeInTheDocument();
+        expect(screen.queryByTestId('evaluation-loading-skeleton')).not.toBeInTheDocument();
+        expect(screen.getByTestId('banner-submission-timestamp')).toBeInTheDocument();
       });
+      expect(screen.queryByText(/Previously Submitted Evaluation:/i)).not.toBeInTheDocument();
       // Stale previous-submission filename (not in active queue or evidenceRun) stays clean No file
       expect(screen.queryByTitle('02_M1-Q2.pdf')).not.toBeInTheDocument();
 
@@ -2365,6 +2373,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         value: o.value,
       }));
 
+    const naOpt = { text: 'Not Applicable (N/A)', value: 'NA' };
     // M1 (6.25p) — Q1..Q4
     expect(getOptions(0)).toEqual([
       { text: 'Net 60+ Days (6.25 pts - Optimal)', value: '5' },
@@ -2372,20 +2381,24 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: 'Net 15 Days (2.50 pts)', value: '2' },
       { text: 'Below 50% Advance Payment (1.25 pts)', value: '1' },
       { text: '50-100% Advance Payment (0 pts)', value: '0' },
+      naOpt,
     ]);
     expect(getOptions(1)).toEqual([
       { text: 'Yes (Fixed 12 Months - 6.25 pts)', value: '5' },
       { text: 'No (Variable Pricing - 1.25 pts)', value: '1' },
+      naOpt,
     ]);
     expect(getOptions(2)).toEqual([
       { text: 'Full DDP / Door Delivery Included (6.25 pts)', value: '5' },
       { text: 'FOR Destination Only (No Door Delivery) (3.75 pts)', value: '3' },
       { text: 'Ex-Works Only (Freight Extra - 1.25 pts)', value: '1' },
+      naOpt,
     ]);
     expect(getOptions(3)).toEqual([
       { text: '> 5% Volume Discount (6.25 pts)', value: '5' },
       { text: '2% - 5% Volume Discount (3.75 pts)', value: '3' },
       { text: '0% / No Volume Discount (1.25 pts)', value: '1' },
+      naOpt,
     ]);
     expect(screen.getAllByRole('combobox')[0]).toHaveAttribute('title', '50-100% Advance Payment (0 pts)');
 
@@ -2395,20 +2408,24 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: '100% Full Spec Compliance (3.75 pts)', value: '5' },
       { text: 'Partial Compliance / Deviations (1.50 pts)', value: '2' },
       { text: 'Non-Compliant (0 pts)', value: '0' },
+      naOpt,
     ]);
     expect(getOptions(1)).toEqual([
       { text: 'Fully Automated / Robotic CNC Lines (3.75 pts)', value: '5' },
       { text: 'Semi-Automated Lines (2.25 pts)', value: '3' },
       { text: 'Manual Machining Lines (0.75 pts)', value: '1' },
+      naOpt,
     ]);
     expect(getOptions(2)).toEqual([
       { text: 'Yes + Lab Accreditation Cert (3.75 pts)', value: '5' },
       { text: 'No In-House Lab (0.75 pts)', value: '1' },
+      naOpt,
     ]);
     expect(getOptions(3)).toEqual([
       { text: '24/7 On-Site Engineering Support (3.75 pts)', value: '5' },
       { text: 'Remote Engineering Support Only (2.25 pts)', value: '3' },
       { text: 'No Post-Sales Support (0 pts)', value: '0' },
+      naOpt,
     ]);
 
     // M3 (5.00p) & M4 (5.00p) — weighted pts via shared helper; ISO year removed & PPM converted to %
@@ -2419,11 +2436,12 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     expect(getOptions(1)).toEqual([
       { text: '< 0.05% Defect Rate (5.00 pts - Six Sigma)', value: '5' },
       { text: '0.05% - 0.1% (3.00 pts)', value: '3' },
-      { text: '> 0.1% (1.00 pts)', value: '1' },
+      { text: '> 0.1% (1.00 pt)', value: '1' },
+      naOpt,
     ]);
 
     fireEvent.click(screen.getAllByRole('button', { name: /Operational Delivery/i })[0]);
-    expect(getOptions(0)[2]).toEqual({ text: '< 90% OTIF (1.00 pts)', value: '1' });
+    expect(getOptions(0)[2]).toEqual({ text: '< 90% OTIF (1.00 pt)', value: '1' });
     expect(getOptions(2)[0]).toEqual({ text: '60% - 85% capacity utilization (5.00 pts - Optimal)', value: '5' });
 
     // M5 (2.50p) — INR Cr turnover tiers
@@ -2432,18 +2450,22 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       { text: 'More than ₹5 Cr (2.50 pts)', value: '5' },
       { text: '₹1 Cr to ₹5 Cr (1.50 pts)', value: '3' },
       { text: 'Less than ₹1 Cr (0 pts)', value: '0' },
+      naOpt,
     ]);
     expect(getOptions(1)).toEqual([
       { text: 'Investment Grade (AAA/A/BBB) (2.50 pts)', value: '5' },
       { text: 'Non-Investment Grade (0 pts)', value: '0' },
+      naOpt,
     ]);
     expect(getOptions(2)).toEqual([
       { text: 'Current ratio >= 1.5 (2.50 pts)', value: '5' },
-      { text: 'Current ratio < 1.5 (1.00 pts)', value: '2' },
+      { text: 'Current ratio < 1.5 (1.00 pt)', value: '2' },
+      naOpt,
     ]);
     expect(getOptions(3)).toEqual([
       { text: 'No active litigation claims (2.50 pts)', value: '5' },
       { text: 'Active litigation claims (0 pts)', value: '0' },
+      naOpt,
     ]);
 
     // M6 (2.50p) — Q1..Q4
@@ -2451,20 +2473,24 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
     expect(getOptions(0)).toEqual([
       { text: 'GSTIN, PAN & statutory compliance verified (2.50 pts)', value: '5' },
       { text: 'Pending verification (0 pts)', value: '0' },
+      naOpt,
     ]);
     expect(getOptions(1)).toEqual([
       { text: 'ISO 14001 + 45001 certificates (2.50 pts)', value: '5' },
       { text: 'Single certificate only (1.50 pts)', value: '3' },
       { text: 'No certifications (0 pts)', value: '0' },
+      naOpt,
     ]);
     expect(getOptions(2)).toEqual([
       { text: 'Signed Code of Conduct & Ethics (2.50 pts)', value: '5' },
       { text: 'Pending Code signing (0 pts)', value: '0' },
+      naOpt,
     ]);
     expect(getOptions(3)).toEqual([
       { text: 'ISO 27001 / GDPR Privacy (2.50 pts)', value: '5' },
       { text: 'GDPR compliance only (1.50 pts)', value: '3' },
       { text: 'No active privacy framework (0 pts)', value: '0' },
+      naOpt,
     ]);
   });
 
@@ -2902,9 +2928,10 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       await waitForFormLoaded();
 
       await waitFor(() => {
-        expect(screen.getByText('Previously Submitted Evaluation:')).toBeInTheDocument();
+        expect(screen.getByTestId('banner-submission-timestamp')).toBeInTheDocument();
         expect(screen.getByText('Verified · 80% Match')).toBeInTheDocument();
       });
+      expect(screen.queryByText(/Previously Submitted Evaluation:/i)).not.toBeInTheDocument();
       expect(screen.queryByText('Waiting to Check')).not.toBeInTheDocument();
       expect(screen.getByText('+5.00 / 6.25')).toBeInTheDocument();
       expect(screen.getByText('+6.25 / 6.25')).toBeInTheDocument();
@@ -2958,7 +2985,8 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
       expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('0%');
       expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('0%');
       expect(screen.getAllByText('No file').length).toBeGreaterThanOrEqual(4);
-      expect(screen.getByText('Previously Submitted Evaluation:')).toBeInTheDocument();
+      expect(screen.queryByText('Previously Submitted Evaluation:')).not.toBeInTheDocument();
+      expect(screen.getByTestId('banner-submission-timestamp')).toBeInTheDocument();
       expect(screen.getByTestId('reset-staged-docs')).toBeDisabled();
       firstRender.unmount();
 
@@ -3135,7 +3163,7 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         'title',
         'Capped at your selection: 0.75 / 3.75 pts (document supports 3.75 / 3.75 pts — update Compliance Option to claim higher).'
       );
-      expect(screen.getByText('Verified: 0.8 / 15 pts • Your Selection: 1.5 / 15')).toBeInTheDocument();
+      expect(screen.getByText('Verified: 0.75 / 15 pts • Your Selection: 1.5 / 15')).toBeInTheDocument();
       expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('1%');
 
       fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: '5' } });
@@ -3773,7 +3801,60 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
           resubmitted = true;
           return {
             ok: true,
-            json: async () => ({ success: true, data: { id: 'ev_resub_1', overallScore: 0, status: 'DISQUALIFIED SUPPLIER' } }),
+            json: async () => ({
+              success: true,
+              data: {
+                id: 'ev_resub_2',
+                overallScore: 0,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '2026-12-30 10:05:00 UTC',
+                evidenceRun: {
+                  run_id: 'run_resub_q1',
+                  rubric_version: 'v1.0',
+                  prompt_version: 'v2.0',
+                  model_id: 'mock',
+                  threshold_config_version: 'v1.0',
+                  identity_status: 'NOT_FOUND_IN_DOC',
+                  verified_overall_score: 0,
+                  indicator_score_found_only: null,
+                  evidence_coverage_pct: 0,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  contradiction_count: 0,
+                  conflict_count: 0,
+                  security_flags: [],
+                  manual_review_required: true,
+                  criteria_results: [
+                    {
+                      ref_id: 'M1-Q1',
+                      module: 'M1',
+                      parameter: 'Commercial Payment Terms',
+                      max_weight: 6.25,
+                      raw_score: null,
+                      weighted_score: 0,
+                      match_status: 'NEEDS_MANUAL_REVIEW',
+                      confidence: 'LOW',
+                      filename: 'q1_new.pdf',
+                      reasoning: 'Still unclear.',
+                      is_contradiction: false,
+                    },
+                    {
+                      ref_id: 'M1-Q2',
+                      module: 'M1',
+                      parameter: 'Fixed Price Contract (12 Mo)',
+                      max_weight: 6.25,
+                      raw_score: null,
+                      weighted_score: 0,
+                      match_status: 'NEEDS_MANUAL_REVIEW',
+                      confidence: 'LOW',
+                      filename: 'q2.pdf',
+                      reasoning: 'Unclear q2.',
+                      is_contradiction: false,
+                    },
+                  ],
+                },
+                criterionReviews: {},
+              },
+            }),
           } as unknown as Response;
         }
         return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
@@ -3807,12 +3888,650 @@ describe('VendorQualificationForm Comprehensive Suite', () => {
         expect(screen.getAllByText('This file will be reviewed by a Category Manager.')).toHaveLength(2);
       });
 
-      // Resubmit succeeds -> M1-Q1 immediately flips back to CM handoff everywhere
+      // Resubmit succeeds -> M1-Q1 immediately flips back to CM handoff everywhere and opens Detailed Report
       fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
       await waitFor(() => {
         expect(screen.queryByText('Please check your document and upload it again.')).not.toBeInTheDocument();
         expect(screen.getAllByText('This file will be reviewed by a Category Manager.')).toHaveLength(4);
+        expect(screen.getByText('360° AI Evaluation Comprehensive Report')).toBeInTheDocument();
       });
+    } finally {
+      global.fetch = origFetch;
+      window.localStorage.clear();
+    }
+  });
+
+  it('Issues #1-#6 regression: removes deleted files on submit, stays on page & opens report with remarks, hides DISQUALIFIED SUPPLIER, shows header timestamp & propagates approved override, replaces old submission cleanly', async () => {
+    const origFetch = global.fetch;
+    let submittedPayload: Record<string, any> = {};
+    let latestServerEval: Record<string, any> = {
+      id: 'eval_old_1',
+      overallScore: 11.25,
+      status: 'DISQUALIFIED SUPPLIER',
+      submissionDate: '2026-12-30T12:48:00.000Z',
+      questionBreakdown: [
+        { refId: 'M1-Q1', score: 0, weightedScore: 0, attachmentName: '01_M1-Q1_Unrelated.pdf', remarks: 'old remark Q1', remark_status: 'APPROVED' },
+        { refId: 'M1-Q2', score: 5, weightedScore: 6.25, attachmentName: '02_M1-Q2_Fixed.pdf', remarks: 'old remark Q2', remark_status: 'REJECTED', reviewer_note: 'old reject note' },
+      ],
+      documents: [
+        { id: 'd1', type: 'Commercial Payment Terms', name: '01_M1-Q1_Unrelated.pdf', uploadDate: '2026-12-30', verified: false, status: 'Pending' },
+        { id: 'd2', type: 'Fixed Price Contract (12 Mo)', name: '02_M1-Q2_Fixed.pdf', uploadDate: '2026-12-30', verified: false, status: 'Pending' },
+      ],
+      criterionReviews: {
+        'M1-Q1': {
+          evaluation_id: 'eval_old_1',
+          ref_id: 'M1-Q1',
+          vendor_remarks: 'old remark Q1',
+          remark_status: 'APPROVED',
+          reviewer_note: 'Approved with 5/5 override',
+          original_ai_raw_score: null,
+          original_ai_weighted_score: null,
+          manual_override_raw_score: 5,
+          manual_override_weighted_score: 6.25,
+          reviewed_by_user_id: 'cm-1',
+          reviewed_by_role: 'category_manager',
+          reviewed_by_name: 'CM Reviewer',
+          reviewed_at: '2026-12-30T12:55:00.000Z',
+        },
+        'M1-Q2': {
+          evaluation_id: 'eval_old_1',
+          ref_id: 'M1-Q2',
+          vendor_remarks: 'old remark Q2',
+          remark_status: 'REJECTED',
+          reviewer_note: 'old reject note',
+          original_ai_raw_score: 5,
+          original_ai_weighted_score: 6.25,
+          manual_override_raw_score: null,
+          manual_override_weighted_score: null,
+          reviewed_by_user_id: 'cm-1',
+          reviewed_by_role: 'category_manager',
+          reviewed_by_name: 'CM Reviewer',
+          reviewed_at: '2026-12-30T12:55:00.000Z',
+        },
+      },
+      evidenceRun: {
+        run_id: 'run_old_1',
+        rubric_version: 'v1.0',
+        prompt_version: 'v2.0',
+        model_id: 'mock',
+        threshold_config_version: 'v1.0',
+        identity_status: 'MATCHED',
+        verified_overall_score: 6.25,
+        indicator_score_found_only: 100,
+        evidence_coverage_pct: 4.17,
+        status: 'DISQUALIFIED SUPPLIER',
+        contradiction_count: 0,
+        conflict_count: 0,
+        security_flags: ['Old security flag'],
+        manual_review_required: false,
+        uploaded_documents: [
+          { doc_id: 'doc_1', filename: '01_M1-Q1_Unrelated.pdf', mime_type: 'application/pdf', size_bytes: 120, storage_provider: 'r2', storage_available: true },
+          { doc_id: 'doc_2', filename: '02_M1-Q2_Fixed.pdf', mime_type: 'application/pdf', size_bytes: 120, storage_provider: 'r2', storage_available: true },
+        ],
+        criteria_results: [
+          {
+            ref_id: 'M1-Q1',
+            module: 'M1',
+            parameter: 'Commercial Payment Terms',
+            max_weight: 6.25,
+            raw_score: null,
+            weighted_score: 0,
+            match_status: 'IRRELEVANT_DOCUMENT',
+            confidence: 'LOW',
+            document_id: 'doc_1',
+            filename: '01_M1-Q1_Unrelated.pdf',
+            reasoning: 'Unrelated File',
+            is_contradiction: false,
+          },
+          {
+            ref_id: 'M1-Q2',
+            module: 'M1',
+            parameter: 'Fixed Price Contract (12 Mo)',
+            max_weight: 6.25,
+            raw_score: 5,
+            weighted_score: 6.25,
+            match_status: 'VERIFIED_MATCH',
+            confidence: 'HIGH',
+            document_id: 'doc_2',
+            filename: '02_M1-Q2_Fixed.pdf',
+            reasoning: 'Fixed 12 months verified.',
+            is_contradiction: false,
+          },
+        ],
+      },
+    };
+
+    try {
+      global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('/api/evaluations?limit=')) {
+          return {
+            ok: true,
+            json: async () => ({ success: true, data: [latestServerEval] }),
+          } as unknown as Response;
+        }
+        if (target.includes('/api/evaluations') && init?.method === 'POST') {
+          submittedPayload = JSON.parse(String(init.body || '{}'));
+          latestServerEval = {
+            id: submittedPayload?.id || 'eval_new_2',
+            overallScore: 6.25,
+            status: 'DISQUALIFIED SUPPLIER',
+            submissionDate: '2026-12-30T13:30:00.000Z',
+            retained_ref_ids: submittedPayload?.retained_ref_ids,
+            removed_ref_ids: submittedPayload?.removed_ref_ids,
+            questionBreakdown: submittedPayload?.questionBreakdown || [],
+            documents: submittedPayload?.documents || [],
+            criterionReviews: {},
+            evidenceRun: {
+              run_id: 'run_new_2',
+              rubric_version: 'v1.0',
+              prompt_version: 'v2.0',
+              model_id: 'mock',
+              threshold_config_version: 'v1.0',
+              identity_status: 'MATCHED',
+              verified_overall_score: 6.25,
+              indicator_score_found_only: 100,
+              evidence_coverage_pct: 4.17,
+              status: 'DISQUALIFIED SUPPLIER',
+              contradiction_count: 0,
+              conflict_count: 0,
+              security_flags: [],
+              manual_review_required: false,
+              uploaded_documents: [
+                { doc_id: 'doc_2_new', filename: '02_M1-Q2_Fixed.pdf', mime_type: 'application/pdf', size_bytes: 120, storage_provider: 'r2', storage_available: true },
+              ],
+              criteria_results: [
+                {
+                  ref_id: 'M1-Q2',
+                  module: 'M1',
+                  parameter: 'Fixed Price Contract (12 Mo)',
+                  max_weight: 6.25,
+                  raw_score: 5,
+                  weighted_score: 6.25,
+                  match_status: 'VERIFIED_MATCH',
+                  confidence: 'HIGH',
+                  document_id: 'doc_2_new',
+                  filename: '02_M1-Q2_Fixed.pdf',
+                  reasoning: 'Fixed 12 months verified.',
+                  is_contradiction: false,
+                },
+              ],
+            },
+          };
+          return {
+            ok: true,
+            json: async () => ({ success: true, data: latestServerEval }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      const onBack = jest.fn();
+      const firstMount = renderWithProvider(<QualificationFormWithSession onBack={onBack} />);
+      await waitForFormLoaded();
+
+      // Issue #5a: Reviewer override on M1-Q1 (6.25) + M1-Q2 (6.25) = 12.5 -> 13% header, 50% M1 tab!
+      await waitFor(() => {
+        expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('13%');
+        expect(screen.getByRole('button', { name: '1 Commercial Terms' })).toHaveTextContent('50%');
+        expect(screen.getAllByText('+6.25 / 6.25').length).toBeGreaterThanOrEqual(2);
+      });
+
+      // Issue #5b & #4: No green banner, no DISQUALIFIED SUPPLIER text, IST timestamp shown beside VERIFIED SCORE
+      expect(screen.queryByText(/Previously Submitted Evaluation/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/DISQUALIFIED SUPPLIER/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('banner-submission-timestamp')).toHaveTextContent(/30 Dec 2026.*IST/i);
+
+      // Issue #1: Delete M1-Q1 via row × button before submit
+      fireEvent.click(screen.getByRole('button', { name: 'Remove file for M1-Q1' }));
+      expect(screen.queryByTitle('01_M1-Q1_Unrelated.pdf')).not.toBeInTheDocument();
+      expect(screen.getByTitle('02_M1-Q2_Fixed.pdf')).toBeInTheDocument();
+
+      // Issue #2, #3, #4, #6: Submit -> stay on page, open Comprehensive Report, show verification notice & remarks, NO DISQUALIFIED SUPPLIER, NO old Approved/Rejected badges or old files/flags
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(screen.getByText('360° AI Evaluation Comprehensive Report')).toBeInTheDocument();
+      });
+      expect(onBack).not.toHaveBeenCalled();
+      expect(submittedPayload.id).not.toBe('eval_old_1');
+      expect(submittedPayload.previous_evaluation_id).toBe('eval_old_1');
+      expect(submittedPayload.removed_ref_ids).toContain('M1-Q1');
+      expect(submittedPayload.retained_ref_ids).toContain('M1-Q2');
+      expect(submittedPayload.documents.some((d: any) => d.name === '01_M1-Q1_Unrelated.pdf')).toBe(false);
+
+      expect(screen.getByTestId('detailed-report-verification-notice')).toHaveTextContent(
+        'Once your data has been verified, your score will be updated.'
+      );
+      expect(screen.getByTestId('detailed-report-reviews')).toHaveTextContent('old remark Q1');
+      expect(screen.queryByText(/DISQUALIFIED SUPPLIER/i)).not.toBeInTheDocument();
+      expect(screen.queryByText('Approved')).not.toBeInTheDocument();
+      expect(screen.queryByText('Rejected')).not.toBeInTheDocument();
+      expect(screen.queryByText('Old security flag')).not.toBeInTheDocument();
+      expect(screen.queryByTitle('01_M1-Q1_Unrelated.pdf')).not.toBeInTheDocument();
+
+      // Reload/remount keeps ONLY the new submission (no resurrection of deleted M1-Q1)
+      firstMount.unmount();
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+      await waitFor(() => {
+        expect(screen.getByTestId('banner-submission-timestamp')).toBeInTheDocument();
+      });
+      expect(screen.queryByTitle('01_M1-Q1_Unrelated.pdf')).not.toBeInTheDocument();
+      expect(screen.getByTitle('02_M1-Q2_Fixed.pdf')).toBeInTheDocument();
+      expect(screen.queryByText(/DISQUALIFIED SUPPLIER/i)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('vendor-review-badge-M1-Q1')).not.toBeInTheDocument();
+      expect(screen.getByTestId('banner-verified-score')).toHaveTextContent('6%');
+    } finally {
+      global.fetch = origFetch;
+      window.localStorage.clear();
+    }
+  });
+
+  it('Issue #3 empty remarks & Issue #2 failed submit does not open report modal', async () => {
+    const origFetch = global.fetch;
+    let postAttempted = false;
+    try {
+      global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('/api/evaluations?limit=')) {
+          return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+        }
+        if (target.includes('/api/evaluations') && init?.method === 'POST') {
+          postAttempted = true;
+          return { ok: false, status: 500, json: async () => ({ success: false, error: 'Server error' }) } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      const onBack = jest.fn();
+      renderWithProvider(<QualificationFormWithSession onBack={onBack} />);
+      await waitForFormLoaded();
+
+      // Failed submit does NOT redirect or open report modal
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(postAttempted).toBe(true);
+        expect(screen.getByRole('button', { name: /Submit Final Qualification/i })).not.toBeDisabled();
+      });
+      expect(onBack).not.toHaveBeenCalled();
+      expect(screen.queryByText('360° AI Evaluation Comprehensive Report')).not.toBeInTheDocument();
+
+      // Opening Detailed Report manually shows empty remarks state + verification copy + no DISQUALIFIED SUPPLIER
+      fireEvent.click(screen.getByRole('button', { name: /View Detailed Report/i }));
+      expect(screen.getByText('No remarks added for this submission.')).toBeInTheDocument();
+      expect(screen.getByTestId('detailed-report-verification-notice')).toHaveTextContent(
+        'Once your data has been verified, your score will be updated.'
+      );
+      expect(screen.queryByText(/DISQUALIFIED SUPPLIER/i)).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+      window.localStorage.clear();
+    }
+  });
+
+  it('Issue #5 score consistency: includes hydrated run_id BEFORE newly scanned row run_ids on submit (prevents 11.25% vs 17.5% drop)', async () => {
+    const origFetch = global.fetch;
+    let submittedPayload: Record<string, any> = {};
+    try {
+      global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('/api/evaluations?limit=')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'eval_hydrated_m1',
+                  overallScore: 6.25,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-30T16:34:00.000Z',
+                  questionBreakdown: [
+                    { refId: 'M1-Q2', score: 5, weightedScore: 6.25, attachmentName: '02_M1-Q2_Fixed.pdf', remarks: '' },
+                  ],
+                  documents: [
+                    { id: 'd1', type: 'Fixed Price Contract (12 Mo)', name: '02_M1-Q2_Fixed.pdf', uploadDate: '2026-12-30', verified: false, status: 'Pending' },
+                  ],
+                  evidenceRun: {
+                    run_id: 'run_hydrated_m1',
+                    rubric_version: 'v1.0',
+                    prompt_version: 'v2.0',
+                    model_id: 'mock',
+                    threshold_config_version: 'v1.0',
+                    identity_status: 'MATCHED',
+                    verified_overall_score: 6.25,
+                    indicator_score_found_only: 100,
+                    evidence_coverage_pct: 4.17,
+                    status: 'DISQUALIFIED SUPPLIER',
+                    contradiction_count: 0,
+                    conflict_count: 0,
+                    security_flags: [],
+                    manual_review_required: false,
+                    uploaded_documents: [
+                      { doc_id: 'doc_m1_q2', filename: '02_M1-Q2_Fixed.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                    ],
+                    criteria_results: [
+                      {
+                        ref_id: 'M1-Q2',
+                        module: 'M1',
+                        parameter: 'Fixed Price Contract (12 Mo)',
+                        max_weight: 6.25,
+                        raw_score: 5,
+                        weighted_score: 6.25,
+                        match_status: 'VERIFIED_MATCH',
+                        confidence: 'HIGH',
+                        document_id: 'doc_m1_q2',
+                        filename: '02_M1-Q2_Fixed.pdf',
+                        reasoning: 'Fixed price verified.',
+                        is_contradiction: false,
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          } as unknown as Response;
+        }
+        if (target.includes('/api/evaluations/analyze-documents')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                run_id: 'run_new_m2',
+                rubric_version: 'v1.0',
+                prompt_version: 'v2.0',
+                model_id: 'mock',
+                threshold_config_version: 'v1.0',
+                identity_status: 'MATCHED',
+                verified_overall_score: 3.75,
+                indicator_score_found_only: 100,
+                evidence_coverage_pct: 4.17,
+                status: 'DISQUALIFIED SUPPLIER',
+                contradiction_count: 0,
+                conflict_count: 0,
+                security_flags: [],
+                manual_review_required: false,
+                uploaded_documents: [
+                  { doc_id: 'doc_m2_q2', filename: '06_M2-Q2_Eq.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                ],
+                criteria_results: [
+                  {
+                    ref_id: 'M2-Q2',
+                    module: 'M2',
+                    parameter: 'Equipment Automation',
+                    max_weight: 3.75,
+                    raw_score: 5,
+                    weighted_score: 3.75,
+                    match_status: 'VERIFIED_MATCH',
+                    confidence: 'HIGH',
+                    document_id: 'doc_m2_q2',
+                    filename: '06_M2-Q2_Eq.pdf',
+                    reasoning: 'CNC verified.',
+                    is_contradiction: false,
+                  },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (target.includes('/api/evaluations') && init?.method === 'POST') {
+          submittedPayload = JSON.parse(String(init.body || '{}'));
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                id: 'eval_merged_2',
+                overallScore: 10,
+                status: 'DISQUALIFIED SUPPLIER',
+                submissionDate: '2026-12-30T16:40:00.000Z',
+                criterionReviews: {},
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      await waitFor(() => {
+        expect(screen.getByTitle('02_M1-Q2_Fixed.pdf')).toBeInTheDocument();
+      });
+
+      // Switch to Module 2 and attach M2-Q2 (new run_new_m2) while M1-Q2 stays from hydrated run_hydrated_m1
+      fireEvent.click(screen.getByRole('button', { name: '2 Technical Capabilities' }));
+      const rowInputs = Array.from(document.querySelectorAll('input[type="file"]:not([multiple])')) as HTMLInputElement[];
+      fireEvent.change(rowInputs[1], {
+        target: { files: [new File(['%PDF-1.4'], '06_M2-Q2_Eq.pdf', { type: 'application/pdf' })] },
+      });
+      await waitFor(() => {
+        expect(screen.getAllByTitle('06_M2-Q2_Eq.pdf').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText('Verified · 20% Match')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(submittedPayload.run_ids).toEqual(['run_hydrated_m1', 'run_new_m2']);
+        expect(submittedPayload.run_id).toBe('run_new_m2');
+      });
+    } finally {
+      global.fetch = origFetch;
+      window.localStorage.clear();
+    }
+  });
+
+  it('dynamically hydrates custom max_weight and N/A denominator without hardcoded weights or NaN%', async () => {
+    const origFetch = global.fetch;
+    try {
+      global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+        const target = String(url);
+        if (target.includes('/api/evaluations?limit=')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'eval_dyn_1',
+                  overallScore: 25,
+                  status: 'DISQUALIFIED SUPPLIER',
+                  submissionDate: '2026-12-31T05:00:00.000Z',
+                  questionBreakdown: [
+                    { refId: 'M1-Q1', score: 5, weightedScore: 8, attachmentName: '01_M1-Q1.pdf', remarks: '' },
+                    { refId: 'M1-Q2', score: 0, weightedScore: 0, attachmentName: '', remarks: 'Not applicable for service' },
+                  ],
+                  documents: [{ id: 'd1', type: 'Commercial Payment Terms', name: '01_M1-Q1.pdf', uploadDate: '2026-12-31', verified: true, status: 'Verified' }],
+                  evidenceRun: {
+                    run_id: 'run_dyn_1',
+                    rubric_version: 'v1.0',
+                    prompt_version: 'v2.0',
+                    model_id: 'mock',
+                    threshold_config_version: 'v1.0',
+                    identity_status: 'MATCHED',
+                    verified_overall_score: 40,
+                    indicator_score_found_only: 100,
+                    evidence_coverage_pct: 50,
+                    applicable_count: 1,
+                    total_count: 2,
+                    status: 'DISQUALIFIED SUPPLIER',
+                    contradiction_count: 0,
+                    conflict_count: 0,
+                    security_flags: [],
+                    manual_review_required: false,
+                    uploaded_documents: [
+                      { doc_id: 'doc_d1', filename: '01_M1-Q1.pdf', mime_type: 'application/pdf', size_bytes: 100, storage_provider: 'r2', storage_available: true },
+                    ],
+                    criteria_results: [
+                      {
+                        ref_id: 'M1-Q1',
+                        module: 'M1',
+                        parameter: 'Commercial Payment Terms',
+                        max_weight: 8,
+                        raw_max: 5,
+                        raw_score: 5,
+                        weighted_score: 8,
+                        match_status: 'VERIFIED_MATCH',
+                        confidence: 'HIGH',
+                        document_id: 'doc_d1',
+                        filename: '01_M1-Q1.pdf',
+                        reasoning: 'Verified Net 60',
+                        is_contradiction: false,
+                      },
+                      {
+                        ref_id: 'M1-Q2',
+                        module: 'M1',
+                        parameter: 'Fixed Price Contract (12 Mo)',
+                        max_weight: 8,
+                        raw_max: 5,
+                        is_not_applicable: true,
+                        raw_score: null,
+                        weighted_score: 0,
+                        match_status: 'NOT_FOUND',
+                        confidence: 'LOW',
+                        document_id: null,
+                        filename: null,
+                        reasoning: 'Excluded as N/A',
+                        is_contradiction: false,
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      await waitFor(() => {
+        expect(screen.getByText('+8.00 / 8.00')).toBeInTheDocument();
+        expect(screen.getByText('0 (N/A)')).toBeInTheDocument();
+      });
+      // Fixed per-question weights with denominator reduction: 8 (Q1) + 6.25 (Q3) + 6.25 (Q4) = 20.5 (Q2 excluded as N/A)
+      expect(screen.getByText(/Verified: 8 \/ 20\.5 pts/i)).toBeInTheDocument();
+      expect(screen.queryByText(/NaN%/)).not.toBeInTheDocument();
+    } finally {
+      global.fetch = origFetch;
+      window.localStorage.clear();
+    }
+  });
+
+  it('wires Not Applicable (N/A) into all 24 dropdowns with fixed weights + denominator reduction, mandatory remarks, submit blocking, and report badge', async () => {
+    const origFetch = global.fetch;
+    let submittedBody: Record<string, unknown> | null = null;
+    try {
+      global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (init?.method === 'POST' && target.includes('/api/evaluations')) {
+          submittedBody = JSON.parse(String(init.body || '{}'));
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                ...submittedBody,
+                id: 'eval_na_saved',
+                overallScore: 0,
+                submissionDate: '2026-12-31T06:00:00.000Z',
+                criterionReviews: {},
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, json: async () => ({ success: true, data: [] }) } as unknown as Response;
+      }) as jest.Mock;
+
+      renderWithProvider(<QualificationFormWithSession />);
+      await waitForFormLoaded();
+
+      // Verify ALL 24 dropdowns (M1-M6, Q1-Q4) render "Not Applicable (N/A)" with value="NA" as the last option
+      const tabs = [
+        { name: '1 Commercial Terms', prefix: 'M1' },
+        { name: '2 Technical Capabilities', prefix: 'M2' },
+        { name: '3 Quality & Warranty', prefix: 'M3' },
+        { name: '4 Operational Delivery', prefix: 'M4' },
+        { name: '5 Financial Stability', prefix: 'M5' },
+        { name: '6 Governance & ESG', prefix: 'M6' },
+      ];
+      for (const tab of tabs) {
+        fireEvent.click(screen.getByRole('button', { name: tab.name }));
+        for (let qIdx = 1; qIdx <= 4; qIdx += 1) {
+          const select = screen.getByTestId(`compliance-select-${tab.prefix}-Q${qIdx}`) as HTMLSelectElement;
+          const lastOpt = select.options[select.options.length - 1];
+          expect(lastOpt.value).toBe('NA');
+          expect(lastOpt.textContent).toBe('Not Applicable (N/A)');
+        }
+      }
+
+      // Switch to M1, mark M1-Q1 as N/A -> remaining M1-Q2..Q4 STAY 6.25 (NO 8.33!), module total reduces 25 -> 18.75
+      fireEvent.click(screen.getByRole('button', { name: '1 Commercial Terms' }));
+      fireEvent.change(screen.getByTestId('compliance-select-M1-Q1'), { target: { value: 'NA' } });
+      expect(screen.getByTestId('evidence-na-M1-Q1')).toHaveTextContent('Not Required');
+      expect(screen.getByTestId('score-na-M1-Q1')).toHaveTextContent('0 (N/A)');
+      expect(screen.getByTestId('score-na-M1-Q1')).toHaveAttribute('title', 'Excluded from section & overall total (0 pts).');
+      expect(screen.getByTestId('na-required-hint-M1-Q1')).toHaveTextContent('Required');
+      expect(screen.getAllByText('0 / 6.25').length).toBeGreaterThanOrEqual(3);
+      expect(screen.queryByText(/8\.33/)).not.toBeInTheDocument();
+      expect(screen.getByText(/Verified: 0 \/ 18\.75 pts/i)).toBeInTheDocument();
+
+      // Switch to M2, mark M2-Q1 N/A -> remaining rows STAY 3.75 (NO 5.00!), module total reduces 15 -> 11.25
+      fireEvent.click(screen.getByRole('button', { name: '2 Technical Capabilities' }));
+      fireEvent.change(screen.getByTestId('compliance-select-M2-Q1'), { target: { value: 'NA' } });
+      expect(screen.getAllByText('0 / 3.75').length).toBeGreaterThanOrEqual(3);
+      expect(screen.queryByText('0 / 5.00')).not.toBeInTheDocument();
+      expect(screen.getByText(/Verified: 0 \/ 11\.25 pts/i)).toBeInTheDocument();
+      // Add valid justification for M2-Q1, leave M1-Q1 blank -> submit must jump to M1 and block
+      fireEvent.change(screen.getByTestId('remark-input-M2-Q1'), { target: { value: 'Software vendor — no plant' } });
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(submittedBody).toBeNull();
+        expect(screen.getByTestId('compliance-select-M1-Q1')).toBeInTheDocument();
+        expect(screen.getByTestId('remark-input-M1-Q1')).toHaveAttribute('aria-invalid', 'true');
+      });
+
+      // Add whitespace-only remark -> still blocked
+      fireEvent.change(screen.getByTestId('remark-input-M1-Q1'), { target: { value: '   ' } });
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(submittedBody).toBeNull();
+      });
+
+      // Mark M1-Q2 as N/A too -> module total reduces 18.75 -> 12.5
+      fireEvent.change(screen.getByTestId('remark-input-M1-Q1'), { target: { value: 'Standard contract only' } });
+      fireEvent.change(screen.getByTestId('compliance-select-M1-Q2'), { target: { value: 'NA' } });
+      fireEvent.change(screen.getByTestId('remark-input-M1-Q2'), { target: { value: 'Variable rate contract' } });
+      expect(screen.getByText(/Verified: 0 \/ 12\.5 pts/i)).toBeInTheDocument();
+
+      // Mark remaining M1 rows N/A -> module shows N/A (never NaN%)
+      for (const id of ['M1-Q3', 'M1-Q4']) {
+        fireEvent.change(screen.getByTestId(`compliance-select-${id}`), { target: { value: 'NA' } });
+        fireEvent.change(screen.getByTestId(`remark-input-${id}`), { target: { value: 'Not applicable' } });
+      }
+      expect(screen.getByText('N/A (No applicable criteria)')).toBeInTheDocument();
+      expect(screen.queryByText(/NaN%/)).not.toBeInTheDocument();
+
+      // Switch M1-Q2 back to normal (5/5 = 6.25) -> module total restores to 6.25, then submit succeeds without attachments
+      fireEvent.change(screen.getByTestId('compliance-select-M1-Q2'), { target: { value: '5' } });
+      expect(screen.getByText(/Your Selection: 6\.25 \/ 6\.25/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Submit Final Qualification/i }));
+      await waitFor(() => {
+        expect(submittedBody).not.toBeNull();
+        expect(submittedBody?.not_applicable_ref_ids).toEqual(expect.arrayContaining(['M1-Q1', 'M1-Q3', 'M1-Q4', 'M2-Q1']));
+      });
+      // Report modal opens showing Not Applicable (N/A) pill, remark, and reduced denominator (6.25 pts)
+      await waitFor(() => {
+        expect(screen.getByText(/360° AI Evaluation Comprehensive Report/i)).toBeInTheDocument();
+        expect(screen.getAllByText(/Standard contract only/i).length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText(/Verified: 0\/6\.25 pts/i)).toBeInTheDocument();
+      });
+      expect(screen.getAllByText('Not Applicable (N/A)').length).toBeGreaterThanOrEqual(1);
     } finally {
       global.fetch = origFetch;
       window.localStorage.clear();
