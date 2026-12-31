@@ -324,6 +324,17 @@ describe('Gemini document extraction service', () => {
       expect(text).toContain('IDENTIFIES the item in "itemDescription"');
     });
 
+    test('instructs the model to carry every stated detail, but no private data, into the specification', () => {
+      const text = gemini.buildRequestBody({ documentText: 'x' }).system_instruction.parts[0].text;
+
+      expect(text).toContain('SPECIFICATION COMPLETENESS (MANDATORY)');
+      expect(text).toContain('part number, MPN');
+      expect(text).toContain('separate entries with " | "');
+      expect(text).toContain('NEVER include in it: prices');
+      expect(text).toContain("the buyer's internal data (requester or approver, email");
+      expect(text).toContain('It does not change "itemDescription"');
+    });
+
     test('attaches inline data for a PDF', () => {
       const body = gemini.buildRequestBody({ inlineData: 'BASE64', mimeType: 'application/pdf' });
       expect(body.contents[0].parts).toEqual(
@@ -2344,47 +2355,24 @@ describe('geminiService.generateJson', () => {
     });
 
     describe('extractLineItems integration with large multi-worksheet text', () => {
-      test('preserves all 100 valid items when model returns a truncated/sampled 10 items', async () => {
+      test('rejects a truncated 10-item answer for a 100-row sheet instead of reading the rows itself', async () => {
         GEMINI_CONFIG.API_KEY = 'test-key';
-
-        // Simulate model only returning 10 items (the arbitrary limit)
-        const sample10 = Array.from({ length: 10 }, (_, i) => ({
-          itemDescription: `Sample Item ${i + 1}`,
-          quantity: i + 1,
-          unit: 'Units',
-        }));
-
-        global.fetch = jest.fn().mockResolvedValue(
-          geminiReply(
-            JSON.stringify({
-              documentTitle: 'Bulk Procurement 100 Items',
-              category: 'Mechanical',
-              items: sample10,
-            })
-          )
-        );
-
-        // Build documentText with 100 valid items across sheets
+        const sample10 = Array.from({ length: 10 }, (_, i) => ({ itemDescription: `Sample Item ${i + 1}`, quantity: i + 1, unit: 'Units' }));
+        global.fetch = jest.fn().mockResolvedValueOnce(geminiReply(JSON.stringify({ items: sample10 })))
+          .mockResolvedValue(geminiReply(JSON.stringify({ items: [] })));
         const sheetLines = ['Item | Qty | Unit | Specs'];
         for (let i = 1; i <= 100; i++) {
           sheetLines.push(`Procurement Item ${i} | ${i * 5} | Units | Spec ${i}`);
         }
-        const documentText = `SHEET: Main\n${sheetLines.join('\n')}`;
-
         const result = await gemini.extractLineItems({
-          documentText,
+          documentText: `SHEET: Main\n${sheetLines.join('\n')}`,
           fileName: 'BulkRFQ.xlsx',
         });
-
-        expect(result.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
-        // All 100 valid items are preserved, overcoming the 10-item truncation
-        expect(result.lineItems).toHaveLength(100);
-        expect(result.lineItems[0].itemName).toBe('Procurement Item 1');
-        expect(result.lineItems[99].itemName).toBe('Procurement Item 100');
-        expect(result.documentTitle).toBe('Bulk Procurement 100 Items');
+        expect(result.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+        expect(result.lineItems).toEqual([]);
+        expect(result.error).toBe('Gemini returned only 10 of about 50 rows in part 1 of 2');
       });
     });
-
     describe('POST /api/rfqs/extract with 200 items (100 valid, 100 invalid)', () => {
       test('extracts, validates, classifies, and saves all 100 valid items into draft RFQ', async () => {
         GEMINI_CONFIG.API_KEY = 'test-key';
@@ -2399,19 +2387,14 @@ describe('geminiService.generateJson', () => {
 
         const documentText = `SHEET: Mechanical Spares\n${rows.join('\n')}`;
 
-        // Model returns the items
-        global.fetch = jest.fn().mockResolvedValue(
-          geminiReply(
-            JSON.stringify({
-              documentTitle: 'Bulk 100 Pump Procurement',
-              category: 'Mechanical',
-              items: [
-                { itemDescription: 'Centrifugal Pump Model 1', quantity: 11, unit: 'Units' },
-              ],
-            })
-          )
-        );
-
+        // Answers like the model: every row in the batch, including the zero-quantity ones.
+        global.fetch = jest.fn(async (url, opts) => {
+          const prompt = JSON.parse(opts.body).contents[0].parts.map((p) => p.text || '').join('\n');
+          const items = [...prompt.matchAll(/^((?:Centrifugal Pump Model|Unusable Scrap) \d+) \| [^|]+ \| (\d+) \|/gm)].map(
+            (m) => ({ itemDescription: m[1], quantity: Number(m[2]), unit: 'Units' })
+          );
+          return geminiReply(JSON.stringify({ documentTitle: 'Bulk 100 Pump Procurement', category: 'Mechanical', items }));
+        });
         const res = await request(app)
           .post('/api/rfqs/extract')
           .set(authHeader('buyer'))
@@ -2723,6 +2706,50 @@ describe('geminiService.generateJson', () => {
         expect(raw[2].category).toBe('Plumbing');
         expect(raw[2].targetDate).toBe('2026-12-10');
         expect(raw[2].deliveryLocation).toBe('Bangalore');
+      });
+
+      test('toRawLineItems reads the brand that follows the category as a brand, never as a date', () => {
+        const row = (...trailing) => ['Item', 1, 'Nos', 'Spec', null, null, ...trailing];
+        const [afterCategory, afterUnknownCategory, dateWithoutBrand, gapBeforeDate, brandBeforeDate, locationOnly] =
+          gemini.toRawLineItems({
+            items: [
+              row('Plumbing', 'DEUTSCH'),
+              row('Not In Taxonomy', 'AMPHENOL', '2026-12-01'),
+              row('Plumbing', '01/12/2026', 'Pune'),
+              row('Plumbing', null, '2026-12-02', 'Chennai'),
+              row('Tata', '12 Dec 2026', 'Delhi'),
+              row('Plumbing', null, null, 'Mumbai'),
+            ],
+          });
+
+        expect(afterCategory).toMatchObject({ category: 'Plumbing', brand: 'DEUTSCH', targetDate: '' });
+        expect(afterUnknownCategory).toMatchObject({ category: '', brand: 'AMPHENOL', targetDate: '2026-12-01' });
+        expect(dateWithoutBrand).toMatchObject({ targetDate: '01/12/2026', deliveryLocation: 'Pune' });
+        expect(dateWithoutBrand.brand).toBeUndefined();
+        expect(gapBeforeDate).toMatchObject({ targetDate: '2026-12-02', deliveryLocation: 'Chennai' });
+        expect(brandBeforeDate).toMatchObject({ brand: 'Tata', targetDate: '12 Dec 2026', deliveryLocation: 'Delhi' });
+        expect(locationOnly).toMatchObject({ targetDate: '', deliveryLocation: 'Mumbai' });
+      });
+
+      test('keeps a structured specification and adds a separately returned make to it', async () => {
+        GEMINI_CONFIG.API_KEY = 'test-key';
+        global.fetch = jest.fn().mockResolvedValueOnce(
+          geminiReply(
+            JSON.stringify({
+              items: [
+                ['Induction Motor', 2, 'Nos', ['IE3', '415V'], null, null, 'Plumbing', 'ABB'],
+                { d: 'Transformer', q: 1, u: 'Nos', s: { Rating: '100 kVA', Make: 'BHEL' }, b: 'BHEL' },
+              ],
+            })
+          )
+        );
+
+        const res = await gemini.extractLineItems({ documentText: 'Motors and transformers' });
+
+        expect(res.lineItems.map((it) => it.technicalSpecs)).toEqual([
+          'IE3 | 415V | Brand: ABB',
+          'Rating: 100 kVA | Make: BHEL',
+        ]);
       });
 
       test('extractLineItems covers fallback branches for major/minor category resolution', async () => {

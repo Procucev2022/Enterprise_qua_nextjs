@@ -1,17 +1,16 @@
 /**
- * Hybrid Deterministic + AI Schema-Mapping Spreadsheet Extraction Service
+ * Spreadsheet preparation for AI extraction.
  *
- * Extracts RFQ line items from structured Excel/CSV/TSV payloads (`spreadsheetData`)
- * or flattened pipe-delimited workbook text (`documentText`) with:
- *   1. Deterministic multi-sheet, multi-table, multi-row-header extraction (< 20 ms)
- *   2. Exact numeric fidelity, zero row truncation, and non-item summary row filtering
- *   3. Confidence scoring that triggers a tiny 20-row AI Schema-Mapper ONLY when
- *      column headers are unfamiliar/ambiguous, then applies that schema across all rows
- *   4. Tiny cover-metadata prompt builder (~400 tokens) so Gemini never has to
- *      autoregressively re-emit hundreds of spreadsheet rows
+ * Gemini reads every line item. This module prepares Excel/CSV/TSV payloads
+ * (`spreadsheetData`) and pipe-delimited workbook text (`documentText`) for it:
+ *   1. Normalises sheets and finds table headers
+ *   2. Splits rows into header-repeating chunks
+ *   3. Blanks columns vendors must not see before the model reads them
+ *   4. Counts each chunk's rows with a stated quantity, so an incomplete AI answer can be rejected
  */
 
 const { SPREADSHEET_EXTRACTION_CONFIG } = require('../config/constants');
+const { isPrivateColumn } = require('./specificationService');
 const { normalizeAmount } = require('./rfqIngestionService');
 const {
   normalizeUnit,
@@ -19,9 +18,6 @@ const {
   extractUnitFromText,
   parseValidQuantity,
 } = require('./unitNormalization');
-const { logger } = require('./loggerService');
-
-const LOG_CATEGORY = 'SPREADSHEET_EXTRACTION';
 
 const QUOTE_SECTION_PATTERN =
   /vendor\s*quote|bid\s*comparison|quote\s*comparison|quotes\s*received|vendor\s*comparison/i;
@@ -524,6 +520,16 @@ function mapHeaderRowCells(cells, parentCells = null) {
     }
   }
 
+  colMap.set(
+    'headerLabels',
+    Array.from({ length: colCount }, (_, idx) => {
+      const cell = String(cells[idx] || '').trim();
+      const parent = parentCells ? String(parentCells[idx] || '').trim() : '';
+      const stacked = parent && cell && parent.toLowerCase() !== cell.toLowerCase();
+      return (stacked ? `${parent} ${cell}` : cell || parent).replace(/\s+/g, ' ');
+    })
+  );
+
   return { colMap, recognizedCount };
 }
 
@@ -957,223 +963,6 @@ function extractSpreadsheetLineItems(text) {
   return parseSpreadsheetDeterministically({ documentText: text }).items;
 }
 
-/**
- * Strict Gemini responseSchema for the tiny AI Schema-Mapper call
- * (invoked ONLY when deterministic header confidence < 0.85).
- */
-const SPREADSHEET_SCHEMA_MAP_RESPONSE_SCHEMA = Object.freeze({
-  type: 'OBJECT',
-  properties: {
-    layout: { type: 'STRING', enum: ['tabular', 'unstructured'] },
-    documentTitle: { type: 'STRING', nullable: true },
-    majorCategory: { type: 'STRING', nullable: true },
-    minorCategory: { type: 'STRING', nullable: true },
-    deliveryDate: { type: 'STRING', nullable: true },
-    deliveryLocation: { type: 'STRING', nullable: true },
-    deliveryCity: { type: 'STRING', nullable: true },
-    deliveryState: { type: 'STRING', nullable: true },
-    deliveryPincode: { type: 'STRING', nullable: true },
-    estimatedBudget: { type: 'NUMBER', nullable: true },
-    tables: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          sheetIndex: { type: 'INTEGER' },
-          headerRowIndex: { type: 'INTEGER' },
-          dataStartRowIndex: { type: 'INTEGER' },
-          itemDescriptionCol: { type: 'INTEGER' },
-          quantityCol: { type: 'INTEGER' },
-          unitCol: { type: 'INTEGER', nullable: true },
-          specificationCol: { type: 'INTEGER', nullable: true },
-          additionalSpecCols: {
-            type: 'ARRAY',
-            items: { type: 'INTEGER' },
-            nullable: true,
-          },
-          remarksCol: { type: 'INTEGER', nullable: true },
-          itemCodeCol: { type: 'INTEGER', nullable: true },
-          unitPriceCol: { type: 'INTEGER', nullable: true },
-          totalPriceCol: { type: 'INTEGER', nullable: true },
-          brandCol: { type: 'INTEGER', nullable: true },
-          targetDateCol: { type: 'INTEGER', nullable: true },
-          deliveryLocationCol: { type: 'INTEGER', nullable: true },
-          categoryCol: { type: 'INTEGER', nullable: true },
-          headerQuantityUnit: { type: 'STRING', nullable: true },
-        },
-        required: ['sheetIndex', 'headerRowIndex', 'dataStartRowIndex', 'itemDescriptionCol', 'quantityCol'],
-      },
-    },
-  },
-  required: ['layout', 'tables'],
-});
-
-/**
- * Strict Gemini responseSchema for the tiny cover-metadata + taxonomy call
- * used when deterministic extraction already extracted 100% of rows with high confidence.
- */
-const SPREADSHEET_METADATA_RESPONSE_SCHEMA = Object.freeze({
-  type: 'OBJECT',
-  properties: {
-    documentTitle: { type: 'STRING', nullable: true },
-    majorCategory: { type: 'STRING', nullable: true },
-    minorCategory: { type: 'STRING', nullable: true },
-    deliveryDate: { type: 'STRING', nullable: true },
-    deliveryLocation: { type: 'STRING', nullable: true },
-    deliveryCity: { type: 'STRING', nullable: true },
-    deliveryState: { type: 'STRING', nullable: true },
-    deliveryPincode: { type: 'STRING', nullable: true },
-    estimatedBudget: { type: 'NUMBER', nullable: true },
-  },
-  required: ['majorCategory', 'minorCategory'],
-});
-
-/**
- * Build a tiny (~600-1200 token) prompt showing only the first 20 rows per sheet
- * so Flash-Lite returns a compact column-index map instead of transcribing all rows.
- */
-function buildSchemaMapPrompt(sheets, fileName, categoryBlock = '') {
-  const sampleLimit = SPREADSHEET_EXTRACTION_CONFIG.AI_SAMPLE_ROWS;
-  const preview = sheets.slice(0, 6).map((sheet, sheetIdx) => {
-    const sampleRows = sheet.rows.slice(0, sampleLimit).map((row, rowIdx) => {
-      const indexedCells = row.map((cell, colIdx) => `[${colIdx}] ${cell.slice(0, 120)}`).join(' | ');
-      return `Row ${rowIdx}: ${indexedCells}`;
-    });
-    return `SHEET ${sheetIdx} ("${sheet.name || `Sheet${sheetIdx + 1}`}", ${sheet.rows.length} total rows):\n${sampleRows.join('\n')}`;
-  });
-
-  return `You are a spreadsheet column-schema mapper for an enterprise procurement RFQ system.
-Analyze the sample rows below (0-based row and column indices) and identify the column mapping for each procurement table.
-- If the sheet has tabular line items (columns for description + quantity), set "layout" to "tabular" and map exact 0-based column indices in "tables".
-- Never map a serial number / S.No / reference number column (e.g. 1, 1.01, 2.03) to "quantityCol".
-- Map technical specifications, material grades, dimensions, or combined Make/Spec columns to "specificationCol" (and any extra spec/detail columns to "additionalSpecCols"). Map notes/exclusions/Make-Remarks columns to "remarksCol". Use "brandCol" only for pure manufacturer/brand names.
-- If the sheet is NOT tabular (e.g., free-form paragraphs or multi-row vertical cards with no consistent columns), set "layout" to "unstructured" and return "tables": [].
-- Also extract document-level metadata (title, target delivery date in YYYY-MM-DD, delivery location/city/state/pincode, overall estimatedBudget if printed) and choose the single best majorCategory + minorCategory from the CATEGORY LIST.
-- Never invent prices or dates that are not shown.${categoryBlock}
-
-FILE NAME: ${fileName || 'spreadsheet.xlsx'}
-
-SAMPLE ROWS:
-${preview.join('\n\n')}`;
-}
-
-/**
- * Build a tiny (~400 token) metadata & taxonomy prompt for already-extracted spreadsheets.
- */
-function buildSpreadsheetMetadataPrompt(items, coverLines, fileName, sheetNames, categoryBlock = '') {
-  const sampleItems = items
-    .slice(0, SPREADSHEET_EXTRACTION_CONFIG.METADATA_SAMPLE_ITEMS)
-    .map((it, idx) => `${idx + 1}. ${it.itemName}${it.technicalSpecs ? ` (${it.technicalSpecs.slice(0, 80)})` : ''} — Qty: ${it.quantity} ${it.unit || ''}`);
-  const coverSection =
-    Array.isArray(coverLines) && coverLines.length > 0
-      ? `\nCOVER / HEADER ROWS:\n${coverLines.slice(0, 12).join('\n')}`
-      : '';
-
-  return `You are an enterprise procurement metadata and taxonomy classifier.
-The spreadsheet line items (${items.length} total items) have ALREADY been extracted accurately.
-Return ONLY document-level metadata and the best-fitting majorCategory + minorCategory copied verbatim from the CATEGORY LIST.
-- Do NOT invent deliveryDate, deliveryLocation, or estimatedBudget if not present in the cover rows or file name.
-- deliveryDate must be YYYY-MM-DD (buyer's required/target delivery date only).${categoryBlock}
-
-FILE NAME: ${fileName || 'spreadsheet.xlsx'}
-SHEETS: ${(sheetNames || []).filter(Boolean).join(', ') || 'Sheet1'}${coverSection}
-
-SAMPLE EXTRACTED LINE ITEMS (${items.length} total):
-${sampleItems.join('\n')}`;
-}
-
-/**
- * Deterministically extract ALL rows from sheets using column indices returned by the AI Schema-Mapper.
- */
-function applyAiSchemaMapToSheets(sheets, schemaMap, fallbackDeliveryDate = '') {
-  if (!schemaMap || schemaMap.layout !== 'tabular' || !Array.isArray(schemaMap.tables) || schemaMap.tables.length === 0) {
-    return [];
-  }
-
-  const allItems = [];
-  for (const table of schemaMap.tables) {
-    const sheetIdx = Number(table?.sheetIndex);
-    if (!Number.isInteger(sheetIdx) || sheetIdx < 0 || sheetIdx >= sheets.length) continue;
-
-    const sheet = sheets[sheetIdx];
-    const startRow = Math.max(0, Number(table.dataStartRowIndex) || 0);
-    const descCol = Number(table.itemDescriptionCol);
-    const qtyCol = Number(table.quantityCol);
-    if (!Number.isInteger(descCol) || descCol < 0 || !Number.isInteger(qtyCol) || qtyCol < 0) continue;
-
-    const colMap = new Map();
-    colMap.set('itemDescription', descCol);
-    colMap.set('quantity', qtyCol);
-
-    const optionalFields = [
-      ['unitCol', 'unit'],
-      ['specificationCol', 'specification'],
-      ['remarksCol', 'remarks'],
-      ['itemCodeCol', 'itemCode'],
-      ['unitPriceCol', 'unitPrice'],
-      ['totalPriceCol', 'totalPrice'],
-      ['brandCol', 'brand'],
-      ['targetDateCol', 'targetDate'],
-      ['deliveryLocationCol', 'deliveryLocation'],
-      ['categoryCol', 'category'],
-    ];
-
-    for (const [srcKey, destKey] of optionalFields) {
-      const idx = table[srcKey];
-      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0) {
-        colMap.set(destKey, idx);
-      }
-    }
-
-    if (Array.isArray(table.additionalSpecCols)) {
-      const extraSpecs = table.additionalSpecCols.filter(
-        (idx) =>
-          typeof idx === 'number' &&
-          Number.isInteger(idx) &&
-          idx >= 0 &&
-          idx !== descCol &&
-          idx !== colMap.get('specification')
-      );
-      if (extraSpecs.length > 0) {
-        colMap.set('extraSpecCols', extraSpecs);
-      }
-    }
-
-    if (typeof table.headerQuantityUnit === 'string' && table.headerQuantityUnit.trim()) {
-      const normalized = normalizeUnit(table.headerQuantityUnit.trim());
-      if (normalized) colMap.set('headerQuantityUnit', normalized);
-    }
-
-    let lastParentItemName = '';
-    for (let r = startRow; r < sheet.rows.length; r++) {
-      const cells = sheet.rows[r];
-      if (QUOTE_SECTION_PATTERN.test(cells.join(' '))) break;
-      if (sheet.bannerRows && sheet.bannerRows.has(r)) continue;
-
-      const explicitRowName = String(cells[descCol] || '').trim();
-      const item = buildItemFromRow(cells, colMap, {
-        sheetName: sheet.name,
-        sheetDeliveryDate: fallbackDeliveryDate,
-        lastParentItemName,
-      });
-      if (explicitRowName && item && !isNonItemSummaryRow(explicitRowName)) {
-        lastParentItemName = explicitRowName;
-      }
-      if (item) {
-        allItems.push(item);
-      }
-    }
-  }
-
-  logger.info(
-    `Applied AI spreadsheet schema map deterministically across ${sheets.length} sheet(s): extracted ${allItems.length} valid line items`,
-    { sheetsCount: sheets.length, tablesMapped: schemaMap.tables.length, extractedItems: allItems.length },
-    LOG_CATEGORY
-  );
-
-  return allItems;
-}
-
 /** Format a single row array as a safe pipe-delimited line for LLM spreadsheet prompts. */
 function formatSpreadsheetRowForPrompt(row) {
   return (Array.isArray(row) ? row : [])
@@ -1210,6 +999,7 @@ function splitSpreadsheetIntoChunks(
 
     let firstHeaderIdx = -1;
     let firstHeaderSpan = 0;
+    let activeColMap = null;
     for (let i = 0; i < rows.length; i++) {
       if (QUOTE_SECTION_PATTERN.test(rows[i].join(' '))) break;
       if (bannerSet.has(i)) continue;
@@ -1217,6 +1007,7 @@ function splitSpreadsheetIntoChunks(
       if (cand) {
         firstHeaderIdx = i;
         firstHeaderSpan = cand.headerRowSpan;
+        activeColMap = cand.colMap;
         break;
       }
     }
@@ -1238,6 +1029,7 @@ function splitSpreadsheetIntoChunks(
     let currentLines = [`SHEET: ${sheetLabel}`, ...coverLines, ...activeHeaderLines];
     let currentChars = currentLines.reduce((sum, l) => sum + l.length + 1, 0);
     let dataLinesInChunk = 0;
+    let quantifiedRows = 0;
     let isContinuation = false;
     let lastContextRow = '';
 
@@ -1248,6 +1040,7 @@ function splitSpreadsheetIntoChunks(
           text: currentLines.join('\n'),
           isContinuation,
           headerLine: activeHeaderLines.join('\n'),
+          quantifiedRows,
         });
       }
     };
@@ -1272,8 +1065,10 @@ function splitSpreadsheetIntoChunks(
             currentLines = [`SHEET: ${sheetLabel}`];
             currentChars = currentLines[0].length + 1;
             dataLinesInChunk = 0;
+            quantifiedRows = 0;
             lastContextRow = '';
           }
+          activeColMap = nextHeader.colMap;
           activeHeaderLines = nextHeaderLines;
           currentLines.push(...nextHeaderLines);
           currentChars += nextHeaderLines.reduce((sum, l) => sum + l.length + 1, 0);
@@ -1294,11 +1089,19 @@ function splitSpreadsheetIntoChunks(
         }
         currentChars = currentLines.reduce((sum, l) => sum + l.length + 1, 0);
         dataLinesInChunk = 0;
+        quantifiedRows = 0;
       }
 
       currentLines.push(line);
       currentChars += line.length + 1;
       dataLinesInChunk += 1;
+      if (
+        activeColMap &&
+        parseValidQuantity(cells[activeColMap.get('quantity')]) !== null &&
+        !isNonItemSummaryRow(cells[activeColMap.get('itemDescription')])
+      ) {
+        quantifiedRows += 1;
+      }
 
       if (!bannerSet.has(r) && !isNonItemSummaryRow(cells.find((c) => String(c || '').trim()) || '') && line.length <= 400) {
         lastContextRow = line;
@@ -1311,6 +1114,35 @@ function splitSpreadsheetIntoChunks(
   return chunks;
 }
 
+/**
+ * Blank the cells the extraction model has no use for and vendors must not see, so it
+ * cannot copy them into a specification. Price and currency cells stay, because the
+ * model reports them in their own fields.
+ */
+function redactPrivateColumns(sheets) {
+  return sheets.map((sheet) => {
+    let colMap = null;
+    let headerEnd = 0;
+    const rows = sheet.rows.map((cells, r) => {
+      if (r < headerEnd) return cells;
+      const header = isHeaderCandidate(cells, sheet.rows[r + 1]);
+      if (header && (!colMap || header.colMap.has('quantity'))) {
+        colMap = header.colMap;
+        headerEnd = r + header.headerRowSpan;
+        return cells;
+      }
+      if (!colMap) return cells;
+      const priceCols = new Set([colMap.get('unitPrice'), colMap.get('totalPrice')]);
+      return cells.map((cell, idx) => {
+        const label = colMap.get('headerLabels')[idx] || '';
+        const isNeeded = priceCols.has(idx) || /currency/i.test(label);
+        return cell && !isNeeded && isPrivateColumn(label, cell) ? '' : cell;
+      });
+    });
+    return { ...sheet, rows };
+  });
+}
+
 module.exports = {
   parseSpreadsheetDate,
   matchHeaderField,
@@ -1320,10 +1152,6 @@ module.exports = {
   extractDocumentMetadataFromSheets,
   parseSpreadsheetDeterministically,
   extractSpreadsheetLineItems,
-  SPREADSHEET_SCHEMA_MAP_RESPONSE_SCHEMA,
-  SPREADSHEET_METADATA_RESPONSE_SCHEMA,
-  buildSchemaMapPrompt,
-  buildSpreadsheetMetadataPrompt,
-  applyAiSchemaMapToSheets,
   splitSpreadsheetIntoChunks,
+  redactPrivateColumns,
 };
