@@ -62,7 +62,16 @@ import {
   resolveLineItemWarrantyLabel,
   resolveQuoteLeadTimeLabel,
   resolveQuoteWarrantyLabel,
+  NOT_RANKED_LABEL,
+  UNQUOTED_DISPLAY_TOKEN,
+  partitionAndRankQuotes,
 } from '@/lib/bidComparisonExport';
+import {
+  LOWEST_ITEM_RATE_LABEL,
+  NOT_MENTIONED_LABEL,
+  NOT_MENTIONED_TOKEN,
+} from '@/lib/partialQuoteHelper';
+import FloatingCellPopover from '@/app/components/FloatingCellPopover';
 
 const QM = UI_STRINGS.screens.quoteMatrix;
 const EMPTY_CELL = UI_STRINGS.dataLoad.emptyCell;
@@ -190,6 +199,11 @@ export default function SharedBidComparisonMatrix({
   const [overrideRfqId, setOverrideRfqId] = useState<string | null>(null);
   const [poModalOpen, setPoModalOpen] = useState<boolean>(false);
   const [selectedVendorForPO, setSelectedVendorForPO] = useState<QuoteComparison | null>(null);
+  const [pendingPartialAward, setPendingPartialAward] = useState<{
+    quote: QuoteComparison;
+    quotedCount: number;
+    totalCount: number;
+  } | null>(null);
   const [specTooltip, setSpecTooltip] = useState<{ title: string; spec: string; x: number; y: number } | null>(null);
   const [showItemWiseWarrantyLeadTime, setShowItemWiseWarrantyLeadTime] = useState<boolean>(false);
   const attemptedStandaloneRef = useRef<string | null>(null);
@@ -305,7 +319,11 @@ export default function SharedBidComparisonMatrix({
   const isV0 = rawSourcingMode === 'mode_0' || rawSourcingMode === 'v0' || rawSourcingMode === 'version_0';
   const quotesSealed = isBuyerQuotesSealed(currentRFQ, isBuyerPortal ? 'buyer' : currentRole);
   const unsealIso = resolveQuotesUnsealIso(currentRFQ);
-  const quotes: QuoteComparison[] = quotesSealed || (isBuyerPortal && isV0) ? [] : currentRFQ.quotes || [];
+  const rawQuotes: QuoteComparison[] = quotesSealed || (isBuyerPortal && isV0) ? [] : currentRFQ.quotes || [];
+  const partitionedQuotes = partitionAndRankQuotes(currentRFQ, rawQuotes);
+  const fullQuotesList = partitionedQuotes.fullQuotes;
+  const partialQuotesList = partitionedQuotes.partialQuotes;
+  const quotes: QuoteComparison[] = partitionedQuotes.orderedQuotes.map((entry) => entry.quote);
 
   const lineItems = getRfqLineItems(currentRFQ);
   const { totalQuantity, primaryUnit } = resolveTotalRfqQuantity(currentRFQ);
@@ -337,18 +355,31 @@ export default function SharedBidComparisonMatrix({
 
   const poMetaRfq = currentRFQ as RFQItem & { poNumber?: string; poFinalised?: boolean };
 
-  const handleSelectVendorClick = (quote: QuoteComparison) => {
-    logger.info(
-      'Vendor selected in Bid Comparison Matrix',
-      { rfqNumber: currentRFQ.rfqNumber, vendorId: quote.vendorId, portal: resolvedPortal },
-      'BID_COMPARISON'
-    );
+  const proceedToSelectVendor = (quote: QuoteComparison) => {
     if (onSelectVendor) {
       onSelectVendor(quote, currentRFQ);
       return;
     }
     setSelectedVendorForPO(quote);
     setPoModalOpen(true);
+  };
+
+  const handleSelectVendorClick = (quote: QuoteComparison) => {
+    const rankInfo = vendorRankMap.get(quote.vendorId || `idx-${quotes.indexOf(quote)}`);
+    logger.info(
+      'Vendor selected in Bid Comparison Matrix',
+      { rfqNumber: currentRFQ.rfqNumber, vendorId: quote.vendorId, portal: resolvedPortal, isPartialQuote: Boolean(rankInfo?.isPartialQuote) },
+      'BID_COMPARISON'
+    );
+    if (rankInfo?.isPartialQuote && !isPOFinalised) {
+      setPendingPartialAward({
+        quote,
+        quotedCount: rankInfo.quotedLineItemCount ?? 0,
+        totalCount: rankInfo.totalLineItemCount ?? lineItems.length,
+      });
+      return;
+    }
+    proceedToSelectVendor(quote);
   };
 
   const handlePOFinalized = async (poNumber: string) => {
@@ -634,6 +665,26 @@ export default function SharedBidComparisonMatrix({
             </div>
           </div>
 
+          {fullQuotesList.length === 0 && partialQuotesList.length > 0 && (
+            <div
+              role="status"
+              className="mx-3 mt-3 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <AlertCircle size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                No full-item quotes received yet — overall L1/L2/L3 ranking will appear once at least one vendor quotes all {lineItems.length} items.
+              </span>
+            </div>
+          )}
+          {partialQuotesList.length > 0 && (
+            <div className="mx-3 mt-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-[11px] font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+              <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                Partial Quotes — Did not submit all line items (Not Ranked — No L-grade) · {partialQuotesList.length} vendor{partialQuotesList.length === 1 ? '' : 's'} ordered by quoted items descending.
+              </span>
+            </div>
+          )}
+
           {/* Unified Spreadsheet Table — Natural Height, Zero Fixed Height or Blank Rows */}
           <div className="p-3 overflow-x-auto">
             <table className="w-full h-auto text-xs border-collapse border border-slate-300 dark:border-gray-700">
@@ -669,8 +720,16 @@ export default function SharedBidComparisonMatrix({
                   </th>
                   {quotes.map((quote, qIdx) => {
                     const rankInfo = vendorRankMap.get(quote.vendorId || `idx-${qIdx}`);
-                    const isL1 = rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice);
-                    const badgeText = rankInfo ? rankInfo.badgeText : isL1 ? QM.rankL1Badge : '';
+                    const isPartial = Boolean(rankInfo?.isPartialQuote);
+                    const isGstPending = !isPartial && Boolean(rankInfo?.hasMissingGst);
+                    const isL1 = !isPartial && !isGstPending && (rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice));
+                    const badgeText = isPartial
+                      ? NOT_RANKED_LABEL
+                      : rankInfo
+                      ? rankInfo.badgeText
+                      : isL1
+                      ? QM.rankL1Badge
+                      : '';
 
                     return (
                       <th
@@ -680,25 +739,39 @@ export default function SharedBidComparisonMatrix({
                         className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-center ${
                           showItemWiseWarrantyLeadTime ? 'min-w-[680px]' : 'min-w-[540px]'
                         } align-middle ${
-                          isL1 ? 'bg-emerald-50/80 dark:bg-emerald-950/35' : ''
+                          isPartial
+                            ? 'bg-amber-50/90 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700'
+                            : isL1
+                            ? 'bg-emerald-50/80 dark:bg-emerald-950/35'
+                            : ''
                         }`}
                       >
-                        <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
-                          <span
-                            className="font-bold text-slate-900 dark:text-white truncate whitespace-nowrap max-w-[220px]"
-                            title={quote.vendorName || QM.defaultVendorName}
-                          >
-                            {quote.vendorName || QM.defaultVendorName}
-                          </span>
-                          {badgeText && (
+                        <div className="flex flex-col items-center justify-center gap-1">
+                          <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                isL1
-                                  ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                                  : 'bg-slate-200/80 dark:bg-gray-700 text-slate-700 dark:text-gray-200 border-slate-300 dark:border-gray-600'
-                              }`}
+                              className="font-bold text-slate-900 dark:text-white truncate whitespace-nowrap max-w-[220px]"
+                              title={quote.vendorName || QM.defaultVendorName}
                             >
-                              {badgeText}
+                              {quote.vendorName || QM.defaultVendorName}
+                            </span>
+                            {badgeText && (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  isPartial
+                                    ? 'bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 border-amber-400 dark:border-amber-600'
+                                    : isL1
+                                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                    : 'bg-slate-200/80 dark:bg-gray-700 text-slate-700 dark:text-gray-200 border-slate-300 dark:border-gray-600'
+                                }`}
+                              >
+                                {badgeText}
+                              </span>
+                            )}
+                          </div>
+                          {isPartial && rankInfo?.warningLabel && (
+                            <span className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold bg-amber-100/80 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                              <AlertCircle size={11} className="shrink-0" />
+                              {rankInfo.warningLabel}
                             </span>
                           )}
                         </div>
@@ -709,8 +782,13 @@ export default function SharedBidComparisonMatrix({
                 <tr className="bg-slate-50 dark:bg-gray-800/60 text-slate-700 dark:text-gray-300 font-bold">
                   {quotes.map((quote, qIdx) => {
                     const rankInfo = vendorRankMap.get(quote.vendorId || `idx-${qIdx}`);
-                    const isL1 = rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice);
-                    const subHeaderBg = isL1 ? 'bg-emerald-50/50 dark:bg-emerald-950/20' : '';
+                    const isPartial = Boolean(rankInfo?.isPartialQuote);
+                    const isL1 = !isPartial && (rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice));
+                    const subHeaderBg = isPartial
+                      ? 'bg-amber-50/50 dark:bg-amber-950/20'
+                      : isL1
+                      ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
+                      : '';
                     return (
                       <React.Fragment key={quote.vendorId || qIdx}>
                         <th
@@ -829,7 +907,9 @@ export default function SharedBidComparisonMatrix({
                       {rowPricings.map((pricing, qIdx) => {
                         const quoteItem = quotes[qIdx];
                         const rankInfo = vendorRankMap.get(quoteItem.vendorId || `idx-${qIdx}`);
-                        const isL1Col = rankInfo ? rankInfo.rank === 1 : Boolean(quoteItem.isBestPrice);
+                        const isPartialCol = Boolean(rankInfo?.isPartialQuote);
+                        const isGstPendingCol = !isPartialCol && Boolean(rankInfo?.hasMissingGst);
+                        const isL1Col = !isPartialCol && !isGstPendingCol && (rankInfo ? rankInfo.rank === 1 : Boolean(quoteItem.isBestPrice));
                         const isLowestCell =
                           lowestRate !== null && typeof pricing.rate === 'number' && pricing.rate === lowestRate;
                         const resubmitted = hasQuoteResubmitted(quoteItem);
@@ -847,7 +927,12 @@ export default function SharedBidComparisonMatrix({
                           quoteSummaries[qIdx]
                         );
                         const gstPercent = resolveLineItemGstPercent(quoteItem, pricing, quoteSummaries[qIdx]);
-                        const colTint = isL1Col ? 'bg-emerald-50/25 dark:bg-emerald-950/10' : '';
+                        const colTint = isPartialCol
+                          ? 'bg-amber-50/20 dark:bg-amber-950/10'
+                          : isL1Col
+                          ? 'bg-emerald-50/25 dark:bg-emerald-950/10'
+                          : '';
+                        const missingToken = isPartialCol ? UNQUOTED_DISPLAY_TOKEN : EMPTY_CELL;
 
                         return (
                           <React.Fragment key={quoteItem.vendorId || qIdx}>
@@ -855,10 +940,21 @@ export default function SharedBidComparisonMatrix({
                               className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums ${
                                 isLowestCell && !resubmitted
                                   ? 'bg-emerald-100/75 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-bold'
-                                  : `${colTint} text-slate-800 dark:text-gray-200`
+                                  : `${colTint} ${hasInitialRate ? 'text-slate-800 dark:text-gray-200' : 'text-amber-700 dark:text-amber-400 text-center font-semibold'}`
                               }`}
                             >
-                              {hasInitialRate ? formatCurrencyNumber(initialUnitPrice as number, rfqCurrencyCode) : EMPTY_CELL}
+                              {hasInitialRate ? (
+                                <div className="flex flex-col items-end">
+                                  <span>{formatCurrencyNumber(initialUnitPrice as number, rfqCurrencyCode)}</span>
+                                  {isLowestCell && !resubmitted && (
+                                    <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-300 leading-tight">
+                                      {LOWEST_ITEM_RATE_LABEL}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                missingToken
+                              )}
                             </td>
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums ${
@@ -867,31 +963,53 @@ export default function SharedBidComparisonMatrix({
                                   : `${colTint} ${hasFinalRate ? 'text-slate-800 dark:text-gray-200' : 'text-slate-400 dark:text-gray-500 text-center font-medium'}`
                               }`}
                             >
-                              {hasFinalRate
-                                ? formatCurrencyNumber(finalUnitPrice as number, rfqCurrencyCode)
-                                : (hasInitialRate ? QM.naValue : EMPTY_CELL)}
+                              {hasFinalRate ? (
+                                <div className="flex flex-col items-end">
+                                  <span>{formatCurrencyNumber(finalUnitPrice as number, rfqCurrencyCode)}</span>
+                                  {isLowestCell && resubmitted && (
+                                    <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-300 leading-tight">
+                                      {LOWEST_ITEM_RATE_LABEL}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                hasInitialRate ? QM.naValue : missingToken
+                              )}
                             </td>
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
                             >
-                              {formatDiscountPercentLabel(discountPercent)}
+                              {hasInitialRate ? formatDiscountPercentLabel(discountPercent, UNQUOTED_DISPLAY_TOKEN) : missingToken}
                             </td>
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
                             >
-                              {formatGstPercentLabel(gstPercent)}
+                              {!hasInitialRate ? (
+                                missingToken
+                              ) : gstPercent === null || gstPercent === undefined ? (
+                                <FloatingCellPopover fullText={NOT_MENTIONED_LABEL} ariaLabel="GST Not Mentioned">
+                                  <span
+                                    data-testid="gst-not-mentioned-badge"
+                                    className="inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800"
+                                  >
+                                    {NOT_MENTIONED_TOKEN}
+                                  </span>
+                                </FloatingCellPopover>
+                              ) : (
+                                formatGstPercentLabel(gstPercent, UNQUOTED_DISPLAY_TOKEN)
+                              )}
                             </td>
                             {showItemWiseWarrantyLeadTime && (
                               <>
                                 <td
                                   className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center text-slate-700 dark:text-gray-300 ${colTint}`}
                                 >
-                                  {resolveLineItemWarrantyLabel(quoteItem, pricing)}
+                                  {hasInitialRate ? resolveLineItemWarrantyLabel(quoteItem, pricing, UNQUOTED_DISPLAY_TOKEN) : missingToken}
                                 </td>
                                 <td
                                   className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
                                 >
-                                  {resolveLineItemLeadTimeLabel(quoteItem, pricing)}
+                                  {hasInitialRate ? resolveLineItemLeadTimeLabel(quoteItem, pricing, UNQUOTED_DISPLAY_TOKEN) : missingToken}
                                 </td>
                               </>
                             )}
@@ -899,10 +1017,12 @@ export default function SharedBidComparisonMatrix({
                               className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200 ${
                                 isL1Col
                                   ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                                  : isPartialCol
+                                  ? 'bg-amber-50/30 dark:bg-amber-950/15'
                                   : 'bg-slate-100/80 dark:bg-gray-800/40'
                               }`}
                             >
-                              {hasInitialAmount ? formatCurrencyNumber(initialTotalAmount as number, rfqCurrencyCode) : EMPTY_CELL}
+                              {hasInitialAmount ? formatCurrencyNumber(initialTotalAmount as number, rfqCurrencyCode) : missingToken}
                             </td>
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums ${
@@ -912,12 +1032,14 @@ export default function SharedBidComparisonMatrix({
                               } ${
                                 isL1Col
                                   ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                                  : isPartialCol
+                                  ? 'bg-amber-50/30 dark:bg-amber-950/15'
                                   : 'bg-slate-100/80 dark:bg-gray-800/40'
                               }`}
                             >
                               {hasFinalAmount
                                 ? formatCurrencyNumber(finalTotalAmount as number, rfqCurrencyCode)
-                                : (hasInitialAmount ? QM.naValue : EMPTY_CELL)}
+                                : (hasInitialAmount ? QM.naValue : missingToken)}
                             </td>
                           </React.Fragment>
                         );
@@ -1005,18 +1127,34 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => {
                     const summary = quoteSummaries[qIdx];
                     const rankInfo = vendorRankMap.get(quote.vendorId || `idx-${qIdx}`);
-                    const isL1Col = rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice);
+                    const isPartialCol = Boolean(rankInfo?.isPartialQuote);
+                    const isGstPendingCol = !isPartialCol && Boolean(rankInfo?.hasMissingGst);
+                    const isL1Col = !isPartialCol && !isGstPendingCol && (rankInfo ? rankInfo.rank === 1 : Boolean(quote.isBestPrice));
                     return (
                       <td
                         key={quote.vendorId || qIdx}
                         colSpan={vendorColSpan}
                         className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-extrabold ${
-                          isL1Col
+                          isPartialCol
+                            ? 'bg-amber-50/60 dark:bg-amber-950/25 text-amber-900 dark:text-amber-200'
+                            : isL1Col
                             ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
                             : 'text-slate-900 dark:text-white'
                         }`}
                       >
-                        {summary.totalAmount !== null ? formatCurrency(summary.totalAmount, rfqCurrencyCode) : EMPTY_CELL}
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span>{summary.totalAmount !== null ? formatCurrency(summary.totalAmount, rfqCurrencyCode) : EMPTY_CELL}</span>
+                          {isPartialCol && rankInfo && (
+                            <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                              Partial Total ({rankInfo.quotedLineItemCount}/{rankInfo.totalLineItemCount} items)
+                            </span>
+                          )}
+                          {rankInfo?.hasMissingGst && (
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              Excl. GST (NM)
+                            </span>
+                          )}
+                        </div>
                       </td>
                     );
                   })}
@@ -1224,6 +1362,51 @@ export default function SharedBidComparisonMatrix({
         </div>
       )}
 
+      {/* Partial Award Confirmation Warning Modal (5A) */}
+      {pendingPartialAward && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            className="bg-white dark:bg-gray-900 border-2 border-amber-400 dark:border-amber-700 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 shrink-0">
+                <AlertCircle size={20} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Partial Quote Award Warning
+                </h3>
+                <p className="text-xs text-slate-700 dark:text-gray-300 leading-relaxed">
+                  This vendor did not submit all line items ({pendingPartialAward.quotedCount}/{pendingPartialAward.totalCount} quoted). Are you sure you want to proceed with a partial award?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => setPendingPartialAward(null)}
+                className="btn btn-secondary btn-sm text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = pendingPartialAward.quote;
+                  setPendingPartialAward(null);
+                  proceedToSelectVendor(chosen);
+                }}
+                className="btn btn-primary bg-amber-600 hover:bg-amber-700 text-white btn-sm text-xs font-bold"
+              >
+                Proceed with Partial Award
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* PO Generator Modal */}
       {selectedVendorForPO && (
         <PurchaseOrderModal
@@ -1255,17 +1438,17 @@ export default function SharedBidComparisonMatrix({
               technicalSpecs: ent.technicalSpecs,
               quantity: ent.quantity,
               unit: ent.unit || BID_COMPARISON_DEFAULT_UOM,
-              unitPrice: matchedLi?.unitPrice ?? selectedVendorForPO.unitPrice,
-              totalPrice: matchedLi?.totalPrice ?? selectedVendorForPO.unitPrice * (ent.quantity || 1),
+              unitPrice: matchedLi?.isQuoted === false ? 0 : (matchedLi?.unitPrice ?? selectedVendorForPO.unitPrice),
+              totalPrice: matchedLi?.isQuoted === false ? 0 : (matchedLi?.totalPrice ?? selectedVendorForPO.unitPrice * (ent.quantity || 1)),
               discountPercent: matchedLi?.discountPercent ?? selectedVendorForPO.discountPercent,
-              discountAmount: matchedLi?.discountAmount,
-              taxableAmount: matchedLi?.taxableAmount,
+              discountAmount: matchedLi?.discountAmount ?? undefined,
+              taxableAmount: matchedLi?.taxableAmount ?? undefined,
               taxRate:
                 matchedLi?.taxRate ??
                 matchedLi?.gstPercent ??
                 selectedVendorForPO.taxRate ??
                 selectedVendorForPO.gstPercent,
-              taxAmount: matchedLi?.taxAmount ?? matchedLi?.gstAmount,
+              taxAmount: matchedLi?.taxAmount ?? matchedLi?.gstAmount ?? undefined,
             };
           })}
         />

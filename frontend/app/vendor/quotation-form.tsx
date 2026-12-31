@@ -22,11 +22,24 @@ import {
 } from '@/lib/constants';
 import { submitRFQInquiry } from '@/lib/rfqClient';
 import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
+import {
+  UNQUOTED_DISPLAY_TOKEN,
+  computeQuoteCompleteness,
+  computeQuotedLineMath,
+  isLineItemQuoted,
+  isNaToken,
+  normalizeItemName,
+  parseOptionalNonNegativeToken,
+  parseOptionalPercentToken,
+  parseUnitPriceToken,
+  round2 as pqRound2,
+} from '@/lib/partialQuoteHelper';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import Pagination from '@/app/components/Pagination';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import DualExcelDownloadMenu from '@/app/components/DualExcelDownloadMenu';
+import FloatingCellPopover from '@/app/components/FloatingCellPopover';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type { LineItemBid, LineItemQuote, QuoteComparison, RFQItem, RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import {
@@ -65,6 +78,8 @@ import {
   Tag,
   Filter,
   MapPin,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 
 /**
@@ -88,6 +103,47 @@ interface RawLineEntity {
   description?: string;
   quantity?: number;
   unit?: string | null;
+  technicalSpecs?: string;
+  specifications?: string;
+  specification?: string;
+  specs?: string;
+  make?: string;
+  brand?: string;
+}
+
+/** Extracts read-only specification & make metadata matching /buyer/rfq-details without duplication. */
+function resolveSpecsAndMake(
+  li: { id?: string; description?: string; technicalSpecs?: string; make?: string },
+  rfqRecord?: RFQItem | null
+): { specText: string; makeText: string; previewText: string; secondaryLabel: string } {
+  const entities: RawLineEntity[] = Array.isArray(rfqRecord?.extractedEntities)
+    ? (rfqRecord.extractedEntities as RawLineEntity[])
+    : Array.isArray(rfqRecord?.lineItems)
+    ? (rfqRecord.lineItems as RawLineEntity[])
+    : [];
+  const matched =
+    entities.find((ent) => li.id && ent.id && ent.id === li.id) ||
+    entities.find((ent) => {
+      const a = normalizeItemName(ent.itemName || ent.description || '');
+      const b = normalizeItemName(li.description || '');
+      return Boolean(a && b && a === b);
+    });
+  const specText = String(
+    li.technicalSpecs ||
+      matched?.technicalSpecs ||
+      matched?.specifications ||
+      matched?.specification ||
+      matched?.specs ||
+      ''
+  ).trim();
+  const rawMake = String(li.make || matched?.make || matched?.brand || '').trim();
+  const makeAlreadyInSpec =
+    Boolean(rawMake && specText) &&
+    specText.toLowerCase().includes(rawMake.toLowerCase());
+  const makeText = makeAlreadyInSpec ? '' : rawMake;
+  const previewText = specText && makeText ? `${specText} • Make: ${makeText}` : specText || (makeText ? `Make: ${makeText}` : '');
+  const secondaryLabel = makeText ? `Make: ${makeText}` : '';
+  return { specText, makeText, previewText, secondaryLabel };
 }
 
 /** Converts extracted RFQ entities into bid line items with empty vendor rates. */
@@ -97,6 +153,8 @@ function mapEntitiesToLineItems(entities: RawLineEntity[], fallbackTitle: string
     description: ent.itemName || ent.description || fallbackTitle,
     quantity: typeof ent.quantity === 'number' ? ent.quantity : Number(ent.quantity) || 0,
     unit: ent.unit || undefined,
+    technicalSpecs: String(ent.technicalSpecs || ent.specifications || ent.specification || ent.specs || '').trim() || undefined,
+    make: String(ent.make || ent.brand || '').trim() || undefined,
     unitPrice: 0,
     leadTimeDays: 0,
     marketBandStatus: 'optimal',
@@ -116,6 +174,38 @@ function applyBoundedPercentInput(rawValue: string, assign: (next: string) => vo
   if (cleaned === '' || PERCENT_TWO_DECIMAL_PATTERN.test(cleaned)) {
     assign(cleaned);
   }
+}
+
+/** Allows typing a non-negative decimal OR partial/full "NA" / "N/A" tokens. */
+function applyPriceOrNaInput(rawValue: string, assign: (next: string) => void): void {
+  assign(rawValue);
+}
+
+/** Allows typing a percentage (0–99.99, 2 decimals max) OR partial/full "NA" / "N/A" tokens. */
+function applyPercentOrNaInput(rawValue: string, assign: (next: string) => void): void {
+  const trimmed = rawValue.trim();
+  if (trimmed === '' || /^n\/?a?$/i.test(trimmed)) {
+    assign(trimmed.toUpperCase());
+    return;
+  }
+  assign(rawValue);
+}
+
+function resolveSubmittedQuoteCompleteness(
+  existingQuote: QuoteComparison | null | undefined,
+  rfqRecord: RFQItem | undefined
+) {
+  if (!existingQuote || !rfqRecord) {
+    return {
+      totalLineItemCount: 0,
+      quotedLineItemCount: 0,
+      unquotedLineItemCount: 0,
+      isPartialQuote: false,
+      isFullQuote: true,
+      warningLabel: null as string | null,
+    };
+  }
+  return computeQuoteCompleteness(existingQuote, rfqRecord);
 }
 
 /** Ensures an opportunity carries line items from its backing RFQ record when available. */
@@ -154,26 +244,33 @@ function buildInitialLineItemPrices(
   if (!existingQuote) return itemPrices;
   const lineItemQuotes = Array.isArray(existingQuote.lineItemQuotes) ? existingQuote.lineItemQuotes : [];
   lineItemQuotes.forEach((lq) => {
-    if (lq.lineItemId && lq.unitPrice != null) {
+    if (lq.lineItemId && isLineItemQuoted(lq) && lq.unitPrice != null) {
       itemPrices[lq.lineItemId] = String(lq.unitPrice);
+    } else if (lq.lineItemId && !isLineItemQuoted(lq)) {
+      itemPrices[lq.lineItemId] = UNQUOTED_DISPLAY_TOKEN;
     }
   });
   lineItems.forEach((li) => {
     if (itemPrices[li.id] != null) return;
-    const normalizedDesc = (li.description || '').trim().toLowerCase();
-    if (!normalizedDesc) return;
-    const matchedByName = lineItemQuotes.find(
-      (lq) => lq.unitPrice != null && (lq.itemName || '').trim().toLowerCase() === normalizedDesc
-    );
-    if (matchedByName) {
+    const normalizedDesc = normalizeItemName(li.description);
+    if (!normalizedDesc) {
+      itemPrices[li.id] = UNQUOTED_DISPLAY_TOKEN;
+      return;
+    }
+    const nameMatches = lineItemQuotes.filter((lq) => normalizeItemName(lq.itemName) === normalizedDesc);
+    const matchedByName = nameMatches.length === 1 ? nameMatches[0] : undefined;
+    if (matchedByName && isLineItemQuoted(matchedByName) && matchedByName.unitPrice != null) {
       itemPrices[li.id] = String(matchedByName.unitPrice);
+    } else if (lineItemQuotes.length > 0) {
+      itemPrices[li.id] = UNQUOTED_DISPLAY_TOKEN;
     }
   });
   if (
     lineItems.length === 1 &&
     itemPrices[lineItems[0].id] == null &&
     lineItemQuotes.length === 0 &&
-    existingQuote.unitPrice != null
+    existingQuote.unitPrice != null &&
+    Number(existingQuote.unitPrice) > 0
   ) {
     itemPrices[lineItems[0].id] = String(existingQuote.unitPrice);
   }
@@ -189,8 +286,11 @@ function buildInitialLineItemDiscounts(
   if (!existingQuote) return itemDiscounts;
   const lineItemQuotes = Array.isArray(existingQuote.lineItemQuotes) ? existingQuote.lineItemQuotes : [];
   lineItemQuotes.forEach((lq) => {
-    if (lq.lineItemId && (lq as any).discountPercent != null) {
-      itemDiscounts[lq.lineItemId] = String((lq as any).discountPercent);
+    if (!lq.lineItemId) return;
+    if (!isLineItemQuoted(lq)) {
+      itemDiscounts[lq.lineItemId] = UNQUOTED_DISPLAY_TOKEN;
+    } else if (lq.discountPercent != null) {
+      itemDiscounts[lq.lineItemId] = String(lq.discountPercent);
     }
   });
   if (lineItems.length === 1 && itemDiscounts[lineItems[0].id] == null && existingQuote.discountPercent != null) {
@@ -208,8 +308,13 @@ function buildInitialLineItemGst(
   if (!existingQuote) return itemGst;
   const lineItemQuotes = Array.isArray(existingQuote.lineItemQuotes) ? existingQuote.lineItemQuotes : [];
   lineItemQuotes.forEach((lq) => {
-    const rate = (lq as any).taxRate ?? (lq as any).gstPercent;
-    if (lq.lineItemId && rate != null) {
+    if (!lq.lineItemId) return;
+    if (!isLineItemQuoted(lq)) {
+      itemGst[lq.lineItemId] = UNQUOTED_DISPLAY_TOKEN;
+      return;
+    }
+    const rate = lq.taxRate ?? lq.gstPercent;
+    if (rate != null) {
       itemGst[lq.lineItemId] = String(rate);
     }
   });
@@ -1015,6 +1120,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   const [existingBidAttachments, setExistingBidAttachments] = useState<RFQQuoteAttachment[]>([]);
   const [isSubmittingQuote, setIsSubmittingQuote] = useState(false);
   const [submitModalError, setSubmitModalError] = useState<string | null>(null);
+  const [lineItemErrors, setLineItemErrors] = useState<Record<string, string>>({});
+  const wasNaOnFocusRef = useRef<Record<string, boolean>>({});
+  const [pendingPartialConfirm, setPendingPartialConfirm] = useState<{
+    quotedCount: number;
+    totalCount: number;
+    autoFilledCount: number;
+  } | null>(null);
+  const [isBidModalMaximized, setIsBidModalMaximized] = useState(false);
   const [submitModalSuccess, setSubmitModalSuccess] = useState<{
     rfqNumber: string;
     totalPrice: number;
@@ -1104,27 +1217,58 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           const hasLeadTime = rawLeadTime !== undefined && rawLeadTime !== null && String(rawLeadTime).trim() !== '';
           const leadTimeVal = hasLeadTime ? Number(rawLeadTime) : NaN;
 
-          if (rawItem && Number.isFinite(rateVal) && rateVal > 0) {
-            const matched = (biddingOn.lineItems || []).find(
-              (li) => (li.description || '').trim().toLowerCase() === rawItem || (li.id && String(row['Item ID'] || '').trim() === li.id)
-            );
-            if (matched) {
-              newPrices[matched.id] = String(rateVal);
-              // Validate: max 99.99 (2 digits before decimal, 2 after)
-              if (Number.isFinite(discVal) && discVal >= 0 && discVal <= 99.99) {
-                newDiscounts[matched.id] = String(discVal);
+          if (rawItem) {
+            const lineItems = biddingOn.lineItems || [];
+            const rowItemId = String(row['Item ID'] || '').trim();
+            const matchedById = rowItemId ? lineItems.find((li) => li.id && li.id === rowItemId) : undefined;
+            const nameMatches = lineItems.filter((li) => normalizeItemName(li.description) === rawItem);
+            const matched = matchedById || (nameMatches.length === 1 ? nameMatches[0] : undefined);
+            if (!matched) return;
+
+            const parsedRate = parseUnitPriceToken(rawRate);
+            if (parsedRate.status === 'quoted') {
+              newPrices[matched.id] = String(parsedRate.value);
+              const parsedDisc = parseOptionalPercentToken(rawDisc, 'Discount (%)');
+              if (parsedDisc.status === 'value') {
+                newDiscounts[matched.id] = String(parsedDisc.value);
+              } else if (parsedDisc.status === 'empty' && parsedDisc.explicitNa) {
+                newDiscounts[matched.id] = UNQUOTED_DISPLAY_TOKEN;
+              } else {
+                newDiscounts[matched.id] = '';
               }
-              // Validate: max 99.99 (2 digits before decimal, 2 after)
-              if (Number.isFinite(gstVal) && gstVal >= 0 && gstVal <= 99.99) {
-                newGst[matched.id] = String(gstVal);
+              const parsedGst = parseOptionalPercentToken(rawGstRate, 'GST (%)');
+              if (parsedGst.status === 'value') {
+                newGst[matched.id] = String(parsedGst.value);
+              } else if (parsedGst.status === 'empty' && parsedGst.explicitNa) {
+                newGst[matched.id] = UNQUOTED_DISPLAY_TOKEN;
+              } else {
+                newGst[matched.id] = '';
               }
               if (Number.isFinite(warrantyVal) && warrantyVal >= 0) {
                 newWarranties[matched.id] = String(warrantyVal);
+              } else if (isNaToken(rawWarranty)) {
+                newWarranties[matched.id] = UNQUOTED_DISPLAY_TOKEN;
               }
               if (Number.isFinite(leadTimeVal) && leadTimeVal >= 0) {
                 newLeadTimes[matched.id] = String(leadTimeVal);
+              } else if (isNaToken(rawLeadTime)) {
+                newLeadTimes[matched.id] = UNQUOTED_DISPLAY_TOKEN;
               }
               matchedCount++;
+            } else if (parsedRate.status === 'unquoted') {
+              if (parsedRate.explicitNa) {
+                newPrices[matched.id] = UNQUOTED_DISPLAY_TOKEN;
+                newDiscounts[matched.id] = UNQUOTED_DISPLAY_TOKEN;
+                newGst[matched.id] = UNQUOTED_DISPLAY_TOKEN;
+                if (hasItemWiseColumns) {
+                  newWarranties[matched.id] = UNQUOTED_DISPLAY_TOKEN;
+                  newLeadTimes[matched.id] = UNQUOTED_DISPLAY_TOKEN;
+                }
+              } else if (!newPrices[matched.id]) {
+                newPrices[matched.id] = '';
+                newDiscounts[matched.id] = '';
+                newGst[matched.id] = '';
+              }
             }
           }
         });
@@ -1134,9 +1278,21 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         setBidLineItemGst(newGst);
         setBidLineItemWarranties(newWarranties);
         setBidLineItemLeadTimes(newLeadTimes);
+        setLineItemErrors({});
+        setPendingPartialConfirm(null);
         if (importedLeadTimeDays !== null) setBidLeadTimeDays(importedLeadTimeDays);
         if (importedWarrantyYears !== null) setBidWarrantyYears(importedWarrantyYears);
-        showToast('Excel Imported', `Successfully imported pricing for ${matchedCount} item(s).`, 'success');
+        const totalItems = (biddingOn.lineItems || []).length;
+        const remainingCount = Math.max(0, totalItems - matchedCount);
+        if (remainingCount > 0) {
+          showToast(
+            'Excel Imported',
+            `Imported pricing for ${matchedCount} of ${totalItems} line item(s). Remaining ${remainingCount} item(s) will be marked NA on submit unless filled.`,
+            'success'
+          );
+        } else {
+          showToast('Excel Imported', `Successfully imported pricing for ${matchedCount} item(s).`, 'success');
+        }
       } catch (err: unknown) {
         showToast(
           'Import Failed',
@@ -1188,14 +1344,18 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     }
     setBidDocuments([]);
     setUploadedBidDocuments([]);
+    setLineItemErrors({});
+    setPendingPartialConfirm(null);
     setSubmitModalError(null);
     setSubmitModalSuccess(null);
+    setIsBidModalMaximized(false);
   };
 
   // Closes quotation form modal and cleanly resets all form state.
   const closeBidForm = () => {
     if (isSubmittingQuote) return;
     setBiddingOn(null);
+    setIsBidModalMaximized(false);
     setBidUnitPrice('');
     setBidDiscountPercent('');
     setBidGstPercent('');
@@ -1212,6 +1372,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     setBidDocuments([]);
     setUploadedBidDocuments([]);
     setExistingBidAttachments([]);
+    setLineItemErrors({});
+    setPendingPartialConfirm(null);
     setSubmitModalError(null);
     setSubmitModalSuccess(null);
   };
@@ -1277,15 +1439,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [myVendorRecordLoaded, vendorOpportunities.length, opportunity]);
 
-  const handleSubmitQuote = async () => {
+  const handleSubmitQuote = async (skipPartialConfirm: boolean = false) => {
     if (!biddingOn) return;
     setSubmitModalError(null);
+    setLineItemErrors({});
 
     const rfqLineItems = biddingOn.lineItems || [];
     const hasLineItems = rfqLineItems.length > 0;
 
-    // Any RFQ with one or more line items prices each row via the line-item
-    // pricing UI; only line-item-less RFQs fall back to a blanket unit price.
     let unitPrice: number;
     let totalPrice: number;
     let subtotal: number;
@@ -1299,79 +1460,190 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     let resolvedLeadTimeDays: number;
     let resolvedWarrantyYears: number | undefined;
     let lineItemQuotes: LineItemQuote[] | undefined;
+    let quotedLineItemCount = hasLineItems ? 0 : 1;
+    const totalLineItemCount = rfqLineItems.length;
 
     if (hasLineItems) {
-      const missing = rfqLineItems.some((li) => {
-        const v = Number(bidLineItemPrices[li.id]);
-        return !v || v <= 0;
-      });
-      if (missing) {
-        setSubmitModalError('Please enter a valid unit price (greater than 0) for every line item.');
-        showToast('Validation Error', 'Enter a unit price for every line item.', 'warning');
-        return;
-      }
-      lineItemQuotes = rfqLineItems.map((li) => {
-        const price = Number(bidLineItemPrices[li.id]);
-        const disc = Number(bidLineItemDiscounts[li.id]) || 0;
-        const gst = Number(bidLineItemGst[li.id]) || 0;
-        const rawLead = (bidLineItemLeadTimes[li.id] || '').trim();
-        const leadDays =
-          itemWiseWarrantyLeadTime && rawLead !== '' && Number.isFinite(Number(rawLead))
-            ? Number(rawLead)
-            : undefined;
-        const rawWarranty = (bidLineItemWarranties[li.id] || '').trim();
-        const hasWarranty =
-          itemWiseWarrantyLeadTime &&
-          rawWarranty !== '' &&
-          Number.isFinite(Number(rawWarranty)) &&
-          Number(rawWarranty) >= 0;
-        const warrantyVal = hasWarranty ? Number(rawWarranty) : undefined;
-        const baseAmt = round2(price * li.quantity);
-        const discAmt = round2(baseAmt * (disc / 100));
-        const taxableAmt = round2(baseAmt - discAmt);
-        const gstAmt = round2(taxableAmt * (gst / 100));
-        const liTotal = round2(taxableAmt + gstAmt);
+      const nextRowErrors: Record<string, string> = {};
+      const nextPrices = { ...bidLineItemPrices };
+      const nextDiscounts = { ...bidLineItemDiscounts };
+      const nextGst = { ...bidLineItemGst };
+      const nextWarranties = { ...bidLineItemWarranties };
+      const nextLeadTimes = { ...bidLineItemLeadTimes };
+      let autoFilledCount = 0;
+
+      const parsedRows = rfqLineItems.map((li) => {
+        const rateParsed = parseUnitPriceToken(bidLineItemPrices[li.id]);
+        if (rateParsed.status === 'invalid') {
+          nextRowErrors[li.id] = rateParsed.error;
+        }
+        if (rateParsed.status !== 'quoted') {
+          return { li, isQuoted: false as const, rateParsed };
+        }
+        const discParsed = parseOptionalPercentToken(bidLineItemDiscounts[li.id], 'Discount (%)');
+        if (discParsed.status === 'invalid') {
+          nextRowErrors[li.id] = discParsed.error;
+        }
+        const rawGstVal = bidLineItemGst[li.id];
+        const gstParsed = parseOptionalPercentToken(rawGstVal, 'GST (%)');
+        if (gstParsed.status === 'invalid') {
+          nextRowErrors[li.id] = gstParsed.error;
+        } else if (gstParsed.status !== 'value') {
+          nextRowErrors[li.id] = `GST required (0–99.99) for "${li.description}".`;
+        }
+        const leadParsed = itemWiseWarrantyLeadTime
+          ? parseOptionalNonNegativeToken(bidLineItemLeadTimes[li.id], 'Lead Time (Days)')
+          : { status: 'empty' as const, value: null, explicitNa: false };
+        if (itemWiseWarrantyLeadTime && leadParsed.status === 'invalid') {
+          nextRowErrors[li.id] = leadParsed.error;
+        }
+        const warrantyParsed = itemWiseWarrantyLeadTime
+          ? parseOptionalNonNegativeToken(bidLineItemWarranties[li.id], 'Warranty (Years)')
+          : { status: 'empty' as const, value: null, explicitNa: false };
+        if (itemWiseWarrantyLeadTime && warrantyParsed.status === 'invalid') {
+          nextRowErrors[li.id] = warrantyParsed.error;
+        }
         return {
-          lineItemId: li.id,
-          itemName: li.description,
-          quantity: li.quantity,
-          unitPrice: price,
-          totalPrice: liTotal,
-          ...(leadDays !== undefined ? { leadTimeDays: leadDays } : {}),
-          ...(warrantyVal !== undefined ? { warrantyYears: warrantyVal, warranty: warrantyVal } : {}),
-          ...(disc > 0 ? { discountPercent: disc, discountAmount: discAmt } : {}),
-          ...(taxableAmt !== baseAmt ? { taxableAmount: taxableAmt } : {}),
-          ...(gst > 0 ? { taxRate: gst, gstPercent: gst, taxAmount: gstAmt, gstAmount: gstAmt } : {}),
+          li,
+          isQuoted: true as const,
+          rateParsed,
+          discParsed,
+          gstParsed,
+          leadParsed,
+          warrantyParsed,
         };
       });
-      subtotal = round2(lineItemQuotes.reduce((sum, li) => sum + (li.unitPrice * li.quantity), 0));
-      discountAmount = round2(lineItemQuotes.reduce((sum, li) => sum + (li.discountAmount || 0), 0));
-      taxableAmount = round2(lineItemQuotes.reduce((sum, li) => sum + (li.taxableAmount || 0), 0));
-      taxAmount = round2(lineItemQuotes.reduce((sum, li) => sum + (li.taxAmount || 0), 0));
+
+      if (Object.keys(nextRowErrors).length > 0) {
+        setLineItemErrors(nextRowErrors);
+        const firstErr = Object.values(nextRowErrors)[0];
+        setSubmitModalError(firstErr);
+        showToast('Validation Error', firstErr, 'warning');
+        return;
+      }
+
+      const quotedRows = parsedRows.filter((r) => r.isQuoted);
+      quotedLineItemCount = quotedRows.length;
+      if (quotedLineItemCount === 0) {
+        setSubmitModalError('Please enter a valid unit price (greater than 0) for at least one line item.');
+        showToast('Validation Error', 'Enter a unit price for at least one line item.', 'warning');
+        return;
+      }
+
+      // Check item-wise lead time ONLY on quoted rows (unquoted/NA rows bypass lead-time validation)
+      if (itemWiseWarrantyLeadTime) {
+        const missingLeadRow = quotedRows.find((r) => r.leadParsed.status !== 'value');
+        if (missingLeadRow) {
+          nextRowErrors[missingLeadRow.li.id] = UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage;
+          setLineItemErrors(nextRowErrors);
+          setSubmitModalError(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage);
+          showToast('Validation Error', UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage, 'warning');
+          return;
+        }
+      }
+
+      // For partial quotes (1 <= quoted < total), fill "NA" visibly into every unquoted row.
+      // Per 1A: pause once on inline Confirm & Submit if any blank/0 row was newly auto-filled.
+      const isPartial = quotedLineItemCount < totalLineItemCount;
+      if (isPartial) {
+        parsedRows.forEach((row) => {
+          if (row.isQuoted) return;
+          const hadExplicitNa = row.rateParsed.status === 'unquoted' && row.rateParsed.explicitNa;
+          if (!hadExplicitNa) {
+            autoFilledCount += 1;
+          }
+          nextPrices[row.li.id] = UNQUOTED_DISPLAY_TOKEN;
+          nextDiscounts[row.li.id] = UNQUOTED_DISPLAY_TOKEN;
+          nextGst[row.li.id] = UNQUOTED_DISPLAY_TOKEN;
+          if (itemWiseWarrantyLeadTime) {
+            nextWarranties[row.li.id] = UNQUOTED_DISPLAY_TOKEN;
+            nextLeadTimes[row.li.id] = UNQUOTED_DISPLAY_TOKEN;
+          }
+        });
+        setBidLineItemPrices(nextPrices);
+        setBidLineItemDiscounts(nextDiscounts);
+        setBidLineItemGst(nextGst);
+        if (itemWiseWarrantyLeadTime) {
+          setBidLineItemWarranties(nextWarranties);
+          setBidLineItemLeadTimes(nextLeadTimes);
+        }
+        if (autoFilledCount > 0 && !skipPartialConfirm) {
+          setPendingPartialConfirm({
+            quotedCount: quotedLineItemCount,
+            totalCount: totalLineItemCount,
+            autoFilledCount,
+          });
+          return;
+        }
+      }
+      setPendingPartialConfirm(null);
+
+      lineItemQuotes = parsedRows.map((row) => {
+        if (!row.isQuoted) {
+          return {
+            lineItemId: row.li.id,
+            itemName: row.li.description,
+            quantity: row.li.quantity,
+            unitPrice: null,
+            discountPercent: null,
+            gstPercent: null,
+            taxRate: null,
+            discountAmount: null,
+            taxableAmount: null,
+            taxAmount: null,
+            gstAmount: null,
+            totalPrice: null,
+            leadTimeDays: null,
+            warrantyYears: null,
+            isQuoted: false,
+          };
+        }
+        const price = row.rateParsed.value;
+        // Discount is optional and defaults to 0% on quoted rows.
+        const discOrZero = row.discParsed.status === 'value' ? row.discParsed.value : 0;
+        const gstVal = row.gstParsed.status === 'value' ? row.gstParsed.value : 0;
+        const math = computeQuotedLineMath(row.li.quantity, price, discOrZero, gstVal);
+        const leadDays = itemWiseWarrantyLeadTime && row.leadParsed.status === 'value' ? row.leadParsed.value : undefined;
+        const warrantyVal = itemWiseWarrantyLeadTime && row.warrantyParsed.status === 'value' ? row.warrantyParsed.value : undefined;
+        return {
+          lineItemId: row.li.id,
+          itemName: row.li.description,
+          quantity: row.li.quantity,
+          unitPrice: price,
+          totalPrice: math.lineTotal,
+          isQuoted: true,
+          discountPercent: discOrZero,
+          discountAmount: math.lineDiscount,
+          taxableAmount: math.taxableBase,
+          taxRate: gstVal,
+          gstPercent: gstVal,
+          taxAmount: math.lineGst,
+          gstAmount: math.lineGst,
+          ...(leadDays !== undefined ? { leadTimeDays: leadDays } : {}),
+          ...(warrantyVal !== undefined ? { warrantyYears: warrantyVal, warranty: warrantyVal } : {}),
+        };
+      });
+
+      const quotedLineItems = lineItemQuotes.filter((li) => li.isQuoted !== false && li.unitPrice !== null);
+      subtotal = pqRound2(quotedLineItems.reduce((sum, li) => sum + ((li.unitPrice ?? 0) * li.quantity), 0));
+      discountAmount = pqRound2(quotedLineItems.reduce((sum, li) => sum + (li.discountAmount || 0), 0));
+      taxableAmount = pqRound2(quotedLineItems.reduce((sum, li) => sum + (li.taxableAmount || 0), 0));
+      taxAmount = pqRound2(quotedLineItems.reduce((sum, li) => sum + (li.taxAmount || 0), 0));
       gstAmount = taxAmount;
-      totalPrice = round2(lineItemQuotes.reduce((sum, li) => sum + li.totalPrice, 0));
-      discountPercent = subtotal > 0 ? round2((discountAmount / subtotal) * 100) : 0;
-      taxRate = taxableAmount > 0 ? round2((taxAmount / taxableAmount) * 100) : 0;
+      totalPrice = pqRound2(quotedLineItems.reduce((sum, li) => sum + (li.totalPrice || 0), 0));
+      discountPercent = subtotal > 0 ? pqRound2((discountAmount / subtotal) * 100) : 0;
+      taxRate = taxableAmount > 0 ? pqRound2((taxAmount / taxableAmount) * 100) : 0;
       gstPercent = taxRate;
-      const totalQty = rfqLineItems.reduce((sum, li) => sum + (li.quantity || 0), 0);
-      unitPrice = totalQty > 0 ? round2(totalPrice / totalQty) : totalPrice;
+      const totalQuotedQty = quotedLineItems.reduce((sum, li) => sum + (li.quantity || 0), 0);
+      unitPrice = totalQuotedQty > 0 ? pqRound2(totalPrice / totalQuotedQty) : totalPrice;
       if (!Number.isFinite(unitPrice) || !Number.isFinite(totalPrice)) {
         setSubmitModalError('The entered line-item rates produce an invalid quotation total.');
         showToast('Validation Error', 'Check the line-item quantities and rates.', 'warning');
         return;
       }
       if (itemWiseWarrantyLeadTime) {
-        const missingLeadTime = rfqLineItems.some((li) => {
-          const rawLead = (bidLineItemLeadTimes[li.id] || '').trim();
-          return !rawLead || !Number.isFinite(Number(rawLead)) || Number(rawLead) < 0;
-        });
-        if (missingLeadTime) {
-          setSubmitModalError(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage);
-          showToast('Validation Error', UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage, 'warning');
-          return;
-        }
-        resolvedLeadTimeDays = Math.max(...lineItemQuotes.map((li) => li.leadTimeDays ?? 0));
-        const warrantyValues = lineItemQuotes
+        resolvedLeadTimeDays = Math.max(...quotedLineItems.map((li) => li.leadTimeDays ?? 0));
+        const warrantyValues = quotedLineItems
           .map((li) => li.warrantyYears)
           .filter((w): w is number => typeof w === 'number' && Number.isFinite(w));
         resolvedWarrantyYears = warrantyValues.length > 0 ? Math.max(...warrantyValues) : undefined;
@@ -1473,6 +1745,12 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         headers: authHeaders(),
         body: JSON.stringify({
           currency: normalizeCurrencyCode(biddingOn.currency),
+          submissionChannel: 'portal',
+          isPartialQuote: hasLineItems && quotedLineItemCount < totalLineItemCount,
+          isFullQuote: hasLineItems ? quotedLineItemCount === totalLineItemCount : true,
+          quotedLineItemCount,
+          totalLineItemCount,
+          unquotedLineItemCount: Math.max(0, totalLineItemCount - quotedLineItemCount),
           unitPrice,
           totalPrice,
           ...(subtotal !== undefined && subtotal > 0 && (discountPercent > 0 || taxRate > 0) ? { subtotal } : {}),
@@ -2397,23 +2675,42 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-250">
                                   Bid Submitted
                                 </span>
-                              ) : (
-                                <div className="flex items-center gap-1">
-                                  <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-250">
-                                    Quote Submitted
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => openBidForm(opp)}
-                                    className="btn btn-primary bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-1 px-2.5 rounded-xl inline-flex items-center gap-1.5 shadow-sm"
-                                    title="Edit and resubmit your quotation"
-                                    aria-label="Resubmit Bid"
-                                  >
-                                    <RefreshCw size={11} />
-                                    <span>Resubmit Bid</span>
-                                  </button>
-                                </div>
-                              )}
+                              ) : (() => {
+                                const completeness = resolveSubmittedQuoteCompleteness(quote, rfqRecord);
+                                const isPartial = completeness.isPartialQuote;
+                                const quotedCount = completeness.quotedLineItemCount;
+                                const totalCount = completeness.totalLineItemCount;
+                                return (
+                                  <div className="flex flex-col items-end gap-1">
+                                    <div className="flex items-center gap-1">
+                                      {isPartial ? (
+                                        <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                                          Partial Quote ({quotedCount}/{totalCount} quoted) — Did not submit all line items
+                                        </span>
+                                      ) : (
+                                        <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-250">
+                                          {totalCount > 0 ? `All ${quotedCount}/${totalCount} line items quoted` : 'Quote Submitted'}
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => openBidForm(opp)}
+                                        className={`btn btn-primary ${isPartial ? 'bg-amber-600 hover:bg-amber-700' : 'bg-indigo-600 hover:bg-indigo-700'} text-white text-xs font-bold py-1 px-2.5 rounded-xl inline-flex items-center gap-1.5 shadow-sm`}
+                                        title={isPartial ? 'Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking' : 'Edit and resubmit your quotation'}
+                                        aria-label={isPartial ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation'}
+                                      >
+                                        <RefreshCw size={11} />
+                                        <span>{isPartial ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation'}</span>
+                                      </button>
+                                    </div>
+                                    {isPartial && (
+                                      <span className="text-[9px] text-amber-700 dark:text-amber-400">
+                                        Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking.
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           ) : isLocked ? (
                             <div className="flex items-center justify-end gap-1.5">
@@ -2662,28 +2959,51 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       {biddingOn && (
         <div
           onClick={createBackdropClickHandler(closeBidForm)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+          className={`fixed inset-0 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm animate-fade-in ${
+            isBidModalMaximized ? 'z-[100] p-0' : 'z-50 p-4'
+          }`}
         >
-          <div className="bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 rounded-2xl p-4 sm:p-6 max-w-6xl max-h-[92vh] overflow-y-auto w-full shadow-2xl space-y-4 text-xs text-slate-800 dark:text-gray-200 animate-scale-up">
-            <div className="flex items-start justify-between pb-3 border-b border-slate-100 dark:border-gray-800">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400">
+          <div
+            data-testid="submit-quotation-modal"
+            data-maximized={isBidModalMaximized ? 'true' : 'false'}
+            className={`bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 w-full shadow-2xl text-xs text-slate-800 dark:text-gray-200 animate-scale-up flex flex-col transition-all duration-150 ${
+              isBidModalMaximized
+                ? 'w-screen h-screen max-w-none max-h-none rounded-none border-0'
+                : 'rounded-2xl max-w-6xl max-h-[92vh]'
+            }`}
+          >
+            <div className="shrink-0 flex items-start justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-slate-100 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-t-2xl">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 shrink-0">
                   <Send size={20} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">Submit Quotation</h3>
-                  <span className="text-[10px] text-slate-400 mono">{biddingOn.rfqNumber} — {biddingOn.title}</span>
+                  <span className="text-[10px] text-slate-400 mono block truncate">{biddingOn.rfqNumber} — {biddingOn.title}</span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={closeBidForm}
-                title="Close"
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
-              >
-                <X size={16} />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsBidModalMaximized((prev) => !prev)}
+                  title={isBidModalMaximized ? UI_STRINGS.vendorQuotationPage.modalRestore : UI_STRINGS.vendorQuotationPage.modalMaximize}
+                  aria-label={isBidModalMaximized ? UI_STRINGS.vendorQuotationPage.modalRestore : UI_STRINGS.vendorQuotationPage.modalMaximize}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
+                >
+                  {isBidModalMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeBidForm}
+                  title="Close"
+                  aria-label="Close"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
 
             {/* Closed RFQ Check */}
             {(biddingOn.status === 'Closed' || biddingOn.status === 'Expired') && (
@@ -2715,6 +3035,22 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     )}
                   </div>
                 )}
+
+                {/* Reopened Partial Quote Banner */}
+                {(() => {
+                  const existingQuote = submittedQuotes.find((q) => q.rfqNumber === biddingOn.rfqNumber);
+                  const rfqRecord = rfqs.find((r) => r.rfqNumber === biddingOn.rfqNumber);
+                  const completeness = resolveSubmittedQuoteCompleteness(existingQuote, rfqRecord);
+                  if (!existingQuote || !completeness.isPartialQuote || pendingPartialConfirm) return null;
+                  return (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                      <AlertCircle size={15} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="text-[11px] font-medium leading-relaxed">
+                        Partial Quote ({completeness.quotedLineItemCount}/{completeness.totalLineItemCount} quoted): {completeness.unquotedLineItemCount} item{completeness.unquotedLineItemCount === 1 ? '' : 's'} marked NA. Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking, or save an updated partial quote.
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="space-y-3">
                   {(biddingOn.lineItems?.length || 0) > 0 ? (
@@ -2816,32 +3152,35 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           />
                         </div>
                       </div>
-                      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+                      <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
                         <table
                           className={`w-full ${
-                            itemWiseWarrantyLeadTime ? 'min-w-[860px]' : ''
+                            itemWiseWarrantyLeadTime ? 'min-w-[1080px]' : 'min-w-[900px]'
                           } text-left text-[11px] border-collapse`}
                         >
                           <thead>
                             <tr className="bg-slate-50 dark:bg-gray-950/60 text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold">
+                              <th className={`px-2 py-2 text-[10px] uppercase font-bold ${isBidModalMaximized ? 'min-w-[180px] w-[18%]' : 'min-w-[150px] max-w-[190px]'}`}>
                                 {UI_STRINGS.vendorQuotationPage.colItem}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold text-right">
+                              <th className={`px-2 py-2 text-[10px] uppercase font-bold ${isBidModalMaximized ? 'min-w-[300px] w-[32%]' : 'min-w-[230px] w-[28%]'}`}>
+                                {UI_STRINGS.vendorQuotationPage.colSpecsMake}
+                              </th>
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold text-right w-[56px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colQty}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[56px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colUom}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[6.25rem]">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[125px] whitespace-nowrap">
                                 {formatString(UI_STRINGS.vendorQuotationPage.colRate, {
                                   tag: getCurrencyHeaderTag(biddingOn.currency, biddingOn.currencyName),
                                 })}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[4.75rem]">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[90px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colDiscount}
                               </th>
-                              <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[4.75rem]">
+                              <th className="px-2 py-2 text-[10px] uppercase font-bold w-[92px] whitespace-nowrap">
                                 {UI_STRINGS.vendorQuotationPage.colGst}
                               </th>
                               {itemWiseWarrantyLeadTime && (
@@ -2863,114 +3202,224 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                             {(biddingOn.lineItems || []).map((li) => {
-                              const rate = Number(bidLineItemPrices[li.id]) || 0;
-                              const disc = Number(bidLineItemDiscounts[li.id]) || 0;
-                              const gst = Number(bidLineItemGst[li.id]) || 0;
-                              const baseAmt = rate * li.quantity;
-                              const discAmt = baseAmt * (disc / 100);
-                              const taxableAmt = baseAmt - discAmt;
-                              const gstAmt = taxableAmt * (gst / 100);
-                              const lineTotal = taxableAmt + gstAmt;
+                              const rawRate = bidLineItemPrices[li.id] || '';
+                              const rateParsed = parseUnitPriceToken(rawRate);
+                              const isQuotedRow = rateParsed.status === 'quoted';
+                              const rate = isQuotedRow ? rateParsed.value : 0;
+                              const rawDisc = bidLineItemDiscounts[li.id] || '';
+                              const rawGst = bidLineItemGst[li.id] || '';
+                              const discParsed = parseOptionalPercentToken(rawDisc);
+                              const gstParsed = parseOptionalPercentToken(rawGst);
+                              const disc = isQuotedRow && discParsed.status === 'value' ? discParsed.value : 0;
+                              const hasValidGst = gstParsed.status === 'value';
+                              const gst = isQuotedRow && hasValidGst ? gstParsed.value : 0;
+                              const math = isQuotedRow && hasValidGst ? computeQuotedLineMath(li.quantity, rate, disc, gst) : null;
+                              const lineTotal = math ? math.lineTotal : 0;
+                              const isExplicitUnquoted = rateParsed.status === 'unquoted' && rateParsed.explicitNa;
+                              const rowError = lineItemErrors[li.id];
+                              const isGstError = Boolean(isQuotedRow && rowError && /gst/i.test(rowError));
+                              const activeRfqRecord = rfqs.find((r) => r.rfqNumber === biddingOn.rfqNumber);
+                              const { specText, previewText, secondaryLabel } = resolveSpecsAndMake(li, activeRfqRecord);
                               return (
-                                <tr key={li.id}>
-                                  <td className="px-2 py-1.5 text-slate-700 dark:text-gray-300 max-w-[180px] truncate" title={li.description}>
-                                    {li.description}
+                                <tr key={li.id} className={isExplicitUnquoted ? 'bg-amber-50/30 dark:bg-amber-950/10' : ''}>
+                                  <td className={`px-2 py-1.5 text-slate-700 dark:text-gray-300 ${isBidModalMaximized ? 'max-w-[280px]' : 'max-w-[190px]'}`}>
+                                    <FloatingCellPopover fullText={li.description} ariaLabel={`Full item name for ${li.description}`}>
+                                      <div className="truncate font-medium">{li.description}</div>
+                                    </FloatingCellPopover>
+                                    {rowError && (
+                                      <div className="text-[10px] font-medium text-rose-600 dark:text-rose-400 mt-0.5">{rowError}</div>
+                                    )}
+                                  </td>
+                                  <td className={`px-2 py-1.5 text-slate-500 dark:text-gray-400 ${isBidModalMaximized ? 'min-w-[300px] max-w-[440px]' : 'min-w-[230px] max-w-[320px]'}`}>
+                                    {previewText ? (
+                                      <FloatingCellPopover
+                                        fullText={specText}
+                                        secondaryLabel={secondaryLabel}
+                                        ariaLabel={`Specifications for ${li.description}`}
+                                      >
+                                        <div className="line-clamp-2 text-[10.5px] leading-snug break-words">
+                                          {previewText}
+                                        </div>
+                                      </FloatingCellPopover>
+                                    ) : (
+                                      <span className="text-slate-400 dark:text-gray-600">—</span>
+                                    )}
                                   </td>
                                   <td className="px-2 py-1.5 text-right mono text-slate-600 dark:text-gray-300">{li.quantity}</td>
                                   <td className="px-2 py-1.5 text-slate-500 dark:text-gray-400">{li.unit || '—'}</td>
                                   <td className="px-2 py-1.5">
                                     <input
-                                      type="number"
-                                      min={0}
+                                      type="text"
+                                      inputMode="decimal"
                                       aria-label={`Rate for ${li.description}`}
-                                      value={bidLineItemPrices[li.id] || ''}
-                                      onChange={(e) =>
-                                        setBidLineItemPrices((prev) => ({ ...prev, [li.id]: e.target.value }))
-                                      }
+                                      value={rawRate}
+                                      onFocus={() => {
+                                        if (isNaToken(bidLineItemPrices[li.id])) {
+                                          wasNaOnFocusRef.current[`price:${li.id}`] = true;
+                                          setBidLineItemPrices((prev) => ({ ...prev, [li.id]: '' }));
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        if (wasNaOnFocusRef.current[`price:${li.id}`] && !(bidLineItemPrices[li.id] || '').trim()) {
+                                          setBidLineItemPrices((prev) => ({ ...prev, [li.id]: UNQUOTED_DISPLAY_TOKEN }));
+                                        }
+                                        delete wasNaOnFocusRef.current[`price:${li.id}`];
+                                      }}
+                                      onChange={(e) => {
+                                        applyPriceOrNaInput(e.target.value, (val) => {
+                                          setBidLineItemPrices((prev) => ({ ...prev, [li.id]: val }));
+                                          setLineItemErrors((prev) => {
+                                            if (!prev[li.id]) return prev;
+                                            const copy = { ...prev };
+                                            delete copy[li.id];
+                                            return copy;
+                                          });
+                                          setPendingPartialConfirm(null);
+                                        });
+                                      }}
                                       disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                      placeholder="0"
-                                      className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                                      placeholder=""
+                                      className={`w-[115px] px-2 py-1.5 rounded-lg border ${rowError && !isGstError ? 'border-rose-400 dark:border-rose-600' : 'border-slate-200 dark:border-gray-800'} text-[12px] font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
                                     />
                                   </td>
                                   <td className="px-2 py-1.5">
                                     <input
                                       type="text"
-                                      inputMode="numeric"
+                                      inputMode="decimal"
                                       aria-label={`Discount for ${li.description}`}
-                                      value={bidLineItemDiscounts[li.id] || ''}
+                                      value={rawDisc}
+                                      onFocus={() => {
+                                        if (isNaToken(bidLineItemDiscounts[li.id])) {
+                                          wasNaOnFocusRef.current[`disc:${li.id}`] = true;
+                                          setBidLineItemDiscounts((prev) => ({ ...prev, [li.id]: '' }));
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        if (wasNaOnFocusRef.current[`disc:${li.id}`] && !(bidLineItemDiscounts[li.id] || '').trim()) {
+                                          setBidLineItemDiscounts((prev) => ({ ...prev, [li.id]: UNQUOTED_DISPLAY_TOKEN }));
+                                        }
+                                        delete wasNaOnFocusRef.current[`disc:${li.id}`];
+                                      }}
                                       onChange={(e) =>
-                                        applyBoundedPercentInput(e.target.value, (val) =>
+                                        applyPercentOrNaInput(e.target.value, (val) =>
                                           setBidLineItemDiscounts((prev) => ({ ...prev, [li.id]: val }))
                                         )
                                       }
                                       onPaste={(e) => {
                                         e.preventDefault();
-                                        applyBoundedPercentInput(e.clipboardData.getData('text'), (val) =>
+                                        applyPercentOrNaInput(e.clipboardData.getData('text'), (val) =>
                                           setBidLineItemDiscounts((prev) => ({ ...prev, [li.id]: val }))
                                         );
                                       }}
                                       disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                      placeholder="0"
-                                      className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                                      placeholder={isQuotedRow ? '0' : ''}
+                                      className="w-[80px] px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                                     />
                                   </td>
                                   <td className="px-2 py-1.5">
                                     <input
                                       type="text"
-                                      inputMode="numeric"
+                                      inputMode="decimal"
+                                      min={0}
+                                      max={99.99}
+                                      step="0.01"
                                       aria-label={`GST for ${li.description}`}
-                                      value={bidLineItemGst[li.id] || ''}
+                                      aria-invalid={isGstError || undefined}
+                                      value={rawGst}
+                                      onFocus={() => {
+                                        if (isNaToken(bidLineItemGst[li.id])) {
+                                          wasNaOnFocusRef.current[`gst:${li.id}`] = true;
+                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: '' }));
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        if (wasNaOnFocusRef.current[`gst:${li.id}`] && !(bidLineItemGst[li.id] || '').trim()) {
+                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: UNQUOTED_DISPLAY_TOKEN }));
+                                        }
+                                        delete wasNaOnFocusRef.current[`gst:${li.id}`];
+                                      }}
                                       onChange={(e) =>
-                                        applyBoundedPercentInput(e.target.value, (val) =>
-                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }))
-                                        )
+                                        applyPercentOrNaInput(e.target.value, (val) => {
+                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }));
+                                          const parsedNext = parseOptionalPercentToken(val, 'GST (%)');
+                                          if (parsedNext.status === 'value') {
+                                            setLineItemErrors((prev) => {
+                                              if (!prev[li.id] || !/gst/i.test(prev[li.id])) return prev;
+                                              const copy = { ...prev };
+                                              delete copy[li.id];
+                                              return copy;
+                                            });
+                                          }
+                                        })
                                       }
                                       onPaste={(e) => {
                                         e.preventDefault();
-                                        applyBoundedPercentInput(e.clipboardData.getData('text'), (val) =>
-                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }))
-                                        );
+                                        applyPercentOrNaInput(e.clipboardData.getData('text'), (val) => {
+                                          setBidLineItemGst((prev) => ({ ...prev, [li.id]: val }));
+                                          const parsedNext = parseOptionalPercentToken(val, 'GST (%)');
+                                          if (parsedNext.status === 'value') {
+                                            setLineItemErrors((prev) => {
+                                              if (!prev[li.id] || !/gst/i.test(prev[li.id])) return prev;
+                                              const copy = { ...prev };
+                                              delete copy[li.id];
+                                              return copy;
+                                            });
+                                          }
+                                        });
                                       }}
                                       disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                      placeholder="18"
-                                      className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                                      placeholder={isQuotedRow ? '0–99.99' : ''}
+                                      className={`w-[80px] px-2 py-1.5 rounded-lg border ${
+                                        isGstError ? 'border-rose-500 dark:border-rose-500 ring-1 ring-rose-400/40' : 'border-slate-200 dark:border-gray-800'
+                                      } text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
                                     />
                                   </td>
                                   {itemWiseWarrantyLeadTime && (
                                     <>
                                       <td className="px-2 py-1.5">
                                         <input
-                                          type="number"
-                                          min={0}
-                                          step="any"
+                                          type="text"
+                                          inputMode="decimal"
                                           aria-label={`Warranty for ${li.description}`}
                                           value={bidLineItemWarranties[li.id] || ''}
+                                          onFocus={() => {
+                                            if (isNaToken(bidLineItemWarranties[li.id])) {
+                                              setBidLineItemWarranties((prev) => ({ ...prev, [li.id]: '' }));
+                                            }
+                                          }}
                                           onChange={(e) =>
                                             setBidLineItemWarranties((prev) => ({ ...prev, [li.id]: e.target.value }))
                                           }
                                           disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                          placeholder="e.g. 2"
+                                          placeholder=""
                                           className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                                         />
                                       </td>
                                       <td className="px-2 py-1.5">
                                         <input
-                                          type="number"
-                                          min={0}
+                                          type="text"
+                                          inputMode="numeric"
                                           aria-label={`Lead time for ${li.description}`}
                                           value={bidLineItemLeadTimes[li.id] || ''}
+                                          onFocus={() => {
+                                            if (isNaToken(bidLineItemLeadTimes[li.id])) {
+                                              setBidLineItemLeadTimes((prev) => ({ ...prev, [li.id]: '' }));
+                                            }
+                                          }}
                                           onChange={(e) =>
                                             setBidLineItemLeadTimes((prev) => ({ ...prev, [li.id]: e.target.value }))
                                           }
                                           disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                                          placeholder="e.g. 14"
+                                          placeholder=""
                                           className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                                         />
                                       </td>
                                     </>
                                   )}
                                   <td className="px-2 py-1.5 text-right mono font-bold text-slate-900 dark:text-white">
-                                    {lineTotal > 0 ? (
+                                    {isQuotedRow && !hasValidGst ? (
+                                      <span className="text-slate-400 dark:text-gray-500">—</span>
+                                    ) : isQuotedRow && lineTotal > 0 ? (
                                       <div>
                                         <div>{formatCurrencyNumber(lineTotal, biddingOn.currency, { maximumFractionDigits: 2 })}</div>
                                         {(disc > 0 || gst > 0) && (
@@ -2981,8 +3430,10 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                           </div>
                                         )}
                                       </div>
+                                    ) : isExplicitUnquoted ? (
+                                      <span className="font-semibold text-amber-700 dark:text-amber-400">{UNQUOTED_DISPLAY_TOKEN}</span>
                                     ) : (
-                                      '—'
+                                      '-'
                                     )}
                                   </td>
                                 </tr>
@@ -2992,7 +3443,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           <tfoot>
                             {(() => {
                               const lineItems = biddingOn.lineItems || [];
-                              const summaryColSpan = itemWiseWarrantyLeadTime ? 8 : 6;
+                              const summaryColSpan = itemWiseWarrantyLeadTime ? 9 : 7;
                               const subtotal = lineItems.reduce((sum, li) => sum + (Number(bidLineItemPrices[li.id]) || 0) * li.quantity, 0);
                               const totalDisc = lineItems.reduce((sum, li) => {
                                 const rate = Number(bidLineItemPrices[li.id]) || 0;
@@ -3162,7 +3613,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                               applyBoundedPercentInput(e.clipboardData.getData('text'), setBidGstPercent);
                             }}
                             disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                            placeholder="18"
+                            placeholder="0–99.99"
                             className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                           />
                         </div>
@@ -3349,21 +3800,55 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                   </div>
                 </div>
 
-                <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-gray-800">
-                  <button type="button" onClick={closeBidForm} disabled={isSubmittingQuote} className="btn btn-ghost btn-sm">
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSubmitQuote}
-                    disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                    className="btn btn-primary btn-sm px-4 text-xs font-bold disabled:opacity-50"
+                {/* Inline Partial Quote Confirmation Banner (1A) — shown right at Submit button */}
+                {pendingPartialConfirm ? (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-100 space-y-2.5"
                   >
-                    <Send size={13} /> {isSubmittingQuote ? 'Submitting...' : 'Submit Quotation'}
-                  </button>
-                </div>
-              </div>
+                    <div className="flex items-start gap-2">
+                      <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <p className="text-[11px] font-semibold leading-relaxed">
+                        Partial Quotation ({pendingPartialConfirm.quotedCount} of {pendingPartialConfirm.totalCount} line items quoted). {pendingPartialConfirm.autoFilledCount} unquoted row(s) have been filled with NA. This quote will NOT receive an overall L1/L2/L3 rank until all line items are quoted.
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPendingPartialConfirm(null)}
+                        disabled={isSubmittingQuote}
+                        className="btn btn-secondary btn-xs font-bold px-3 py-1.5"
+                      >
+                        Keep Editing
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSubmitQuote(true)}
+                        disabled={isSubmittingQuote}
+                        className="btn btn-primary bg-amber-600 hover:bg-amber-700 text-white btn-xs font-bold px-3 py-1.5"
+                      >
+                        Confirm & Submit
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-gray-800">
+                    <button type="button" onClick={closeBidForm} disabled={isSubmittingQuote} className="btn btn-ghost btn-sm">
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSubmitQuote(false)}
+                      disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
+                      className="btn btn-primary btn-sm px-4 text-xs font-bold disabled:opacity-50"
+                    >
+                      <Send size={13} /> {isSubmittingQuote ? 'Submitting...' : 'Submit Quotation'}
+                    </button>
+                  </div>
+                )}
             </div>
+          </div>
+        </div>
         )}
 
         {/* Upgrade Subscription Modal */}

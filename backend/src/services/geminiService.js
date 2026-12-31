@@ -27,6 +27,15 @@ const {
 } = require('../config/constants');
 const { sanitizeTextForModel } = require('./documentTextSanitizer');
 const quoteDocumentExtractor = require('./quoteDocumentExtractor');
+const {
+  buildUniqueNameIndex,
+  buildUnquotedLineItem,
+  computeQuotedLineMath,
+  isNaToken,
+  matchCanonicalRfqItem,
+  parseOptionalPercentToken,
+  parseUnitPriceToken,
+} = require('./partialQuoteHelper');
 const { logger } = require('./loggerService');
 const {
   normalizeUnit,
@@ -2903,6 +2912,7 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
   if (rateIdx === -1) return null;
 
   const lineItemQuotes = [];
+  const uniqueNameMap = buildUniqueNameIndex(Array.isArray(rfqItems) ? rfqItems : []);
   let commercialTermRowsStart = matchedRows.length;
 
   for (let i = 0; i < matchedRows.length; i += 1) {
@@ -2916,44 +2926,67 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
       commercialTermRowsStart = i;
       break;
     }
-    const unitRate = parseTableNumericCell(cells[rateIdx]);
-    if (unitRate === null || unitRate <= 0) continue;
 
-    const rowIdx = lineItemQuotes.length;
-    const rfqItem = Array.isArray(rfqItems) ? rfqItems[rowIdx] : null;
+    const rawItemName = (descIdx !== -1 && cells[descIdx]) ? String(cells[descIdx]).trim() : '';
+    const matchedRfqItem = rawItemName
+      ? matchCanonicalRfqItem({ itemName: rawItemName }, rfqItems, uniqueNameMap)
+      : (Array.isArray(rfqItems) && rfqItems[i] ? rfqItems[i] : null);
+    const rawRateCell = cells[rateIdx];
+    const unwrappedRateCell = typeof rawRateCell === 'string'
+      ? rawRateCell.trim().replace(/^\[(.+)\]$/, '$1').trim()
+      : rawRateCell;
+    const parsedRate = parseUnitPriceToken(unwrappedRateCell);
+
+    if (parsedRate.status === 'unquoted') {
+      if (parsedRate.explicitNa && matchedRfqItem) {
+        lineItemQuotes.push(buildUnquotedLineItem(matchedRfqItem));
+      }
+      continue;
+    }
+    if (parsedRate.status !== 'quoted') {
+      continue;
+    }
+
+    const unitRate = parsedRate.value;
     const rawQty = qtyIdx !== -1 ? parseTableNumericCell(cells[qtyIdx]) : null;
-    const quantity = rawQty ?? optionalNumber(rfqItem?.quantity) ?? 1;
-    const discountPercent = discountIdx !== -1 ? (parseTableNumericCell(cells[discountIdx]) ?? 0) : 0;
-    const gstPercent = gstIdx !== -1 ? (parseTableNumericCell(cells[gstIdx]) ?? 0) : 0;
+    const quantity = rawQty ?? optionalNumber(matchedRfqItem?.quantity) ?? 1;
+    const unwrapBracket = (val) => (typeof val === 'string' ? val.trim().replace(/^\[(.+)\]$/, '$1').trim() : val);
+    const discParsed = discountIdx !== -1 ? parseOptionalPercentToken(unwrapBracket(cells[discountIdx])) : { status: 'empty', value: null };
+    const gstParsed = gstIdx !== -1 ? parseOptionalPercentToken(unwrapBracket(cells[gstIdx])) : { status: 'empty', value: null };
+    const discountVal = discParsed.status === 'value' ? discParsed.value : null;
+    const gstVal = gstParsed.status === 'value' ? gstParsed.value : null;
     const explicitAmount = amountIdx !== -1 ? parseTableNumericCell(cells[amountIdx]) : null;
-    const computedAmount = computeLineItemAmount(quantity, unitRate, discountPercent, gstPercent);
-    const amount = explicitAmount !== null ? explicitAmount : computedAmount;
+    const math = computeQuotedLineMath(quantity, unitRate, discountVal, gstVal);
+    const amount = explicitAmount !== null ? explicitAmount : math.lineTotal;
 
-    const itemName = (descIdx !== -1 && cells[descIdx]) || rfqItem?.itemName || rfqItem?.description || null;
+    const itemName = rawItemName || matchedRfqItem?.itemName || matchedRfqItem?.description || null;
     const specs = (specsIdx !== -1 && cells[specsIdx] && cells[specsIdx] !== '-')
       ? cells[specsIdx]
-      : (rfqItem?.technicalSpecs || rfqItem?.specification || null);
+      : (matchedRfqItem?.technicalSpecs || matchedRfqItem?.specification || null);
     const uom = (uomIdx !== -1 && cells[uomIdx] && cells[uomIdx] !== '-')
       ? cells[uomIdx]
-      : (rfqItem?.unit || rfqItem?.uom || null);
+      : (matchedRfqItem?.unit || matchedRfqItem?.uom || null);
 
     lineItemQuotes.push({
-      ...(sNoIdx !== -1 && cells[sNoIdx] ? { sNo: parseTableNumericCell(cells[sNoIdx]) ?? rowIdx + 1 } : {}),
+      ...(matchedRfqItem?.id ? { lineItemId: matchedRfqItem.id } : {}),
+      ...(sNoIdx !== -1 && cells[sNoIdx] ? { sNo: parseTableNumericCell(cells[sNoIdx]) ?? i + 1 } : {}),
       itemName,
       ...(specs ? { specs } : {}),
       quantity,
       ...(uom ? { uom } : {}),
       unitPrice: unitRate,
       unitRate,
-      discountPercent,
-      gstPercent,
+      discountPercent: discountVal,
+      gstPercent: gstVal,
       amount,
       totalPrice: amount,
-      tax: Math.round((quantity * unitRate * (1 - discountPercent / 100) * (gstPercent / 100)) * 100) / 100,
+      tax: gstVal !== null ? math.lineGst : null,
       deliveryDate: null,
+      isQuoted: true,
     });
   }
 
+  const quotedTableLines = lineItemQuotes.filter((item) => item.isQuoted !== false && item.unitPrice !== null);
   if (lineItemQuotes.length === 0) {
     return null;
   }
@@ -3005,30 +3038,30 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
   }
 
   const totalPrice = Math.round(
-    lineItemQuotes.reduce((acc, item) => acc + (Number(item.amount) || 0), 0) * 100
+    quotedTableLines.reduce((acc, item) => acc + (Number(item.amount) || 0), 0) * 100
   ) / 100;
   const totalTaxes = Math.round(
-    lineItemQuotes.reduce((acc, item) => acc + (Number(item.tax) || 0), 0) * 100
+    quotedTableLines.reduce((acc, item) => acc + (Number(item.tax) || 0), 0) * 100
   ) / 100;
-  const first = lineItemQuotes[0];
+  const first = quotedTableLines[0] || null;
 
   const detectedCurrency = detectCurrencyFromText(`${input.subject || ''}\n${text}`) || normalizeCurrencyCode(rfqContext?.currency);
   return {
     success: true,
     currency: detectedCurrency,
-    unitPrice: first.unitRate,
-    unitRate: first.unitRate,
-    totalPrice,
-    amount: totalPrice,
-    discountPercent: first.discountPercent,
-    gstPercent: first.gstPercent,
+    unitPrice: first ? first.unitRate : null,
+    unitRate: first ? first.unitRate : null,
+    totalPrice: quotedTableLines.length > 0 ? totalPrice : null,
+    amount: quotedTableLines.length > 0 ? totalPrice : null,
+    discountPercent: first ? first.discountPercent : null,
+    gstPercent: first ? first.gstPercent : null,
     leadTimeDays,
     warrantyYears,
     warranty,
     paymentTerms,
     complianceStatus: null,
     remarks,
-    taxes: totalTaxes,
+    taxes: quotedTableLines.length > 0 ? totalTaxes : null,
     deliveryCharges: null,
     deliveryDate: null,
     quotationValidity: null,
@@ -3139,6 +3172,7 @@ Extract and return ONLY a JSON object with this EXACT structure:
 }
 
 If a value is not stated in the email or attachments, return null for it. Never estimate a value or substitute a default (do NOT fabricate 18% GST or default discount values).
+If GST (%) is missing or not mentioned for a quoted line item, return null (NEVER 0). Return 0 ONLY when the vendor explicitly states 0, 0%, 0.00, or GST-exempt.
 ONLY unitPrice / unit rate (> 0) is mandatory for a new quote. Missing Total Amount, GST (%), Discount (%), Warranty, Lead Time, Payment Terms, Remarks, Qty, UOM, or Specs must NEVER cause a quote to be discarded or flagged invalid — simply return null for omitted optional fields and keep every priced line item in lineItemQuotes.
 Do NOT include markdown fences, prose or explanation outside the JSON object.`;
 
@@ -3158,9 +3192,10 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
     const data = result.data;
     let unitPrice = normalizeAmount(data.unitPrice);
     const statedTotal = normalizeAmount(data.totalPrice);
-    // A missing unit price is taken from the stated total only when the RFQ has items to divide by.
-    if (unitPrice === null && statedTotal !== null && rfqItems.length > 0) {
-      unitPrice = Math.round(statedTotal / rfqItems.length);
+    // Only derive unitPrice from statedTotal on single-item RFQs (never divide across mixed/multi-line RFQs).
+    if (unitPrice === null && statedTotal !== null && rfqItems.length === 1) {
+      const singleQty = optionalNumber(rfqItems[0]?.quantity);
+      unitPrice = singleQty && singleQty > 0 ? Math.round((statedTotal / singleQty) * 100) / 100 : statedTotal;
     }
 
     const leadTimeDays = optionalNumber(data.leadTimeDays);
@@ -3171,45 +3206,70 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
     const taxes = normalizeAmount(data.taxes);
     const deliveryCharges = normalizeAmount(data.deliveryCharges);
 
+    const uniqueNameMap = buildUniqueNameIndex(rfqItems);
     const lineItemQuotes = Array.isArray(data.lineItemQuotes) && data.lineItemQuotes.length > 0
-      ? data.lineItemQuotes.map((lq, idx) => {
-        const lqQuantity = optionalNumber(lq.quantity) ?? optionalNumber(rfqItems[idx]?.quantity);
-        const lqUnit = normalizeAmount(lq.unitPrice) ?? unitPrice;
-        const lqDiscount = optionalNumber(lq.discountPercent);
-        const lqGst = optionalNumber(lq.gstPercent);
-        const lqTotal = normalizeAmount(lq.totalPrice)
-          ?? computeLineItemAmount(lqQuantity, lqUnit, lqDiscount ?? 0, lqGst ?? 0);
-        return {
-          itemName: lq.itemName || rfqItems[idx]?.itemName || null,
-          quantity: lqQuantity,
-          unitPrice: lqUnit,
-          ...(lqDiscount !== null ? { discountPercent: lqDiscount } : {}),
-          ...(lqGst !== null ? { gstPercent: lqGst } : {}),
-          totalPrice: lqTotal,
-          tax: normalizeAmount(lq.tax),
-          deliveryDate: lq.deliveryDate || null,
-        };
-      })
-      : rfqItems.map((rfqItem) => {
-        const quantity = optionalNumber(rfqItem.quantity);
-        return {
-          itemName: rfqItem.itemName || rfqItem.description || null,
-          quantity,
-          unitPrice,
-          totalPrice: unitPrice !== null && quantity !== null ? unitPrice * quantity : null,
-          tax: null,
-          deliveryDate: rfqItem.targetDate || rfqContext.targetDeliveryDate || null,
-        };
-      });
+      ? data.lineItemQuotes
+          .map((lq) => {
+            if (!lq || typeof lq !== 'object') return null;
+            const matchedCanonical = matchCanonicalRfqItem(lq, rfqItems, uniqueNameMap);
+            const rawUnit = lq.unitPrice;
+            const parsedRate = parseUnitPriceToken(rawUnit);
+            if (parsedRate.status === 'unquoted') {
+              if (parsedRate.explicitNa || isNaToken(rawUnit)) {
+                return buildUnquotedLineItem(matchedCanonical || lq);
+              }
+              return null;
+            }
+            if (parsedRate.status !== 'quoted') return null;
+            const lqQuantity = optionalNumber(lq.quantity) ?? optionalNumber(matchedCanonical?.quantity) ?? 1;
+            const lqUnit = parsedRate.value;
+            const lqDiscParsed = parseOptionalPercentToken(lq.discountPercent);
+            const lqGstParsed = parseOptionalPercentToken(lq.gstPercent);
+            const lqDiscount = lqDiscParsed.status === 'value' ? lqDiscParsed.value : null;
+            const lqGst = lqGstParsed.status === 'value' ? lqGstParsed.value : null;
+            const math = computeQuotedLineMath(lqQuantity, lqUnit, lqDiscount, lqGst);
+            const lqTotal = normalizeAmount(lq.totalPrice) ?? math.lineTotal;
+            return {
+              ...(matchedCanonical?.id ? { lineItemId: matchedCanonical.id } : {}),
+              itemName: lq.itemName || matchedCanonical?.itemName || null,
+              quantity: lqQuantity,
+              unitPrice: lqUnit,
+              discountPercent: lqDiscount,
+              gstPercent: lqGst,
+              totalPrice: lqTotal,
+              tax: lqGst !== null ? math.lineGst : normalizeAmount(lq.tax),
+              deliveryDate: lq.deliveryDate || null,
+              isQuoted: true,
+            };
+          })
+          .filter(Boolean)
+      : (rfqItems.length === 1 && unitPrice !== null && unitPrice > 0
+        ? rfqItems.map((rfqItem) => {
+            const quantity = optionalNumber(rfqItem.quantity) ?? 1;
+            const math = computeQuotedLineMath(quantity, unitPrice, null, null);
+            return {
+              ...(rfqItem?.id ? { lineItemId: rfqItem.id } : {}),
+              itemName: rfqItem.itemName || rfqItem.description || null,
+              quantity,
+              unitPrice,
+              discountPercent: null,
+              gstPercent: null,
+              totalPrice: math.lineTotal,
+              tax: null,
+              deliveryDate: rfqItem.targetDate || rfqContext.targetDeliveryDate || null,
+              isQuoted: true,
+            };
+          })
+        : []);
 
-    if (unitPrice === null && lineItemQuotes.length > 0 && lineItemQuotes[0].unitPrice !== null) {
-      unitPrice = lineItemQuotes[0].unitPrice;
+    const quotedAiLines = lineItemQuotes.filter((item) => item.isQuoted !== false && item.unitPrice !== null);
+    if (unitPrice === null && quotedAiLines.length > 0) {
+      unitPrice = quotedAiLines[0].unitPrice;
     }
 
-    // The total is the stated total, or the sum of the line totals when every line has one.
-    const lineTotals = lineItemQuotes.map((item) => item.totalPrice);
-    const summedLineTotals = lineTotals.length > 0 && lineTotals.every((value) => value !== null)
-      ? lineTotals.reduce((acc, value) => acc + value, 0)
+    // The total is the stated total, or the sum of quoted line totals.
+    const summedLineTotals = quotedAiLines.length > 0
+      ? Math.round(quotedAiLines.reduce((acc, item) => acc + (Number(item.totalPrice) || 0), 0) * 100) / 100
       : null;
     const totalPrice = statedTotal ?? summedLineTotals;
 

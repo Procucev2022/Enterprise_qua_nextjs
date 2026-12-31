@@ -3,6 +3,7 @@
 import React from 'react';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
+import { computeQuoteCompleteness } from '@/lib/partialQuoteHelper';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
@@ -24,6 +25,7 @@ import {
 } from './vendorPlanPricing';
 import { productMatchesOpportunity } from './catalogueMatching';
 import {
+  AlertCircle,
   Clock,
   AlertTriangle,
   Send,
@@ -1398,11 +1400,22 @@ export default function OpportunityFeed({
         </td>
 
         <td className="py-2.5 px-1.5 whitespace-nowrap align-middle">
-          {isSubmitted ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap shrink-0">
-              <CheckCircle2 size={11} className="text-emerald-600 shrink-0" /> Bid Submitted
-            </span>
-          ) : (opp.status === 'Closed' || opp.status === 'Expired') ? (
+          {isSubmitted ? (() => {
+            const qComp = quote && rfqRecord ? computeQuoteCompleteness(quote as any, rfqRecord) : null;
+            const isPartialBid = Boolean(qComp?.isPartialQuote);
+            return isPartialBid ? (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 whitespace-nowrap shrink-0"
+                title={qComp?.warningLabel || 'Did not submit all line items'}
+              >
+                <AlertCircle size={11} className="text-amber-600 shrink-0" /> Partial Quote ({qComp?.quotedLineItemCount}/{qComp?.totalLineItemCount} quoted)
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap shrink-0">
+                <CheckCircle2 size={11} className="text-emerald-600 shrink-0" /> Bid Submitted
+              </span>
+            );
+          })() : (opp.status === 'Closed' || opp.status === 'Expired') ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400 whitespace-nowrap shrink-0">
               🔒 Closed
             </span>
@@ -1455,17 +1468,24 @@ export default function OpportunityFeed({
                   Download RFQ first
                 </span>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => router.push(`/vendor/quotation-form?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
-                className="btn btn-primary btn-xs font-bold inline-flex items-center justify-center px-2.5 py-1 text-[11px] rounded-lg shadow-2xs whitespace-nowrap shrink-0 cursor-pointer"
-                title={isSubmitted ? 'Edit or View Submitted Quotation' : 'Submit Detailed Quotation'}
-                aria-label={isSubmitted ? 'Edit / View Quote' : 'Submit Quote'}
-              >
-                <span>{isSubmitted ? 'Edit / View Quote' : 'Submit Quote'}</span>
-              </button>
-            )}
+            ) : (() => {
+              const qComp = isSubmitted && quote && rfqRecord ? computeQuoteCompleteness(quote as any, rfqRecord) : null;
+              const isPartialBid = Boolean(qComp?.isPartialQuote);
+              const btnLabel = isSubmitted
+                ? (isPartialBid ? 'Edit & Resubmit All Line Items' : 'Edit & Resubmit Quotation')
+                : 'Submit Quote';
+              return (
+                <button
+                  type="button"
+                  onClick={() => router.push(`/vendor/quotation-form?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
+                  className={`btn btn-primary ${isPartialBid ? 'bg-amber-600 hover:bg-amber-700' : ''} btn-xs font-bold inline-flex items-center justify-center px-2.5 py-1 text-[11px] rounded-lg shadow-2xs whitespace-nowrap shrink-0 cursor-pointer`}
+                  title={isSubmitted ? (isPartialBid ? 'Edit and resubmit all line items to qualify for overall L1/L2/L3 ranking' : 'Edit or View Submitted Quotation') : 'Submit Detailed Quotation'}
+                  aria-label={btnLabel}
+                >
+                  <span>{btnLabel}</span>
+                </button>
+              );
+            })()}
             {!mode3EvalRequired && (
               <button
                 type="button"

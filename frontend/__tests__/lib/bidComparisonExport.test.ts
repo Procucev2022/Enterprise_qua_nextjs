@@ -141,17 +141,18 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
     downloadBidComparisonExcel(makeRfq(), [quote]);
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
-      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (L1 - Best Price)', '', '', '', '', '', '', ''],
+      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (GST Pending (NM))', '', '', '', '', '', '', ''],
       ['', '', '', '', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)'],
-      [1, 'Pump', 2, 'Nos', 500, 'NA', '', '', '1 Year(s)', '10 Days', 1000, 'NA'],
-      [2, 'Valve', 5, 'Nos', 50, 'NA', '', '', '1 Year(s)', '10 Days', 250, 'NA'],
+      [1, 'Pump', 2, 'Nos', 500, 'NA', 'NA', 'NM', '1 Year(s)', '10 Days', 1000, 'NA'],
+      [2, 'Valve', 5, 'Nos', 50, 'NA', 'NA', 'NM', '1 Year(s)', '10 Days', 250, 'NA'],
       ['', 'Basic Amount', '', '', '₹1,250', '', '', '', '', '', '', ''],
       ['', 'Discount Amount', '', '', '', '', '', '', '', '', '', ''],
       ['', 'GST Amount', '', '', '', '', '', '', '', '', '', ''],
-      ['', 'Total Amount', '', '', '₹1,250', '', '', '', '', '', '', ''],
+      ['', 'Total Amount', '', '', '₹1,250 (Excl. GST — NM)', '', '', '', '', '', '', ''],
       ['', 'Payment Terms', '', '', 'Net 30', '', '', '', '', '', '', ''],
       ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
       ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
+      ['', 'NM = Not Mentioned (GST missing)', '', ''],
     ]);
 
     const passedAoa = (XLSX.utils.aoa_to_sheet as jest.Mock).mock.calls[0][0] as unknown[][];
@@ -181,7 +182,7 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
         ['', 'Basic Amount', '', '', '₹1,400', '', '', '', '', '', '', ''],
         ['', 'Discount Amount', '', '', '', '', '', '', '', '', '', ''],
         ['', 'GST Amount', '', '', '₹252', '', '', '', '', '', '', ''],
-        ['', 'Total Amount', '', '', '₹1,652', '', '', '', '', '', '', ''],
+        ['', 'Total Amount', '', '', '₹1,652 (Excl. GST — NM)', '', '', '', '', '', '', ''],
       ])
     );
   });
@@ -204,8 +205,8 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        [1, ' Pump ', 2, 'Nos', 520, 'NA', '', '', '1 Year(s)', '10 Days', 1040, 'NA'],
-        [2, '', 1, 'Nos', 100, 'NA', '', '', '1 Year(s)', '10 Days', 100, 'NA'],
+        [1, ' Pump ', 2, 'Nos', 520, 'NA', 'NA', 'NM', '1 Year(s)', '10 Days', 1040, 'NA'],
+        [2, '', 1, 'Nos', 100, 'NA', 'NA', 'NM', '1 Year(s)', '10 Days', 100, 'NA'],
       ])
     );
   });
@@ -882,18 +883,19 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     downloadFullQuotesExcel(gstRfq, [portalQuote, emailQuote]);
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
-      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L1 - Best Price)', '', '', '', '', '', '', '', 'Eastern Electricals (L2)', '', '', '', '', '', '', ''],
+      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L1 - Best Price)', '', '', '', '', '', '', '', 'Eastern Electricals (Not Ranked — Did not submit all line items (2/3 quoted))', '', '', '', '', '', '', ''],
       ['', '', '', '', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)'],
-      [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, 5000, '5%', '18%', '3 Year(s)', '10 Days', 10000, 9500, 5000, 'NA', '', '18%', '1 Year(s)', '12 Days', 10000, 'NA'],
-      [2, 'Drive Unit', 1, 'Nos', 9000, 9000, '', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 'NA', '', '18%', '1 Year(s)', '12 Days', 9000, 'NA'],
-      [3, 'Sensor', 1, 'Nos', 1000, 1000, '', '12.5%', '', '', 1000, 1000, '', '', '', '', '', '', '', ''],
+      [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, 5000, '5%', '18%', '3 Year(s)', '10 Days', 10000, 9500, 5000, 'NA', 'NA', '18%', '1 Year(s)', '12 Days', 10000, 'NA'],
+      [2, 'Drive Unit', 1, 'Nos', 9000, 9000, 'NA', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 'NA', 'NA', '18%', '1 Year(s)', '12 Days', 9000, 'NA'],
+      [3, 'Sensor', 1, 'Nos', 1000, 1000, 'NA', '12.5%', '', '', 1000, 1000, 'NA', 'NA', 'NA', 'NA', 'NA', 'NA', 'NA', 'NA'],
       ['', 'Basic Amount', '', '', '₹20,000', '', '', '', '', '', '', '', '₹19,000', '', '', '', '', '', '', ''],
       ['', 'Discount Amount', '', '', '₹500', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
       ['', 'GST Amount', '', '', '₹2,450', '', '', '', '', '', '', '', '₹3,420', '', '', '', '', '', '', ''],
-      ['', 'Total Amount', '', '', '₹21,950', '', '', '', '', '', '', '', '₹22,420', '', '', '', '', '', '', ''],
+      ['', 'Total Amount', '', '', '₹21,950', '', '', '', '', '', '', '', '₹22,420 (Excl. GST — NM)', '', '', '', '', '', '', ''],
       ['', 'Payment Terms', '', '', 'Net 30', '', '', '', '', '', '', '', 'Net 30', '', '', '', '', '', '', ''],
       ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
       ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
+      ['', 'NM = Not Mentioned (GST missing)', '', ''],
     ]);
 
     const builtWs = buildBidComparisonWorksheet(gstRfq, [portalQuote, emailQuote, l3Quote, l4Quote]) as Record<string, any>;

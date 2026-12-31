@@ -632,7 +632,7 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
     render(<RFQDetails rfq={quotedRfq} onBack={jest.fn()} isVendorView={true} />);
 
     // Header Resubmit Bid button
-    const resubmitBtns = screen.getAllByRole('button', { name: /Resubmit Bid/i });
+    const resubmitBtns = screen.getAllByRole('button', { name: /Edit & Resubmit All Line Items/i });
     expect(resubmitBtns.length).toBeGreaterThan(0);
     fireEvent.click(resubmitBtns[0]);
     expect(mockPush).toHaveBeenCalledWith('/vendor/quotation-form?rfq=RFQ261811804439');

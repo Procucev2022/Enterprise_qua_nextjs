@@ -2106,8 +2106,9 @@ function buildLineItemsBreakdownHtml(rfq = {}, quote = {}) {
               const uom = item.unit || item.uom || ent.unit || ent.uom || '';
               const specs = item.technicalSpecs || item.specs || ent.technicalSpecs || ent.specs || '';
               const brand = item.brand || ent.brand || '';
-              const unitPriceFormatted = item.unitPrice != null ? formatCurrency(item.unitPrice, quoteCurrency) : '-';
-              const totalPriceFormatted = item.totalPrice != null ? formatCurrency(item.totalPrice, quoteCurrency) : '-';
+              const isUnquotedItem = item.isQuoted === false || item.unitPrice == null || Number(item.unitPrice) === 0;
+              const unitPriceFormatted = isUnquotedItem ? 'NA' : formatCurrency(item.unitPrice, quoteCurrency);
+              const totalPriceFormatted = isUnquotedItem || item.totalPrice == null ? 'NA' : formatCurrency(item.totalPrice, quoteCurrency);
 
               return `
                 <tr style="border-bottom: 1px solid #e2e8f0; ${idx % 2 === 1 ? 'background: #f8fafc;' : ''}">
@@ -2594,6 +2595,94 @@ async function sendComplexRfqPortalRedirectEmail(toOrParams, maybeContext) {
     });
   }
   return deliver(message, 'Complex RFQ portal redirect email');
+}
+
+// ── Missing / Invalid GST Acknowledgement → vendor (email quote) ─────────────
+
+function buildMissingGstAcknowledgementEmail(toOrParams, maybeContext) {
+  const { to, context } = normalizeToAndContext(toOrParams, maybeContext);
+  const {
+    rfq = {},
+    rfqNumber,
+    rfqTitle,
+    vendorName,
+    missingItems = [],
+    inReplyTo,
+    references,
+    subjectPrefix,
+  } = context;
+  const targetRfqNumber = requireMailText(rfqNumber || rfq.rfqNumber, 'rfqNumber', 'Missing GST acknowledgement');
+  const targetRfqTitle = String(rfqTitle || rfq.title || '').trim();
+  const displayVendor = String(vendorName || 'Vendor').trim();
+  const heading = targetRfqTitle ? `${targetRfqNumber} — ${targetRfqTitle}` : targetRfqNumber;
+  const subject = subjectPrefix
+    ? `${subjectPrefix} Action Required: Complete RFQ & GST Details — ${targetRfqNumber}`
+    : `Action Required: Complete RFQ & GST Details — ${targetRfqNumber}`;
+
+  const itemRowsHtml = (Array.isArray(missingItems) ? missingItems : [])
+    .map((item) => {
+      const name = escapeHtml(item.itemName || 'Line Item');
+      const qty = escapeHtml(item.quantity != null ? String(item.quantity) : '—');
+      const rate = escapeHtml(item.unitPrice != null ? String(item.unitPrice) : '—');
+      const disc = escapeHtml(item.discountPercent != null ? `${item.discountPercent}%` : '0%');
+      const reason = item.invalidReason ? ` (${escapeHtml(item.invalidReason)})` : '';
+      return `<tr>
+        <td style="padding:6px 10px;border:1px solid #cbd5e1;">${name}${reason}</td>
+        <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;">${qty}</td>
+        <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;">${rate}</td>
+        <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;">${disc}</td>
+        <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:center;color:#b45309;font-weight:700;">NM</td>
+      </tr>`;
+    })
+    .join('');
+
+  const tableHtml = itemRowsHtml
+    ? `<table style="width:100%;border-collapse:collapse;font-size:12px;margin:12px 0;">
+        <thead>
+          <tr style="background:#f1f5f9;color:#334155;">
+            <th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">Item</th>
+            <th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;">Qty</th>
+            <th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;">Unit Price</th>
+            <th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;">Discount</th>
+            <th style="padding:6px 10px;border:1px solid #cbd5e1;text-align:center;">GST (%)</th>
+          </tr>
+        </thead>
+        <tbody>${itemRowsHtml}</tbody>
+      </table>`
+    : '';
+
+  const inner = `
+    <p style="margin:0 0 12px 0;font-size:14px;color:#0f172a;">Dear ${escapeHtml(displayVendor)},</p>
+    <p style="margin:0 0 12px 0;font-size:13px;color:#334155;line-height:1.5;">
+      We have received your email quotation for <strong>${escapeHtml(heading)}</strong>.
+      For accurate comparison, GST (%) is required on every quoted item, and it was not mentioned (or was outside the valid range) on the item(s) below:
+    </p>
+    ${tableHtml}
+    <p style="margin:12px 0;font-size:13px;color:#334155;line-height:1.5;">
+      Please mention GST (%) between <strong>0 and 99.99</strong> for every quoted item (enter <code>0</code> only if the item is GST-exempt).
+      Reply to this email with the completed RFQ quote and GST details to resubmit (Item Name, Qty, Unit Price, Discount, GST %, Lead Time, Warranty, and Payment Terms).
+    </p>
+    <p style="margin:12px 0 0 0;font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;padding:10px 12px;border-radius:8px;">
+      Until resubmitted, the affected item(s) are marked <strong>NM (Not Mentioned)</strong> on the portal.
+    </p>`;
+
+  return {
+    to,
+    subject,
+    html: wrapEmail('PROCUCEV ENTERPRISE', 'Action Required: GST Details Missing', inner),
+    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(references ? { references } : {}),
+  };
+}
+
+async function sendMissingGstAcknowledgementEmail(toOrParams, maybeContext) {
+  const message = asAutoReply(buildMissingGstAcknowledgementEmail(toOrParams, maybeContext));
+  if (vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT })) {
+    return deliverVendor(message, 'Missing GST acknowledgement email', {
+      vendorChannel: VENDOR_MAILBOX_CHANNELS.DIRECT,
+    });
+  }
+  return deliver(message, 'Missing GST acknowledgement email');
 }
 
 // ── Vendor Issue / Query reply notification → vendor (with buyer CC) ─────────
@@ -3964,6 +4053,8 @@ module.exports = {
   resolveVendorInviteRouting,
   buildVendorInvitePortalRedirectEmail,
   sendVendorInvitePortalRedirectEmail,
+  buildMissingGstAcknowledgementEmail,
+  sendMissingGstAcknowledgementEmail,
   isQuoteAlertGmailApiConfigured,
   getGmailOAuthClient,
   getGmailProviderKey,
