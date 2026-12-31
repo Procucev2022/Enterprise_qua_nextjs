@@ -1383,11 +1383,10 @@ function redactBlindRfqCommercialFields(targetRfq, sourceRfq) {
  */
 function applyVendorBuyerPrivacy(rfq, vendorRecord, buyerAccountMap = null) {
   if (!rfq) return rfq;
-  let sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+  let sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord, buyerAccountMap), vendorRecord);
   if (sanitized && sanitized.buyerDetailsHidden && isMode3SourcingMode(rfq)) {
     sanitized = redactBlindRfqCommercialFields(sanitized, rfq);
   }
-  const sanitized = stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord, buyerAccountMap), vendorRecord);
   if (
     sanitized &&
     isMode3SourcingMode(rfq) &&
