@@ -2545,7 +2545,6 @@ async function createRFQ(req, res, next) {
         try {
           finalRFQ = await storeService.autoAssignVendorsFromDB(finalRFQ || created, {
             notifyShortfall: true,
-            ...(shouldDeferAckUntilVendorPlan ? { preserveVendorPlanPending: true } : {}),
           });
         } catch (err) {
           logger.warn('Could not apply DB-backed vendor auto-assignment', { error: err.message }, 'RFQ_CONTROLLER');

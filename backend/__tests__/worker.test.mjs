@@ -8,6 +8,7 @@ let zohoWebhooks;
 let chasers;
 let eventOutbox;
 let dailyReport;
+let portalDailySummary;
 let vendorStats;
 let vendorSearchText;
 let store;
@@ -35,6 +36,7 @@ beforeEach(() => {
     purgeExpiredEventOutboxRows: jest.fn().mockResolvedValue([]),
   };
   dailyReport = { runScheduledDailyRfqReport: jest.fn().mockResolvedValue({ triggered: true }) };
+  portalDailySummary = { runScheduledPortalDailyRfqSummary: jest.fn().mockResolvedValue({ reportDate: '2026-11-03', outcomes: [] }) };
   vendorStats = {
     refreshVendorTotalsSnapshot: jest.fn().mockResolvedValue({ cutoffDate: '2026-11-04', totalVendors: 0 }),
     refreshVendorCategorySnapshot: jest.fn().mockResolvedValue({ cutoffDate: '2026-11-04', categories: 0 }),
@@ -59,6 +61,7 @@ beforeEach(() => {
   jest.unstable_mockModule('../src/services/rfqChaserScheduler.js', () => ({ default: chasers }));
   jest.unstable_mockModule('../src/services/eventOutboxService.js', () => ({ default: eventOutbox }));
   jest.unstable_mockModule('../src/services/dailyRfqReportService.js', () => ({ default: dailyReport }));
+  jest.unstable_mockModule('../src/services/portalDailyRfqSummaryService.js', () => ({ default: portalDailySummary }));
   jest.unstable_mockModule('../src/db/vendorStatSnapshotQueries.js', () => ({ default: vendorStats }));
   jest.unstable_mockModule('../src/db/vendorSearchTextQueries.js', () => ({ default: vendorSearchText }));
   jest.unstable_mockModule('../src/services/storeService.js', () => ({ default: store }));

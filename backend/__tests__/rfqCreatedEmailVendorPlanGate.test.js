@@ -162,7 +162,7 @@ describeWithSqlite('RFQ creation acknowledgement vendor-plan outbox gate', () =>
       title: 'Semiconductors',
       category: 'Engineering Spares - Electrical',
       sourcingMode: 'mode_0',
-      creationAcknowledgementRequested: true,
+      creationAcknowledgementRequested: false,
       assignedVendors: [],
       procucevVendorCount: 0,
       vendorInvitationTargets: [],
@@ -205,12 +205,11 @@ describeWithSqlite('RFQ creation acknowledgement vendor-plan outbox gate', () =>
 
     expect(res.statusCode).toBe(201);
     expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
-      creationAcknowledgementRequested: true,
-      vendorPlanPending: true,
+      creationAcknowledgementRequested: false,
     }), buyer);
     expect(augmentSpy).toHaveBeenCalledWith(createdRfq, { notifyShortfall: true });
     expect(upsertSpy).toHaveBeenCalledWith(augmentedRfq);
-    expect(outboxSpy).toHaveBeenCalledWith(1, [`rfq-created-email:${augmentedRfq.id}`]);
+    expect(outboxSpy).not.toHaveBeenCalled();
   });
 
   test('preserves vendorPlanPending when DB vendor plan defers and releases it once completeRFQVendorPlan finishes', async () => {

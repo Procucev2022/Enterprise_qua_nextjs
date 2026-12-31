@@ -226,6 +226,78 @@ describe('portalDailyRfqSummaryService', () => {
     expect(rendered.html).not.toContain('<script>alert(1)</script>');
     expect(rendered.html).toContain('&lt;b&gt;Widget&lt;/b&gt; &amp; Co');
     expect(rendered.text).toContain('RFQ-1');
+
+    // Cover fallback branches: empty call, non-array rfqs, even/odd rows, missing optional fields
+    const empty = buildPortalDailyRfqSummaryTemplate();
+    expect(empty.subject).toContain('0 Portal RFQs Created on Not specified');
+    const nonArray = buildPortalDailyRfqSummaryTemplate({ reportDate: '2026-12-30', rfqs: 'invalid' });
+    expect(nonArray.subject).toContain('0 Portal RFQs Created on 2026-12-30');
+    const multi = buildPortalDailyRfqSummaryTemplate({
+      buyerName: 'Buyer',
+      displayDate: '30 Dec 2026',
+      rfqs: [
+        { id: 'only-id' },
+        { rfqNumber: 'RFQ-2', title: 'Item 2', deliveryLocation: 'Hyd', deliveryDateIst: '02 Jan 2027', itemCount: 5, createdTimeIst: '09:00 AM' },
+      ],
+    });
+    expect(multi.html).toContain('#ffffff');
+    expect(multi.html).toContain('#f8fafc');
+    expect(multi.html).toContain('only-id');
+    expect(multi.text).toContain('Items: 5');
+  });
+
+  test('covers mailerService.sendPortalDailyRfqSummaryEmail and eventOutboxService PORTAL_DAILY_RFQ_SUMMARY_EMAIL branches', async () => {
+    const mailRes = await mailerService.sendPortalDailyRfqSummaryEmail({
+      to: 'buyer@example.com',
+      buyerName: 'Test Buyer',
+      reportDate: '2026-12-30',
+      displayDate: '30 Dec 2026',
+      rfqs: [{ rfqNumber: 'RFQ-1', title: 'Pump', deliveryLocation: 'Pune', deliveryDateIst: '05 Jan 2027', itemCount: 2, createdTimeIst: '10:00 AM' }],
+    });
+    expect(mailRes).toBeDefined();
+
+    // Direct dispatch through eventOutboxService helper paths
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const eventOutboxQueries = require('../src/db/eventOutboxQueries');
+    const claimJob = (raw) => ({
+      id: 'outbox-portal-sum-1',
+      eventType: EVENT_OUTBOX_TYPES.PORTAL_DAILY_RFQ_SUMMARY_EMAIL,
+      event_type: EVENT_OUTBOX_TYPES.PORTAL_DAILY_RFQ_SUMMARY_EMAIL,
+      leaseToken: 'lease-1',
+      lease_token: 'lease-1',
+      attempts: 1,
+      raw,
+    });
+    jest.spyOn(eventOutboxQueries, 'markEventOutboxCompleteInDB').mockResolvedValue(true);
+    const rescheduleSpy = jest.spyOn(eventOutboxQueries, 'rescheduleEventOutboxInDB').mockResolvedValue(true);
+    const claimSpy = jest.spyOn(eventOutboxQueries, 'claimDueEventOutboxInDB');
+    const sendSpy = jest.spyOn(mailerService, 'sendPortalDailyRfqSummaryEmail');
+
+    // 1. Success
+    claimSpy.mockResolvedValueOnce([claimJob({
+      to: 'buyer@example.com',
+      buyerName: 'Buyer',
+      reportDate: '2026-12-30',
+      displayDate: '30 Dec 2026',
+      rfqs: [{ rfqNumber: 'RFQ-1', title: 'Valve' }],
+    })]);
+    sendSpy.mockResolvedValueOnce({ sent: true });
+    await eventOutboxService.dispatchDueEventOutboxJobs(1);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Invalid payload (missing email/date/rfqs)
+    claimSpy.mockResolvedValueOnce([claimJob({ to: 'bad', reportDate: 'bad', rfqs: [] })]);
+    await eventOutboxService.dispatchDueEventOutboxJobs(1);
+
+    // 3. Provider did not accept (sent: false) + non-string optional fields
+    claimSpy.mockResolvedValueOnce([claimJob({
+      to: 'buyer@example.com',
+      reportDate: '2026-12-30',
+      rfqs: [{ rfqNumber: 'RFQ-2', title: 'Pump' }],
+    })]);
+    sendSpy.mockResolvedValueOnce({ sent: false });
+    await eventOutboxService.dispatchDueEventOutboxJobs(1);
+    expect(rescheduleSpy).toHaveBeenCalled();
   });
 
   test('covers location fallbacks, invalid dates, and malformed raw JSON rows', async () => {
