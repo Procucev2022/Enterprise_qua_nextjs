@@ -2051,4 +2051,119 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(byId.get('eval_ret_zero').evidenceRun.evidence_coverage_pct).toBe(0);
     expect(byId.get('eval_ret_zero').evidenceRun.indicator_score_found_only).toBeNull();
   });
+
+  it('POST /api/evaluations enforces N/A mandatory remarks, blocks all-24 N/A, overrides stale verified score, and reduces M2 denominator (11.25 / 96.25 = 11.69%)', async () => {
+    const { getRubric } = require('../src/config/evaluationRubricRegistry');
+    const allRefs = getRubric('v1.0').criteria.map((c) => c.refId);
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const vendorApp = createTestApp({ role: 'vendor', email: 'na-vendor@example.com', name: 'NA Vendor' });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+      id: 'vend_na',
+      name: 'NA Vendor Pvt Ltd',
+      email: 'na-vendor@example.com',
+    });
+
+    // 1. Blank/whitespace N/A remark -> 400 listing offending refId
+    const blankRemarkRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        documents: [{ name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        self_scores: { 'M1-Q1': 'NA', 'M1-Q2': 5 },
+        not_applicable_ref_ids: ['M1-Q1'],
+        questionBreakdown: [
+          { refId: 'M1-Q1', score: 0, is_not_applicable: true, compliance_status: 'NOT_APPLICABLE', remarks: '   ' },
+          { refId: 'M1-Q2', score: 5, remarks: '' },
+        ],
+      });
+    expect(blankRemarkRes.status).toBe(400);
+    expect(blankRemarkRes.body.missingRemarkRefIds).toContain('M1-Q1');
+
+    // 2. All 24 N/A -> 400
+    const allNaRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        documents: [{ name: 'Self-Assessment Declaration', type: 'Self-Assessment' }],
+        not_applicable_ref_ids: allRefs,
+        questionBreakdown: allRefs.map((refId) => ({
+          refId,
+          score: 0,
+          is_not_applicable: true,
+          compliance_status: 'NOT_APPLICABLE',
+          remarks: 'Not applicable',
+        })),
+      });
+    expect(allNaRes.status).toBe(400);
+    expect(allNaRes.body.error).toMatch(/At least one evaluation criterion must be applicable/i);
+
+    // 3. Valid M2-Q1 N/A with stale verified score on M2-Q1 ignored -> M2-Q2..Q4 5/5 each = 5.00 -> 15.00 / 15 = 15% overall
+    jest.spyOn(evaluationEvidenceQueries, 'getRunById').mockResolvedValueOnce({
+      run_id: 'run_m2_stale',
+      evaluation_id: 'eval_prev_na',
+      vendor_id: 'vend_na',
+      rubric_version: 'v1.0',
+      prompt_version: 'v2.0',
+      model_id: 'mock',
+      threshold_config_version: 'v1.0',
+      identity_status: 'MATCHED',
+      verified_overall_score: 15,
+      security_flags: [],
+    });
+    jest.spyOn(evaluationEvidenceQueries, 'getEvidenceForRun').mockResolvedValueOnce([
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q1', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'stale_q1.pdf', document_id: 'd1' },
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q2', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'q2.pdf', document_id: 'd2' },
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q3', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'q3.pdf', document_id: 'd3' },
+      { run_id: 'run_m2_stale', ref_id: 'M2-Q4', module: 'M2', raw_score: 5, weighted_score: 3.75, match_status: 'VERIFIED_MATCH', filename: 'q4.pdf', document_id: 'd4' },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'getEvaluationDocumentsForRun').mockResolvedValueOnce([
+      { doc_id: 'd1', filename: 'stale_q1.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k1', storage_provider: 'r2', storage_available: true },
+      { doc_id: 'd2', filename: 'q2.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k2', storage_provider: 'r2', storage_available: true },
+      { doc_id: 'd3', filename: 'q3.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k3', storage_provider: 'r2', storage_available: true },
+      { doc_id: 'd4', filename: 'q4.pdf', mime_type: 'application/pdf', size_bytes: 50, storage_key: 'k4', storage_provider: 'r2', storage_available: true },
+    ]);
+    jest.spyOn(evaluationEvidenceQueries, 'saveEvaluationRunAndDocuments').mockResolvedValueOnce('run_m2_snap');
+    let persistedPayload = null;
+    jest.spyOn(storeService, 'createEvaluationDurably').mockImplementationOnce(async (p) => {
+      persistedPayload = p;
+      return { ...p, id: 'eval_na_ok' };
+    });
+
+    const okRes = await request(vendorApp)
+      .post('/api/evaluations')
+      .send({
+        previous_evaluation_id: 'eval_prev_na',
+        run_ids: ['run_m2_stale'],
+        documents: [
+          { name: 'q2.pdf', type: 'Equipment Automation' },
+          { name: 'q3.pdf', type: 'In-House R&D / Testing' },
+          { name: 'q4.pdf', type: '24/7 Technical Support' },
+        ],
+        not_applicable_ref_ids: ['M2-Q1'],
+        retained_ref_ids: ['M2-Q2', 'M2-Q3', 'M2-Q4'],
+        removed_ref_ids: [],
+        questionBreakdown: [
+          { refId: 'M2-Q1', score: 0, is_not_applicable: true, compliance_status: 'NOT_APPLICABLE', remarks: 'No physical BOQ' },
+          { refId: 'M2-Q2', score: 5, attachmentName: 'q2.pdf', remarks: '' },
+          { refId: 'M2-Q3', score: 5, attachmentName: 'q3.pdf', remarks: '' },
+          { refId: 'M2-Q4', score: 5, attachmentName: 'q4.pdf', remarks: '' },
+        ],
+      });
+    expect(okRes.status).toBe(201);
+    expect(okRes.body.data.overallScore).toBe(11.69);
+    expect(persistedPayload.not_applicable_ref_ids).toEqual(['M2-Q1']);
+    expect(persistedPayload.questionBreakdown.find((q) => q.refId === 'M2-Q1')).toMatchObject({
+      is_not_applicable: true,
+      compliance_status: 'NOT_APPLICABLE',
+      weightedScore: 0,
+    });
+    expect(okRes.body.data.evidenceRun.criteria_results.find((c) => c.ref_id === 'M2-Q1')).toMatchObject({
+      is_not_applicable: true,
+      match_status: 'NOT_APPLICABLE',
+      weighted_score: 0,
+    });
+    expect(okRes.body.data.evidenceRun.criteria_results.find((c) => c.ref_id === 'M2-Q2')).toMatchObject({
+      max_weight: 3.75,
+      weighted_score: 3.75,
+    });
+    expect(okRes.body.data.evidenceRun.applicable_max_weight).toBe(96.25);
+  });
 });

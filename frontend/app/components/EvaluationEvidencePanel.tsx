@@ -14,11 +14,14 @@ import {
 } from 'lucide-react';
 import EvaluationDocumentPreviewModal from '@/app/components/EvaluationDocumentPreviewModal';
 import {
+  DEFAULT_RAW_SCORE_MAX,
   EVALUATION_UI_LABELS,
+  NOT_APPLICABLE_TOOLTIP,
   formatEvidenceMismatchLabel,
   formatVerifiedMatchBadge,
   formatWeightedPointsLabel,
   formatRejectionReasonTooltip,
+  getCriterionRawMax,
   getEvidenceStatusLabel,
   getIdentityDisplayLabel,
   normalizeLegacyCriterionLabel,
@@ -63,6 +66,7 @@ const MATCH_BADGE_CLASSES: Record<string, string> = {
   UNVERIFIED_QUOTE: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
   NEEDS_MANUAL_REVIEW: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
   NOT_FOUND: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
+  NOT_APPLICABLE: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
   IRRELEVANT_DOCUMENT: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
   WRONG_DOCUMENT_TYPE: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
   IDENTITY_MISMATCH: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
@@ -184,15 +188,16 @@ export default function EvaluationEvidencePanel({
   const securityFlags = Array.isArray(run.security_flags) ? run.security_flags : [];
   const identityClass = IDENTITY_BADGE_CLASSES[run.identity_status] || IDENTITY_BADGE_CLASSES.NOT_FOUND_IN_DOC;
   const identityLabel = getIdentityDisplayLabel(run.identity_status);
-  const totalChecks = items.length;
-  const verifiedChecksCount = items.filter(
+  const applicableItems = items.filter((c) => !c.is_not_applicable);
+  const totalChecks = run.applicable_count ?? applicableItems.length;
+  const verifiedChecksCount = applicableItems.filter(
     (c) => Boolean(c.override || (typeof c.raw_score === 'number' && c.match_status === 'VERIFIED_MATCH'))
   ).length;
   const computedFoundOnly = (() => {
     if (run.indicator_score_found_only !== null && run.indicator_score_found_only !== undefined) {
       return run.indicator_score_found_only;
     }
-    const matchedWithMax = items.filter(
+    const matchedWithMax = applicableItems.filter(
       (c) =>
         Boolean(c.override || (typeof c.raw_score === 'number' && c.match_status === 'VERIFIED_MATCH')) &&
         typeof c.max_weight === 'number' &&
@@ -206,6 +211,10 @@ export default function EvaluationEvidencePanel({
   const indicatorText = computedFoundOnly !== null ? `${computedFoundOnly}%` : 'N/A';
   const proofAddedText =
     totalChecks > 0 ? `${run.evidence_coverage_pct}% (${verifiedChecksCount}/${totalChecks})` : `${run.evidence_coverage_pct}%`;
+  const overallScoreText =
+    run.verified_overall_score !== null && run.verified_overall_score !== undefined && Number.isFinite(Number(run.verified_overall_score))
+      ? `${run.verified_overall_score}%`
+      : 'N/A';
   const hasAnyIssues = run.contradiction_count > 0 || run.conflict_count > 0 || securityFlags.length > 0;
 
   const handleSaveOverride = async (refId: string) => {
@@ -286,7 +295,7 @@ export default function EvaluationEvidencePanel({
           <div className="flex flex-wrap lg:flex-nowrap items-center gap-3 lg:divide-x lg:divide-slate-200 dark:lg:divide-gray-800">
             <div className="lg:pl-3 first:lg:pl-0 whitespace-nowrap">
               <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.verifiedScore}</span>
-              <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{run.verified_overall_score}%</span>
+              <span className="text-xs font-black font-mono text-slate-900 dark:text-white">{overallScoreText}</span>
             </div>
             <div className="lg:pl-3 whitespace-nowrap">
               <span className="text-[10px] font-semibold text-slate-500 block leading-tight">{EVALUATION_UI_LABELS.indicatorFoundOnly}</span>
@@ -346,7 +355,7 @@ export default function EvaluationEvidencePanel({
             <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
               <span className="text-[10px] uppercase font-bold text-slate-500 block">{EVALUATION_UI_LABELS.verifiedScore}</span>
               <span className="text-base font-black font-mono text-slate-900 dark:text-white">
-                {run.verified_overall_score}%
+                {overallScoreText}
               </span>
             </div>
             <div className="p-2.5 rounded-lg bg-white dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
@@ -441,10 +450,13 @@ export default function EvaluationEvidencePanel({
             const isVerifiedWithScore = Boolean(
               (activeOverride || item.match_status === 'VERIFIED_MATCH') && Number(item.weighted_score) > 0
             );
+            const itemRawMax = getCriterionRawMax(item.raw_max ?? DEFAULT_RAW_SCORE_MAX);
+            const itemDisplayMax = item.max_weight;
             const verifiedBadge = isVerifiedWithScore
               ? formatVerifiedMatchBadge({
                   weightedScore: item.weighted_score,
-                  maxWeight: item.max_weight,
+                  maxWeight: itemDisplayMax,
+                  rawMax: itemRawMax,
                   rawScore: activeOverride ? activeOverride.overridden_score : item.raw_score,
                   evidenceRawScore: activeOverride ? activeOverride.overridden_score : (item.evidence_raw_score ?? item.raw_score),
                   selfClaimedScore: item.self_claimed_score,
@@ -455,10 +467,11 @@ export default function EvaluationEvidencePanel({
               : null;
             const checkDisplayScore = activeOverride ? activeOverride.overridden_score : item.raw_score;
             const hasCheckScore = checkDisplayScore !== null && checkDisplayScore !== undefined && Number.isFinite(Number(checkDisplayScore));
-            const checkPointsSummary =
-              item.max_weight && item.max_weight > 0
-                ? `${Number(item.weighted_score ?? 0).toFixed(2)} / ${item.max_weight.toFixed(2)} pts`
-                : `${item.weighted_score} pts`;
+            const checkPointsSummary = item.is_not_applicable && !activeOverride
+              ? '0 (N/A)'
+              : itemDisplayMax && itemDisplayMax > 0
+              ? `${Number(item.weighted_score ?? 0).toFixed(2)} / ${itemDisplayMax.toFixed(2)} pts`
+              : `${item.weighted_score} pts`;
             const badgeClass = verifiedBadge
               ? verifiedBadge.isAmber
                 ? 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
@@ -492,6 +505,8 @@ export default function EvaluationEvidencePanel({
                           title={
                             verifiedBadge
                               ? verifiedBadge.tooltip
+                              : item.is_not_applicable && !activeOverride
+                              ? NOT_APPLICABLE_TOOLTIP
                               : formatRejectionReasonTooltip(item.match_status, item.reasoning, copyOptions)
                           }
                         >
@@ -508,13 +523,14 @@ export default function EvaluationEvidencePanel({
                           selfClaimedScore: item.self_claimed_score,
                           rawScore: checkDisplayScore,
                           maxWeight: item.max_weight,
+                          rawMax: itemRawMax,
                           matchStatus: item.match_status,
                         })}
                       </span>
                     )}
                   </div>
                   <div className="font-mono font-bold text-[11px] text-slate-800 dark:text-gray-200">
-                    Check: {hasCheckScore ? (item.max_weight && item.max_weight > 0 ? formatWeightedPointsLabel(checkDisplayScore, item.max_weight) : `${checkDisplayScore}/5`) : 'Unverified'} • {checkPointsSummary}
+                    Check: {item.is_not_applicable && !activeOverride ? 'N/A' : hasCheckScore ? (itemDisplayMax && itemDisplayMax > 0 ? formatWeightedPointsLabel(checkDisplayScore, itemDisplayMax, itemRawMax) : `${checkDisplayScore}/${itemRawMax}`) : 'Unverified'} • {checkPointsSummary}
                   </div>
                 </div>
 
@@ -567,7 +583,7 @@ export default function EvaluationEvidencePanel({
 
                 {activeOverride && (
                   <div className="p-2 rounded bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-[10.5px] text-indigo-900 dark:text-indigo-200">
-                    <strong>Human Override: {activeOverride.overridden_score}/5</strong> by {activeOverride.overridden_by} — &ldquo;{activeOverride.override_reason}&rdquo;
+                    <strong>Human Override: {activeOverride.overridden_score}/{itemRawMax}</strong> by {activeOverride.overridden_by} — &ldquo;{activeOverride.override_reason}&rdquo;
                   </div>
                 )}
 
@@ -581,8 +597,8 @@ export default function EvaluationEvidencePanel({
                           onChange={(e) => setOverrideScore(Number(e.target.value))}
                           className="text-[11px] px-2 py-1 rounded border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900"
                         >
-                          {[0, 1, 2, 3, 4, 5].map((s) => (
-                            <option key={s} value={s}>{s} / 5</option>
+                          {Array.from({ length: Math.max(1, Math.floor(itemRawMax)) + 1 }, (_, s) => (
+                            <option key={s} value={s}>{s} / {itemRawMax}</option>
                           ))}
                         </select>
                         <input

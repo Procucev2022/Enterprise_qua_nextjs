@@ -1156,6 +1156,9 @@ export interface QuestionEvaluationItem {
   attachmentVerified: boolean;
   score: number;
   weightedScore: number;
+  is_not_applicable?: boolean;
+  compliance_status?: 'NOT_APPLICABLE' | 'APPLICABLE' | string;
+  effective_max_weight?: number;
   remarks: string;
   vendor_remarks?: string;
   remark_status?: CriterionRemarkStatus;
@@ -1266,6 +1269,7 @@ export interface VendorEvaluationRecord {
   run_ids?: string[];
   retained_ref_ids?: string[];
   removed_ref_ids?: string[];
+  not_applicable_ref_ids?: string[];
   excluded_ref_ids?: string[];
   previous_evaluation_id?: string;
 }

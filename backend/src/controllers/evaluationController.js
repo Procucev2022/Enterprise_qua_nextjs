@@ -18,7 +18,17 @@ const {
   runEvaluationPipeline,
   scoreEvaluationRun,
 } = require('../services/vendorEvaluationPipeline');
-const { getRubric, getThresholdConfig, resolveQualificationStatus, formatSelectionCapNote } = require('../config/evaluationRubricRegistry');
+const {
+  getRubric,
+  getThresholdConfig,
+  getCriterionRawMax,
+  computeWeightedScore,
+  isNotApplicableValue,
+  isCriterionNotApplicable,
+  computeRubricMeta,
+  resolveQualificationStatus,
+  formatSelectionCapNote,
+} = require('../config/evaluationRubricRegistry');
 const buyerEvaluationPolicy = require('../services/buyerEvaluationPolicy');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
 
@@ -633,8 +643,9 @@ async function getEvaluationRequests(req, res, next) {
       const evalDocs = evalId ? docsByEvalId.get(evalId) || [] : [];
       const rawRunWithDocs = run ? { ...run, ...(evalDocs.length > 0 ? { uploaded_documents: evalDocs } : {}) } : null;
       const { run: filteredRun, docs: filteredDocs } = filterRunByRetainedRefs(rawRunWithDocs, evalDocs, rec.evaluation);
+      const runRubric = filteredRun ? getRubric(filteredRun.rubric_version) : null;
       const runWithDocs = filteredRun
-        ? applyCriterionReviewOverridesToRun(filteredRun, reviewsMap, getRubric(filteredRun.rubric_version))
+        ? attachRubricMetaToRun(applyCriterionReviewOverridesToRun(filteredRun, reviewsMap, runRubric), runRubric)
         : null;
       const evaluationWithReviews = rec.evaluation
         ? mergeCriterionReviewsIntoEvaluation(rec.evaluation, reviewsMap, filteredDocs)
@@ -829,12 +840,13 @@ async function getEvaluations(req, res, next) {
             const enrichedCriteria = rawEvidence.map((item) => {
               const criterion = criteriaByRef.get(item.ref_id);
               const override = runOverrides[item.ref_id] || null;
+              const rawMax = criterion ? getCriterionRawMax(criterion) : item.raw_max;
               const maxWeight = criterion ? Number(criterion.maxWeight) : (typeof item.max_weight === 'number' ? item.max_weight : 0);
               const hasValidAi = typeof item.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(item.match_status);
               const cappedBySelection = !override && Boolean(item.capped_by_selection);
-              const evidenceWeighted = hasValidAi && maxWeight > 0 ? roundTwo((item.raw_score / 5) * maxWeight) : 0;
+              const evidenceWeighted = hasValidAi && maxWeight > 0 ? computeWeightedScore(item.raw_score, maxWeight, rawMax) : 0;
               const cappedWeighted = cappedBySelection && maxWeight > 0
-                ? roundTwo((item.effective_score / 5) * maxWeight)
+                ? computeWeightedScore(item.effective_score, maxWeight, rawMax)
                 : item.weighted_score;
               const cappedNote = cappedBySelection && maxWeight > 0
                 ? formatSelectionCapNote(cappedWeighted, evidenceWeighted, maxWeight)
@@ -843,6 +855,7 @@ async function getEvaluations(req, res, next) {
                 ...item,
                 parameter: criterion?.parameter || item.parameter,
                 max_weight: item.max_weight ?? (criterion ? criterion.maxWeight : undefined),
+                raw_max: item.raw_max ?? rawMax,
                 storage_available: item.document_id ? Boolean(availByDocId.get(item.document_id)) : false,
                 capped_by_selection: cappedBySelection,
                 capped_note: cappedNote,
@@ -851,7 +864,7 @@ async function getEvaluations(req, res, next) {
                   ? {
                       override,
                       effective_score: override.overridden_score,
-                      weighted_score: maxWeight > 0 ? roundTwo((override.overridden_score / 5) * maxWeight) : item.weighted_score,
+                      weighted_score: maxWeight > 0 ? computeWeightedScore(override.overridden_score, maxWeight, rawMax) : item.weighted_score,
                     }
                   : {}),
               };
@@ -870,7 +883,7 @@ async function getEvaluations(req, res, next) {
             };
             const { run: filteredRun } = filterRunByRetainedRefs(assembledRun, evalDocs, ev);
             return filteredRun
-              ? applyCriterionReviewOverridesToRun(filteredRun, reviewsMap, rubric)
+              ? attachRubricMetaToRun(applyCriterionReviewOverridesToRun(filteredRun, reviewsMap, rubric), rubric)
               : null;
           })()
         : null;
@@ -943,17 +956,61 @@ async function createEvaluation(req, res, next) {
       category: vendorRecord ? vendorRecord.majorCategory : (body.category || 'Uncategorized'),
     };
 
-    // Collect submitted self-scores from self_scores / responses / questionBreakdown
+    // Collect submitted self-scores & Not Applicable (N/A) selections from self_scores / questionBreakdown / not_applicable_ref_ids
+    const rubricForSubmit = getRubric();
     const submittedSelfScores = {};
+    const notApplicableRefSet = new Set(normalizeRefIdList(body.not_applicable_ref_ids) || []);
     if (body.self_scores && typeof body.self_scores === 'object') {
-      Object.assign(submittedSelfScores, body.self_scores);
-    }
-    if (Array.isArray(body.questionBreakdown)) {
-      for (const q of body.questionBreakdown) {
-        if (q && q.refId && typeof q.score === 'number') {
-          submittedSelfScores[q.refId] = q.score;
+      for (const [k, v] of Object.entries(body.self_scores)) {
+        if (isNotApplicableValue(v)) {
+          notApplicableRefSet.add(k);
+          submittedSelfScores[k] = 'NA';
+        } else {
+          submittedSelfScores[k] = v;
         }
       }
+    }
+    const rawBreakdownList = Array.isArray(body.questionBreakdown) ? body.questionBreakdown : [];
+    const breakdownByRef = new Map();
+    for (const q of rawBreakdownList) {
+      if (!q || !q.refId) continue;
+      breakdownByRef.set(q.refId, q);
+      if (isCriterionNotApplicable(q) || isNotApplicableValue(q.score)) {
+        notApplicableRefSet.add(q.refId);
+        submittedSelfScores[q.refId] = 'NA';
+      } else if (typeof q.score === 'number') {
+        submittedSelfScores[q.refId] = q.score;
+      }
+    }
+
+    // Validate mandatory justification remarks on N/A criteria & ensure >= 1 applicable criterion
+    const missingRemarkNARefs = [];
+    for (const refId of notApplicableRefSet) {
+      const q = breakdownByRef.get(refId);
+      const remarkText =
+        typeof q?.vendor_remarks === 'string' && q.vendor_remarks.trim()
+          ? q.vendor_remarks
+          : typeof q?.remarks === 'string'
+          ? q.remarks
+          : '';
+      if (!remarkText.trim()) {
+        missingRemarkNARefs.push(refId);
+      }
+    }
+    if (missingRemarkNARefs.length > 0) {
+      return res.status(400).json({
+        success: false,
+        error: `Justification remark is required for Not Applicable criteria: ${missingRemarkNARefs.join(', ')}.`,
+        missingRemarkRefIds: missingRemarkNARefs,
+      });
+    }
+    const totalRubricCriteria = Array.isArray(rubricForSubmit?.criteria) ? rubricForSubmit.criteria.length : 24;
+    const applicableSubmitCount = rubricForSubmit.criteria.filter((c) => !notApplicableRefSet.has(c.refId)).length;
+    if (totalRubricCriteria > 0 && applicableSubmitCount === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'At least one evaluation criterion must be applicable before submitting.',
+      });
     }
 
     // Evidence-first hard gate: store self-declared score separately and NEVER let
@@ -965,8 +1022,11 @@ async function createEvaluation(req, res, next) {
     const retainedRefIds = normalizeRefIdList(body.retained_ref_ids);
     const excludedRefIds = normalizeRefIdList(body.removed_ref_ids ?? body.excluded_ref_ids);
     const previousEvaluationId = firstText(body.previous_evaluation_id);
+    const notApplicableRefIds = Array.from(notApplicableRefSet);
     const hasExplicitExclusions = Boolean(
-      (retainedRefIds !== null && retainedRefIds.length >= 0) || (excludedRefIds && excludedRefIds.length > 0)
+      (retainedRefIds !== null && retainedRefIds.length >= 0) ||
+        (excludedRefIds && excludedRefIds.length > 0) ||
+        notApplicableRefIds.length > 0
     );
     const hasNoRetainedEvidence = retainedRefIds !== null && retainedRefIds.length === 0;
     const candidateRunIds = hasNoRetainedEvidence
@@ -1020,16 +1080,32 @@ async function createEvaluation(req, res, next) {
         .filter((name) => name && name !== 'Self-Assessment Declaration')
     );
 
+    const markNotApplicableItem = (item) => ({
+      ...clearEvidenceItem(item),
+      is_not_applicable: true,
+      compliance_status: 'NOT_APPLICABLE',
+      match_status: 'NOT_APPLICABLE',
+      reasoning:
+        typeof breakdownByRef.get(item.ref_id)?.vendor_remarks === 'string' && breakdownByRef.get(item.ref_id).vendor_remarks.trim()
+          ? breakdownByRef.get(item.ref_id).vendor_remarks.trim()
+          : typeof breakdownByRef.get(item.ref_id)?.remarks === 'string'
+          ? breakdownByRef.get(item.ref_id).remarks.trim()
+          : 'Not applicable',
+    });
+
     const filterEvidenceForSubmit = (evRows) => {
       if (!hasExplicitExclusions) return evRows;
-      return evRows.map((item) => (shouldExcludeRefId(item.ref_id) ? clearEvidenceItem(item) : item));
+      return evRows.map((item) => {
+        if (notApplicableRefSet.has(item.ref_id)) return markNotApplicableItem(item);
+        return shouldExcludeRefId(item.ref_id) ? clearEvidenceItem(item) : item;
+      });
     };
 
     const hasFilteredOutEvidence = (evRows) =>
       hasExplicitExclusions &&
       evRows.some(
         (item) =>
-          shouldExcludeRefId(item.ref_id) &&
+          (shouldExcludeRefId(item.ref_id) || notApplicableRefSet.has(item.ref_id)) &&
           Boolean(item.document_id || item.filename || item.match_status !== 'NOT_FOUND' || typeof item.raw_score === 'number')
       );
 
@@ -1127,9 +1203,12 @@ async function createEvaluation(req, res, next) {
       (v) => Number.isFinite(Number(v)) && Number(v) > 0
     ).length;
 
+    const rubricByRef = new Map((rubricForSubmit?.criteria || []).map((c) => [c.refId, c]));
     const normalizedBreakdown = Array.isArray(body.questionBreakdown)
       ? body.questionBreakdown.map((item) => {
           if (!item || typeof item !== 'object') return item;
+          const isNA = notApplicableRefSet.has(item.refId);
+          const criterionDef = rubricByRef.get(item.refId);
           const remarkText = typeof item.vendor_remarks === 'string'
             ? item.vendor_remarks
             : (typeof item.remarks === 'string' ? item.remarks : '');
@@ -1138,6 +1217,19 @@ async function createEvaluation(req, res, next) {
             (remarkText.trim().length > 0 ? 'PENDING_REVIEW' : 'NONE');
           return {
             ...item,
+            ...(isNA
+              ? {
+                  score: 0,
+                  weightedScore: 0,
+                  attachmentName: '',
+                  is_not_applicable: true,
+                  compliance_status: 'NOT_APPLICABLE',
+                }
+              : {
+                  is_not_applicable: false,
+                  compliance_status: 'APPLICABLE',
+                  ...(criterionDef ? { effective_max_weight: criterionDef.maxWeight } : {}),
+                }),
             remarks: remarkText,
             vendor_remarks: remarkText,
             remark_status: nextStatus,
@@ -1149,6 +1241,7 @@ async function createEvaluation(req, res, next) {
       ...body,
       ...identity,
       questionBreakdown: normalizedBreakdown,
+      ...(notApplicableRefIds.length > 0 ? { not_applicable_ref_ids: notApplicableRefIds } : {}),
       ...(retainedRefIds !== null ? { retained_ref_ids: retainedRefIds } : {}),
       ...(excludedRefIds !== null ? { excluded_ref_ids: excludedRefIds } : {}),
       ...(previousEvaluationId ? { previous_evaluation_id: previousEvaluationId } : {}),
@@ -1293,10 +1386,11 @@ async function createEvaluation(req, res, next) {
       }
     }
 
+    const finalLinkedRun = linkedRun ? attachRubricMetaToRun(linkedRun) : null;
     res.status(201).json({
       success: true,
-      data: linkedRun
-        ? { ...created, evidenceRun: linkedRun, run_id: linkedRun.run_id, criterionReviews: {} }
+      data: finalLinkedRun
+        ? { ...created, evidenceRun: finalLinkedRun, run_id: finalLinkedRun.run_id, criterionReviews: {} }
         : { ...created, evidenceRun: null, criterionReviews: {} },
     });
   } catch (err) {
@@ -1963,20 +2057,43 @@ function clearEvidenceItem(item) {
   };
 }
 
+function buildNotApplicableRefSet(evaluation) {
+  const naSet = new Set(normalizeRefIdList(evaluation?.not_applicable_ref_ids) || []);
+  if (Array.isArray(evaluation?.questionBreakdown)) {
+    for (const q of evaluation.questionBreakdown) {
+      if (q?.refId && isCriterionNotApplicable(q)) {
+        naSet.add(q.refId);
+      }
+    }
+  }
+  return naSet;
+}
+
 function filterRunByRetainedRefs(run, evalDocs, evaluation) {
   if (!run) return { run: null, docs: evalDocs };
   const { excluded, retained } = buildExcludedRefSet(evaluation);
+  const naSet = buildNotApplicableRefSet(evaluation);
   const rawCriteria = run.criteria_results || run.evidence || [];
-  if (excluded.size === 0 && retained === null) {
+  if (excluded.size === 0 && retained === null && naSet.size === 0) {
     return { run, docs: evalDocs };
   }
-  if (retained !== null && retained.size === 0) {
+  if (retained !== null && retained.size === 0 && naSet.size === 0) {
     return { run: null, docs: [] };
   }
 
   const shouldExcludeRef = (refId) => excluded.has(refId) || (retained !== null && !retained.has(refId));
 
-  const filteredCriteria = rawCriteria.map((item) => (shouldExcludeRef(item.ref_id) ? clearEvidenceItem(item) : item));
+  const filteredCriteria = rawCriteria.map((item) => {
+    if (naSet.has(item.ref_id)) {
+      return {
+        ...clearEvidenceItem(item),
+        is_not_applicable: true,
+        compliance_status: 'NOT_APPLICABLE',
+        match_status: 'NOT_APPLICABLE',
+      };
+    }
+    return shouldExcludeRef(item.ref_id) ? clearEvidenceItem(item) : item;
+  });
   const retainedFilenames = new Set(filteredCriteria.map((c) => c.filename).filter(Boolean));
   const retainedDocIds = new Set(filteredCriteria.map((c) => c.document_id).filter(Boolean));
   if (retained !== null && Array.isArray(evaluation?.documents)) {
@@ -1990,9 +2107,15 @@ function filterRunByRetainedRefs(run, evalDocs, evaluation) {
     return Boolean((docId && retainedDocIds.has(docId)) || (d.filename && retainedFilenames.has(d.filename)));
   });
 
-  const totalWeighted = roundTwo(filteredCriteria.reduce((acc, c) => acc + Number(c.weighted_score || 0), 0));
+  const rubric = getRubric(run.rubric_version);
+  const rubricMeta = computeRubricMeta(rubric, filteredCriteria);
+  const totalWeighted = roundTwo(
+    filteredCriteria.reduce((acc, c) => acc + (isCriterionNotApplicable(c) ? 0 : Number(c.weighted_score || 0)), 0)
+  );
   const verifiedItems = filteredCriteria.filter(
-    (c) => Boolean(c.override || (typeof c.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(c.match_status)))
+    (c) =>
+      !isCriterionNotApplicable(c) &&
+      Boolean(c.override || (typeof c.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(c.match_status)))
   );
   const matchedMaxWeight = verifiedItems.reduce((acc, c) => acc + Number(c.max_weight || 0), 0);
   const foundOnly =
@@ -2000,12 +2123,20 @@ function filterRunByRetainedRefs(run, evalDocs, evaluation) {
       ? Math.round((totalWeighted / matchedMaxWeight) * 1000) / 10
       : null;
   const coveragePct =
-    filteredCriteria.length > 0 ? roundTwo((verifiedItems.length / filteredCriteria.length) * 100) : 0;
+    rubricMeta.applicable_count > 0 ? roundTwo((verifiedItems.length / rubricMeta.applicable_count) * 100) : 0;
+  const overallPct =
+    rubricMeta.applicable_max_weight > 0
+      ? roundTwo((totalWeighted / rubricMeta.applicable_max_weight) * 100)
+      : 0;
 
   return {
     run: {
       ...run,
-      verified_overall_score: totalWeighted,
+      verified_overall_score: overallPct,
+      verified_earned_points: totalWeighted,
+      overall_max_weight: rubricMeta.overall_max_weight,
+      applicable_max_weight: rubricMeta.applicable_max_weight,
+      applicable_count: rubricMeta.applicable_count,
       indicator_score_found_only: foundOnly,
       evidence_coverage_pct: coveragePct,
       criteria_results: filteredCriteria,
@@ -2033,14 +2164,18 @@ function applyCriterionReviewOverridesToRun(run, reviewsMap, rubric) {
     const rawOverride = Number(rev.manual_override_raw_score);
     const criterion = criteriaByRef.get(item.ref_id);
     const maxWeight = criterion ? Number(criterion.maxWeight) : Number(item.max_weight || 0);
+    const rawMax = criterion ? getCriterionRawMax(criterion) : item.raw_max;
     const weightedOverride =
       rev.manual_override_weighted_score !== null &&
       rev.manual_override_weighted_score !== undefined &&
       Number.isFinite(Number(rev.manual_override_weighted_score))
         ? roundTwo(Number(rev.manual_override_weighted_score))
-        : (maxWeight > 0 ? roundTwo((rawOverride / 5) * maxWeight) : Number(item.weighted_score || 0));
+        : (maxWeight > 0 ? computeWeightedScore(rawOverride, maxWeight, rawMax) : Number(item.weighted_score || 0));
     return {
       ...item,
+      is_not_applicable: false,
+      compliance_status: 'APPLICABLE',
+      match_status: item.match_status === 'NOT_APPLICABLE' ? 'VERIFIED_MATCH' : item.match_status,
       effective_score: rawOverride,
       weighted_score: weightedOverride,
       capped_by_selection: false,
@@ -2059,20 +2194,34 @@ function applyCriterionReviewOverridesToRun(run, reviewsMap, rubric) {
 
   if (!hasAnyReviewOverride) return run;
 
-  const totalWeighted = roundTwo(nextCriteria.reduce((acc, c) => acc + Number(c.weighted_score || 0), 0));
+  const resolvedRubric = rubric || getRubric(run.rubric_version);
+  const rubricMeta = computeRubricMeta(resolvedRubric, nextCriteria);
+  const totalWeighted = roundTwo(
+    nextCriteria.reduce((acc, c) => acc + (isCriterionNotApplicable(c) ? 0 : Number(c.weighted_score || 0)), 0)
+  );
   const verifiedItems = nextCriteria.filter(
-    (c) => Boolean(c.override || (typeof c.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(c.match_status)))
+    (c) =>
+      !isCriterionNotApplicable(c) &&
+      Boolean(c.override || (typeof c.raw_score === 'number' && !evaluationEvidenceQueries.ZERO_SCORE_STATUSES_DB.has(c.match_status)))
   );
   const verifiedMaxWeight = verifiedItems.reduce((acc, c) => acc + Number(c.max_weight || 0), 0);
   const foundOnly =
     verifiedItems.length > 0 && verifiedMaxWeight > 0
       ? Math.round((totalWeighted / verifiedMaxWeight) * 1000) / 10
       : null;
-  const coveragePct = roundTwo((verifiedItems.length / nextCriteria.length) * 100);
+  const coveragePct =
+    rubricMeta.applicable_count > 0 ? roundTwo((verifiedItems.length / rubricMeta.applicable_count) * 100) : 0;
+  const overallPct =
+    rubricMeta.applicable_max_weight > 0
+      ? roundTwo((totalWeighted / rubricMeta.applicable_max_weight) * 100)
+      : 0;
 
   return {
     ...run,
-    verified_overall_score: totalWeighted,
+    verified_overall_score: overallPct,
+    verified_earned_points: totalWeighted,
+    applicable_max_weight: rubricMeta.applicable_max_weight,
+    applicable_count: rubricMeta.applicable_count,
     indicator_score_found_only: foundOnly,
     evidence_coverage_pct: coveragePct,
     criteria_results: nextCriteria,
@@ -2126,12 +2275,41 @@ function mergeCriterionReviewsIntoEvaluation(evaluation, reviewsMap = {}, evalDo
   };
 }
 
-function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight) {
+function attachRubricMetaToRun(run, rubric) {
+  if (!run) return run;
+  const resolvedRubric = rubric || getRubric(run.rubric_version);
+  const criteriaList = run.criteria_results || run.evidence || [];
+  const meta = computeRubricMeta(resolvedRubric, criteriaList);
+  const modulesById = new Map(meta.modules.map((m) => [m.id, m]));
+  const criteriaByRef = new Map((resolvedRubric?.criteria || []).map((c) => [c.refId, c]));
+  const enrichedCriteria = criteriaList.map((item) => {
+    const criterion = criteriaByRef.get(item.ref_id);
+    const modMeta = modulesById.get(item.module || criterion?.module);
+    return {
+      ...item,
+      max_weight: item.max_weight ?? (criterion ? criterion.maxWeight : undefined),
+      raw_max: item.raw_max ?? (criterion ? getCriterionRawMax(criterion) : undefined),
+      module_max_weight: modMeta ? modMeta.module_max_weight : item.module_max_weight,
+    };
+  });
+  return {
+    ...run,
+    overall_max_weight: meta.overall_max_weight,
+    applicable_max_weight: meta.applicable_max_weight,
+    applicable_count: meta.applicable_count,
+    total_count: meta.total_count,
+    rubric_meta: meta,
+    criteria_results: enrichedCriteria,
+    evidence: enrichedCriteria,
+  };
+}
+
+function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight, rawMaxOverride) {
   if (overrideItem && Number.isFinite(Number(overrideItem.overridden_score))) {
     const raw = Number(overrideItem.overridden_score);
     return {
       raw_score: raw,
-      weighted_score: roundTwo((raw / 5) * maxWeight),
+      weighted_score: computeWeightedScore(raw, maxWeight, rawMaxOverride),
     };
   }
   if (
@@ -2149,7 +2327,7 @@ function resolveVerifiedAiCriterionScore(evidenceItem, overrideItem, maxWeight) 
     const effectiveRaw = hasSelf ? Math.max(0, Math.min(rawAi, Number(evidenceItem.self_claimed_score))) : rawAi;
     return {
       raw_score: effectiveRaw,
-      weighted_score: roundTwo((effectiveRaw / 5) * maxWeight),
+      weighted_score: computeWeightedScore(effectiveRaw, maxWeight, rawMaxOverride),
     };
   }
   return null;
@@ -2254,7 +2432,8 @@ async function reviewCriterionRemark(req, res, next) {
             ? existingBreakdownItem.vendor_remarks
             : (existingBreakdownItem?.remarks || ''));
 
-    const verifiedAiTarget = resolveVerifiedAiCriterionScore(targetEvidence, targetOverride, criterion.maxWeight);
+    const criterionRawMax = getCriterionRawMax(criterion);
+    const verifiedAiTarget = resolveVerifiedAiCriterionScore(targetEvidence, targetOverride, criterion.maxWeight, criterionRawMax);
     const originalAiRawScore =
       existingReview?.original_ai_raw_score ??
       (verifiedAiTarget ? verifiedAiTarget.raw_score : null);
@@ -2273,7 +2452,7 @@ async function reviewCriterionRemark(req, res, next) {
       nextRemarkStatus = 'REJECTED';
       if (hasNewScore) {
         manualOverrideRawScore = parsedNewScore;
-        manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+        manualOverrideWeightedScore = computeWeightedScore(parsedNewScore, criterion);
       } else {
         manualOverrideRawScore = null;
         manualOverrideWeightedScore = null;
@@ -2282,12 +2461,12 @@ async function reviewCriterionRemark(req, res, next) {
       nextRemarkStatus = 'APPROVED';
       if (hasNewScore) {
         manualOverrideRawScore = parsedNewScore;
-        manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+        manualOverrideWeightedScore = computeWeightedScore(parsedNewScore, criterion);
       }
     } else if (action === 'UPDATE_SCORE') {
       nextRemarkStatus = 'APPROVED';
       manualOverrideRawScore = parsedNewScore;
-      manualOverrideWeightedScore = roundTwo((parsedNewScore / 5) * criterion.maxWeight);
+      manualOverrideWeightedScore = computeWeightedScore(parsedNewScore, criterion);
     }
 
     const reviewedAt = new Date().toISOString();
@@ -2315,49 +2494,80 @@ async function reviewCriterionRemark(req, res, next) {
       [refId]: savedReview,
     };
 
-    // Recalculate pillar subtotals & overallScore strictly from:
-    //   1. Explicit manual_override_weighted_score (reviewed items)
-    //   2. Server-verified AI evidence weighted_score (when backed by evidenceRun)
-    //   3. 0.00 otherwise — SAFEGUARD: never sum unverified legacy 5.0 dropdown claims!
+    // Recalculate pillar subtotals & overallScore with fixed per-question weights & N/A denominator reduction strictly from:
+    //   1. Explicit manual_override_raw_score (re-adds N/A rows back into module/overall applicable max!)
+    //   2. Server-verified AI evidence raw_score (when backed by evidenceRun and not N/A)
+    //   3. 0 otherwise — SAFEGUARD: never sum unverified legacy dropdown claims!
+    const evalNaSet = buildNotApplicableRefSet(evaluation);
     const nextModuleScores = { ...(evaluation.moduleScores || {}) };
     const effectiveByRef = new Map();
     let totalWeighted = 0;
+    let totalApplicableMax = 0;
 
     for (const pillar of rubric.pillars) {
       const pillarCriteria = rubric.criteria.filter((c) => c.module === pillar.id);
       let pillarWeighted = 0;
       let pillarRawSum = 0;
+      let pillarMaxWeight = 0;
+      let pillarApplicableMaxWeight = 0;
+      let pillarApplicableCount = 0;
       for (const c of pillarCriteria) {
         const rev = nextReviewsMap[c.refId];
+        const hasManualOv = Boolean(
+          rev &&
+            rev.manual_override_raw_score !== null &&
+            rev.manual_override_raw_score !== undefined &&
+            Number.isFinite(Number(rev.manual_override_raw_score))
+        );
+        const isNA = !hasManualOv && (evalNaSet.has(c.refId) || isCriterionNotApplicable(evidenceByRef.get(c.refId)));
+        pillarMaxWeight += Number(c.maxWeight ?? 0);
         let effRaw = 0;
         let effWeighted = 0;
-        if (rev && rev.manual_override_raw_score !== null && rev.manual_override_raw_score !== undefined && Number.isFinite(Number(rev.manual_override_raw_score))) {
-          effRaw = Number(rev.manual_override_raw_score);
-          effWeighted = roundTwo((effRaw / 5) * c.maxWeight);
-        } else {
-          const verifiedAi = resolveVerifiedAiCriterionScore(evidenceByRef.get(c.refId), overridesByRef[c.refId], c.maxWeight);
-          if (verifiedAi) {
-            effRaw = verifiedAi.raw_score;
-            effWeighted = verifiedAi.weighted_score;
+        if (!isNA) {
+          pillarApplicableMaxWeight += Number(c.maxWeight ?? 0);
+          pillarApplicableCount += 1;
+          if (hasManualOv) {
+            effRaw = Number(rev.manual_override_raw_score);
+            effWeighted = computeWeightedScore(effRaw, c);
+          } else {
+            const verifiedAi = resolveVerifiedAiCriterionScore(evidenceByRef.get(c.refId), overridesByRef[c.refId], c.maxWeight, getCriterionRawMax(c));
+            if (verifiedAi) {
+              effRaw = verifiedAi.raw_score;
+              effWeighted = verifiedAi.weighted_score;
+            }
           }
         }
-        effectiveByRef.set(c.refId, { raw_score: effRaw, weighted_score: effWeighted });
-        pillarRawSum += effRaw;
-        pillarWeighted += effWeighted;
+        effectiveByRef.set(c.refId, {
+          raw_score: effRaw,
+          weighted_score: effWeighted,
+          is_not_applicable: isNA,
+        });
+        if (!isNA) {
+          pillarRawSum += effRaw;
+          pillarWeighted += effWeighted;
+        }
       }
       const roundedPillarWeighted = roundTwo(pillarWeighted);
+      const roundedPillarMax = roundTwo(pillarMaxWeight);
+      const roundedPillarApplicableMax = roundTwo(pillarApplicableMaxWeight);
       totalWeighted += roundedPillarWeighted;
+      totalApplicableMax += roundedPillarApplicableMax;
       nextModuleScores[pillar.key] = {
         ...(nextModuleScores[pillar.key] || {}),
-        score: pillarCriteria.length > 0 ? Math.round((pillarRawSum / pillarCriteria.length) * 10) / 10 : 0,
-        maxScore: 5,
-        weight: pillar.weight,
+        score: pillarApplicableCount > 0 ? Math.round((pillarRawSum / pillarApplicableCount) * 10) / 10 : 0,
+        maxScore: pillarCriteria.length > 0 ? getCriterionRawMax(pillarCriteria[0]) : 5,
+        weight: roundedPillarApplicableMax,
+        moduleMaxWeight: roundedPillarMax,
+        applicableMaxWeight: roundedPillarApplicableMax,
         weightedScore: roundedPillarWeighted,
       };
     }
 
     const previousOverallScore = Number(evaluation.overallScore ?? 0);
-    const newOverallScore = roundTwo(Math.max(0, Math.min(100, totalWeighted)));
+    const newOverallScore =
+      totalApplicableMax > 0
+        ? roundTwo(Math.max(0, Math.min(100, (totalWeighted / totalApplicableMax) * 100)))
+        : 0;
     const thresholdConfig = getThresholdConfig(latestRun?.threshold_config_version || undefined);
     const { status: nextStatus, systemAction: nextSystemAction } = resolveQualificationStatus(newOverallScore, thresholdConfig);
     const originalOverallScore =
@@ -2384,9 +2594,19 @@ async function reviewCriterionRemark(req, res, next) {
         reviewed_by_name: reviewerName,
         reviewed_at: reviewedAt,
         ...(shouldUpdateDisplayedScore && eff
-          ? { score: eff.raw_score, weightedScore: eff.weighted_score }
+          ? {
+              score: eff.raw_score,
+              weightedScore: eff.weighted_score,
+              is_not_applicable: eff.is_not_applicable,
+              compliance_status: eff.is_not_applicable ? 'NOT_APPLICABLE' : 'APPLICABLE',
+            }
           : action === 'REJECT' && !hasNewScore && eff
-          ? { score: eff.raw_score, weightedScore: eff.weighted_score }
+          ? {
+              score: eff.raw_score,
+              weightedScore: eff.weighted_score,
+              is_not_applicable: eff.is_not_applicable,
+              compliance_status: eff.is_not_applicable ? 'NOT_APPLICABLE' : 'APPLICABLE',
+            }
           : {}),
       };
       return updatedBreakdownItem;

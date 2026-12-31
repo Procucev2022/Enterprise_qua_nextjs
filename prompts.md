@@ -12161,3 +12161,29 @@ fix(buyer-ui): per-row eval request state, move View 360 to Profile, center Acti
 ```text
 fix(buyer-ui): ... PR #768 ... All checks have passed ... solve the conversations
 ```
+
+## 2026-12-31T11:51:01+05:30
+```text
+run locally when live DB i check this
+```
+
+## 2026-12-31T12:04:49+05:30
+```text
+Wire the missing **"Not Applicable (N/A)"** option into ALL 24 `Compliance Option` dropdowns (M1–M6, Q1–Q4) and UPDATE the N/A scoring formula to **intra-section redistribution** (fixed module totals: M1=25, M2=15, M3=20, M4=20, M5=10, M6=10, total=100; dividing the module total by `applicableCount` — e.g., `/4` normally, `/3` when 1 row is N/A, `/2` when 2 are N/A, `/1` when 3 are N/A).
+
+(Full prompt text logged in conversation history; summary: intra-section redistribution math, NA option on all 24 dropdowns with mandatory remarks & submit validation, zero SQL migration persistence, reports/summaries + Admin/CM override re-entry, port 4000 cleanup, targeted coverage & sequential verification.)
+```
+
+## 2026-12-31T12:30:49+05:30
+```text
+Change the `Not Applicable (N/A)` scoring logic from **intra-section redistribution** (which currently bumps `6.25` -> `8.33` while keeping `25`) to **fixed per-question weight with denominator reduction**: each criterion keeps its exact `q.maxWeight` dynamically from the rubric registry, and marking a criterion `N/A` subtracts its `q.maxWeight` from both the module denominator and the overall denominator.
+
+(Full prompt text logged in conversation history; summary: revert redistribution -> fixed q.maxWeight + denominator reduction across backend/frontend, remove effectiveMaxPerQ, update reports/summaries & tests, run sequential verification, pause before commit/push/deploy.)
+```
+
+## 2026-12-31T12:52:17+05:30
+```text
+fix(vendor-eval): exclude deleted files, report remarks, override sync, and clean resubmissions- #769
+#769
+pushed and merge all this files in that pr and ready to merge the pr
+```

@@ -16,6 +16,11 @@ const {
   DEFAULT_THRESHOLD_CONFIG_VERSION,
   getRubric,
   getThresholdConfig,
+  getCriterionRawMax,
+  computeWeightedScore,
+  isNotApplicableValue,
+  isCriterionNotApplicable,
+  computeRubricMeta,
   resolveQualificationStatus,
   buildPromptRubricCriteria,
   parseAdvancePaymentRawScore,
@@ -83,6 +88,7 @@ const ZERO_SCORE_MATCH_STATUSES = new Set([
   'UNVERIFIED_QUOTE',
   'NEEDS_REFERENCE_VALUE',
   'NEEDS_MANUAL_REVIEW',
+  'NOT_APPLICABLE',
 ]);
 
 const ALLOWED_DOC_TYPES = new Set([
@@ -686,35 +692,45 @@ function scoreEvaluationRun({
       extracted_value: null,
     };
 
+    const rawMax = getCriterionRawMax(criterion);
     const override = overridesByRefId[criterion.refId] || null;
     const hasOverride = override !== null && typeof override.overridden_score === 'number';
-    const hasValidAiScore = typeof ev.raw_score === 'number' && !ZERO_SCORE_MATCH_STATUSES.has(ev.match_status);
+    const rawSelfCandidate =
+      selfScores && selfScores[criterion.refId] !== undefined && selfScores[criterion.refId] !== null && selfScores[criterion.refId] !== ''
+        ? selfScores[criterion.refId]
+        : null;
+    const selfIsNA = isNotApplicableValue(rawSelfCandidate);
+    const isNA = !hasOverride && (selfIsNA || isCriterionNotApplicable(ev));
+    const hasValidAiScore = !isNA && typeof ev.raw_score === 'number' && !ZERO_SCORE_MATCH_STATUSES.has(ev.match_status);
 
     const rawSelfInput =
-      selfScores && selfScores[criterion.refId] !== undefined && selfScores[criterion.refId] !== null && selfScores[criterion.refId] !== ''
-        ? Number(selfScores[criterion.refId])
+      rawSelfCandidate !== null && !selfIsNA
+        ? Number(rawSelfCandidate)
         : (typeof ev.self_claimed_score === 'number' ? ev.self_claimed_score : null);
-    const selfClaimed = rawSelfInput !== null && Number.isFinite(rawSelfInput) ? rawSelfInput : null;
+    const selfClaimed = !isNA && rawSelfInput !== null && Number.isFinite(rawSelfInput) ? rawSelfInput : null;
 
-    const evidenceRawScore =
-      typeof ev.evidence_raw_score === 'number'
-        ? ev.evidence_raw_score
-        : (hasValidAiScore ? ev.raw_score : null);
+    const evidenceRawScore = isNA
+      ? null
+      : typeof ev.evidence_raw_score === 'number'
+      ? ev.evidence_raw_score
+      : (hasValidAiScore ? ev.raw_score : null);
 
     let effectiveRawScore = 0;
     let cappedBySelection = false;
     let cappedNote = null;
     let nextReasoning = typeof ev.reasoning === 'string' ? ev.reasoning : '';
 
-    if (hasOverride) {
+    if (isNA) {
+      effectiveRawScore = 0;
+    } else if (hasOverride) {
       effectiveRawScore = override.overridden_score;
     } else if (hasValidAiScore) {
       const uncappedRaw = evidenceRawScore !== null ? evidenceRawScore : ev.raw_score;
       if (selfClaimed !== null && uncappedRaw > selfClaimed) {
         effectiveRawScore = Math.max(0, Math.min(uncappedRaw, selfClaimed));
         cappedBySelection = true;
-        const cappedWeighted = round2((effectiveRawScore / 5.0) * criterion.maxWeight);
-        const evidenceWeighted = round2((uncappedRaw / 5.0) * criterion.maxWeight);
+        const cappedWeighted = computeWeightedScore(effectiveRawScore, criterion.maxWeight, rawMax);
+        const evidenceWeighted = computeWeightedScore(uncappedRaw, criterion.maxWeight, rawMax);
         cappedNote = formatSelectionCapNote(cappedWeighted, evidenceWeighted, criterion.maxWeight);
         nextReasoning = appendSelectionCapNote(nextReasoning, cappedNote);
       } else {
@@ -722,37 +738,42 @@ function scoreEvaluationRun({
       }
     }
 
-    const weightedScore = round2((effectiveRawScore / 5.0) * criterion.maxWeight);
+    const weightedScore = isNA ? 0 : computeWeightedScore(effectiveRawScore, criterion.maxWeight, rawMax);
     verifiedOverall += weightedScore;
 
-    const countsAsMatched = hasOverride || hasValidAiScore || ev.match_status === 'NEGATION_OR_LOW_TIER' || ev.match_status === 'CONFLICTING_DOCS';
+    const countsAsMatched = !isNA && (hasOverride || hasValidAiScore || ev.match_status === 'NEGATION_OR_LOW_TIER' || ev.match_status === 'CONFLICTING_DOCS');
     if (countsAsMatched) {
       verifiedMatchedCount += 1;
       foundWeightedSum += weightedScore;
       foundMaxWeightSum += criterion.maxWeight;
     }
 
-    if (ev.match_status === 'CONFLICTING_DOCS') conflictCount += 1;
-    if (ev.match_status === 'EXPIRED_CERT') hasExpiredCert = true;
-    if (ev.match_status === 'UNVERIFIED_QUOTE') hasUnverifiedQuote = true;
-    if (ev.match_status === 'NEEDS_MANUAL_REVIEW') hasNeedsManualReview = true;
-    if (
-      ev.match_status === 'IRRELEVANT_DOCUMENT' ||
-      ev.match_status === 'WRONG_DOCUMENT_TYPE' ||
-      ev.match_status === 'IDENTITY_MISMATCH' ||
-      ev.match_status === 'IDENTITY_UNVERIFIED' ||
-      ev.match_status === 'EMPTY_FILE' ||
-      ev.match_status === 'INVALID_PDF' ||
-      ev.match_status === 'INVALID_IMAGE' ||
-      ev.match_status === 'IMAGE_TOO_LARGE' ||
-      ev.match_status === 'OCR_REQUIRED' ||
-      ev.match_status === 'PARSE_ERROR'
-    ) {
-      hasIrrelevantDoc = true;
+    if (!isNA) {
+      if (ev.match_status === 'CONFLICTING_DOCS') conflictCount += 1;
+      if (ev.match_status === 'EXPIRED_CERT') hasExpiredCert = true;
+      if (ev.match_status === 'UNVERIFIED_QUOTE') hasUnverifiedQuote = true;
+      if (ev.match_status === 'NEEDS_MANUAL_REVIEW') hasNeedsManualReview = true;
+      if (
+        ev.match_status === 'IRRELEVANT_DOCUMENT' ||
+        ev.match_status === 'WRONG_DOCUMENT_TYPE' ||
+        ev.match_status === 'IDENTITY_MISMATCH' ||
+        ev.match_status === 'IDENTITY_UNVERIFIED' ||
+        ev.match_status === 'EMPTY_FILE' ||
+        ev.match_status === 'INVALID_PDF' ||
+        ev.match_status === 'INVALID_IMAGE' ||
+        ev.match_status === 'IMAGE_TOO_LARGE' ||
+        ev.match_status === 'OCR_REQUIRED' ||
+        ev.match_status === 'PARSE_ERROR'
+      ) {
+        hasIrrelevantDoc = true;
+      }
     }
 
-    const aiComparableScore = evidenceRawScore !== null ? evidenceRawScore : (typeof ev.raw_score === 'number' ? ev.raw_score : null);
+    const aiComparableScore = !isNA
+      ? (evidenceRawScore !== null ? evidenceRawScore : (typeof ev.raw_score === 'number' ? ev.raw_score : null))
+      : null;
     const isContradiction =
+      !isNA &&
       selfClaimed !== null &&
       ((aiComparableScore !== null && selfClaimed !== aiComparableScore) ||
         (selfClaimed > 0 && aiComparableScore === null && ZERO_SCORE_MATCH_STATUSES.has(ev.match_status)));
@@ -764,10 +785,15 @@ function scoreEvaluationRun({
       module: criterion.module,
       parameter: criterion.parameter,
       max_weight: criterion.maxWeight,
-      evidence_raw_score: evidenceRawScore,
+      raw_max: rawMax,
+      is_not_applicable: isNA,
+      compliance_status: isNA ? 'NOT_APPLICABLE' : 'APPLICABLE',
+      match_status: isNA ? 'NOT_APPLICABLE' : ev.match_status,
+      raw_score: isNA ? null : ev.raw_score,
+      evidence_raw_score: isNA ? null : evidenceRawScore,
       weighted_score: weightedScore,
       effective_score: effectiveRawScore,
-      capped_by_selection: cappedBySelection,
+      capped_by_selection: isNA ? false : cappedBySelection,
       capped_note: cappedNote,
       reasoning: nextReasoning,
       self_claimed_score: selfClaimed,
@@ -783,13 +809,23 @@ function scoreEvaluationRun({
     };
   });
 
-  const totalCriteria = rubric.criteria.length;
-  const verified_overall_score = round2(verifiedOverall);
+  const rubricMeta = computeRubricMeta(rubric, scoredCriteria);
+  if (!rubricMeta.weights_sum_valid) {
+    logger.warn('Evaluation rubric criterion weights do not sum to 100; normalizing percentages to 0-100%', {
+      rubricVersion: rubricMeta.rubric_version,
+      overallMaxWeight: rubricMeta.overall_max_weight,
+    }, 'EVAL_PIPELINE');
+  }
+  const verified_earned_points = round2(verifiedOverall);
+  const verified_overall_score =
+    rubricMeta.applicable_max_weight > 0
+      ? round2((verified_earned_points / rubricMeta.applicable_max_weight) * 100)
+      : 0;
   const indicator_score_found_only = foundMaxWeightSum > 0
     ? round2((foundWeightedSum / foundMaxWeightSum) * 100)
     : null;
-  const evidence_coverage_pct = totalCriteria > 0
-    ? round2((verifiedMatchedCount / totalCriteria) * 100)
+  const evidence_coverage_pct = rubricMeta.applicable_count > 0
+    ? round2((verifiedMatchedCount / rubricMeta.applicable_count) * 100)
     : 0;
 
   const { status, systemAction } = resolveQualificationStatus(verified_overall_score, thresholdConfig);
@@ -808,6 +844,12 @@ function scoreEvaluationRun({
 
   return {
     verified_overall_score,
+    verified_earned_points,
+    overall_max_weight: rubricMeta.overall_max_weight,
+    applicable_max_weight: rubricMeta.applicable_max_weight,
+    applicable_count: rubricMeta.applicable_count,
+    total_count: rubricMeta.total_count,
+    rubric_meta: rubricMeta,
     indicator_score_found_only,
     evidence_coverage_pct,
     status,

@@ -85,14 +85,14 @@ function evaluateQuotes(quotes = []) {
  * @returns {object} - Weighted evaluation breakdown & overall score
  */
 function calculate360Evaluation(moduleScores = {}) {
-  const weights = {
-    commercial: 0.25, // 25%
-    technical: 0.15,  // 15%
-    quality: 0.20,    // 20%
-    delivery: 0.20,   // 20%
-    financial: 0.10,  // 10%
-    governance: 0.10, // 10%
-  };
+  const { getRubric, computeRubricMeta } = require('../config/evaluationRubricRegistry');
+  const meta = computeRubricMeta(getRubric());
+  const modWeights = {};
+  for (const mod of meta.modules) {
+    modWeights[mod.key] = mod.weight;
+  }
+  const overallMax = meta.overall_max_weight > 0 ? meta.overall_max_weight : 100;
+  const fallbackWeight = (key) => Number(modWeights[key] ?? 0);
 
   const commercial = Number(moduleScores.commercial?.score ?? 90);
   const technical = Number(moduleScores.technical?.score ?? 88);
@@ -102,12 +102,12 @@ function calculate360Evaluation(moduleScores = {}) {
   const governance = Number(moduleScores.governance?.score ?? 90);
 
   const breakdown = {
-    commercial: { score: commercial, maxScore: 100, weight: 25, weightedScore: commercial * weights.commercial },
-    technical: { score: technical, maxScore: 100, weight: 15, weightedScore: technical * weights.technical },
-    quality: { score: quality, maxScore: 100, weight: 20, weightedScore: quality * weights.quality },
-    delivery: { score: delivery, maxScore: 100, weight: 20, weightedScore: delivery * weights.delivery },
-    financial: { score: financial, maxScore: 100, weight: 10, weightedScore: financial * weights.financial },
-    governance: { score: governance, maxScore: 100, weight: 10, weightedScore: governance * weights.governance },
+    commercial: { score: commercial, maxScore: 100, weight: fallbackWeight('commercial'), weightedScore: commercial * (fallbackWeight('commercial') / overallMax) },
+    technical: { score: technical, maxScore: 100, weight: fallbackWeight('technical'), weightedScore: technical * (fallbackWeight('technical') / overallMax) },
+    quality: { score: quality, maxScore: 100, weight: fallbackWeight('quality'), weightedScore: quality * (fallbackWeight('quality') / overallMax) },
+    delivery: { score: delivery, maxScore: 100, weight: fallbackWeight('delivery'), weightedScore: delivery * (fallbackWeight('delivery') / overallMax) },
+    financial: { score: financial, maxScore: 100, weight: fallbackWeight('financial'), weightedScore: financial * (fallbackWeight('financial') / overallMax) },
+    governance: { score: governance, maxScore: 100, weight: fallbackWeight('governance'), weightedScore: governance * (fallbackWeight('governance') / overallMax) },
   };
 
   const overallScore = parseFloat(

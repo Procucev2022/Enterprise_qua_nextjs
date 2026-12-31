@@ -8,12 +8,23 @@ import { UI_STRINGS } from '@/lib/uiStrings';
 import {
   ALLOWED_EVALUATION_EXTENSIONS,
   EVALUATION_UI_LABELS,
+  NOT_APPLICABLE_OPTION_LABEL,
+  NOT_APPLICABLE_OPTION_VALUE,
+  NOT_APPLICABLE_REMARK_PLACEHOLDER,
+  NOT_APPLICABLE_TOOLTIP,
   computeCappedCriterionScore,
+  computeModuleScoreSummary,
+  computeOverallScoreSummary,
+  computeWeightedPoints,
   formatComplianceOptionLabel,
+  formatCompactPoints,
+  formatPointsValue,
   formatRejectionReasonTooltip,
   formatVerifiedMatchBadge,
+  getCriterionRawMax,
   getCriterionRequiredDetails,
   getEvidenceStatusLabel,
+  isNotApplicableSelection,
   readManualReviewAttempts,
   resolveLegacyAdvanceOptionScore,
   validateEvaluationFilesPreFlight,
@@ -72,6 +83,7 @@ interface QuestionFormState {
   score: number;
   weightedScore: number;
   maxWeight: number;
+  isNotApplicable?: boolean;
   remarks: string;
   options: { label: string; value: number }[];
 }
@@ -98,6 +110,7 @@ const ZERO_SCORE_STATUSES = [
   'UNVERIFIED_QUOTE',
   'NEEDS_REFERENCE_VALUE',
   'NEEDS_MANUAL_REVIEW',
+  'NOT_APPLICABLE',
 ];
 const REJECTED_MATCH_STATUSES = [
   'IRRELEVANT_DOCUMENT',
@@ -403,12 +416,12 @@ function recomputeAnalysisRunAfterRemoval(
 }
 
 const MODULE_TABS = [
-  { id: 'M1', code: 'Module 1', name: 'Commercial Terms', weight: 25, activeColor: 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30' },
-  { id: 'M2', code: 'Module 2', name: 'Technical Capabilities', weight: 15, activeColor: 'bg-sky-600 text-white shadow-md shadow-sky-600/30' },
-  { id: 'M3', code: 'Module 3', name: 'Quality & Warranty', weight: 20, activeColor: 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30' },
-  { id: 'M4', code: 'Module 4', name: 'Operational Delivery', weight: 20, activeColor: 'bg-purple-600 text-white shadow-md shadow-purple-600/30' },
-  { id: 'M5', code: 'Module 5', name: 'Financial Stability', weight: 10, activeColor: 'bg-amber-600 text-white shadow-md shadow-amber-600/30' },
-  { id: 'M6', code: 'Module 6', name: 'Governance & ESG', weight: 10, activeColor: 'bg-rose-600 text-white shadow-md shadow-rose-600/30' },
+  { id: 'M1', code: 'Module 1', name: 'Commercial Terms', moduleKey: 'commercial', activeColor: 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30' },
+  { id: 'M2', code: 'Module 2', name: 'Technical Capabilities', moduleKey: 'technical', activeColor: 'bg-sky-600 text-white shadow-md shadow-sky-600/30' },
+  { id: 'M3', code: 'Module 3', name: 'Quality & Warranty', moduleKey: 'quality', activeColor: 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30' },
+  { id: 'M4', code: 'Module 4', name: 'Operational Delivery', moduleKey: 'delivery', activeColor: 'bg-purple-600 text-white shadow-md shadow-purple-600/30' },
+  { id: 'M5', code: 'Module 5', name: 'Financial Stability', moduleKey: 'financial', activeColor: 'bg-amber-600 text-white shadow-md shadow-amber-600/30' },
+  { id: 'M6', code: 'Module 6', name: 'Governance & ESG', moduleKey: 'governance', activeColor: 'bg-rose-600 text-white shadow-md shadow-rose-600/30' },
 ] as const;
 
 export default function VendorQualificationForm({ onBack, onSuccess }: VendorQualificationFormProps) {
@@ -494,9 +507,44 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       });
       const excludedRefSet = new Set(latest.excluded_ref_ids || []);
       const retainedRefSet = Array.isArray(latest.retained_ref_ids) ? new Set(latest.retained_ref_ids) : null;
+      const naRefSet = new Set(latest.not_applicable_ref_ids || []);
+      if (Array.isArray(latest.questionBreakdown)) {
+        for (const qb of latest.questionBreakdown) {
+          if (qb?.refId && (qb.is_not_applicable === true || qb.compliance_status === 'NOT_APPLICABLE')) {
+            naRefSet.add(qb.refId);
+          }
+        }
+      }
       if (latest.evidenceRun) {
         const rawHydratedCriteria = latest.evidenceRun.criteria_results || latest.evidenceRun.evidence || [];
         const hydratedCriteria = rawHydratedCriteria.map((c) => {
+          const rev = latest.criterionReviews?.[c.ref_id];
+          const hasManualOv = Boolean(
+            rev &&
+              rev.manual_override_raw_score !== null &&
+              rev.manual_override_raw_score !== undefined &&
+              Number.isFinite(Number(rev.manual_override_raw_score))
+          );
+          if (!hasManualOv && (naRefSet.has(c.ref_id) || c.is_not_applicable === true || c.match_status === 'NOT_APPLICABLE')) {
+            return {
+              ...c,
+              is_not_applicable: true,
+              compliance_status: 'NOT_APPLICABLE',
+              effective_max_weight: 0,
+              raw_score: null,
+              effective_score: 0,
+              weighted_score: 0,
+              match_status: 'NOT_APPLICABLE' as const,
+              document_id: null,
+              filename: null,
+              evidence_quote: null,
+              quote_verified: false,
+              storage_available: false,
+              reasoning: '',
+              is_contradiction: false,
+              override: null,
+            };
+          }
           const isExcluded = excludedRefSet.has(c.ref_id) || (retainedRefSet !== null && !retainedRefSet.has(c.ref_id));
           if (!isExcluded) return c;
           return {
@@ -519,6 +567,16 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           ...latest.evidenceRun,
           criteria_results: hydratedCriteria,
         };
+        if (options?.replace) {
+          rowRunIdRef.current = {};
+        }
+        if (normalizedHydratedRun.run_id) {
+          for (const c of hydratedCriteria) {
+            if (c?.ref_id && (c.filename || c.document_id) && !rowRunIdRef.current[c.ref_id]) {
+              rowRunIdRef.current[c.ref_id] = normalizedHydratedRun.run_id;
+            }
+          }
+        }
         setAnalysisRun((prev) => (options?.replace ? normalizedHydratedRun : prev || normalizedHydratedRun));
       } else if (options?.replace) {
         setAnalysisRun(null);
@@ -573,28 +631,50 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
             const ev = criteriaByRef.get(refId);
             if (!saved && !ev) continue;
             const isExcluded = excludedRefSet.has(refId) || (retainedRefSet !== null && !retainedRefSet.has(refId));
+            const rev = latest.criterionReviews?.[refId];
+            const hasManualOv = Boolean(
+              rev &&
+                rev.manual_override_raw_score !== null &&
+                rev.manual_override_raw_score !== undefined &&
+                Number.isFinite(Number(rev.manual_override_raw_score))
+            );
+            const isNA =
+              !hasManualOv &&
+              Boolean(
+                naRefSet.has(refId) ||
+                  saved?.is_not_applicable === true ||
+                  saved?.compliance_status === 'NOT_APPLICABLE' ||
+                  ev?.is_not_applicable === true ||
+                  ev?.match_status === 'NOT_APPLICABLE'
+              );
             // Never fall back to stale evidenceRun filename when the submitted breakdown recorded an empty attachmentName
-            const candidateName = isExcluded
+            const candidateName = isExcluded || isNA
               ? ''
               : saved !== undefined
               ? saved.attachmentName || ''
               : docsByCriteria.get(current.criteria) || ev?.filename || '';
             const activeAttachmentName =
               candidateName && activeRunFilenames.has(candidateName) ? candidateName : '';
+            const dynamicMaxWeight =
+              ev && typeof ev.max_weight === 'number' && ev.max_weight > 0 ? ev.max_weight : current.maxWeight;
+            const dynamicRawMax = getCriterionRawMax(ev?.raw_max ?? current.options);
             const resolvedScore = resolveLegacyAdvanceOptionScore(
               refId,
               saved && typeof saved.score === 'number' ? saved.score : undefined,
               ev?.selected_option
             );
-            const nextScore = typeof resolvedScore === 'number' ? resolvedScore : current.score;
-            const nextWeighted =
-              typeof resolvedScore === 'number' && resolvedScore !== saved?.score
-                ? Math.round((nextScore / 5.0) * current.maxWeight * 100) / 100
-                : saved && typeof saved.weightedScore === 'number'
-                ? saved.weightedScore
-                : current.weightedScore;
+            const nextScore = isNA ? 0 : typeof resolvedScore === 'number' ? resolvedScore : current.score;
+            const nextWeighted = isNA
+              ? 0
+              : dynamicMaxWeight !== current.maxWeight || (typeof resolvedScore === 'number' && resolvedScore !== saved?.score)
+              ? computeWeightedPoints(nextScore, dynamicMaxWeight, dynamicRawMax)
+              : saved && typeof saved.weightedScore === 'number'
+              ? saved.weightedScore
+              : computeWeightedPoints(nextScore, dynamicMaxWeight, dynamicRawMax);
             next[refId] = {
               ...current,
+              maxWeight: dynamicMaxWeight,
+              isNotApplicable: isNA,
               score: nextScore,
               weightedScore: nextWeighted,
               attachmentName: activeAttachmentName,
@@ -1052,21 +1132,63 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     }
   });
 
-  const updateQuestionScore = (refId: string, value: number) => {
+  const [naRemarkFocus, setNaRemarkFocus] = useState<{ refId: string; key: number } | null>(null);
+  const [naValidationMissingRefs, setNaValidationMissingRefs] = useState<string[]>([]);
+
+  const updateQuestionScore = (refId: string, rawValue: string | number) => {
+    if (isNotApplicableSelection(rawValue)) {
+      const removedFileName = qState[refId]?.attachmentName || '';
+      rowScanSeqRef.current[refId] = (rowScanSeqRef.current[refId] || 0) + 1;
+      delete rowRunIdRef.current[refId];
+      setRowScanState((prev) => {
+        if (!prev[refId]) return prev;
+        const next = { ...prev };
+        delete next[refId];
+        return next;
+      });
+      setLowMatchRefs((prev) => {
+        if (!(refId in prev)) return prev;
+        const next = { ...prev };
+        delete next[refId];
+        return next;
+      });
+      if (removedFileName) {
+        setUploadedFiles((prev) => {
+          const stillUsed = Object.values(qState).some(
+            (q) => q.refId !== refId && q.attachmentName === removedFileName
+          );
+          if (stillUsed) return prev;
+          return prev.filter((f) => f.name !== removedFileName);
+        });
+      }
+      setQState((prev) => {
+        const q = prev[refId];
+        return {
+          ...prev,
+          [refId]: { ...q, isNotApplicable: true, score: 0, weightedScore: 0, attachmentName: '' },
+        };
+      });
+      return;
+    }
+    const value = Number(rawValue);
+    setNaValidationMissingRefs((prev) => (prev.includes(refId) ? prev.filter((r) => r !== refId) : prev));
     setQState((prev) => {
       const q = prev[refId];
-      const newWeighted = Math.round((value / 5.0) * q.maxWeight * 100) / 100;
+      const newWeighted = computeWeightedPoints(value, q.maxWeight, getCriterionRawMax(q.options));
       return {
         ...prev,
-        [refId]: { ...q, score: value, weightedScore: newWeighted }
+        [refId]: { ...q, isNotApplicable: false, score: value, weightedScore: newWeighted },
       };
     });
   };
 
   const updateQuestionRemarks = (refId: string, text: string) => {
+    if (text.trim()) {
+      setNaValidationMissingRefs((prev) => (prev.includes(refId) ? prev.filter((r) => r !== refId) : prev));
+    }
     setQState((prev) => ({
       ...prev,
-      [refId]: { ...prev[refId], remarks: text }
+      [refId]: { ...prev[refId], remarks: text },
     }));
   };
 
@@ -1427,21 +1549,71 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
 
   const getPillarTotal = (pillarId: string) => {
     const qList = Object.values(qState).filter(q => q.pillarId === pillarId);
-    if (qList.length === 0) return { avg: 0, weighted: 0 };
-    const scoreSum = qList.reduce((acc, q) => acc + q.score, 0);
-    const weightedSum = qList.reduce((acc, q) => acc + q.weightedScore, 0);
+    if (qList.length === 0) return { avg: 0, weighted: 0, maxWeight: 0, rawMax: getCriterionRawMax() };
+    const summary = computeModuleScoreSummary(
+      qList.map((q) => {
+        const rev = criterionReviews[q.refId];
+        const hasManualOv = Boolean(
+          rev &&
+            rev.manual_override_raw_score !== null &&
+            rev.manual_override_raw_score !== undefined &&
+            Number.isFinite(Number(rev.manual_override_raw_score))
+        );
+        const isNA = Boolean(q.isNotApplicable && !hasManualOv);
+        return {
+          maxWeight: q.maxWeight,
+          earnedWeighted: 0,
+          selectedWeighted: isNA ? 0 : q.weightedScore,
+          isNotApplicable: isNA,
+        };
+      })
+    );
+    const applicableQs = qList.filter((q) => {
+      const rev = criterionReviews[q.refId];
+      const hasManualOv = Boolean(
+        rev &&
+          rev.manual_override_raw_score !== null &&
+          rev.manual_override_raw_score !== undefined &&
+          Number.isFinite(Number(rev.manual_override_raw_score))
+      );
+      return !(q.isNotApplicable && !hasManualOv);
+    });
+    const scoreSum = applicableQs.reduce((acc, q) => acc + q.score, 0);
+    const rawMax = getCriterionRawMax(qList[0].options);
     return {
-      avg: Math.round((scoreSum / qList.length) * 10) / 10,
-      weighted: Math.round(weightedSum * 10) / 10
+      avg: applicableQs.length > 0 ? Math.round((scoreSum / applicableQs.length) * 10) / 10 : 0,
+      weighted: summary.selected,
+      maxWeight: summary.applicableMax,
+      rawMax,
     };
   };
 
   const activeTotal = getPillarTotal(activeTab);
 
-  // Overall self-claim total (dropdowns only — NEVER awarded as official verified score)
-  const totalScorePercent = Math.round(
-    Object.values(qState).reduce((acc, q) => acc + q.weightedScore, 0)
+  // Overall self-claim percentage normalized across all non-NA modules (NEVER awarded as official verified score)
+  const overallSelectionSummary = React.useMemo(
+    () =>
+      computeOverallScoreSummary(
+        Object.values(qState).map((q) => {
+          const rev = criterionReviews[q.refId];
+          const hasManualOv = Boolean(
+            rev &&
+              rev.manual_override_raw_score !== null &&
+              rev.manual_override_raw_score !== undefined &&
+              Number.isFinite(Number(rev.manual_override_raw_score))
+          );
+          const isNA = Boolean(q.isNotApplicable && !hasManualOv);
+          return {
+            maxWeight: q.maxWeight,
+            earnedWeighted: 0,
+            selectedWeighted: isNA ? 0 : q.weightedScore,
+            isNotApplicable: isNA,
+          };
+        })
+      ),
+    [qState, criterionReviews]
   );
+  const totalScorePercent = overallSelectionSummary.selectedPct !== null ? Math.round(overallSelectionSummary.selectedPct) : 0;
 
   // Verified score helpers sourced strictly from the server-verified analysis run,
   // dynamically capped at the vendor's selected Compliance Option, and zeroed if no document is linked.
@@ -1455,27 +1627,64 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         r.manual_override_raw_score !== undefined &&
         Number.isFinite(Number(r.manual_override_raw_score))
     );
+    const hasNAInQState = Object.values(qState).some((q) => Boolean(q.isNotApplicable));
     const hasReviewOverrides = reviewEntriesWithOverride.length > 0;
-    if (!analysisRun && !hasReviewOverrides) return null;
+    if (!analysisRun && !hasReviewOverrides && !hasNAInQState) return null;
 
     const baseItems: CriterionEvidenceResult[] = analysisRun
       ? analysisRun.criteria_results || analysisRun.evidence || []
       : [];
     const seenRefs = new Set(baseItems.map((i) => i.ref_id));
     const mergedSourceItems: CriterionEvidenceResult[] = [...baseItems];
+    if (hasNAInQState) {
+      for (const q of Object.values(qState)) {
+        if (!q.isNotApplicable || seenRefs.has(q.refId)) continue;
+        seenRefs.add(q.refId);
+        mergedSourceItems.push({
+          ref_id: q.refId,
+          module: q.pillarId,
+          parameter: q.criteria,
+          max_weight: q.maxWeight,
+          effective_max_weight: 0,
+          is_not_applicable: true,
+          compliance_status: 'NOT_APPLICABLE',
+          raw_score: null,
+          effective_score: 0,
+          weighted_score: 0,
+          selected_option: null,
+          extracted_value: null,
+          match_status: 'NOT_APPLICABLE',
+          confidence: 'LOW',
+          doc_authority: null,
+          document_id: null,
+          filename: null,
+          unit_type: null,
+          unit_ref: null,
+          evidence_quote: null,
+          quote_verified: false,
+          expiry_date: null,
+          conflict_notes: null,
+          reasoning: q.remarks || 'Not applicable',
+          self_claimed_score: null,
+          is_contradiction: false,
+          override: null,
+        });
+      }
+    }
     if (hasReviewOverrides) {
       for (const rev of reviewEntriesWithOverride) {
         if (seenRefs.has(rev.ref_id)) continue;
         const q = qState[rev.ref_id];
         const rawVal = Number(rev.manual_override_raw_score);
         const maxW = q?.maxWeight ?? 0;
+        const rawMax = getCriterionRawMax(q?.options);
         const weightedVal =
           rev.manual_override_weighted_score !== null &&
           rev.manual_override_weighted_score !== undefined &&
           Number.isFinite(Number(rev.manual_override_weighted_score))
             ? Number(rev.manual_override_weighted_score)
             : maxW > 0
-            ? Math.round((rawVal / 5) * maxW * 100) / 100
+            ? computeWeightedPoints(rawVal, maxW, rawMax)
             : 0;
         mergedSourceItems.push({
           ref_id: rev.ref_id,
@@ -1512,14 +1721,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     }
 
     if (mergedSourceItems.length === 0) return analysisRun;
-    let totalWeighted = 0;
-    let matchedMaxWeight = 0;
-    let matchedWeighted = 0;
     let contradictionCount = 0;
 
-    const updatedItems = mergedSourceItems.map((item) => {
+    // First pass: resolve effective NA flag and effective raw score per criterion
+    const preItems = mergedSourceItems.map((item) => {
       const q = qState[item.ref_id];
       const maxWeight = q?.maxWeight ?? item.max_weight ?? 0;
+      const itemRawMax = getCriterionRawMax(item.raw_max ?? q?.options);
       const rev = criterionReviews[item.ref_id];
       const hasReviewOverride = Boolean(
         rev &&
@@ -1536,33 +1744,55 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           }
         : item.override || null;
       const hasOverride = Boolean(effectiveOverride);
-      const hasLinkedEvidence = Boolean(hasOverride || q?.attachmentName || item.filename || item.document_id);
-      const verified = hasOverride || (hasLinkedEvidence && isCriterionResultVerified(item));
-      const selfClaimed = q ? q.score : item.self_claimed_score;
-      const evidenceRaw = item.evidence_raw_score ?? item.raw_score;
-      const overrideWeighted =
-        hasReviewOverride &&
-        rev.manual_override_weighted_score !== null &&
-        rev.manual_override_weighted_score !== undefined &&
-        Number.isFinite(Number(rev.manual_override_weighted_score))
-          ? Number(rev.manual_override_weighted_score)
-          : hasOverride && effectiveOverride && maxWeight > 0
-          ? Math.round((effectiveOverride.overridden_score / 5) * maxWeight * 100) / 100
-          : item.weighted_score;
-      const capped = verified
+      const isNA = !hasOverride && Boolean(q?.isNotApplicable ?? item.is_not_applicable ?? item.match_status === 'NOT_APPLICABLE');
+      const hasLinkedEvidence = !isNA && Boolean(hasOverride || q?.attachmentName || item.filename || item.document_id);
+      const verified = !isNA && (hasOverride || (hasLinkedEvidence && isCriterionResultVerified(item)));
+      const selfClaimed = !isNA && q ? q.score : item.self_claimed_score;
+      const evidenceRaw = isNA ? null : (item.evidence_raw_score ?? item.raw_score);
+      let effectiveRaw = 0;
+      let isCapped = false;
+      if (verified) {
+        if (hasOverride && effectiveOverride) {
+          effectiveRaw = Number(effectiveOverride.overridden_score);
+        } else if (typeof evidenceRaw === 'number') {
+          if (selfClaimed !== null && selfClaimed !== undefined && evidenceRaw > selfClaimed) {
+            effectiveRaw = Math.max(0, Math.min(evidenceRaw, selfClaimed));
+            isCapped = true;
+          } else {
+            effectiveRaw = evidenceRaw;
+          }
+        }
+      }
+      return { item, q, maxWeight, itemRawMax, effectiveOverride, hasOverride, isNA, hasLinkedEvidence, verified, selfClaimed, evidenceRaw, effectiveRaw, isCapped };
+    });
+
+    // Compute fixed-weight scores with N/A denominator reduction
+    const preByRef = new Map(preItems.map((p) => [p.item.ref_id, p]));
+    const allQValues = Object.values(qState);
+    let matchedMaxWeight = 0;
+    let matchedWeighted = 0;
+
+    const updatedItems = preItems.map((p) => {
+      const { item, q, maxWeight, itemRawMax, effectiveOverride, hasOverride, isNA, hasLinkedEvidence, verified, selfClaimed, evidenceRaw, effectiveRaw, isCapped } = p;
+      const capped = verified && !isNA
         ? computeCappedCriterionScore({
             evidenceRawScore: hasOverride && effectiveOverride ? effectiveOverride.overridden_score : evidenceRaw,
-            weightedScore: overrideWeighted,
+            weightedScore: computeWeightedPoints(effectiveRaw, maxWeight, itemRawMax),
             maxWeight,
+            rawMax: itemRawMax,
             selfClaimedScore: selfClaimed,
             hasOverride,
           })
         : null;
-      const nextWeighted = capped ? capped.effectiveWeightedScore : 0;
-      const effectiveMatchStatus =
-        !hasLinkedEvidence && item.match_status === 'VERIFIED_MATCH' ? ('NOT_FOUND' as const) : item.match_status;
+      const nextWeighted = isNA ? 0 : (capped ? capped.effectiveWeightedScore : 0);
+      const effectiveMatchStatus = isNA
+        ? ('NOT_APPLICABLE' as const)
+        : !hasLinkedEvidence && item.match_status === 'VERIFIED_MATCH'
+        ? ('NOT_FOUND' as const)
+        : item.match_status;
       const isContra = Boolean(
-        !hasOverride &&
+        !isNA &&
+          !hasOverride &&
           ((!verified &&
             item.is_contradiction &&
             (item.self_claimed_score === undefined ||
@@ -1574,34 +1804,58 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                 (selfClaimed > 0 && (!hasLinkedEvidence || (evidenceRaw === null && ZERO_SCORE_STATUSES.includes(effectiveMatchStatus)))))))
       );
       if (isContra) contradictionCount += 1;
-      if (verified) {
-        totalWeighted += nextWeighted;
+      if (verified && !isNA) {
         matchedWeighted += nextWeighted;
         matchedMaxWeight += maxWeight;
       }
       return {
         ...item,
-        override: effectiveOverride,
+        override: isNA ? null : effectiveOverride,
+        is_not_applicable: isNA,
+        compliance_status: isNA ? 'NOT_APPLICABLE' : 'APPLICABLE',
         match_status: effectiveMatchStatus,
         max_weight: maxWeight > 0 ? maxWeight : item.max_weight,
-        evidence_raw_score: hasOverride ? item.evidence_raw_score : (verified ? evidenceRaw : null),
-        effective_score: capped ? capped.effectiveRawScore : 0,
+        raw_max: itemRawMax,
+        raw_score: isNA ? null : item.raw_score,
+        evidence_raw_score: isNA ? null : (hasOverride ? item.evidence_raw_score : (verified ? evidenceRaw : null)),
+        effective_score: isNA ? 0 : (capped ? capped.effectiveRawScore : effectiveRaw),
         weighted_score: nextWeighted,
-        capped_by_selection: Boolean(capped?.isCapped),
-        capped_note: capped?.cappedNote ?? null,
-        self_claimed_score: selfClaimed ?? null,
+        capped_by_selection: Boolean(!isNA && (capped?.isCapped || isCapped)),
+        capped_note: isNA ? null : (capped?.cappedNote ?? null),
+        self_claimed_score: isNA ? null : (selfClaimed ?? null),
         is_contradiction: isContra,
       };
     });
 
-    const verifiedOverall = Math.round((totalWeighted + Number.EPSILON) * 100) / 100;
+    const updatedByRef = new Map(updatedItems.map((i) => [i.ref_id, i]));
+    const overallSummary = computeOverallScoreSummary(
+      allQValues.map((q) => {
+        const p = preByRef.get(q.refId);
+        const upd = updatedByRef.get(q.refId);
+        const isNA = p ? p.isNA : Boolean(q.isNotApplicable);
+        const verified = p ? p.verified : false;
+        return {
+          maxWeight: q.maxWeight,
+          earnedWeighted: verified && upd ? upd.weighted_score : 0,
+          selectedWeighted: isNA ? 0 : q.weightedScore,
+          isNotApplicable: isNA,
+          isVerified: verified,
+          isAttached: !isNA && Boolean(q.attachmentName),
+        };
+      })
+    );
+    const verifiedEarned = overallSummary.earned;
+    const totalDenom = overallSummary.totalMax;
+    const applicableDenom = overallSummary.applicableMax;
+    const applicableCount = overallSummary.applicableCount;
+    const verifiedOverall = overallSummary.pct ?? 0;
     const foundOnly =
       matchedMaxWeight > 0
         ? Math.round(((matchedWeighted / matchedMaxWeight) * 100 + Number.EPSILON) * 10) / 10
         : null;
 
     if (!analysisRun) {
-      const verifiedCount = updatedItems.filter((c) => isCriterionResultVerified(c)).length;
+      const verifiedCount = updatedItems.filter((c) => !c.is_not_applicable && isCriterionResultVerified(c)).length;
       return {
         run_id: `reviewed-${existingEvalId || 'eval'}`,
         rubric_version: 'v1.0',
@@ -1610,8 +1864,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         threshold_config_version: 'v1.0',
         identity_status: 'NOT_FOUND_IN_DOC',
         verified_overall_score: verifiedOverall,
+        verified_earned_points: verifiedEarned,
+        overall_max_weight: Math.round(totalDenom * 100) / 100,
+        applicable_max_weight: Math.round(applicableDenom * 100) / 100,
+        applicable_count: applicableCount,
+        total_count: allQValues.length,
         indicator_score_found_only: foundOnly,
-        evidence_coverage_pct: Math.round((verifiedCount / 24) * 10000) / 100,
+        evidence_coverage_pct: applicableCount > 0 ? Math.round((verifiedCount / applicableCount) * 10000) / 100 : 0,
         status:
           verifiedOverall >= 80
             ? 'PREFERRED ENTERPRISE SUPPLIER'
@@ -1632,6 +1891,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       criteria_results: updatedItems,
       evidence: updatedItems,
       verified_overall_score: verifiedOverall,
+      verified_earned_points: verifiedEarned,
+      overall_max_weight: Math.round(totalDenom * 100) / 100,
+      applicable_max_weight: Math.round(applicableDenom * 100) / 100,
+      applicable_count: applicableCount,
+      total_count: allQValues.length,
       indicator_score_found_only: foundOnly,
       contradiction_count: contradictionCount,
     };
@@ -1640,11 +1904,31 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const getCriterionEvidence = (refId: string) =>
     liveAnalysisRun?.criteria_results?.find((c) => c.ref_id === refId);
 
+  const getPillarScoreSummary = (pillarId: string) => {
+    const qList = Object.values(qState).filter((q) => q.pillarId === pillarId);
+    const evList = liveAnalysisRun?.criteria_results || [];
+    const evByRef = new Map(evList.map((c) => [c.ref_id, c]));
+    return computeModuleScoreSummary(
+      qList.map((q) => {
+        const ev = evByRef.get(q.refId);
+        const hasOverride = Boolean(ev?.override);
+        const isNA = !hasOverride && Boolean(q.isNotApplicable ?? ev?.is_not_applicable);
+        const verified = Boolean(ev && !isNA && isCriterionVerified(ev));
+        const rawMax = getCriterionRawMax(ev?.raw_max ?? q.options);
+        return {
+          maxWeight: q.maxWeight,
+          earnedWeighted: verified && ev ? ev.weighted_score : 0,
+          selectedWeighted: isNA ? 0 : q.weightedScore,
+          isNotApplicable: isNA,
+          isVerified: verified,
+          isAttached: !isNA && Boolean(q.attachmentName),
+        };
+      })
+    );
+  };
+
   const getVerifiedPillarWeighted = (pillarId: string) => {
-    const sum = (liveAnalysisRun?.criteria_results || [])
-      .filter((c) => c.module === pillarId && isCriterionVerified(c))
-      .reduce((acc, c) => acc + c.weighted_score, 0);
-    return Math.round(sum * 10) / 10;
+    return getPillarScoreSummary(pillarId).earned;
   };
 
   const verifiedScorePercent = liveAnalysisRun
@@ -1677,14 +1961,38 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Issue 3: Make all document attachments optional.
-    // Accept even 0 or a single attachment instead of requiring all 24 documents.
-    // Do not block submission because of missing documents or unanswered optional fields.
+    const allQuestions = Object.values(qState);
+    const naQuestions = allQuestions.filter((q) => Boolean(q.isNotApplicable));
+    const missingRemarkQuestions = naQuestions.filter((q) => !q.remarks.trim());
+    if (missingRemarkQuestions.length > 0) {
+      const firstMissing = missingRemarkQuestions[0];
+      setNaValidationMissingRefs(missingRemarkQuestions.map((q) => q.refId));
+      setViewAllModules(false);
+      setActiveTab(firstMissing.pillarId);
+      setNaRemarkFocus({ refId: firstMissing.refId, key: Date.now() });
+      showToast(
+        'Justification Required',
+        `Please add a justification remark for Not Applicable criteria: ${missingRemarkQuestions.map((q) => q.refId).join(', ')}.`,
+        'warning'
+      );
+      return;
+    }
+
+    if (allQuestions.length > 0 && naQuestions.length === allQuestions.length) {
+      showToast(
+        'Cannot Submit Evaluation',
+        'At least one evaluation criterion must be applicable before submitting.',
+        'warning'
+      );
+      return;
+    }
+
+    setNaValidationMissingRefs([]);
     setSubmitting(true);
 
-    const allQuestions = Object.values(qState);
-    const retainedRefIds = allQuestions.filter((q) => Boolean(q.attachmentName)).map((q) => q.refId);
-    const removedRefIds = allQuestions.filter((q) => !q.attachmentName).map((q) => q.refId);
+    const notApplicableRefIds = naQuestions.map((q) => q.refId);
+    const retainedRefIds = allQuestions.filter((q) => !q.isNotApplicable && Boolean(q.attachmentName)).map((q) => q.refId);
+    const removedRefIds = allQuestions.filter((q) => !q.isNotApplicable && !q.attachmentName).map((q) => q.refId);
     const hasRetainedAttachments = retainedRefIds.length > 0;
     const retainedRunIdsFromRows = Array.from(
       new Set(retainedRefIds.map((rid) => rowRunIdRef.current[rid]).filter(Boolean))
@@ -1704,10 +2012,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       pillarId: q.pillarId,
       pillarName: q.pillarName,
       criteria: q.criteria,
-      attachmentName: q.attachmentName || '',
+      attachmentName: q.isNotApplicable ? '' : q.attachmentName || '',
       attachmentVerified: false,
-      score: q.score,
-      weightedScore: q.weightedScore,
+      score: q.isNotApplicable ? 0 : q.score,
+      weightedScore: q.isNotApplicable ? 0 : q.weightedScore,
+      is_not_applicable: Boolean(q.isNotApplicable),
+      compliance_status: q.isNotApplicable ? 'NOT_APPLICABLE' : 'APPLICABLE',
       remarks: q.remarks || '',
       vendor_remarks: q.remarks || '',
     }));
@@ -1727,12 +2037,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       overallScore: totalScorePercent,
       systemAction: SELF_ASSESSMENT_SYSTEM_ACTION,
       moduleScores: {
-        commercial: { score: getPillarTotal('M1').avg, maxScore: 5, weight: 25, weightedScore: getPillarTotal('M1').weighted, remarks: qState['M1-Q1']?.remarks || '' },
-        technical: { score: getPillarTotal('M2').avg, maxScore: 5, weight: 15, weightedScore: getPillarTotal('M2').weighted, remarks: qState['M2-Q1']?.remarks || '' },
-        quality: { score: getPillarTotal('M3').avg, maxScore: 5, weight: 20, weightedScore: getPillarTotal('M3').weighted, remarks: qState['M3-Q1']?.remarks || '' },
-        delivery: { score: getPillarTotal('M4').avg, maxScore: 5, weight: 20, weightedScore: getPillarTotal('M4').weighted, remarks: qState['M4-Q1']?.remarks || '' },
-        financial: { score: getPillarTotal('M5').avg, maxScore: 5, weight: 10, weightedScore: getPillarTotal('M5').weighted, remarks: qState['M5-Q1']?.remarks || '' },
-        governance: { score: getPillarTotal('M6').avg, maxScore: 5, weight: 10, weightedScore: getPillarTotal('M6').weighted, remarks: qState['M6-Q1']?.remarks || '' },
+        commercial: { score: getPillarTotal('M1').avg, maxScore: getPillarTotal('M1').rawMax, weight: getPillarTotal('M1').maxWeight, weightedScore: getPillarTotal('M1').weighted, remarks: qState['M1-Q1']?.remarks || '' },
+        technical: { score: getPillarTotal('M2').avg, maxScore: getPillarTotal('M2').rawMax, weight: getPillarTotal('M2').maxWeight, weightedScore: getPillarTotal('M2').weighted, remarks: qState['M2-Q1']?.remarks || '' },
+        quality: { score: getPillarTotal('M3').avg, maxScore: getPillarTotal('M3').rawMax, weight: getPillarTotal('M3').maxWeight, weightedScore: getPillarTotal('M3').weighted, remarks: qState['M3-Q1']?.remarks || '' },
+        delivery: { score: getPillarTotal('M4').avg, maxScore: getPillarTotal('M4').rawMax, weight: getPillarTotal('M4').maxWeight, weightedScore: getPillarTotal('M4').weighted, remarks: qState['M4-Q1']?.remarks || '' },
+        financial: { score: getPillarTotal('M5').avg, maxScore: getPillarTotal('M5').rawMax, weight: getPillarTotal('M5').maxWeight, weightedScore: getPillarTotal('M5').weighted, remarks: qState['M5-Q1']?.remarks || '' },
+        governance: { score: getPillarTotal('M6').avg, maxScore: getPillarTotal('M6').rawMax, weight: getPillarTotal('M6').maxWeight, weightedScore: getPillarTotal('M6').weighted, remarks: qState['M6-Q1']?.remarks || '' },
       },
       documents: allQuestions
         .filter((q) => Boolean(q.attachmentName))
@@ -1747,6 +2057,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       questionBreakdown: questionItems,
       retained_ref_ids: retainedRefIds,
       removed_ref_ids: removedRefIds,
+      ...(notApplicableRefIds.length > 0 ? { not_applicable_ref_ids: notApplicableRefIds } : {}),
       ...(existingEvalId ? { previous_evaluation_id: existingEvalId } : {}),
       ...(activeRunIds.length > 0
         ? { run_id: activeRunIds[activeRunIds.length - 1], run_ids: activeRunIds }
@@ -1855,6 +2166,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
       status: finalRecord.status || record.status,
     });
     setCriterionReviews(nextReviews);
+    if (nextEvidenceRun?.run_id) {
+      for (const c of nextEvidenceRun.criteria_results || []) {
+        if (c?.ref_id && (c.filename || c.document_id)) {
+          rowRunIdRef.current[c.ref_id] = nextEvidenceRun.run_id;
+        }
+      }
+    }
     setAnalysisRun(nextEvidenceRun);
     setEvaluationResult(finalRecord);
     setShowDetailedReportModal(true);
@@ -2190,16 +2508,16 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
 
         {MODULE_TABS.map((tab, idx) => {
           const isSelected = !viewAllModules && activeTab === tab.id;
-          const pTotal = getPillarTotal(tab.id);
-          const verifiedWeighted = getVerifiedPillarWeighted(tab.id);
-          const verifiedPercent = Math.round((verifiedWeighted / tab.weight) * 100);
-          const claimPercent = Math.round((pTotal.weighted / tab.weight) * 100);
+          const pSummary = getPillarScoreSummary(tab.id);
+          const verifiedPercent = pSummary.pct !== null ? Math.round(pSummary.pct) : null;
+          const claimPercent = pSummary.selectedPct !== null ? Math.round(pSummary.selectedPct) : null;
+          const tabBadgeText = verifiedPercent !== null ? `${verifiedPercent}%` : 'N/A';
           return (
             <button
               key={tab.id}
               type="button"
               aria-label={`${idx + 1} ${tab.name}`}
-              title={`${idx + 1}. ${tab.name} — Verified: ${verifiedPercent}% • Self-claim: ${claimPercent}%`}
+              title={`${idx + 1}. ${tab.name} — Verified: ${tabBadgeText} • Self-claim: ${claimPercent !== null ? `${claimPercent}%` : 'N/A'}`}
               onClick={() => {
                 setViewAllModules(false);
                 setActiveTab(tab.id);
@@ -2214,11 +2532,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <span className={`text-[10px] font-bold px-1 py-0.5 rounded shrink-0 ${
                 isSelected
                   ? 'bg-blue-700/80 text-white'
-                  : verifiedPercent > 0
+                  : verifiedPercent !== null && verifiedPercent > 0
                   ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
                   : 'bg-slate-200/70 dark:bg-gray-800 text-slate-600 dark:text-gray-400'
               }`}>
-                {verifiedPercent}%
+                {tabBadgeText}
               </span>
             </button>
           );
@@ -2230,8 +2548,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
         {MODULE_TABS.map((tabMeta) => {
           if (!viewAllModules && activeTab !== tabMeta.id) return null;
           const questions = Object.values(qState).filter((q) => q.pillarId === tabMeta.id);
+          const pSummary = getPillarScoreSummary(tabMeta.id);
           const pTotal = getPillarTotal(tabMeta.id);
           const verifiedWeighted = getVerifiedPillarWeighted(tabMeta.id);
+          const modDenom = pSummary.applicableMax;
 
           return (
             <div
@@ -2250,13 +2570,15 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       {tabMeta.code}: {tabMeta.name}
                     </h2>
                     <span className="text-[11px] text-slate-400">
-                      ({tabMeta.weight}% weight)
+                      ({modDenom > 0 ? `${formatCompactPoints(modDenom)}% weight` : 'N/A'})
                     </span>
                   </div>
                 </div>
 
                 <span className="text-[11px] font-mono font-bold text-slate-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 whitespace-nowrap self-start sm:self-auto">
-                  Verified: {verifiedWeighted} / {tabMeta.weight} pts • Your Selection: {pTotal.weighted} / {tabMeta.weight}
+                  {modDenom > 0
+                    ? `Verified: ${formatCompactPoints(verifiedWeighted)} / ${formatCompactPoints(modDenom)} pts • Your Selection: ${formatCompactPoints(pTotal.weighted)} / ${formatCompactPoints(modDenom)}`
+                    : 'N/A (No applicable criteria)'}
                 </span>
               </div>
 
@@ -2290,8 +2612,11 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       const isRowScanning = rowScan?.status === 'scanning';
                       const isRowError = rowScan?.status === 'error';
                       const hasOverride = Boolean(ev?.override);
+                      const isRowNA = !hasOverride && Boolean(q.isNotApplicable ?? ev?.is_not_applicable);
+                      const effectiveRowMax = isRowNA ? 0 : q.maxWeight;
                       const verified = Boolean(
-                        isCriterionVerified(ev) &&
+                        !isRowNA &&
+                          isCriterionVerified(ev) &&
                           (hasOverride || q.attachmentName) &&
                           (!ev?.filename || !q.attachmentName || ev.filename === q.attachmentName)
                       );
@@ -2301,7 +2626,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           (liveAnalysisRun?.uploaded_documents || []).some((d) => d.filename === q.attachmentName)
                       );
                       const rejected = Boolean(
-                        ev &&
+                        !isRowNA &&
+                          ev &&
                           REJECTED_MATCH_STATUSES.includes(ev.match_status) &&
                           (ev.match_status !== 'NOT_FOUND' || isDocInCurrentRun) &&
                           (!ev.filename || !q.attachmentName || ev.filename === q.attachmentName)
@@ -2310,11 +2636,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                       const isClaimMismatch = Boolean(
                         verified && ev && typeof evidenceRaw === 'number' && evidenceRaw !== q.score
                       );
+                      const qRawMax = getCriterionRawMax(ev?.raw_max ?? q.options);
                       const verifiedBadge =
                         verified && ev
                           ? formatVerifiedMatchBadge({
                               weightedScore: ev.weighted_score,
-                              maxWeight: q.maxWeight,
+                              maxWeight: effectiveRowMax,
+                              rawMax: qRawMax,
                               rawScore: ev.raw_score,
                               evidenceRawScore: evidenceRaw,
                               selfClaimedScore: q.score,
@@ -2329,11 +2657,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           (liveAnalysisRun?.uploaded_documents || []).some(
                             (d) => d.filename === q.attachmentName && d.storage_available
                           ));
-                      const maxWeightLabel = q.maxWeight.toFixed(2);
+                      const maxWeightLabel = effectiveRowMax.toFixed(2);
                       const requiredDetails = getCriterionRequiredDetails(q.refId);
                       const selectedOpt = q.options.find((o) => o.value === q.score);
-                      const selectedOptLabel = selectedOpt
-                        ? formatComplianceOptionLabel(selectedOpt.label, selectedOpt.value, q.maxWeight)
+                      const selectedOptLabel = isRowNA
+                        ? NOT_APPLICABLE_OPTION_LABEL
+                        : selectedOpt
+                        ? formatComplianceOptionLabel(selectedOpt.label, selectedOpt.value, effectiveRowMax, qRawMax)
                         : undefined;
                       return (
                         <tr
@@ -2360,19 +2690,30 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           </td>
                           <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
                             <select
-                              value={q.score}
-                              onChange={(e) => updateQuestionScore(q.refId, Number(e.target.value))}
+                              aria-label={`Compliance option for ${q.refId}`}
+                              data-testid={`compliance-select-${q.refId}`}
+                              value={isRowNA ? NOT_APPLICABLE_OPTION_VALUE : q.score}
+                              onChange={(e) => updateQuestionScore(q.refId, e.target.value)}
                               title={selectedOptLabel}
                               className="h-8 w-full min-w-0 truncate text-[11px] font-semibold px-2 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 focus:ring-2 focus:ring-blue-500/20"
                             >
                               {q.options.map((opt, oIdx) => (
                                 <option key={oIdx} value={opt.value}>
-                                  {formatComplianceOptionLabel(opt.label, opt.value, q.maxWeight)}
+                                  {formatComplianceOptionLabel(opt.label, opt.value, q.maxWeight, qRawMax)}
                                 </option>
                               ))}
+                              <option value={NOT_APPLICABLE_OPTION_VALUE}>{NOT_APPLICABLE_OPTION_LABEL}</option>
                             </select>
                           </td>
                           <td className="px-1.5 py-1.5 align-middle overflow-hidden min-w-0 border-b border-r border-slate-200/80 dark:border-gray-800">
+                            {isRowNA ? (
+                              <span
+                                data-testid={`evidence-na-${q.refId}`}
+                                className="text-[11px] font-medium text-slate-400 dark:text-gray-500 italic"
+                              >
+                                Not Required
+                              </span>
+                            ) : (
                             <div className="flex items-center gap-1 flex-nowrap overflow-hidden min-w-0 w-full">
                               <label className="h-7 px-2 inline-flex items-center gap-1 text-[11px] font-bold rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 cursor-pointer whitespace-nowrap shrink-0">
                                 <UploadCloud size={11} className="shrink-0" />
@@ -2475,7 +2816,8 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 <span className="text-[11px] text-slate-400 italic truncate">No file</span>
                               )}
                             </div>
-                            {q.attachmentName && !isRowScanning && !isRowError && !verifiedBadge && rejected && ev?.match_status === 'NEEDS_MANUAL_REVIEW' && (
+                            )}
+                            {!isRowNA && q.attachmentName && !isRowScanning && !isRowError && !verifiedBadge && rejected && ev?.match_status === 'NEEDS_MANUAL_REVIEW' && (
                               <div
                                 className="mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold leading-snug bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 whitespace-normal break-words"
                                 title={formatRejectionReasonTooltip(
@@ -2492,14 +2834,19 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                             {(() => {
                               const review = criterionReviews[q.refId];
                               const reviewOutcome = review?.remark_status === 'APPROVED' || review?.remark_status === 'REJECTED' ? review : null;
+                              const isMissingNARemark = isRowNA && !q.remarks.trim();
+                              const isNARemarkInvalid = isMissingNARemark && naValidationMissingRefs.includes(q.refId);
                               const isLowMatchHighlighted = Boolean(
-                                !q.remarks.trim() &&
+                                !isRowNA &&
+                                  !q.remarks.trim() &&
                                   !reviewOutcome &&
                                   ((verifiedBadge && verifiedBadge.pct > 0 && verifiedBadge.pct < 95) ||
                                     (lowMatchRefs[q.refId] !== undefined && lowMatchRefs[q.refId] < 95))
                               );
                               const remarkTooltip = reviewOutcome
                                 ? `${reviewOutcome.remark_status === 'APPROVED' ? 'Approved' : 'Rejected'}${reviewOutcome.reviewer_note ? `: ${reviewOutcome.reviewer_note}` : ''}`
+                                : isMissingNARemark
+                                ? 'Required: Explain why this criterion is not applicable.'
                                 : isLowMatchHighlighted
                                 ? 'Add details & justification for Admin/CM review to reach 100%'
                                 : undefined;
@@ -2507,21 +2854,41 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                 <div className="flex items-center gap-1 min-w-0 w-full" title={remarkTooltip}>
                                   <div className="min-w-0 flex-1">
                                     <ExpandableCellInput
-                                      label="JUSTIFICATION REMARKS"
+                                      testId={`remark-input-${q.refId}`}
+                                      label={isRowNA ? 'NOT APPLICABLE JUSTIFICATION' : 'JUSTIFICATION REMARKS'}
                                       value={q.remarks}
                                       onChange={(val) => updateQuestionRemarks(q.refId, val)}
+                                      required={isRowNA}
+                                      invalid={isNARemarkInvalid}
+                                      focusKey={naRemarkFocus?.refId === q.refId ? naRemarkFocus.key : undefined}
                                       placeholder={
-                                        isLowMatchHighlighted
+                                        isRowNA
+                                          ? NOT_APPLICABLE_REMARK_PLACEHOLDER
+                                          : isLowMatchHighlighted
                                           ? 'Add details & justification for Admin/CM review to reach 100%'
                                           : 'Add remark...'
                                       }
                                       className={`h-8 w-full min-w-0 truncate px-2 text-[11px] font-medium rounded-md border bg-white dark:bg-gray-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
-                                        isLowMatchHighlighted
+                                        isNARemarkInvalid
+                                          ? 'border-rose-500 ring-2 ring-rose-200/80 dark:border-rose-500 dark:ring-rose-900/50 focus:ring-rose-400/50'
+                                          : isMissingNARemark || isLowMatchHighlighted
                                           ? 'border-amber-400 ring-2 ring-amber-200/70 dark:border-amber-500 dark:ring-amber-900/50 focus:ring-amber-400/50'
                                           : 'border-slate-200 dark:border-gray-700 focus:ring-blue-500/20'
                                       }`}
                                     />
                                   </div>
+                                  {isMissingNARemark && (
+                                    <span
+                                      data-testid={`na-required-hint-${q.refId}`}
+                                      className={`px-1 py-0.5 rounded text-[9px] font-bold shrink-0 whitespace-nowrap ${
+                                        isNARemarkInvalid
+                                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      Required
+                                    </span>
+                                  )}
                                   {reviewOutcome && (
                                     <span
                                       data-testid={`vendor-review-badge-${q.refId}`}
@@ -2555,31 +2922,39 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                               >
                                 0 / {maxWeightLabel}
                               </span>
+                            ) : isRowNA ? (
+                              <span
+                                data-testid={`score-na-${q.refId}`}
+                                className="font-medium text-slate-500 dark:text-gray-400 font-mono text-[11px]"
+                                title={NOT_APPLICABLE_TOOLTIP}
+                              >
+                                0 (N/A)
+                              </span>
                             ) : verified && ev ? (
                               <span
                                 className="font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px]"
-                                title={verifiedBadge ? verifiedBadge.tooltip : `Verified · Raw: ${ev.raw_score}/5`}
+                                title={verifiedBadge ? verifiedBadge.tooltip : `Verified · Raw: ${ev.raw_score}/${qRawMax}`}
                               >
                                 +{Number(ev.weighted_score).toFixed(2)} / {maxWeightLabel}
                               </span>
                             ) : rejected && ev ? (
                               <span
                                 className="font-bold text-rose-600 dark:text-rose-400 font-mono text-[11px]"
-                                title={`${ev.match_status}: ${ev.reasoning} · Self-claim: ${q.score}/5`}
+                                title={`${ev.match_status}: ${ev.reasoning} · Self-claim: ${q.score}/${qRawMax}`}
                               >
                                 0 / {maxWeightLabel}
                               </span>
                             ) : q.attachmentName ? (
                               <span
                                 className="font-bold text-amber-700 dark:text-amber-300 font-mono text-[11px]"
-                                title={`${EVALUATION_UI_LABELS.waitingToCheck} · Your Selection: ${q.score}/5 (not checked)`}
+                                title={`${EVALUATION_UI_LABELS.waitingToCheck} · Your Selection: ${q.score}/${qRawMax} (not checked)`}
                               >
                                 0 / {maxWeightLabel}
                               </span>
                             ) : (
                               <span
                                 className="font-medium text-slate-500 dark:text-gray-400 font-mono text-[11px]"
-                                title={`0 / ${maxWeightLabel} verified · Self-claim: ${q.score}/5 (unverified)`}
+                                title={`0 / ${maxWeightLabel} verified · Self-claim: ${q.score}/${qRawMax} (unverified)`}
                               >
                                 0 / {maxWeightLabel}
                               </span>
@@ -2692,9 +3067,10 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
               <h4 className="text-xs font-bold text-slate-700 dark:text-gray-300 uppercase tracking-wider">Module Breakdown</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {MODULE_TABS.map((tab, idx) => {
+                  const pSummary = getPillarScoreSummary(tab.id);
                   const pTotal = getPillarTotal(tab.id);
                   const verifiedW = getVerifiedPillarWeighted(tab.id);
-                  const pct = Math.round((verifiedW / tab.weight) * 100);
+                  const pctLabel = pSummary.pct !== null ? `${Math.round(pSummary.pct)}%` : 'N/A';
                   return (
                     <div key={tab.id} className="p-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-850/50 flex items-center justify-between">
                       <div>
@@ -2702,11 +3078,13 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                           {idx + 1}. {tab.name}
                         </span>
                         <span className="text-[10px] text-slate-500 dark:text-gray-400">
-                          Verified: {verifiedW}/{tab.weight} pts • Your Selection: {pTotal.weighted}/{tab.weight}
+                          {pSummary.applicableMax > 0
+                            ? `Verified: ${formatCompactPoints(verifiedW)}/${formatCompactPoints(pSummary.applicableMax)} pts • Your Selection: ${formatCompactPoints(pTotal.weighted)}/${formatCompactPoints(pSummary.applicableMax)}`
+                            : 'N/A (No applicable criteria)'}
                         </span>
                       </div>
                       <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                        {pct}%
+                        {pctLabel}
                       </span>
                     </div>
                   );
@@ -2721,17 +3099,21 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                   const vendorRemark = (q.remarks || rev?.vendor_remarks || '').trim();
                   const reviewerNote = (rev?.reviewer_note || '').trim();
                   const rawStatus = rev?.remark_status;
+                  const ev = getCriterionEvidence(q.refId);
+                  const hasOv = Boolean(ev?.override);
+                  const isNA = !hasOv && Boolean(q.isNotApplicable ?? ev?.is_not_applicable);
                   const statusLabel =
                     rawStatus === 'APPROVED'
                       ? 'Approved'
                       : rawStatus === 'REJECTED'
                       ? 'Rejected'
+                      : isNA
+                      ? 'N/A'
                       : vendorRemark || rawStatus === 'PENDING_REVIEW'
                       ? 'Pending'
                       : null;
-                  if (!vendorRemark && !reviewerNote && !statusLabel) return null;
-                  const ev = getCriterionEvidence(q.refId);
-                  const hasScore = Boolean(ev && (ev.override || isCriterionVerified(ev)));
+                  if (!isNA && !vendorRemark && !reviewerNote && !statusLabel) return null;
+                  const hasScore = Boolean(!isNA && ev && (ev.override || isCriterionVerified(ev)));
                   const scoreVal = hasScore && ev ? Number(ev.weighted_score || 0) : 0;
                   return {
                     refId: q.refId,
@@ -2739,8 +3121,9 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                     vendorRemark,
                     reviewerNote,
                     statusLabel,
+                    isNA,
                     scoreVal,
-                    maxWeight: q.maxWeight,
+                    maxWeight: isNA ? 0 : q.maxWeight,
                   };
                 })
                 .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -2766,7 +3149,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span className="font-mono text-[10px] font-bold text-slate-600 dark:text-gray-300">
-                                {entry.scoreVal.toFixed(2)} / {entry.maxWeight.toFixed(2)} pts
+                                {entry.isNA ? '0 (N/A)' : `${entry.scoreVal.toFixed(2)} / ${entry.maxWeight.toFixed(2)} pts`}
                               </span>
                               {entry.statusLabel && (
                                 <span
@@ -2775,10 +3158,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
                                       ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                                       : entry.statusLabel === 'Rejected'
                                       ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : entry.statusLabel === 'N/A'
+                                      ? 'bg-slate-200 text-slate-700 dark:bg-gray-800 dark:text-gray-300'
                                       : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                                   }`}
                                 >
-                                  {entry.statusLabel}
+                                  {entry.statusLabel === 'N/A' ? NOT_APPLICABLE_OPTION_LABEL : entry.statusLabel}
                                 </span>
                               )}
                             </div>

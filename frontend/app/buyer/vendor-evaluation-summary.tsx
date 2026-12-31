@@ -753,9 +753,20 @@ export default function VendorEvaluationSummary({
     return null;
   }, [activeEvalForSummary, selectedVendorId, allOptions]);
 
-  const getPillarMaxWeightPerQ = (pillarId: string): number => {
-    const pillar = VENDOR_EVALUATION_PILLARS.find((p) => p.id === pillarId);
-    return pillar ? Math.round((pillar.weight / 4) * 100) / 100 : 2.5;
+  const getCriterionMaxWeight = (q: QuestionEvaluationItem): number => {
+    const activeRun = activeEvalForSummary?.evidenceRun || activeEvalForSummary?.analysisRun;
+    const evMatch = (activeRun?.criteria_results || activeRun?.evidence || []).find((e) => e.ref_id === q.refId);
+    if (typeof evMatch?.max_weight === 'number' && evMatch.max_weight > 0) {
+      return evMatch.max_weight;
+    }
+    const modMeta = activeRun?.rubric_meta?.modules?.find((m) => m.id === q.pillarId);
+    if (modMeta && modMeta.total_count > 0 && modMeta.module_max_weight > 0) {
+      return Math.round((modMeta.module_max_weight / modMeta.total_count) * 100) / 100;
+    }
+    const countInPillar = (activeEvalForSummary?.questionBreakdown || []).filter((item) => item.pillarId === q.pillarId).length;
+    const pillar = VENDOR_EVALUATION_PILLARS.find((p) => p.id === q.pillarId);
+    const denom = countInPillar > 0 ? countInPillar : 1;
+    return pillar ? Math.round((pillar.weight / denom) * 100) / 100 : 0;
   };
 
   const openReviewModal = (q: QuestionEvaluationItem, focusReject = false) => {
@@ -783,7 +794,7 @@ export default function VendorEvaluationSummary({
       evaluationId: activeEvalForSummary.id,
       vendorId: activeEvalForSummary.vendorId,
       question: q,
-      maxWeight: getPillarMaxWeightPerQ(q.pillarId),
+      maxWeight: getCriterionMaxWeight(q),
       aiRawScore: aiRaw,
       docId,
       storageAvailable,
@@ -908,7 +919,8 @@ export default function VendorEvaluationSummary({
       }
       const hit = (scanRes.data.criteria_results || []).find((c) => c.ref_id === reviewModalItem.question.refId);
       if (hit && typeof hit.raw_score === 'number') {
-        setRecheckMessage(`Re-check complete: ${hit.match_status} (${hit.raw_score}/5, ${hit.weighted_score} pts).`);
+        const hitRawMax = hit.raw_max ?? 5;
+        setRecheckMessage(`Re-check complete: ${hit.match_status} (${hit.raw_score}/${hitRawMax}, ${hit.weighted_score} pts).`);
       } else {
         setRecheckMessage(`Re-check complete: ${hit?.match_status || 'NOT_FOUND'} — ${hit?.reasoning || 'No matching evidence.'}`);
       }
@@ -916,6 +928,13 @@ export default function VendorEvaluationSummary({
       setRecheckRunning(false);
     }
   };
+
+  const reviewModalRawMax = (() => {
+    if (!reviewModalItem || !activeEvalForSummary) return 5;
+    const activeRun = activeEvalForSummary.evidenceRun || activeEvalForSummary.analysisRun;
+    const evMatch = (activeRun?.criteria_results || activeRun?.evidence || []).find((e) => e.ref_id === reviewModalItem.question.refId);
+    return typeof evMatch?.raw_max === 'number' && evMatch.raw_max > 0 ? evMatch.raw_max : 5;
+  })();
 
   const selectedOption = useMemo(
     () => (summary?.vendorId ? allOptions.find((c) => c.id === summary.vendorId) ?? null : null),
@@ -1715,6 +1734,23 @@ export default function VendorEvaluationSummary({
               {questions.length > 0
                 ? filteredQuestions.map((q, idx) => {
                     const reviewRec: CriterionReviewRecord | undefined = activeEvalForSummary?.criterionReviews?.[q.refId];
+                    const hasManualOv = Boolean(
+                      reviewRec &&
+                        reviewRec.manual_override_raw_score !== null &&
+                        reviewRec.manual_override_raw_score !== undefined &&
+                        Number.isFinite(Number(reviewRec.manual_override_raw_score))
+                    );
+                    const evRowMatch = (activeEvalForSummary?.evidenceRun?.criteria_results || activeEvalForSummary?.evidenceRun?.evidence || []).find(
+                      (ev) => ev?.ref_id === q.refId
+                    );
+                    const isRowNA =
+                      !hasManualOv &&
+                      Boolean(
+                        q.is_not_applicable === true ||
+                          q.compliance_status === 'NOT_APPLICABLE' ||
+                          evRowMatch?.is_not_applicable === true ||
+                          evRowMatch?.match_status === 'NOT_APPLICABLE'
+                      );
                     const score = toScore(reviewRec?.manual_override_raw_score ?? q.manual_override_raw_score ?? q.score);
                     const weighted = toScore(reviewRec?.manual_override_weighted_score ?? q.manual_override_weighted_score ?? q.weightedScore);
                     const remarks = toText(reviewRec?.vendor_remarks ?? q.vendor_remarks ?? q.remarks);
@@ -1782,16 +1818,21 @@ export default function VendorEvaluationSummary({
                           })()}
                         </td>
                         <td className="py-2 px-2 text-center font-bold text-slate-800 dark:text-gray-200 mono whitespace-nowrap overflow-hidden">
-                          {score === null ? NOT_EVALUATED : formatString(SUMMARY.scoreOutOfFive, { score: score.toFixed(1) })}
+                          {isRowNA ? 'N/A' : score === null ? NOT_EVALUATED : formatString(SUMMARY.scoreOutOfFive, { score: score.toFixed(1) })}
                         </td>
                         <td className="py-2 px-2 text-right font-bold text-indigo-600 dark:text-indigo-400 mono whitespace-nowrap overflow-hidden">
-                          {weighted === null ? NOT_EVALUATED : formatString(SUMMARY.weightedPercent, { value: weighted.toFixed(2) })}
+                          {isRowNA ? '0 (N/A)' : weighted === null ? NOT_EVALUATED : formatString(SUMMARY.weightedPercent, { value: weighted.toFixed(2) })}
                         </td>
                         <td className="py-2 px-2 text-[11px] text-slate-600 dark:text-gray-300 space-y-1.5 overflow-hidden">
                           <div className="flex items-start justify-between gap-2">
                             <span className="italic break-words min-w-0 flex-1" title={remarks ?? undefined}>
                               {remarks === null ? NOT_RECORDED : <>&quot;{remarks}&quot;</>}
                             </span>
+                            {isRowNA && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-200 text-slate-700 border border-slate-300 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 shrink-0 whitespace-nowrap">
+                                Not Applicable (N/A)
+                              </span>
+                            )}
                             {remarkStatus === 'PENDING_REVIEW' && (
                               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0 whitespace-nowrap">
                                 Pending Review
@@ -1968,19 +2009,19 @@ export default function VendorEvaluationSummary({
               <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
                 <span className="text-[10px] font-bold uppercase text-slate-500 block">Read-only AI Score</span>
                 <span className="font-mono font-bold text-slate-800 dark:text-gray-200">
-                  {reviewModalItem.aiRawScore !== null ? `${reviewModalItem.aiRawScore} / 5` : 'Not verified'}
+                  {reviewModalItem.aiRawScore !== null ? `${reviewModalItem.aiRawScore} / ${reviewModalRawMax}` : 'Not verified'}
                 </span>
               </div>
               <div className="space-y-1">
                 <label htmlFor="review-score-input" className="text-[10px] font-bold uppercase text-slate-500 block">
-                  New Score (0–5)
+                  New Score (0–{reviewModalRawMax})
                 </label>
                 <input
                   id="review-score-input"
                   data-testid="review-score-input"
                   type="number"
                   min={0}
-                  max={5}
+                  max={reviewModalRawMax}
                   step={0.5}
                   value={reviewScoreInput}
                   onChange={(e) => setReviewScoreInput(e.target.value)}
@@ -1988,8 +2029,8 @@ export default function VendorEvaluationSummary({
                 />
                 <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-mono">
                   Weighted preview:{' '}
-                  {Number.isFinite(Number(reviewScoreInput)) && Number(reviewScoreInput) >= 0 && Number(reviewScoreInput) <= 5
-                    ? `${(Math.round((Number(reviewScoreInput) / 5) * reviewModalItem.maxWeight * 100) / 100).toFixed(2)}%`
+                  {Number.isFinite(Number(reviewScoreInput)) && Number(reviewScoreInput) >= 0 && Number(reviewScoreInput) <= reviewModalRawMax
+                    ? `${(Math.round((Number(reviewScoreInput) / reviewModalRawMax) * reviewModalItem.maxWeight * 100) / 100).toFixed(2)}%`
                     : '—'}
                 </div>
               </div>

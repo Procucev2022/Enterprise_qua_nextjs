@@ -17,6 +17,11 @@ const {
 const {
   getRubric,
   getThresholdConfig,
+  getCriterionRawMax,
+  computeWeightedScore,
+  isNotApplicableValue,
+  isCriterionNotApplicable,
+  computeRubricMeta,
   resolveQualificationStatus,
   formatSelectionCapNote,
   appendSelectionCapNote,
@@ -595,6 +600,7 @@ const ZERO_SCORE_STATUSES_DB = new Set([
   'UNVERIFIED_QUOTE',
   'NEEDS_REFERENCE_VALUE',
   'NEEDS_MANUAL_REVIEW',
+  'NOT_APPLICABLE',
 ]);
 
 async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, submittedSelfScores = null }) {
@@ -638,16 +644,20 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
     let totalWeighted = 0;
     let foundMaxWeight = 0;
     let foundWeighted = 0;
+    const processedRows = [];
     for (const ev of evidenceRows) {
       const criterion = criteriaByRef.get(ev.ref_id);
       const maxWeight = criterion ? Number(criterion.maxWeight) : 0;
       const rawSelf = submittedSelfScores[ev.ref_id];
-      const selfNum = rawSelf !== undefined && rawSelf !== null && rawSelf !== '' ? Number(rawSelf) : null;
-      const rawAi = ev.raw_score !== undefined && ev.raw_score !== null && ev.raw_score !== '' ? Number(ev.raw_score) : null;
+      const selfIsNA = isNotApplicableValue(rawSelf);
+      const isNA = selfIsNA || isCriterionNotApplicable(ev);
+      const selfNum = !selfIsNA && rawSelf !== undefined && rawSelf !== null && rawSelf !== '' ? Number(rawSelf) : null;
+      const rawAi = !isNA && ev.raw_score !== undefined && ev.raw_score !== null && ev.raw_score !== '' ? Number(ev.raw_score) : null;
       const hasValidSelf = selfNum !== null && Number.isFinite(selfNum);
       const hasValidAi = rawAi !== null && Number.isFinite(rawAi);
-      const isScoringStatus = hasValidAi && !ZERO_SCORE_STATUSES_DB.has(ev.match_status);
+      const isScoringStatus = !isNA && hasValidAi && !ZERO_SCORE_STATUSES_DB.has(ev.match_status);
       const isContra =
+        !isNA &&
         hasValidSelf &&
         ((hasValidAi && selfNum !== rawAi) ||
           (!hasValidAi && selfNum > 0 && ZERO_SCORE_STATUSES_DB.has(ev.match_status)));
@@ -657,31 +667,39 @@ async function linkRunAndDocumentsToEvaluation({ runId, evaluationId, vendorId, 
       const effectiveRaw = isScoringStatus
         ? (isCapped ? Math.max(0, Math.min(rawAi, selfNum)) : rawAi)
         : 0;
-      const cappedWeighted = maxWeight > 0
-        ? Math.round(((effectiveRaw / 5) * maxWeight + Number.EPSILON) * 100) / 100
+      const rawMax = criterion ? getCriterionRawMax(criterion) : undefined;
+      const cappedWeighted = isNA
+        ? 0
+        : maxWeight > 0
+        ? computeWeightedScore(effectiveRaw, maxWeight, rawMax)
         : Number(ev.weighted_score ?? 0);
-      const evidenceWeighted = maxWeight > 0 && isScoringStatus
-        ? Math.round(((rawAi / 5) * maxWeight + Number.EPSILON) * 100) / 100
+      const evidenceWeighted = !isNA && maxWeight > 0 && isScoringStatus
+        ? computeWeightedScore(rawAi, maxWeight, rawMax)
         : cappedWeighted;
-      const nextReasoning = isCapped && maxWeight > 0
+      const nextReasoning = !isNA && isCapped && maxWeight > 0
         ? appendSelectionCapNote(ev.reasoning, formatSelectionCapNote(cappedWeighted, evidenceWeighted, maxWeight))
         : (ev.reasoning || '');
 
-      if (isScoringStatus || ev.match_status === 'NEGATION_OR_LOW_TIER' || ev.match_status === 'CONFLICTING_DOCS') {
+      if (!isNA && (isScoringStatus || ev.match_status === 'NEGATION_OR_LOW_TIER' || ev.match_status === 'CONFLICTING_DOCS')) {
         foundWeighted += cappedWeighted;
         foundMaxWeight += maxWeight;
       }
       totalWeighted += cappedWeighted;
 
-      const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2, weighted_score = $3, reasoning = $4 WHERE run_id = $5 AND ref_id = $6`;
+      const nextMatchStatus = isNA ? 'NOT_APPLICABLE' : ev.match_status;
+      processedRows.push({ ...ev, is_not_applicable: isNA, match_status: nextMatchStatus });
+      const updateEvSql = `UPDATE vendor_evaluation_evidence SET self_claimed_score = $1, is_contradiction = $2, weighted_score = $3, reasoning = $4, match_status = $5 WHERE run_id = $6 AND ref_id = $7`;
       await pool.query(
         updateEvSql,
-        [hasValidSelf ? selfNum : null, isContra ? 1 : 0, cappedWeighted, nextReasoning, runId, ev.ref_id],
+        [hasValidSelf ? selfNum : null, isContra ? 1 : 0, cappedWeighted, nextReasoning, nextMatchStatus, runId, ev.ref_id],
         { d1: true, d1Text: updateEvSql }
       );
     }
     if (evidenceRows.length > 0 && criteriaByRef.size > 0) {
-      verifiedOverallScore = Math.round((totalWeighted + Number.EPSILON) * 100) / 100;
+      const rubricMeta = computeRubricMeta(rubric, processedRows);
+      verifiedOverallScore = rubricMeta.applicable_max_weight > 0
+        ? Math.round(((totalWeighted / rubricMeta.applicable_max_weight) * 100 + Number.EPSILON) * 100) / 100
+        : 0;
       indicatorScoreFoundOnly = foundMaxWeight > 0
         ? Math.round(((foundWeighted / foundMaxWeight) * 100 + Number.EPSILON) * 100) / 100
         : null;

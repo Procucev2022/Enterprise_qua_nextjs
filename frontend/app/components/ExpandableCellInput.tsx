@@ -12,6 +12,8 @@ interface ExpandableCellInputProps {
   className?: string;
   required?: boolean;
   invalid?: boolean;
+  focusKey?: number;
+  testId?: string;
 }
 
 const VIEWPORT_MARGIN = 8;
@@ -33,6 +35,8 @@ export default function ExpandableCellInput({
   className = '',
   required = false,
   invalid = false,
+  focusKey,
+  testId,
 }: ExpandableCellInputProps) {
   const [expanded, setExpanded] = useState(false);
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -80,6 +84,11 @@ export default function ExpandableCellInput({
     if (!expanded) return;
     updatePopoverPosition();
   }, [expanded, updatePopoverPosition]);
+
+  useEffect(() => {
+    if (!focusKey) return;
+    setExpanded(true);
+  }, [focusKey]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -180,6 +189,7 @@ export default function ExpandableCellInput({
     <div ref={anchorRef} className="relative" onBlur={handleContainerBlur}>
       <input
         type="text"
+        data-testid={testId}
         aria-label={label}
         aria-required={required || undefined}
         aria-invalid={invalid || undefined}
