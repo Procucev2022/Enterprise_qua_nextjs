@@ -242,8 +242,10 @@ describe('Buyer-Mapped Vendor Access & Unlimited Quotation in QuotationForm', ()
     // 1-line-item RFQ reuses the multi-line-item pricing table
     expect(screen.getByText(/Line Item Pricing \(1 item\)/i)).toBeInTheDocument();
     const priceInput = screen.getByLabelText(/Rate for Submersible Pump 20HP/i);
+    const gstInput = screen.getByLabelText(/GST for Submersible Pump 20HP/i);
     await act(async () => {
       fireEvent.change(priceInput, { target: { value: '120000' } });
+      fireEvent.change(gstInput, { target: { value: '0' } });
       fireEvent.change(screen.getByPlaceholderText('e.g. 14'), { target: { value: '21' } });
     });
 

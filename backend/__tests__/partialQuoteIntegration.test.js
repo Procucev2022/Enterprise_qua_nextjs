@@ -686,5 +686,51 @@ describe('partial quote integration (backend services)', () => {
       jest.fn()
     );
     expect(resBadWarranty.status).toHaveBeenCalledWith(400);
+
+    const resBadDiscount = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 1000,
+          lineItemQuotes: [{ lineItemId: 'ge-1', itemName: 'Edge Router', quantity: 2, unitPrice: 1000, discountPercent: 120, gstPercent: 18 }],
+        },
+      },
+      resBadDiscount,
+      jest.fn()
+    );
+    expect(resBadDiscount.status).toHaveBeenCalledWith(400);
+
+    const resBadGst = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          unitPrice: 1000,
+          lineItemQuotes: [{ lineItemId: 'ge-1', itemName: 'Edge Router', quantity: 2, unitPrice: 1000, gstPercent: 120 }],
+        },
+      },
+      resBadGst,
+      jest.fn()
+    );
+    expect(resBadGst.status).toHaveBeenCalledWith(400);
+
+    const resEmailNoGst = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfq.id },
+        user,
+        body: {
+          submissionChannel: 'email',
+          unitPrice: 1000,
+          lineItemQuotes: [{ lineItemId: 'ge-1', itemName: 'Edge Router', quantity: 2, unitPrice: 1000 }],
+        },
+      },
+      resEmailNoGst,
+      jest.fn()
+    );
+    expect(resEmailNoGst.status).not.toHaveBeenCalledWith(400);
   });
 });

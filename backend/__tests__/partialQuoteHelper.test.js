@@ -10,6 +10,7 @@ const {
   computeQuoteCompleteness,
   computeComparableTotals,
   partitionAndRankQuotes,
+  hasMissingGstOnQuotedRows,
   mergeEmailLineItemQuotes,
   matchCanonicalRfqItem,
   findQuoteLineItemForRfqItem,
@@ -337,6 +338,64 @@ describe('partialQuoteHelper (backend)', () => {
       );
       expect(merged.find((m) => m.itemName === 'Alpha').isQuoted).toBe(false);
       expect(merged.find((m) => m.itemName === 'Beta').unitPrice).toBe(20);
+    });
+
+    test('covers hasMissingGstOnQuotedRows and gstPendingEntries sorting branches', () => {
+      expect(hasMissingGstOnQuotedRows(null, {})).toBe(false);
+      expect(hasMissingGstOnQuotedRows({ unitPrice: 0 }, { lineItems: [] })).toBe(false);
+      expect(hasMissingGstOnQuotedRows({ unitPrice: 100 }, { lineItems: [] })).toBe(true);
+      expect(hasMissingGstOnQuotedRows({ unitPrice: 100, gstAmount: 18 }, { lineItems: [] })).toBe(false);
+      expect(hasMissingGstOnQuotedRows({ unitPrice: 100, gstPercent: 0 }, { lineItems: [] })).toBe(false);
+
+      const rfq2 = {
+        extractedEntities: [
+          { id: 'g1', itemName: 'G1', quantity: 1 },
+          { id: 'g2', itemName: 'G2', quantity: 1 },
+        ],
+      };
+      expect(hasMissingGstOnQuotedRows({ unitPrice: 50, lineItemQuotes: [] }, rfq2)).toBe(true);
+      expect(hasMissingGstOnQuotedRows({ unitPrice: 50, gstPercent: 18, lineItemQuotes: [] }, rfq2)).toBe(false);
+      expect(
+        hasMissingGstOnQuotedRows(
+          {
+            lineItemQuotes: [
+              { lineItemId: 'g1', unitPrice: 50, gstPercent: null, isQuoted: true },
+              { lineItemId: 'g2', unitPrice: 50, gstPercent: 18, isQuoted: true },
+            ],
+          },
+          rfq2
+        )
+      ).toBe(true);
+
+      const gstPendingQuotes = [
+        {
+          vendorId: 'gp-1',
+          leadTimeDays: 14,
+          lineItemQuotes: [
+            { lineItemId: 'g1', unitPrice: 100, gstPercent: null, isQuoted: true },
+            { lineItemId: 'g2', unitPrice: 100, gstPercent: null, isQuoted: true },
+          ],
+        },
+        {
+          vendorId: 'gp-2',
+          leadTimeDays: 5,
+          lineItemQuotes: [
+            { lineItemId: 'g1', unitPrice: 100, gstPercent: null, isQuoted: true },
+            { lineItemId: 'g2', unitPrice: 100, gstPercent: null, isQuoted: true },
+          ],
+        },
+        {
+          vendorId: 'gp-3',
+          leadTimeDays: 2,
+          lineItemQuotes: [
+            { lineItemId: 'g1', unitPrice: 50, gstPercent: null, isQuoted: true },
+            { lineItemId: 'g2', unitPrice: 50, gstPercent: null, isQuoted: true },
+          ],
+        },
+      ];
+      const res = partitionAndRankQuotes(rfq2, gstPendingQuotes);
+      expect(res.gstPendingQuotes.map((q) => q.quote.vendorId)).toEqual(['gp-3', 'gp-2', 'gp-1']);
+      expect(res.gstPendingQuotes.every((q) => q.rank === null)).toBe(true);
     });
   });
 });
