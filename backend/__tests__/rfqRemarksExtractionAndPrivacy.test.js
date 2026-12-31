@@ -109,6 +109,37 @@ describe('RFQ-level commercial remarks & per-item remarks extraction', () => {
     expect(sanitized.items[0].remarks).not.toContain('Ramesh Nair');
   });
 
+  test('Mode 3 linear phone redactor preserves specs/codes and finishes fast on long whitespace inputs', () => {
+    const start = Date.now();
+    const longInput = `Spec 1500x1200x400, CAT-5SL42107RC, Net 30 days, call +91 98765 43210, pad ${'1' + ' '.repeat(10000) + '2'}`;
+    const sanitized = applyVendorBuyerPrivacy(
+      { id: 'rfq-m3-redos', sourcingMode: 'mode_3', remarks: longInput },
+      { id: 'v-1', email: 'v@sup.com', name: 'Sup' }
+    );
+    expect(Date.now() - start).toBeLessThan(1000);
+    expect(sanitized.remarks).toContain('1500x1200x400');
+    expect(sanitized.remarks).toContain('CAT-5SL42107RC');
+    expect(sanitized.remarks).toContain('Net 30 days');
+    expect(sanitized.remarks).not.toContain('98765 43210');
+  });
+
+  test('emailGatewayService.pickOptionalCommercialFields covers all optional commercial branches', () => {
+    const { pickOptionalCommercialFields } = require('../src/services/emailGatewayService');
+    expect(pickOptionalCommercialFields({})).toEqual({});
+    expect(pickOptionalCommercialFields({ otherInformation: [] })).toEqual({});
+    expect(pickOptionalCommercialFields({
+      paymentTerms: 'Net 30',
+      termsAndConditions: '1 yr warranty',
+      remarks: 'Gate 2',
+      otherInformation: ['ISO 9001'],
+    })).toEqual({
+      paymentTerms: 'Net 30',
+      termsAndConditions: '1 yr warranty',
+      remarks: 'Gate 2',
+      otherInformation: ['ISO 9001'],
+    });
+  });
+
   test('geminiService.toRawLineItems maps compact array p10 remarks and object rm remarks', () => {
     const rows = geminiService.toRawLineItems({
       deliveryLocation: 'Pune',

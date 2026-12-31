@@ -124,13 +124,24 @@ function toSummaryRow(rfq) {
   };
 }
 
+function isValidIdentifier(value) {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return lower !== 'null' && lower !== 'undefined';
+}
+
 function groupPortalRfqsByBuyer(rfqs) {
   const groups = new Map();
+  let skippedInvalidIdentity = 0;
   for (const rfq of rfqs) {
     if (!isPortalCreatedRfq(rfq)) continue;
     const buyerKey = resolveBuyerKey(rfq);
     const buyerEmail = String(rfq.buyerEmail || rfq.raisedByEmail || rfq.sourceEmail || '').trim().toLowerCase();
-    if (!buyerKey || !buyerEmail) continue;
+    if (!isValidIdentifier(buyerKey) || !isValidIdentifier(buyerEmail)) {
+      skippedInvalidIdentity += 1;
+      continue;
+    }
     if (!groups.has(buyerKey)) {
       groups.set(buyerKey, {
         buyerKey,
@@ -140,6 +151,11 @@ function groupPortalRfqsByBuyer(rfqs) {
       });
     }
     groups.get(buyerKey).rfqs.push(rfq);
+  }
+  if (skippedInvalidIdentity > 0) {
+    logger.warn('Skipped portal RFQs missing valid buyerKey or buyerEmail during daily summary grouping', {
+      skippedCount: skippedInvalidIdentity,
+    }, LOG_CATEGORY);
   }
   return Array.from(groups.values());
 }

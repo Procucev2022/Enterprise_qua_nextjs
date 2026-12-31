@@ -3978,7 +3978,7 @@ function isVendorConfigured() {
   return isVendorGmailApiConfigured() || Boolean(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS && process.env.VENDOR_SMTP_PASSWORD);
 }
 
-async function sendPortalDailyRfqSummaryEmail({ to, buyerName, reportDate, displayDate, rfqs } = {}) {
+async function sendPortalDailyRfqSummaryEmail({ to, buyerName, reportDate, displayDate, rfqs }) {
   const { buildPortalDailyRfqSummaryTemplate } = require('./transactionalEmailTemplates');
   const rendered = buildPortalDailyRfqSummaryTemplate({ buyerName, reportDate, displayDate, rfqs });
   return deliver(

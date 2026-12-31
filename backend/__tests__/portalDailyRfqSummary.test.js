@@ -65,6 +65,9 @@ describe('portalDailyRfqSummaryService', () => {
       makePortalRfq(2, { source: 'email_gateway' }),
       makePortalRfq(3, { buyerAccountId: '', buyerEmail: 'fallback@example.com' }),
       makePortalRfq(4, { buyerAccountId: '', buyerEmail: '' }),
+      makePortalRfq(5, { buyerAccountId: 'null', buyerEmail: 'null' }),
+      makePortalRfq(6, { buyerAccountId: 'undefined', buyerEmail: 'a@b.com' }),
+      makePortalRfq(7, { buyerAccountId: '   ', buyerEmail: '   ' }),
     ]);
     expect(groups).toHaveLength(2);
     expect(groups[0].rfqs).toHaveLength(1);

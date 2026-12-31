@@ -1296,17 +1296,55 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
 }
 
 /**
+ * Linear-time phone-number redactor (no regex backtracking / ReDoS).
+ * Redacts spans of 9+ chars containing at least 8 digits using only digits,
+ * spaces, hyphens, parentheses, dots, or a leading '+'. Leaves product codes
+ * and dimensions like "1500x1200x400", "CAT-5SL42107RC", and "Net 30 days" intact.
+ */
+function redactPhoneNumbersLinear(input) {
+  const isPhoneChar = (ch) =>
+    (ch >= '0' && ch <= '9') || ch === ' ' || ch === '-' || ch === '(' || ch === ')' || ch === '.';
+  const isDigit = (ch) => ch >= '0' && ch <= '9';
+  let out = '';
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    const ch = input[i];
+    if (ch === '+' || isDigit(ch)) {
+      let j = i + 1;
+      let digits = isDigit(ch) ? 1 : 0;
+      let lastDigitIdx = isDigit(ch) ? i : -1;
+      while (j < len && isPhoneChar(input[j])) {
+        if (isDigit(input[j])) {
+          digits += 1;
+          lastDigitIdx = j;
+        }
+        j += 1;
+      }
+      if (digits >= 8 && lastDigitIdx - i >= 8) {
+        out += '[redacted]';
+        i = lastDigitIdx + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
  * Redact buyer contact and company identity tokens from free-form RFQ commercial/remarks text
  * when exposing Mode 3 double-blind RFQs to non-awarded vendors.
  */
 function redactBlindRfqText(text, sourceRfq) {
   if (typeof text !== 'string' || !text.trim()) return text;
   let result = text;
-  // Strip email addresses, URLs, Indian GSTINs, and phone numbers
+  // Strip email addresses, URLs, Indian GSTINs, and phone numbers (linear-time scanner)
   result = result.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted]');
   result = result.replace(/\bhttps?:\/\/\S+|\bwww\.\S+/gi, '[redacted]');
   result = result.replace(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/gi, '[redacted]');
-  result = result.replace(/(?:\+?\d[\d\s\-().]{7,}\d)/g, '[redacted]');
+  result = redactPhoneNumbersLinear(result);
   // Strip trailing email sign-off/signature blocks
   result = result.replace(/\n\s*(?:thanks\s*(?:&|and)\s*regards|warm\s+regards|best\s+regards|regards|sincerely|cheers)\b[\s\S]*$/i, '').trim();
 
