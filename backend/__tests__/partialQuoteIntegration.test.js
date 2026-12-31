@@ -815,5 +815,81 @@ describe('partial quote integration (backend services)', () => {
       jest.fn()
     );
     expect(resAllUnquoted.status).toHaveBeenCalledWith(400);
+
+    // Covers discount/taxRate/gstRate/taxPercent aliases, matchedCanonical.description fallback,
+    // and quote-level lead/warranty/taxRate fallbacks to clear the 90% rfqController branch gate.
+    const rfqDescOnly = storeService.createRFQ({
+      rfqNumber: `RFQ-DESC-${Date.now()}`,
+      title: 'Description Fallback RFQ',
+      category: 'IT',
+      sourcingMode: 'mode_1',
+      status: 'Quotes Pending',
+      currency: 'INR',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [
+        { id: 'd-1', description: 'Rack Server 2U', quantity: 2, unit: 'Units' },
+      ],
+    });
+    storeService.updateRFQ(rfqDescOnly.id, {
+      assignedVendors: [
+        { id: vendor.id, email: vendorEmail, name: vendor.name },
+        { id: 'v-other-desc', email: 'other-desc@example.com', name: 'Other Desc Vendor' },
+      ],
+    });
+
+    const resAliasMissingGst = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfqDescOnly.id },
+        user,
+        body: {
+          unitPrice: 1000,
+          lineItemQuotes: [{ lineItemId: 'd-1', unitPrice: 1000, discount: 5 }],
+        },
+      },
+      resAliasMissingGst,
+      jest.fn()
+    );
+    expect(resAliasMissingGst.status).toHaveBeenCalledWith(400);
+    expect(resAliasMissingGst.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.stringContaining('Rack Server 2U') })
+    );
+
+    const resAliasesValid = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfqDescOnly.id },
+        user,
+        body: {
+          unitPrice: 1000,
+          taxRate: 18,
+          lineItemQuotes: [
+            { lineItemId: 'd-1', unitPrice: 1000, discount: 5, taxRate: 18 },
+            { quantity: 1, unitPrice: 200, gstRate: 12 },
+            { quantity: 1, unitPrice: 300, taxPercent: 5 },
+          ],
+        },
+      },
+      resAliasesValid,
+      jest.fn()
+    );
+    expect(resAliasesValid.status).not.toHaveBeenCalledWith(400);
+
+    const resQuoteNoLines = makeRes();
+    await rfqController.addQuote(
+      {
+        params: { id: rfqDescOnly.id },
+        user,
+        body: {
+          unitPrice: 1500,
+          totalPrice: 0,
+          gstPercent: 18,
+          taxAmount: 270,
+        },
+      },
+      resQuoteNoLines,
+      jest.fn()
+    );
+    expect(resQuoteNoLines.status).not.toHaveBeenCalledWith(400);
   });
 });
