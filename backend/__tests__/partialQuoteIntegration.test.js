@@ -892,4 +892,72 @@ describe('partial quote integration (backend services)', () => {
     );
     expect(resQuoteNoLines.status).not.toHaveBeenCalledWith(400);
   });
+
+  test('rfqController.getRFQById normalizes legacy quote-level commercial fallbacks on lineItemQuotes', async () => {
+    const rfq = storeService.createRFQ({
+      rfqNumber: `RFQ-NORM-${Date.now()}`,
+      title: 'Legacy Normalization RFQ',
+      category: 'IT',
+      sourcingMode: 'mode_1',
+      status: 'In Evaluation',
+      currency: 'INR',
+      deadline: new Date(Date.now() + 86400000 * 7).toISOString(),
+      extractedEntities: [
+        { id: 'n-1', itemName: 'Norm Item 1', quantity: 2, unit: 'Units' },
+        { id: 'n-2', itemName: 'Norm Item 2', quantity: 1, unit: 'Units' },
+      ],
+      quotes: [
+        {
+          id: 'nq-1',
+          vendorId: 'nv-1',
+          vendorName: 'Legacy Vendor 1',
+          unitPrice: 100,
+          discountPercent: 5,
+          taxRate: 18,
+          warranty: 2,
+          leadTimeDays: 10,
+          lineItemQuotes: [null, { lineItemId: 'n-1', itemName: 'Norm Item 1', unitPrice: 100, isQuoted: true }],
+        },
+        {
+          id: 'nq-2',
+          vendorId: 'nv-2',
+          vendorName: 'Mixed Vendor 2',
+          unitPrice: 200,
+          lineItemQuotes: [
+            { lineItemId: 'n-1', itemName: 'Norm Item 1', unitPrice: 100, discount: 3, gstRate: 12, warrantyYears: 1, leadTime: 7 },
+            { lineItemId: 'n-2', itemName: 'Norm Item 2', unitPrice: 200 },
+          ],
+        },
+        {
+          id: 'nq-3',
+          vendorId: 'nv-3',
+          vendorName: 'Amt Vendor 3',
+          unitPrice: 150,
+          lineItemQuotes: [
+            { lineItemId: 'n-1', itemName: 'Norm Item 1', unitPrice: 150, discountAmount: 10, taxAmount: 18 },
+            { lineItemId: 'n-2', itemName: 'Norm Item 2', unitPrice: 150, taxPercent: 5 },
+          ],
+        },
+      ],
+    });
+    const res = {
+      status: jest.fn(function () { return this; }),
+      json: jest.fn(function () { return this; }),
+    };
+    await rfqController.getRFQById(
+      {
+        params: { id: rfq.id },
+        user: { id: 'cm-norm', role: 'category_manager', email: 'cm-norm@example.com' },
+      },
+      res,
+      jest.fn()
+    );
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    const quotes = res.json.mock.calls[0][0].data.quotes;
+    expect(quotes).toHaveLength(3);
+    expect(quotes[0].lineItemQuotes[1]).toMatchObject({ discountPercent: 5, gstPercent: 18, warrantyYears: 2, leadTimeDays: 10 });
+    expect(quotes[1].lineItemQuotes[0]).toMatchObject({ discountPercent: 3, gstPercent: 12, warrantyYears: 1, leadTimeDays: 7 });
+    expect(quotes[1].lineItemQuotes[1].discountPercent).toBeUndefined();
+    expect(quotes[1].lineItemQuotes[1].gstPercent).toBeUndefined();
+  });
 });
