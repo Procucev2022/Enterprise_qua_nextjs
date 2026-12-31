@@ -105,7 +105,7 @@ export function exportVendorEvaluation360Csv(records: VendorEvaluation360Record[
   exportReportToCsv(rows, `vendor_evaluation_360_${new Date().toISOString().slice(0, 10)}`);
 }
 
-import type { EvaluationAnalysisRun } from './evaluationRubric';
+import { EVALUATION_REVIEW_UPDATED_EVENT, type EvaluationAnalysisRun } from './evaluationRubric';
 
 export interface AnalyzeDocumentsResult {
   success: boolean;
@@ -267,9 +267,31 @@ export interface CriterionRemarkReviewResult {
     criterionReview: CriterionReviewRecord;
     questionItem: QuestionEvaluationItem | null;
     questionBreakdown: QuestionEvaluationItem[];
+    documents?: VendorEvaluationRecord['documents'];
     criterionReviews: Record<string, CriterionReviewRecord>;
   };
   error?: string;
+}
+
+export async function fetchPendingEvaluationReviewCount(): Promise<number | null> {
+  try {
+    const res = await fetch('/api/evaluations/pending-review-count', {
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    const json = await res.json().catch((): { success?: boolean; data?: { pendingReviewCount?: unknown } } => ({}));
+    if (!json || json.success !== true) return null;
+    const n = Number(json.data?.pendingReviewCount);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function notifyEvaluationReviewUpdated(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(EVALUATION_REVIEW_UPDATED_EVENT));
+  }
 }
 
 export async function submitCriterionRemarkReview(

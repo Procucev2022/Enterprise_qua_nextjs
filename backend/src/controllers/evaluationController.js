@@ -167,11 +167,8 @@ function resolveBuyerDetails(vendor, evaluation, lookups) {
 }
 
 function evaluationTimestampMs(ev) {
-  return Math.max(
-    toTimestampMs(ev.submissionDate),
-    toTimestampMs(ev.updatedAt),
-    toTimestampMs(ev.createdAt)
-  );
+  if (!ev) return 0;
+  return toTimestampMs(ev.submissionDate) || toTimestampMs(ev.createdAt);
 }
 
 function compareEvaluationsNewestFirst(a, b) {
@@ -588,7 +585,16 @@ async function getEvaluationRequests(req, res, next) {
       );
     }
 
-    records.sort((a, b) => toTimestampMs(b.latestActivityAt) - toTimestampMs(a.latestActivityAt));
+    // Submitted evaluations appear first strictly by raw ISO/epoch submission timestamp DESC;
+    // unsubmitted buyer requests appear below ordered by latest request timestamp DESC.
+    records.sort((a, b) => {
+      if (a.hasEvaluation !== b.hasEvaluation) return a.hasEvaluation ? -1 : 1;
+      if (a.hasEvaluation && b.hasEvaluation) {
+        const subDiff = evaluationTimestampMs(b.evaluation) - evaluationTimestampMs(a.evaluation);
+        if (subDiff !== 0) return subDiff;
+      }
+      return toTimestampMs(b.latestActivityAt) - toTimestampMs(a.latestActivityAt);
+    });
 
     const completedRecords = records.filter((r) => r.hasEvaluation);
     const scoredValues = completedRecords
@@ -599,10 +605,26 @@ async function getEvaluationRequests(req, res, next) {
         ? Math.round((scoredValues.reduce((sum, val) => sum + val, 0) / scoredValues.length) * 10) / 10
         : null;
 
+    // Compute pendingReview strictly over vendor-submitted evaluations awaiting CM/Admin review
+    // (excludes unsubmitted buyer requests; recomputed from reviewsMap once enriched).
+    const allCompletedEvalIds = completedRecords.map((r) => r.evaluation?.id).filter(Boolean);
+    let pendingReviewReviewsByEvalId = new Map();
+    if (hasStorage && allCompletedEvalIds.length > 0 && typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
+      try {
+        pendingReviewReviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(allCompletedEvalIds);
+      } catch (err) {
+        logger.warn('Could not load criterion reviews for pendingReview count', { error: err?.message }, 'EVALUATION_CONTROLLER');
+      }
+    }
+    const pendingReview = completedRecords.filter((r) =>
+      isEvaluationAwaitingReview(r.evaluation, pendingReviewReviewsByEvalId.get(r.evaluation?.id) || r.evaluation?.criterionReviews || {})
+    ).length;
+
     const summary = {
       total: records.length,
       completed: completedRecords.length,
       pending: records.length - completedRecords.length,
+      pendingReview,
       withDocuments: records.filter((r) => r.documentsCount > 0).length,
       avgScore,
     };
@@ -612,20 +634,13 @@ async function getEvaluationRequests(req, res, next) {
     // Enrich with latest immutable AI evidence run metrics & criterion reviews (graceful defaults for legacy rows)
     const evalIds = filtered.map((r) => r.evaluation?.id).filter(Boolean);
     let runsByEvalId = new Map();
-    let reviewsByEvalId = new Map();
+    const reviewsByEvalId = pendingReviewReviewsByEvalId;
     let docsByEvalId = new Map();
     if (hasStorage && evalIds.length > 0) {
       try {
         runsByEvalId = await evaluationEvidenceQueries.getLatestRunsByEvaluationIds(evalIds);
       } catch (err) {
         logger.warn('Could not load evaluation evidence runs for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
-      }
-      if (typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
-        try {
-          reviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(evalIds);
-        } catch (err) {
-          logger.warn('Could not load criterion reviews for requests summary', { error: err?.message }, 'EVALUATION_CONTROLLER');
-        }
       }
       if (typeof evaluationEvidenceQueries.getEvaluationDocumentsByEvaluationIds === 'function') {
         try {
@@ -2229,6 +2244,87 @@ function applyCriterionReviewOverridesToRun(run, reviewsMap, rubric) {
   };
 }
 
+function isEvaluationAwaitingReview(evaluation, reviewsMap = {}) {
+  if (!evaluation || typeof evaluation.overallScore !== 'number') return false;
+  const breakdown = Array.isArray(evaluation.questionBreakdown) ? evaluation.questionBreakdown : [];
+  if (breakdown.length === 0) return true;
+  return breakdown.some((item) => {
+    if (!item || typeof item !== 'object' || !item.refId) return false;
+    const rev = reviewsMap[item.refId];
+    const status = String(rev?.remark_status || item.remark_status || '').toUpperCase();
+    return status !== 'APPROVED' && status !== 'REJECTED';
+  });
+}
+
+function syncAttachmentStatusFromReviews(evaluation, reviewsMap = {}) {
+  if (!evaluation || typeof evaluation !== 'object') return evaluation;
+  const rawBreakdown = Array.isArray(evaluation.questionBreakdown) ? evaluation.questionBreakdown : [];
+  const docStatusByFilename = new Map();
+  const docStatusByCriteria = new Map();
+
+  const nextBreakdown = rawBreakdown.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const rev = item.refId ? reviewsMap[item.refId] : null;
+    const remarkStatus = String(rev?.remark_status || item.remark_status || '').toUpperCase();
+    const hasAttachment = Boolean(
+      typeof item.attachmentName === 'string' &&
+        item.attachmentName.trim() &&
+        !isCriterionNotApplicable(item)
+    );
+    let attachmentVerified = Boolean(item.attachmentVerified);
+    let attachmentStatus = item.attachmentStatus || (attachmentVerified ? 'Verified' : 'Pending Review');
+    if (hasAttachment) {
+      if (remarkStatus === 'APPROVED') {
+        attachmentVerified = true;
+        attachmentStatus = 'Verified';
+      } else if (remarkStatus === 'REJECTED') {
+        attachmentVerified = false;
+        attachmentStatus = 'Rejected';
+      } else {
+        attachmentVerified = false;
+        attachmentStatus = 'Pending Review';
+      }
+      docStatusByFilename.set(item.attachmentName.trim().toLowerCase(), {
+        verified: attachmentVerified,
+        status: attachmentStatus,
+      });
+      if (typeof item.criteria === 'string' && item.criteria.trim()) {
+        docStatusByCriteria.set(item.criteria.trim().toLowerCase(), {
+          verified: attachmentVerified,
+          status: attachmentStatus,
+        });
+      }
+    }
+    return {
+      ...item,
+      attachmentVerified,
+      attachmentStatus,
+    };
+  });
+
+  // Update only EXISTING document rows — never create phantom entries for N/A or unattached rows.
+  const nextDocuments = Array.isArray(evaluation.documents)
+    ? evaluation.documents.map((doc) => {
+        if (!doc || typeof doc !== 'object') return doc;
+        const nameKey = typeof doc.name === 'string' ? doc.name.trim().toLowerCase() : '';
+        const typeKey = typeof doc.type === 'string' ? doc.type.trim().toLowerCase() : '';
+        const match = (nameKey && docStatusByFilename.get(nameKey)) || (typeKey && docStatusByCriteria.get(typeKey)) || null;
+        if (!match) return doc;
+        return {
+          ...doc,
+          verified: match.verified,
+          status: match.status,
+        };
+      })
+    : [];
+
+  return {
+    ...evaluation,
+    questionBreakdown: nextBreakdown,
+    documents: nextDocuments,
+  };
+}
+
 function mergeCriterionReviewsIntoEvaluation(evaluation, reviewsMap = {}, evalDocs = []) {
   if (!evaluation || typeof evaluation !== 'object') return evaluation;
   const docsByFilename = new Map();
@@ -2268,11 +2364,14 @@ function mergeCriterionReviewsIntoEvaluation(evaluation, reviewsMap = {}, evalDo
         };
       })
     : [];
-  return {
-    ...evaluation,
-    questionBreakdown: breakdown,
-    criterionReviews: reviewsMap,
-  };
+  return syncAttachmentStatusFromReviews(
+    {
+      ...evaluation,
+      questionBreakdown: breakdown,
+      criterionReviews: reviewsMap,
+    },
+    reviewsMap
+  );
 }
 
 function attachRubricMetaToRun(run, rubric) {
@@ -2612,16 +2711,20 @@ async function reviewCriterionRemark(req, res, next) {
       return updatedBreakdownItem;
     });
 
-    const updatedEvaluation = {
-      ...evaluation,
-      overallScore: newOverallScore,
-      ...(originalOverallScore !== null ? { original_overall_score: originalOverallScore } : {}),
-      status: nextStatus,
-      systemAction: nextSystemAction,
-      moduleScores: nextModuleScores,
-      questionBreakdown: nextBreakdown,
-      criterionReviews: nextReviewsMap,
-    };
+    const updatedEvaluation = syncAttachmentStatusFromReviews(
+      {
+        ...evaluation,
+        overallScore: newOverallScore,
+        ...(originalOverallScore !== null ? { original_overall_score: originalOverallScore } : {}),
+        status: nextStatus,
+        systemAction: nextSystemAction,
+        moduleScores: nextModuleScores,
+        questionBreakdown: nextBreakdown,
+        criterionReviews: nextReviewsMap,
+      },
+      nextReviewsMap
+    );
+    updatedBreakdownItem = updatedEvaluation.questionBreakdown.find((q) => q && q.refId === refId) || updatedBreakdownItem;
 
     if (hasStorage) {
       await evaluationEvidenceQueries.upsertCriterionReviewAndAudit({
@@ -2714,7 +2817,8 @@ async function reviewCriterionRemark(req, res, next) {
         moduleScores: nextModuleScores,
         criterionReview: savedReview,
         questionItem: updatedBreakdownItem,
-        questionBreakdown: nextBreakdown,
+        questionBreakdown: updatedEvaluation.questionBreakdown,
+        documents: updatedEvaluation.documents,
         criterionReviews: nextReviewsMap,
       },
     });
@@ -2752,13 +2856,62 @@ async function getBuyerEvaluationQuota(req, res, next) {
   }
 }
 
+async function getPendingEvaluationReviewCount(req, res, next) {
+  try {
+    const role = String(req.user?.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'category_manager') {
+      return res.status(403).json({ success: false, error: 'Forbidden.' });
+    }
+    const hasStorage = pool.hasStorage();
+    const rawEvals = hasStorage
+      ? await domainQueries.getEvaluationsFromDB(500).catch(() => [])
+      : (storeService.getEvaluations(500) || []);
+    const sortedEvals = [...(Array.isArray(rawEvals) ? rawEvals : [])]
+      .filter((e) => e && typeof e.overallScore === 'number')
+      .sort(compareEvaluationsNewestFirst);
+
+    // Deduplicate to each vendor's latest submitted evaluation
+    const latestByVendor = [];
+    const seenKeys = new Set();
+    for (const ev of sortedEvals) {
+      const key = normalizeLower(ev.vendorId) || normalizeLower(ev.email) || normalizeLower(ev.vendorName) || ev.id;
+      if (key && seenKeys.has(key)) continue;
+      if (key) seenKeys.add(key);
+      latestByVendor.push(ev);
+    }
+
+    const evalIds = latestByVendor.map((e) => e.id).filter(Boolean);
+    let reviewsByEvalId = new Map();
+    if (hasStorage && evalIds.length > 0 && typeof evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds === 'function') {
+      reviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(evalIds).catch(() => new Map());
+    }
+
+    const count = latestByVendor.filter((ev) =>
+      isEvaluationAwaitingReview(ev, reviewsByEvalId.get(ev.id) || ev.criterionReviews || {})
+    ).length;
+
+    return res.json({
+      success: true,
+      data: {
+        pendingReviewCount: count,
+      },
+    });
+  } catch (err) {
+    logger.error('Error fetching pending evaluation review count', err, 'EVALUATION_CONTROLLER');
+    return next(err);
+  }
+}
+
 module.exports = {
   getEvaluations,
   getBuyerEvaluationQuota,
+  getPendingEvaluationReviewCount,
   getEvaluationRequests,
   createEvaluation,
   analyzeDocuments,
   overrideEvidence,
   reviewCriterionRemark,
   downloadEvaluationDocument,
+  isEvaluationAwaitingReview,
+  syncAttachmentStatusFromReviews,
 };
