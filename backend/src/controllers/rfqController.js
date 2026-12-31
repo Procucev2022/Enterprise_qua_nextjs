@@ -1323,8 +1323,20 @@ function redactBlindRfqText(text, sourceRfq) {
     .sort((a, b) => b.length - a.length);
 
   for (const token of identityTokens) {
-    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    result = result.replace(new RegExp(escaped, 'gi'), '[redacted]');
+    if (!token) continue;
+    const lowerToken = token.toLowerCase();
+    const lowerResult = result.toLowerCase();
+    let nextResult = '';
+    let searchFrom = 0;
+    let matchIdx = lowerResult.indexOf(lowerToken, searchFrom);
+    while (matchIdx !== -1) {
+      nextResult += result.slice(searchFrom, matchIdx) + '[redacted]';
+      searchFrom = matchIdx + lowerToken.length;
+      matchIdx = lowerResult.indexOf(lowerToken, searchFrom);
+    }
+    if (searchFrom > 0) {
+      result = nextResult + result.slice(searchFrom);
+    }
   }
   return result.trim();
 }

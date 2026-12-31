@@ -532,6 +532,8 @@ function normalizeOtherInformation(value) {
   }
   const single = normalizeOptionalText(value);
   return single ? [single] : null;
+}
+
 /** A written calendar date, matched strictly because `new Date()` also accepts text like "Grade 8". */
 const COMPACT_ROW_DATE_PATTERN =
   /^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}[\s-][a-z]{3,9}[\s-]\d{2,4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{5})$/i;
@@ -1674,22 +1676,6 @@ function incompleteBatchResult(base, { fileName, failures, failedCount, batchCou
     'GEMINI'
   );
   return {
-    documentTitle: str(ai.documentTitle, detMeta.documentTitle),
-    category: ai.category || null,
-    majorCategory: ai.majorCategory || null,
-    minorCategory: ai.minorCategory || null,
-    deliveryDate: str(ai.deliveryDate, detMeta.deliveryDate),
-    deliveryLocation: str(ai.deliveryLocation, detMeta.deliveryLocation),
-    deliveryCity: str(ai.deliveryCity, detMeta.deliveryCity),
-    deliveryState: str(ai.deliveryState, detMeta.deliveryState),
-    deliveryPincode: str(ai.deliveryPincode, detMeta.deliveryPincode),
-    estimatedBudget: normalizeAmount(ai.estimatedBudget) ?? detMeta.estimatedBudget ?? null,
-    currency: resolveExplicitCurrency(ai.currency) || detMeta.currency || null,
-    paymentTerms: normalizeOptionalText(ai.paymentTerms) ?? normalizeOptionalText(detMeta.paymentTerms),
-    termsAndConditions: normalizeOptionalText(ai.termsAndConditions) ?? normalizeOptionalText(detMeta.termsAndConditions),
-    remarks: normalizeOptionalText(ai.remarks) ?? normalizeOptionalText(detMeta.remarks),
-    otherInformation: normalizeOtherInformation(ai.otherInformation) ?? normalizeOtherInformation(detMeta.otherInformation),
-    requirementImageNames: [],
     ...base,
     status: resolveExtractionFailureStatus(failures),
     extractionMethod,
