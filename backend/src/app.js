@@ -31,9 +31,34 @@ const { GRAPHQL_CONFIG, STORE_HYDRATION_CONFIG, API_NO_STORE_HEADERS } = require
 const app = express();
 app.set('etag', false);
 
-// Security, request logging, and CORS preflight run before any hydration work.
-app.use(cors());
-app.options('*', cors());
+const LOCAL_DEV_ORIGINS = ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:4000'];
+
+function buildAllowedOrigins() {
+  const configured = String(process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return configured.length > 0 ? Array.from(new Set([...LOCAL_DEV_ORIGINS, ...configured])) : null;
+}
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    const allowlist = buildAllowedOrigins();
+    if (!allowlist || allowlist.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  },
+};
+
+// Baseline security headers, request logging, and CORS preflight run before any hydration work.
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(requestLogger);
 
 // Prevent browser/CDN/proxy caching of dynamic API and GraphQL payloads so every
@@ -52,20 +77,33 @@ app.use('/graphql', express.json({ limit: GRAPHQL_CONFIG.MAX_REQUEST_BODY_BYTES 
 app.use('/api/graphql', express.json({ limit: GRAPHQL_CONFIG.MAX_REQUEST_BODY_BYTES }));
 app.use('/graphql', express.urlencoded({ extended: true, limit: GRAPHQL_CONFIG.MAX_REQUEST_BODY_BYTES }));
 app.use('/api/graphql', express.urlencoded({ extended: true, limit: GRAPHQL_CONFIG.MAX_REQUEST_BODY_BYTES }));
-// `verify` captures the exact request bytes onto req.rawBody alongside the
-// parsed body express.json() already produces — needed only by the Zoho
-// webhook route, whose signature covers the raw wire bytes, not a
-// re-serialization of the parsed object (which can reorder keys/whitespace and
-// silently break verification).
-app.use(
-  express.json({
-    limit: '50mb',
-    verify: (req, res, buf) => {
-      req.rawBody = buf.toString('utf8');
-    },
-  })
-);
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+// Large upload/base64 routes keep the 50mb limit; standard JSON routes use 2mb.
+const LARGE_BODY_PREFIXES = [
+  '/api/rfqs/extract',
+  '/api/rfqs/ingest',
+  '/api/rfqs/attachments',
+  '/api/vendors/bulk-import',
+  '/api/vendor-ingestion',
+  '/api/evaluations',
+  '/api/document-vault',
+  '/api/buyer-accounts',
+  '/api/vendors',
+  '/api/rfqs',
+];
+const captureRawBody = (req, _res, buf) => {
+  req.rawBody = buf.toString('utf8');
+};
+const largeJsonParser = express.json({ limit: '50mb', verify: captureRawBody });
+const defaultJsonParser = express.json({ limit: '2mb', verify: captureRawBody });
+const largeUrlencodedParser = express.urlencoded({ extended: true, limit: '50mb' });
+const defaultUrlencodedParser = express.urlencoded({ extended: true, limit: '2mb' });
+const isLargeBodyPath = (reqPath) =>
+  LARGE_BODY_PREFIXES.some((prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`)) ||
+  reqPath.includes('/documents') ||
+  reqPath.includes('/quote-attachments') ||
+  reqPath.includes('/attachments');
+app.use((req, res, next) => (isLargeBodyPath(req.path) ? largeJsonParser : defaultJsonParser)(req, res, next));
+app.use((req, res, next) => (isLargeBodyPath(req.path) ? largeUrlencodedParser : defaultUrlencodedParser)(req, res, next));
 
 function pathMatchesPrefix(requestPath, prefix) {
   return requestPath === prefix || requestPath.startsWith(`${prefix}/`);

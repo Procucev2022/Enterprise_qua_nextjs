@@ -256,7 +256,7 @@ const ROUTE_PATTERNS = {
   vendor: /\/api\/vendors\/[^/]+$/,
   upload: /\/api\/rfqs\/[^/]+\/quote-attachments$/,
   quote: /\/api\/rfqs\/[^/]+\/quotes$/,
-  preview: /\/api\/rfqs\/[^/]+\/email-preview$/,
+  preview: /\/api\/rfqs\/[^/]+\/download$/,
   attachment: /\/api\/rfqs\/attachments\/[^/]+$/,
   rfq: /\/api\/rfqs\/[^/]+$/,
 };
@@ -1860,7 +1860,7 @@ describe('RFQ specification download', () => {
     });
 
     await waitFor(() => expect(callsTo('preview')).toHaveLength(1));
-    expect(callsTo('preview')[0][0]).toBe('/api/rfqs/RFQ-100/email-preview');
+    expect(callsTo('preview')[0][0]).toBe('/api/rfqs/RFQ-100/download');
     await waitFor(() => {
       expect(within(rowFor('RFQ-100')).getByRole('button', { name: /^Submit Quote$/ })).not.toBeDisabled();
     });

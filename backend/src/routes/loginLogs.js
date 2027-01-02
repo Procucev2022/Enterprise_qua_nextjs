@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const loginLogsController = require('../controllers/loginLogsController');
-const { authenticate, requireRole, optionalAuthenticate } = require('../middleware/auth');
+const { authenticate, requireRole } = require('../middleware/auth');
 
 // GET /api/login-logs/summary - Real-time metrics summary (Staff only)
 router.get(
@@ -19,7 +19,7 @@ router.get(
   loginLogsController.listLogs
 );
 
-// POST /api/login-logs/event - Record new session event (Authorized staff or internal)
-router.post('/event', optionalAuthenticate, loginLogsController.recordEvent);
+// POST /api/login-logs/event - Record new session event (Authorized session required)
+router.post('/event', authenticate, loginLogsController.recordEvent);
 
 module.exports = router;

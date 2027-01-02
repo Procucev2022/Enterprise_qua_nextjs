@@ -3554,89 +3554,104 @@ export interface ApprovalSummary {
 }
 
 export interface ScorecardOperationsPillar {
-  tasksCompleted: number;
-  tasksAssigned: number;
+  tasksCompleted: number | null;
+  tasksAssigned: number | null;
   taskCompletionRate: number | null;
-  ticketsCompleted: number;
-  ticketsAssigned: number;
+  ticketsCompleted: number | null;
+  ticketsAssigned: number | null;
   ticketResolutionRate: number | null;
-  registrations: number;
-  registrationsTarget: number;
+  registrations: number | null;
+  registrationsTarget: number | null;
   registrationRate: number | null;
-  siteVisits: number;
-  siteVisitsPlanned: number;
+  siteVisits: number | null;
+  siteVisitsPlanned: number | null;
   siteVisitRate: number | null;
 }
 
 export interface ScorecardRevenuePillar {
-  duesCollected: number;
-  totalDues: number;
-  pendingDues: number;
+  duesCollected: number | null;
+  totalDues: number | null;
+  pendingDues: number | null;
   collectionPercentage: number | null;
-  loansDisbursed: number;
-  loansTarget: number;
+  loansDisbursed: number | null;
+  loansTarget: number | null;
   loanDisbursementRate: number | null;
-  loanRealized: number;
-  loanRealizedTarget: number;
+  loanRealized: number | null;
+  loanRealizedTarget: number | null;
   loanRealizationRate: number | null;
 }
 
 export interface ScorecardSalesPillar {
-  leadsContacted: number;
-  leadsTarget: number;
+  leadsContacted: number | null;
+  leadsTarget: number | null;
   leadContactRate: number | null;
   leadToVisitRate: number | null;
   visitToDealRate: number | null;
-  dealsClosed: number;
-  dealsTarget: number;
+  dealsClosed: number | null;
+  dealsTarget: number | null;
   dealAchievementRate: number | null;
 }
 
-export interface TeamScorecardRow {
-  rank: number;
+export interface ScorecardCandidate {
   id: string;
   name: string;
-  role: string;
-  email: string;
-  project: string;
+  role: string | null;
+  email: string | null;
+  removedDefault?: boolean;
+}
+
+export interface ScorecardRosterMeta {
+  defaultCount: number;
+  hiddenCount: number;
+  addedCount: number;
+}
+
+export interface TeamScorecardRow {
+  rank: number | null;
+  id: string;
+  name: string;
+  role: string | null;
+  email: string | null;
+  project: string | null;
+  source?: 'default' | 'added';
   operations: {
-    tasksCompleted: number;
-    tasksAssigned: number;
+    tasksCompleted: number | null;
+    tasksAssigned: number | null;
     taskCompletionRate: number | null;
-    ticketsResolved: number;
-    ticketsAssigned: number;
+    ticketsResolved: number | null;
+    ticketsAssigned: number | null;
     ticketResolutionRate: number | null;
-    registrationsCompleted: number;
-    registrationsTarget: number;
+    registrationsCompleted: number | null;
+    registrationsTarget: number | null;
     registrationAchievementRate: number | null;
-    siteVisitsCompleted: number;
-    siteVisitsPlanned: number;
+    siteVisitsCompleted: number | null;
+    siteVisitsPlanned: number | null;
     siteVisitAchievementRate: number | null;
   };
   revenue: {
-    totalDues: number;
-    duesCollected: number;
-    pendingDues: number;
+    totalDues: number | null;
+    duesCollected: number | null;
+    pendingDues: number | null;
     collectionPercentage: number | null;
-    loansDisbursed: number;
-    loansTarget: number;
+    loansDisbursed: number | null;
+    loansTarget: number | null;
     loanDisbursementRate: number | null;
-    loanAmountRealized: number;
-    loanRealizedTarget: number;
+    loanAmountRealized: number | null;
+    loanRealizedTarget: number | null;
     loanRealizationRate: number | null;
   };
   sales: {
-    leadsContacted: number;
-    leadsTarget: number;
+    leadsContacted: number | null;
+    leadsTarget: number | null;
     leadContactRate: number | null;
     leadToVisitRate: number | null;
     visitToDealRate: number | null;
-    dealsClosed: number;
-    dealsTarget: number;
+    dealsClosed: number | null;
+    dealsTarget: number | null;
     dealAchievementRate: number | null;
   };
-  score: number;
-  performanceStatus: 'On Track' | 'Average' | 'Needs Focus';
+  score: number | null;
+  performanceStatus: 'On Track' | 'Average' | 'Needs Focus' | null;
 }
 
 export interface ScorecardData {
@@ -3651,6 +3666,8 @@ export interface ScorecardData {
     sales: ScorecardSalesPillar;
   };
   teamScores: TeamScorecardRow[];
+  availableCandidates?: ScorecardCandidate[];
+  rosterMeta?: ScorecardRosterMeta;
 }
 
 

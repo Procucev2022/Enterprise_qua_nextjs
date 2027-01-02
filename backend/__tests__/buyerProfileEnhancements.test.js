@@ -537,7 +537,7 @@ describe('buyerProfileEnhancements & buyerAccountController 360 Dossier APIs', (
       jest.spyOn(storeService, 'getBuyerAccounts').mockReturnValue([]);
       jest.spyOn(storeService, 'getPaymentLinksForBuyer').mockResolvedValue([]);
 
-      const req = { user: buyerUser, params: { id: 'non-matching-id' } };
+      const req = { user: buyerUser, params: { id: 'me' } };
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       const next = jest.fn();
 
@@ -627,7 +627,7 @@ describe('buyerProfileEnhancements & buyerAccountController 360 Dossier APIs', (
       ];
       jest.spyOn(domainQueries, 'getBuyerCreditTransactionsFromDB').mockResolvedValue(mixedTransactions);
 
-      const req = { user: buyerUser, params: { id: 'other-id' } };
+      const req = { user: buyerUser, params: { id: 'me' } };
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       const next = jest.fn();
 

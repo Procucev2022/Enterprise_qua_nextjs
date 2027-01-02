@@ -206,18 +206,19 @@ async function getPortalRfqsForIstDay(dateStr) {
   const { startIso, endIso, d1SpaceStart } = getIstDayUtcBounds(dateStr);
   const startMs = new Date(startIso).getTime();
   const endMs = new Date(endIso).getTime();
+  const excludedList = PORTAL_DAILY_RFQ_SUMMARY_CONFIG.EXCLUDED_SOURCES.map((s) => `'${s}'`).join(', ');
   const pgSql = `
     SELECT id, rfq_number, created_at, raw
     FROM rfqs
     WHERE created_at >= $1 AND created_at <= $2
-      AND COALESCE(LOWER(TRIM(raw->>'source')), '') <> 'email_gateway'
+      AND COALESCE(LOWER(TRIM(raw->>'source')), '') NOT IN (${excludedList})
     ORDER BY created_at ASC
   `;
   const d1Sql = `
     SELECT id, rfq_number, created_at, raw
     FROM rfqs
     WHERE created_at >= ? AND created_at <= ?
-      AND COALESCE(LOWER(TRIM(json_extract(raw, '$.source'))), '') <> 'email_gateway'
+      AND COALESCE(LOWER(TRIM(json_extract(raw, '$.source'))), '') NOT IN (${excludedList})
     ORDER BY created_at ASC
   `;
   const result = await pool.query(pgSql, [startIso, endIso], {
@@ -246,8 +247,8 @@ async function runScheduledPortalDailyRfqSummary(scheduledTime, options = {}) {
   const rfqs = Array.isArray(options.rfqs)
     ? options.rfqs.filter((rfq) => {
         if (!isPortalCreatedRfq(rfq)) return false;
-        const ts = new Date(rfq.createdAt).getTime();
-        return ts >= new Date(startIso).getTime() && ts <= new Date(endIso).getTime();
+        const ts = parseUtcTimestampMs(rfq.createdAt);
+        return Number.isFinite(ts) && ts >= new Date(startIso).getTime() && ts <= new Date(endIso).getTime();
       })
     : await getPortalRfqsForIstDay(reportDate);
 

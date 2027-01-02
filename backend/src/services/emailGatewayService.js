@@ -198,6 +198,8 @@ const vendorInviteRuntime = {
  * per cooldown; the per-minute poll summary still lists every skipped mailbox.
  */
 const warnedPollCooldowns = new Map();
+const warnedPollNotConfigured = new Map();
+const POLL_SKIP_LOG_THROTTLE_MS = 5 * 60 * 1000;
 
 const labelIdCache = new Map();
 
@@ -2741,6 +2743,7 @@ async function retryPendingAcknowledgements({
           requiredBy: ackRetry.requiredBy,
           quoteDeadline: ackRetry.quoteDeadline,
           suppliersInvited: ackRetry.suppliersInvited,
+          ...(ackRetry.pendingBuyerConfirmation || saved?.pendingBuyerConfirmation ? { pendingBuyerConfirmation: true } : {}),
           items: ackRetry.items,
         }), 'RFQ acknowledgement retry');
       }
@@ -4349,7 +4352,6 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     !alreadySentGstAck &&
     message.fromAddress
   ) {
-    if (missingGstAckKey) missingGstAckSentKeys.add(missingGstAckKey);
     try {
       await mailerService.sendMissingGstAcknowledgementEmail(message.fromAddress, {
         rfq: targetRfq,
@@ -4360,12 +4362,19 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
         inReplyTo: message.messageId || undefined,
         references: [message.references, message.messageId].filter(Boolean).join(' ') || undefined,
       });
+      if (missingGstAckKey) {
+        if (missingGstAckSentKeys.size >= 5000) {
+          const oldest = missingGstAckSentKeys.values().next().value;
+          missingGstAckSentKeys.delete(oldest);
+        }
+        missingGstAckSentKeys.add(missingGstAckKey);
+      }
       if (missingGstAckKey && pool.hasStorage() && typeof emailGatewayQueries.recordProcessed === 'function') {
         await emailGatewayQueries.recordProcessed({
           messageId: missingGstAckKey,
           fromAddress: message.fromAddress,
           subject: message.subject || '',
-          status: 'GST_NM_ACK_SENT',
+          status: INGESTION_OUTCOME.GST_NM_ACK_SENT || 'GST_NM_ACK_SENT',
           rfqNumber: targetRfq.rfqNumber,
           detail: `Sent missing-GST acknowledgment for ${missingGstItems.length} item(s).`,
         }).catch(() => {});
@@ -5294,6 +5303,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
             deadline: created.deadline,
             suppliersInvited: resolvedSuppliersCount,
             items: normalizedLineItems,
+            ...pickOptionalCommercialFields(created),
             ...(hasMissingQuantity ? { pendingBuyerConfirmation: true } : {}),
           };
 
@@ -5392,6 +5402,21 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
   }
   const auth = options.auth || mailerService.getGmailOAuthClient();
   if (!auth) {
+    const scopeKey = options.providerKey || (
+      config.isVendorMailbox
+        ? (config.mailboxChannel === VENDOR_MAILBOX_CHANNELS.INVITE ? 'vendor_invite' : 'vendorDirect')
+        : 'buyer'
+    );
+    const now = Date.now();
+    const lastWarnedAt = warnedPollNotConfigured.get(scopeKey) || 0;
+    if (now - lastWarnedAt >= POLL_SKIP_LOG_THROTTLE_MS) {
+      warnedPollNotConfigured.set(scopeKey, now);
+      logger.warn('Email gateway poll skipped: Gmail OAuth client is not configured', {
+        mailbox: scopeKey,
+        isVendorMailbox: !!config.isVendorMailbox,
+        status: 'not_configured',
+      }, 'EMAIL_GATEWAY');
+    }
     return { skipped: true, status: 'not_configured', reason: EMAIL_GATEWAY_MESSAGES.NOT_CONFIGURED };
   }
 
@@ -5427,12 +5452,14 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     const cooldown = typeof mailTransport.getCooldown === 'function' ? mailTransport.getCooldown(providerKey) : null;
     if (cooldown) {
       state.lastError = cooldown.reason;
-      if (warnedPollCooldowns.get(providerKey) !== cooldown.until) {
-        warnedPollCooldowns.set(providerKey, cooldown.until);
+      const now = Date.now();
+      const prev = warnedPollCooldowns.get(providerKey);
+      const shouldLog = !prev || prev.until !== cooldown.until || (now - prev.loggedAt >= POLL_SKIP_LOG_THROTTLE_MS);
+      if (shouldLog) {
+        warnedPollCooldowns.set(providerKey, { until: cooldown.until, loggedAt: now });
         const alreadyPersisted = typeof mailTransport.isPersistedCooldown === 'function'
           && mailTransport.isPersistedCooldown(providerKey, cooldown.until);
-        const logFn = alreadyPersisted ? logger.info : logger.warn;
-        logFn.call(logger, 'Email gateway poll skipped: Gmail credentials are cooling down', {
+        logger.warn('Email gateway poll skipped: Gmail credentials are cooling down', {
           providerKey,
           isVendorMailbox: !!config.isVendorMailbox,
           until: new Date(cooldown.until).toISOString(),
@@ -6132,7 +6159,9 @@ async function pollBothInboxesOnce(buyerConfig = resolveConfig(), vendorConfig =
   const skippedSuffix = skippedMailboxes.length > 0
     ? `; ${skippedMailboxes.length} skipped (${skippedMailboxes.join(', ')})`
     : '';
-  logger.info(
+  const summaryLogFn = skippedMailboxes.length > 0 ? logger.warn : logger.info;
+  summaryLogFn.call(
+    logger,
     `Dual-inbox poll completed: ${result.totalIngested} ingested of ${result.totalConsidered} considered across mailboxes${skippedSuffix}`,
     {
       buyerIngested: buyer.ingested || 0,
@@ -6339,6 +6368,7 @@ const emailGateway = {
   /** Forget which mailbox cooldowns were already reported, so the next skip warns again. */
   resetPollCooldownWarnings: () => {
     warnedPollCooldowns.clear();
+  warnedPollNotConfigured.clear();
   },
   pollOnce,
   pollViaGmailApi,

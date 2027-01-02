@@ -114,11 +114,19 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     expect(res.json).toHaveBeenCalled();
 
     await buyerAccountController.createBuyerAccount(
-      { body: { organizationName: 'New Org', corporateEmail: 'test@org.com' }, user: buyerUser },
+      { body: { organizationName: 'New Org', corporateEmail: 'test@org.com' }, user: { role: 'admin', email: 'admin@procucev.com' } },
       res,
       next
     );
     expect(res.status).toHaveBeenCalledWith(201);
+
+    const forbiddenCreateRes = mockRes();
+    await buyerAccountController.createBuyerAccount(
+      { body: { organizationName: 'Other Org', corporateEmail: 'other@org.com' }, user: buyerUser },
+      forbiddenCreateRes,
+      next
+    );
+    expect(forbiddenCreateRes.status).toHaveBeenCalledWith(403);
 
     await buyerAccountController.createBuyerAccount({ body: {}, user: buyerUser }, res, next);
     expect(res.status).toHaveBeenCalledWith(400);
@@ -254,7 +262,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const original = storeService.isHydratedFromDB;
     storeService.isHydratedFromDB = true;
     try {
-      await dbController.getDBStatus({}, res, next);
+      await dbController.getDBStatus({ user: { role: 'admin' } }, res, next);
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           loadedRecords: expect.objectContaining({ isLoadedFromDatabase: true }),
@@ -406,7 +414,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     await buyerAccountController.createBuyerAccount(
       {
         body: { organizationName: 'Tata Motors Commercial Vehicles Ltd.', corporateEmail: 'sourcing.commercial@tatamotors.com' },
-        user: { role: 'buyer', email: 'sourcing.commercial@tatamotors.com' },
+        user: { id: 'usr-tata-001', role: 'buyer', email: 'sourcing.commercial@tatamotors.com' },
       },
       buyerAccountRes,
       next
@@ -422,7 +430,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
           deliveryPincode: '400701',
           extractedEntities: [{ ...COMPLETE_LINE_ITEM }],
         },
-        user: { role: 'buyer', email: 'sourcing.commercial@tatamotors.com' },
+        user: { id: 'usr-tata-001', role: 'buyer', email: 'sourcing.commercial@tatamotors.com' },
       },
       attributedRes,
       next
@@ -1411,8 +1419,10 @@ describe('rfqController scope and fallback branches', () => {
     // A real buyer account for scopedReq's email, so getRFQSummary's
     // resolveRfqReadScope filtering has something real to scope against.
     const accountRes = mockRes();
+    // Reset buyer-scoped RFQs so earlier tests in this file cannot pollute this count check.
+    storeService.rfqs = [];
     await buyerAccountController.createBuyerAccount(
-      { body: { organizationName: 'Scope Test Org', corporateEmail: 'buyer@procucev.com' }, user: { role: 'buyer' } },
+      { body: { organizationName: 'Scope Test Org', corporateEmail: 'buyer@procucev.com' }, user: { role: 'admin', email: 'admin@procucev.com' } },
       accountRes,
       jest.fn()
     );

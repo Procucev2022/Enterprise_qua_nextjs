@@ -156,7 +156,7 @@ describe('POST /api/buyer-accounts/:id/subscription-payment', () => {
       data: { paymentUrl: 'https://payments.zoho.in/buyer-happy', paymentLinkId: expect.any(String), status: 'CREATED' },
     });
     expect(zohoPaymentService.createPaymentLink).toHaveBeenCalledWith(
-      expect.objectContaining({ planId: 'version_2', email: buyerAccount.corporateEmail, phone: buyerAccount.mobileNumber, amountInr: 106185.84 })
+      expect.objectContaining({ planId: 'version_2', email: buyerAccount.corporateEmail, phone: '+919876543210', amountInr: 106185.84 })
     );
     const link = await storeService.getPaymentLinkByZohoId('zoho-buyer-happy-1');
     expect(link).toMatchObject({ buyerAccountId: buyerAccount.id, payerType: 'buyer', planId: 'version_2', billingDuration: '12_months', amount: 106185.84 });
@@ -202,13 +202,152 @@ describe('POST /api/buyer-accounts/:id/subscription-payment', () => {
     expect(res.body.data.status).toBe('CREATED');
   });
 
-  test('returns 502 when Zoho payment-link creation throws', async () => {
-    zohoPaymentService.createPaymentLink.mockRejectedValue(new Error('Zoho OAuth token refresh failed (401): invalid_client'));
+  test('returns 502 with structured redacted error logging when Zoho payment-link creation throws', async () => {
+    const zohoErr = Object.assign(new Error('Zoho OAuth token refresh failed (401): invalid_client'), {
+      status: 401,
+      statusCode: 401,
+      zohoCode: 'invalid_client',
+      zohoMessage: 'Invalid client credentials',
+    });
+    zohoPaymentService.createPaymentLink.mockRejectedValue(zohoErr);
+    const errorLogSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
 
     const res = await request(app).post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`).set(authHeader('buyer')).send({ plan: 'version_3' });
 
     expect(res.statusCode).toBe(502);
     expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('Unable to create a payment link right now. Please try again shortly.');
+    expect(errorLogSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Error creating Zoho payment link for buyer account'),
+      expect.objectContaining({
+        error: zohoErr,
+        zohoMode: expect.any(String),
+        status: 401,
+        zohoCode: 'invalid_client',
+        zohoMessage: 'Invalid client credentials',
+        phoneNormalized: true,
+      }),
+      'BUYER_ACCOUNT_CONTROLLER'
+    );
+    const loggedMeta = errorLogSpy.mock.calls.find(([msg]) => String(msg).includes('Error creating Zoho payment link'))[1];
+    expect(JSON.stringify(loggedMeta)).not.toContain(buyerAccount.mobileNumber);
+    expect(JSON.stringify(loggedMeta)).not.toContain(buyerAccount.corporateEmail);
+    errorLogSpy.mockRestore();
+  });
+
+  test('falls back to req.user.mobile when both buyer record and identity lookup lack a phone', async () => {
+    const accountSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      id: 'session-mobile-buyer',
+      corporateEmail: TEST_USERS.buyer.email,
+      mobileNumber: '',
+    });
+    identityQueries.findUserByEmail.mockResolvedValueOnce(null);
+    zohoPaymentService.createPaymentLink.mockResolvedValueOnce({
+      zohoPaymentLinkId: 'zoho-buyer-session-mobile',
+      paymentUrl: 'https://payments.zoho.in/buyer-session-mobile',
+      status: 'active',
+      rawResponse: {},
+    });
+    const token = require('../src/services/authService').generateSessionToken({
+      id: 'usr-buyer-session-mobile',
+      email: TEST_USERS.buyer.email,
+      name: 'Buyer Session Mobile',
+      role: 'buyer',
+      orgId: 'org-buyer-mobile',
+      orgName: 'Buyer Mobile Co',
+      mobile: '9888877777',
+    });
+
+    const res = await request(app)
+      .post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`)
+      .set({ Authorization: `Bearer ${token}` })
+      .send({ plan: 'version_2', billingDuration: '12_months' });
+
+    expect(res.statusCode).toBe(200);
+    expect(zohoPaymentService.createPaymentLink).toHaveBeenCalledWith(
+      expect.objectContaining({ phone: '+919888877777', amountInr: 106185.84 })
+    );
+    accountSpy.mockRestore();
+  });
+
+  test('returns 503 (not 502) when getBuyerAccountByEmail fails with a database error in the user-scoped branch', async () => {
+    const pool = require('../src/db/pool');
+    const domainQueries = require('../src/db/domainQueries');
+    const origPool = pool.pool;
+    pool.pool = { query: jest.fn() };
+    const idSpy = jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockRejectedValueOnce(new Error('D1 DB is overloaded'));
+    try {
+      const res = await request(app)
+        .post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`)
+        .set(authHeader('buyer'))
+        .send({ plan: 'version_2' });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error).not.toBe('Unable to create a payment link right now. Please try again shortly.');
+      expect(zohoPaymentService.createPaymentLink).not.toHaveBeenCalled();
+    } finally {
+      idSpy.mockRestore();
+      pool.pool = origPool;
+    }
+  });
+
+  test('returns 503 (not 502) when the 409 conflict re-read throws a raw D1 error', async () => {
+    const accountSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail')
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('D1 transient failure'));
+    const addSpy = jest.spyOn(storeService, 'addBuyerAccountDurably').mockRejectedValueOnce(
+      Object.assign(new Error('unique conflict'), { statusCode: 409 })
+    );
+    try {
+      const res = await request(app)
+        .post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`)
+        .set(authHeader('buyer'))
+        .send({ plan: 'version_2' });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body.success).toBe(false);
+      expect(zohoPaymentService.createPaymentLink).not.toHaveBeenCalled();
+    } finally {
+      accountSpy.mockRestore();
+      addSpy.mockRestore();
+    }
+  });
+
+  test('returns 400 when computed buyer plan amount is invalid or zero', async () => {
+    const prev = process.env.BUYER_V2_12M_PRICE;
+    process.env.BUYER_V2_12M_PRICE = '0';
+    try {
+      const res = await request(app)
+        .post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`)
+        .set(authHeader('buyer'))
+        .send({ plan: 'version_2', billingDuration: '12_months' });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.error).toMatch(/invalid pricing for plan version_2/i);
+      expect(zohoPaymentService.createPaymentLink).not.toHaveBeenCalled();
+    } finally {
+      if (prev === undefined) delete process.env.BUYER_V2_12M_PRICE;
+      else process.env.BUYER_V2_12M_PRICE = prev;
+    }
+  });
+
+  test('returns 503 (not 502) when Zoho token cache storage fails', async () => {
+    zohoPaymentService.createPaymentLink.mockRejectedValueOnce(
+      Object.assign(new Error('Zoho OAuth token cache could not be read from storage.'), {
+        status: 503,
+        statusCode: 503,
+        code: 'ZOHO_TOKEN_STORAGE_UNAVAILABLE',
+      })
+    );
+
+    const res = await request(app)
+      .post(`/api/buyer-accounts/${buyerAccount.id}/subscription-payment`)
+      .set(authHeader('buyer'))
+      .send({ plan: 'version_2' });
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body.error).toBe('Payment service storage is temporarily unavailable. Please try again shortly.');
   });
 });
 

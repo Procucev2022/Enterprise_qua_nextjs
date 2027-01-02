@@ -4929,10 +4929,11 @@ async function markAllNotificationsReadInDB(recipientType, recipientId) {
 
 async function getZohoOAuthTokenFromDB() {
   if (!pool.hasStorage()) return null;
+  // Bypass cache and stale-cache fallback so D1 hiccups never return an expired token.
   const result = await pool.query(
     "SELECT access_token, expiry_time FROM zoho_oauth_token WHERE id = 'default'",
     [],
-    { d1: true, useCache: true, tag: 'zoho_token', ttlMs: 60000 }
+    { d1: true, useCache: false, tag: 'zoho_token' }
   );
   return result.rows[0] || null;
 }

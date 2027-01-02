@@ -125,7 +125,10 @@ async function saveAttachment({ fileName, mimeType, content } = {}, config = RFQ
     filename: encodeURIComponent(meta.fileName),
     size: String(size),
     uploadedat: meta.uploadedAt,
-    ...(access ? { rfqid: encodeURIComponent(access.rfqId), vendorid: encodeURIComponent(access.vendorId) } : {}),
+    ...(access && access.rfqId ? { rfqid: encodeURIComponent(String(access.rfqId)) } : {}),
+    ...(access && access.vendorId ? { vendorid: encodeURIComponent(String(access.vendorId)) } : {}),
+    ...(access && access.buyerAccountId ? { buyeraccountid: encodeURIComponent(String(access.buyerAccountId)) } : {}),
+    ...(access && access.ownerEmail ? { owneremail: encodeURIComponent(String(access.ownerEmail).toLowerCase()) } : {}),
   };
 
   const key = resolveObjectKey(id, config);
@@ -204,10 +207,12 @@ async function loadAttachment(id, config = RFQ_ATTACHMENT_CONFIG) {
         },
         content,
       };
-      if (metadata.rfqid && metadata.vendorid) {
+      if (metadata.rfqid || metadata.vendorid || metadata.buyeraccountid || metadata.owneremail) {
         result.access = {
-          rfqId: decodeURIComponent(metadata.rfqid),
-          vendorId: decodeURIComponent(metadata.vendorid),
+          ...(metadata.rfqid ? { rfqId: decodeURIComponent(metadata.rfqid) } : {}),
+          ...(metadata.vendorid ? { vendorId: decodeURIComponent(metadata.vendorid) } : {}),
+          ...(metadata.buyeraccountid ? { buyerAccountId: decodeURIComponent(metadata.buyeraccountid) } : {}),
+          ...(metadata.owneremail ? { ownerEmail: decodeURIComponent(metadata.owneremail) } : {}),
         };
       }
       return result;
@@ -228,10 +233,12 @@ async function loadAttachment(id, config = RFQ_ATTACHMENT_CONFIG) {
       },
       content,
     };
-    if (metadata.rfqid && metadata.vendorid) {
+    if (metadata.rfqid || metadata.vendorid || metadata.buyeraccountid || metadata.owneremail) {
       result.access = {
-        rfqId: decodeURIComponent(metadata.rfqid),
-        vendorId: decodeURIComponent(metadata.vendorid),
+        ...(metadata.rfqid ? { rfqId: decodeURIComponent(metadata.rfqid) } : {}),
+        ...(metadata.vendorid ? { vendorId: decodeURIComponent(metadata.vendorid) } : {}),
+        ...(metadata.buyeraccountid ? { buyerAccountId: decodeURIComponent(metadata.buyeraccountid) } : {}),
+        ...(metadata.owneremail ? { ownerEmail: decodeURIComponent(metadata.owneremail) } : {}),
       };
     }
     return result;

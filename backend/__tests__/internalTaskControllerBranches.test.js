@@ -162,7 +162,7 @@ describe('internalTaskController branches', () => {
       expect(dispatchSpy).not.toHaveBeenCalled();
     });
 
-    test('sends the assignment notice to an assignee matched by id', async () => {
+    test('does not send the assignment notice to an assignee matched by id', async () => {
       validationSchemas.validatePayload.mockReturnValueOnce(VALID_VALIDATION);
       jest.spyOn(internalTaskQueries, 'createInternalTask').mockResolvedValue({
         id: 'tsk-2',
@@ -182,14 +182,7 @@ describe('internalTaskController branches', () => {
       await internalTaskController.createTask({ body: TASK_BODY, user: SESSION_USER }, res);
 
       expect(res.status).toHaveBeenCalledWith(201);
-      expect(dispatchSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          entityType: 'internal_task',
-          recipientEmail: 'assignee-one@procucev.test',
-          message: expect.stringContaining('Due: No deadline.'),
-        }),
-        SESSION_USER
-      );
+      expect(dispatchSpy).not.toHaveBeenCalled();
     });
 
     test('skips the assignment notice when the matched assignee has no email', async () => {
@@ -212,7 +205,7 @@ describe('internalTaskController branches', () => {
       expect(dispatchSpy).not.toHaveBeenCalled();
     });
 
-    test('tells the approver "Not recorded" for each credit detail that is missing', async () => {
+    test('does not send automatic approver notice for credit request task creation', async () => {
       process.env.CREDIT_APPROVER_EMAIL = 'approver@procucev.test';
       validationSchemas.validatePayload.mockReturnValueOnce(VALID_VALIDATION);
       jest.spyOn(internalTaskQueries, 'createInternalTask').mockResolvedValue({
@@ -232,16 +225,10 @@ describe('internalTaskController branches', () => {
       await internalTaskController.createTask({ body: { title: 'Credit request' }, user: SESSION_USER }, res);
 
       expect(res.status).toHaveBeenCalledWith(201);
-      expect(dispatchSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          recipientEmail: 'approver@procucev.test',
-          message: expect.stringContaining('Target Account: Not recorded. Quantity: Not recorded. Reason: Not recorded.'),
-        }),
-        SESSION_USER
-      );
+      expect(dispatchSpy).not.toHaveBeenCalled();
     });
 
-    test('keeps the task created and logs a warning when the approver notice fails', async () => {
+    test('creates credit task without invoking automatic approver email dispatch', async () => {
       process.env.ADMIN_NOTIFICATION_EMAIL = 'admin-alerts@procucev.test';
       validationSchemas.validatePayload.mockReturnValueOnce(VALID_VALIDATION);
       jest.spyOn(internalTaskQueries, 'createInternalTask').mockResolvedValue({
@@ -254,18 +241,13 @@ describe('internalTaskController branches', () => {
         credit_quantity: 50,
         credit_reason: 'Seasonal top-up',
       });
-      jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockRejectedValue(new Error('smtp down'));
-      const warnSpy = jest.spyOn(logger, 'warn');
+      const dispatchSpy = jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockRejectedValue(new Error('smtp down'));
       const res = mockRes();
 
       await internalTaskController.createTask({ body: { title: 'Credit request' }, user: SESSION_USER }, res);
 
       expect(res.status).toHaveBeenCalledWith(201);
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Failed to dispatch credit approval notification',
-        { error: 'smtp down' },
-        'INTERNAL_TASK_CONTROLLER'
-      );
+      expect(dispatchSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -360,13 +342,10 @@ describe('internalTaskController branches', () => {
       }, res);
 
       expect(res.status).toHaveBeenCalledWith(200);
-      expect(dispatchSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ recipientEmail: 'requester@buyer.test', recipientName: 'requester@buyer.test' }),
-        SESSION_USER
-      );
+      expect(dispatchSpy).not.toHaveBeenCalled();
     });
 
-    test('keeps the update successful and logs a warning when the requester notice fails', async () => {
+    test('keeps the update successful without dispatching automatic requester email', async () => {
       validationSchemas.validatePayload.mockReturnValueOnce(VALID_VALIDATION);
       jest.spyOn(internalTaskQueries, 'updateInternalTask').mockResolvedValue({
         id: 'tsk-11',
@@ -377,8 +356,7 @@ describe('internalTaskController branches', () => {
         created_by_name: 'Requester One',
         raw: { created_by_email: 'requester-one@buyer.test' },
       });
-      jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockRejectedValue(new Error('mail relay down'));
-      const warnSpy = jest.spyOn(logger, 'warn');
+      const dispatchSpy = jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockRejectedValue(new Error('mail relay down'));
       const res = mockRes();
 
       await internalTaskController.updateTask({
@@ -388,11 +366,7 @@ describe('internalTaskController branches', () => {
       }, res);
 
       expect(res.status).toHaveBeenCalledWith(200);
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Failed to dispatch task status update notification',
-        { error: 'mail relay down' },
-        'INTERNAL_TASK_CONTROLLER'
-      );
+      expect(dispatchSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -449,7 +423,7 @@ describe('internalTaskController branches', () => {
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ count: 0, dispatched: 0, tasks: [] }));
     });
 
-    test('dispatches a reminder to an assignee matched by name', async () => {
+    test('does not dispatch a reminder to an assignee matched by name', async () => {
       jest.spyOn(internalTaskQueries, 'getOverdueAndUpcomingTasks').mockResolvedValue([OVERDUE_TASK]);
       jest.spyOn(internalTaskQueries, 'getInternalAssignees').mockResolvedValue([
         { id: 'mem-1', name: 'Assignee One', email: 'assignee-one@procucev.test' },
@@ -459,14 +433,11 @@ describe('internalTaskController branches', () => {
 
       await internalTaskController.checkReminders({ user: SESSION_USER }, res);
 
-      expect(dispatchSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ recipientEmail: 'assignee-one@procucev.test', subject: expect.stringContaining('TSK-1') }),
-        SESSION_USER
-      );
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ count: 1, dispatched: 1 }));
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ count: 1, dispatched: 0 }));
     });
 
-    test('matches an assignee by user id when the task label does not match any name', async () => {
+    test('does not dispatch a reminder when matching by user id', async () => {
       jest.spyOn(internalTaskQueries, 'getOverdueAndUpcomingTasks').mockResolvedValue([
         { ...OVERDUE_TASK, assigned_to_name: 'Former Label', assigned_to_user_id: 'MEM-2' },
       ]);
@@ -478,11 +449,8 @@ describe('internalTaskController branches', () => {
 
       await internalTaskController.checkReminders({ user: SESSION_USER }, res);
 
-      expect(dispatchSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ recipientEmail: 'assignee-two@procucev.test' }),
-        SESSION_USER
-      );
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ dispatched: 1 }));
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ dispatched: 0 }));
     });
 
     test('does not dispatch for a task whose assignee cannot be matched to anyone', async () => {
@@ -516,22 +484,17 @@ describe('internalTaskController branches', () => {
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ dispatched: 0 }));
     });
 
-    test('counts a reminder that fails to dispatch as not sent and logs it', async () => {
+    test('returns dispatched 0 without calling notification service', async () => {
       jest.spyOn(internalTaskQueries, 'getOverdueAndUpcomingTasks').mockResolvedValue([OVERDUE_TASK]);
       jest.spyOn(internalTaskQueries, 'getInternalAssignees').mockResolvedValue([
         { id: 'mem-1', name: 'Assignee One', email: 'assignee-one@procucev.test' },
       ]);
-      jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockRejectedValue(new Error('relay refused'));
-      const warnSpy = jest.spyOn(logger, 'warn');
+      const dispatchSpy = jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockRejectedValue(new Error('relay refused'));
       const res = mockRes();
 
       await internalTaskController.checkReminders({ user: SESSION_USER }, res);
 
-      expect(warnSpy).toHaveBeenCalledWith(
-        'Failed to dispatch reminder notification',
-        { error: 'relay refused' },
-        'INTERNAL_TASK_CONTROLLER'
-      );
+      expect(dispatchSpy).not.toHaveBeenCalled();
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ count: 1, dispatched: 0 }));
     });
   });

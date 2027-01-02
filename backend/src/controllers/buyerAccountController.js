@@ -16,6 +16,7 @@ const {
   isTrialActive,
 } = require('../config/constants');
 const identityQueries = require('../db/identityQueries');
+const { normalizePhone } = identityQueries;
 const domainQueries = require('../db/domainQueries');
 const directoryKPIQueries = require('../db/directoryKPIQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
@@ -134,8 +135,8 @@ async function resolveBuyerAccount(identifier, req = null) {
     );
   }
 
-  // 3. If buyer role session and still not found, try session email
-  if (!buyer && req && req.user && req.user.role === 'buyer' && req.user.email) {
+  // 3. Only self-resolve caller's own buyer account for explicit self aliases ('me'/'current').
+  if (!buyer && (identifier === 'me' || identifier === 'current') && req && req.user && req.user.role === 'buyer' && req.user.email) {
     buyer = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
   }
 
@@ -213,15 +214,27 @@ function assertCategoryManagerOrBuyer(req, res, targetBuyer = null) {
   if (user.role === 'category_manager' || user.role === 'admin') return true;
   if (user.role === 'buyer') {
     if (!targetBuyer) return true;
-    const buyerEmail = targetBuyer.corporateEmail || targetBuyer.email;
-    const isOwner =
-      (user.email && buyerEmail && user.email.toLowerCase() === buyerEmail.toLowerCase()) ||
-      (user.buyerAccountId && user.buyerAccountId === targetBuyer.id) ||
-      (user.orgId && user.orgId === targetBuyer.id) ||
-      (user.organizationId && user.organizationId === targetBuyer.id) ||
-      (targetBuyer.userId && targetBuyer.userId === user.id) ||
-      (targetBuyer.id === user.id);
-    if (isOwner) return true;
+    const identityValues = [
+      user.email,
+      user.id,
+      user.sub,
+      user.orgId,
+      user.organizationId,
+      user.buyerAccountId,
+    ]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase());
+    const ownerValues = [
+      targetBuyer.corporateEmail,
+      targetBuyer.email,
+      targetBuyer.id,
+      targetBuyer.userId,
+      targetBuyer.buyerId,
+      targetBuyer.organizationId,
+    ]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase());
+    if (identityValues.some((val) => ownerValues.includes(val))) return true;
   }
   res.status(403).json({ success: false, error: 'You do not have permission to access buyer profile dossier.' });
   return false;
@@ -396,11 +409,17 @@ async function createBuyerAccount(req, res, next) {
     const sessionOrgId = req.user && (req.user.orgId || req.user.organizationId);
     const sessionEmail = String((req.user && req.user.email) || '').trim().toLowerCase();
     const isSelfRegistrationMirrorSync = !body.id && Boolean(sessionUserId) && sessionEmail === normalizedEmail;
+    if (req.user?.role !== 'admin' && !isSelfRegistrationMirrorSync) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only administrators can create buyer accounts for another organization.',
+      });
+    }
     const existing = isSelfRegistrationMirrorSync
       ? await storeService.getBuyerAccountByEmail(normalizedEmail, { user: req.user })
       : null;
     if (existing) {
-      const sanitizedUpdates = sanitizeBuyerAccountUpdates(body, res);
+      const sanitizedUpdates = sanitizeBuyerAccountUpdates(body, res, req.user);
       if (!sanitizedUpdates) return;
       logger.info(`Merging buyer account update into existing mirror: ${body.organizationName}`, { id: existing.id, email: normalizedEmail }, 'BUYER_ACCOUNT_CONTROLLER');
       const mergePayload = {
@@ -417,19 +436,23 @@ async function createBuyerAccount(req, res, next) {
       }
     }
     logger.info(`Creating new buyer account: ${body.organizationName}`, { organizationName: body.organizationName, email: body.corporateEmail }, 'BUYER_ACCOUNT_CONTROLLER');
-    const createPayload = isSelfRegistrationMirrorSync
-      ? {
-          ...body,
-          userId: body.userId || sessionUserId,
-          organizationId: body.organizationId || sessionOrgId || null,
-        }
-      : body;
+    let createPayload = body;
+    if (isSelfRegistrationMirrorSync && req.user?.role !== 'admin') {
+      const sanitizedCreate = sanitizeBuyerAccountUpdates(body, res, req.user);
+      if (!sanitizedCreate) return;
+      createPayload = {
+        ...sanitizedCreate,
+        userId: sanitizedCreate.userId || sessionUserId,
+        organizationId: sanitizedCreate.organizationId || sessionOrgId || null,
+      };
+      delete createPayload.id;
+    }
     let created;
     try {
       created = await storeService.addBuyerAccountDurably(createPayload);
     } catch (createErr) {
       if (createErr?.statusCode === 409 && isSelfRegistrationMirrorSync) {
-        const sanitizedUpdates = sanitizeBuyerAccountUpdates(createPayload, res);
+        const sanitizedUpdates = sanitizeBuyerAccountUpdates(createPayload, res, req.user);
         if (!sanitizedUpdates) return;
         const merged = await storeService.updateBuyerAccountDurably(normalizedEmail, sanitizedUpdates);
         if (merged) {
@@ -457,14 +480,54 @@ async function createBuyerAccount(req, res, next) {
 // subscriptionPlan value with no check at all, letting any buyer/admin
 // grant a paid plan to any buyer account (not even scoped to their own)
 // for free.
-function sanitizeBuyerAccountUpdates(updates, res) {
-  if (!Object.prototype.hasOwnProperty.call(updates, 'subscriptionPlan')) return updates;
-  if (updates.subscriptionPlan === 'free_trial') return updates;
-  res.status(400).json({
-    success: false,
-    error: 'subscriptionPlan can only be reset to free_trial here — paid plans can only be granted via a completed Zoho payment.',
-  });
-  return null;
+const PRIVILEGED_BUYER_ACCOUNT_FIELDS = Object.freeze([
+  'remainingFreeRFQs',
+  'trialActive',
+  'trial_active',
+  'trialStartDate',
+  'trial_start_date',
+  'trialEndDate',
+  'trial_end_date',
+  'trialMode',
+  'trialModes',
+  'trialTier',
+  'unlimitedRfqAccess',
+  'unlimitedAccess',
+  'isUnlimited',
+  'subscriptionStatus',
+  'subscriptionExpiry',
+  'expiresAt',
+  'subscriptions',
+  'sourcingMode',
+  'subscriptionMode',
+  'mode',
+  'billingDuration',
+  'billingCycle',
+]);
+
+function sanitizeBuyerAccountUpdates(updates, res, user = null) {
+  if (!updates || typeof updates !== 'object') return updates;
+  const isPrivilegedRole = Boolean(user && (user.role === 'admin' || user.role === 'category_manager'));
+  if (Object.prototype.hasOwnProperty.call(updates, 'subscriptionPlan') && updates.subscriptionPlan !== 'free_trial') {
+    res.status(400).json({
+      success: false,
+      error: 'subscriptionPlan can only be reset to free_trial here — paid plans can only be granted via a completed Zoho payment.',
+    });
+    return null;
+  }
+  if (!isPrivilegedRole) {
+    const blocked = PRIVILEGED_BUYER_ACCOUNT_FIELDS.filter((field) =>
+      Object.prototype.hasOwnProperty.call(updates, field)
+    );
+    if (blocked.length > 0) {
+      res.status(403).json({
+        success: false,
+        error: `You do not have permission to modify subscription, trial, or credit fields: ${blocked.join(', ')}.`,
+      });
+      return null;
+    }
+  }
+  return updates;
 }
 
 /**
@@ -514,7 +577,7 @@ async function updateBuyerAccount(req, res, next) {
   try {
     const { id } = req.params;
     if (!await assertBuyerAccountAccess(req, res, id)) return;
-    const updates = sanitizeBuyerAccountUpdates(req.body, res);
+    const updates = sanitizeBuyerAccountUpdates(req.body, res, req.user);
     if (!updates) return;
     logger.info(`Updating buyer account ${id}`, { id, updatedFields: Object.keys(updates || {}) }, 'BUYER_ACCOUNT_CONTROLLER');
     const updated = await storeService.updateBuyerAccountDurably(id, updates);
@@ -575,6 +638,7 @@ async function setActiveAccount(req, res, next) {
 const ZOHO_PAYABLE_BUYER_PLANS = ['version_1', 'version_2', 'version_3'];
 
 async function createSubscriptionPaymentLink(req, res, next) {
+  let phoneNormalized = false;
   try {
     if (!assertBuyerAccountRole(req, res)) return;
     const { id } = req.params;
@@ -609,7 +673,16 @@ async function createSubscriptionPaymentLink(req, res, next) {
         // Re-read the winner after a uniqueness conflict so the second request
         // can continue without creating a duplicate or a false failure.
         if (persistError.statusCode === 409) {
-          existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
+          try {
+            existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
+          } catch (rereadError) {
+            const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+            unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+            unavailable.status = 503;
+            unavailable.statusCode = 503;
+            unavailable.cause = rereadError;
+            throw unavailable;
+          }
         } else {
           throw persistError;
         }
@@ -643,12 +716,18 @@ async function createSubscriptionPaymentLink(req, res, next) {
       }
       phone = (identityUser && identityUser.mobile) || '';
     }
+    if (!phone && req.user?.mobile) {
+      phone = req.user.mobile;
+    }
     if (!phone) {
       return res.status(400).json({ success: false, error: 'No mobile number on file for this account. Please update your profile with a mobile number before subscribing.' });
     }
 
 
     const amount = computeZohoBuyerPlanAmount(plan, normalizedDuration);
+    if (!amount || amount <= 0) {
+      return res.status(400).json({ success: false, error: `Invalid pricing for plan ${plan}.` });
+    }
     const durationSuffix = normalizedDuration === '6_months' ? ' (6 Months)' : ' (12 Months)';
     const planLabel = ((BUYER_SUBSCRIPTION_PLANS.find((p) => p.id === plan) || {}).name || plan) + durationSuffix;
 
@@ -703,12 +782,14 @@ async function createSubscriptionPaymentLink(req, res, next) {
     const returnBase = String(ZOHO_CONFIG.RETURN_URL_BASE || '').replace(/\/+$/, '');
     const returnUrl = `${returnBase}/buyer/subscription-center?linkId=${linkId}`;
 
+    const normalizedPhone = normalizePhone(phone) || phone;
+    phoneNormalized = Boolean(normalizedPhone && /^\+[1-9]\d{6,14}$/.test(normalizedPhone));
     const result = await zohoPaymentService.createPaymentLink({
       planId: plan,
       planLabel,
       amountInr: amount,
       email: existing.corporateEmail,
-      phone,
+      phone: normalizedPhone,
       returnUrl,
     });
 
@@ -728,16 +809,30 @@ async function createSubscriptionPaymentLink(req, res, next) {
     logger.info(`Created Zoho payment link for buyer account ${id} (${plan}, ${normalizedDuration})`, { id, plan, billingDuration: normalizedDuration, zohoPaymentLinkId: link.zohoPaymentLinkId }, 'BUYER_ACCOUNT_CONTROLLER');
     res.json({ success: true, data: { paymentUrl: link.paymentUrl, paymentLinkId: link.id, status: link.status } });
   } catch (err) {
-    logger.error(`Error creating Zoho payment link for buyer account ${req.params.id}`, err, 'BUYER_ACCOUNT_CONTROLLER');
+    logger.error(
+      `Error creating Zoho payment link for buyer account ${req.params.id}`,
+      {
+        error: err,
+        zohoMode: ZOHO_CONFIG.MODE,
+        status: err?.status ?? err?.statusCode ?? null,
+        zohoCode: err?.zohoCode ?? null,
+        zohoMessage: err?.zohoMessage ?? null,
+        phoneNormalized,
+      },
+      'BUYER_ACCOUNT_CONTROLLER'
+    );
     const paymentLinkPersistenceFailed = err && err.code === 'PAYMENT_LINK_PERSISTENCE_UNAVAILABLE';
+    const tokenStorageFailed = err && err.code === 'ZOHO_TOKEN_STORAGE_UNAVAILABLE';
     const persistenceUnavailable = err && err.statusCode === 503;
     res.status(persistenceUnavailable ? 503 : 502).json({
       success: false,
       error: paymentLinkPersistenceFailed
         ? PERSISTENCE_MESSAGES.PAYMENT_LINK_TRACKING_FAILED
-        : persistenceUnavailable
-          ? 'Your buyer account could not be saved. No payment link was created; please retry shortly.'
-          : 'Unable to create a payment link right now. Please try again shortly.',
+        : tokenStorageFailed
+          ? 'Payment service storage is temporarily unavailable. Please try again shortly.'
+          : persistenceUnavailable
+            ? 'Your buyer account could not be saved. No payment link was created; please retry shortly.'
+            : 'Unable to create a payment link right now. Please try again shortly.',
     });
   }
 }
@@ -938,8 +1033,6 @@ async function getCreditHistory(req, res, next) {
       buyer.userId,
       buyer.buyerId,
       buyer.organizationId,
-      id,
-      req.params?.id,
     ].filter(Boolean);
 
     let transactions = [];
@@ -1640,8 +1733,6 @@ async function getBuyerCommunications(req, res, next) {
       buyer.userId,
       buyer.buyerId,
       buyer.organizationId,
-      id,
-      req.params?.id,
     ].filter(Boolean);
     const emails = [buyer.corporateEmail, buyer.email, buyer.contactEmail].filter(Boolean);
     const phones = [buyer.phone, buyer.mobileNumber, buyer.contactPhone].filter(Boolean);
@@ -1920,8 +2011,6 @@ async function getBuyerPaymentHistory(req, res, next) {
       buyer.userId,
       buyer.buyerId,
       buyer.organizationId,
-      id,
-      req.params?.id,
     ].filter(Boolean);
 
     let links = await storeService.getPaymentLinksForBuyer(candidateIds);

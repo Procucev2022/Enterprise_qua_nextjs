@@ -1031,6 +1031,7 @@ describe('QuoteMatrix Component Tests', () => {
             source: 'portal' as const,
             unitPrice: 160000,
             totalPrice: 320000,
+            gstPercent: undefined,
             taxes: 57600,
             warrantyYears: 2,
             paymentTerms: '',
@@ -1047,6 +1048,7 @@ describe('QuoteMatrix Component Tests', () => {
             source: 'email' as const,
             unitPrice: 128799,
             totalPrice: 257598,
+            gstPercent: undefined,
             taxes: 46368,
             warrantyYears: 2,
             paymentTerms: '100% prior to dispatch (50% against PI for order initiation)',
@@ -1559,6 +1561,7 @@ describe('QuoteMatrix Component Tests', () => {
             vendorName: 'Automation Prime',
             unitPrice: 1000,
             totalPrice: 2000,
+            gstPercent: undefined,
             lineItemQuotes: [
               { lineItemId: 'm-1', itemName: 'Servo Motor', quantity: 2, unitPrice: 1000, totalPrice: 2000 },
             ],
@@ -1791,6 +1794,7 @@ describe('QuoteMatrix Component Tests', () => {
             complianceStatus: 'Fully Compliant' as const,
             unitPrice: 1000,
             totalPrice: 20000,
+            gstPercent: undefined,
             taxes: 3800,
             lineItemQuotes: [
               { lineItemId: 'gst-1', itemName: 'Transformer Core', quantity: 2, unitPrice: 5000, totalPrice: 10000, taxRate: 18 },
@@ -1806,6 +1810,7 @@ describe('QuoteMatrix Component Tests', () => {
             complianceStatus: 'Fully Compliant' as const,
             unitPrice: 1000,
             totalPrice: 22000,
+            gstPercent: undefined,
             taxRate: 12.5,
             taxes: 2750,
             lineItemQuotes: [
@@ -2110,6 +2115,7 @@ describe('QuoteMatrix Component Tests', () => {
             hasResubmitted: false,
             unitPrice: 1000,
             totalPrice: 2000,
+            gstPercent: undefined,
             lineItemQuotes: [
               {
                 lineItemId: 'usd-1',
@@ -2132,6 +2138,7 @@ describe('QuoteMatrix Component Tests', () => {
             hasResubmitted: true,
             unitPrice: 800,
             totalPrice: 1600,
+            gstPercent: undefined,
             lineItemQuotes: [
               {
                 lineItemId: 'usd-1',

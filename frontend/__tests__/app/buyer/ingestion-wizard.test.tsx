@@ -3053,7 +3053,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), { target: { value: 'Navi Mumbai Plant' } });
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '400701' } });
       const targetDate = screen.getByLabelText(/Target Delivery Date/i);
-      fireEvent.change(targetDate, { target: { value: '2027-01-01' } });
+      fireEvent.change(targetDate, { target: { value: FUTURE_TARGET_DATE } });
 
       const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
       fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), {
@@ -3193,7 +3193,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), { target: { value: 'Pune' } });
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '411001' } });
       const targetDate = screen.getByLabelText(/Target Delivery Date/i);
-      fireEvent.change(targetDate, { target: { value: '2027-01-01' } });
+      fireEvent.change(targetDate, { target: { value: FUTURE_TARGET_DATE } });
 
       mockCreateRFQ.mockResolvedValueOnce({
         success: true,
@@ -3763,7 +3763,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), { target: { value: 'Pune' } });
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '411001' } });
       const targetDate1 = screen.getByLabelText(/Target Delivery Date/i);
-      fireEvent.change(targetDate1, { target: { value: '2026-12-31' } });
+      fireEvent.change(targetDate1, { target: { value: FUTURE_TARGET_DATE } });
       const row1 = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
       fireEvent.change(within(row1).getByPlaceholderText(MODAL.itemPlaceholder), { target: { value: 'Mechanical Pump' } });
       fireEvent.change(within(row1).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '10' } });
@@ -3865,7 +3865,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), { target: { value: 'Pune' } });
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '411001' } });
       const targetDate = screen.getByLabelText(/Target Delivery Date/i);
-      fireEvent.change(targetDate, { target: { value: '2026-12-31' } });
+      fireEvent.change(targetDate, { target: { value: FUTURE_TARGET_DATE } });
       const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
       fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), { target: { value: 'Pump' } });
       fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '1' } });

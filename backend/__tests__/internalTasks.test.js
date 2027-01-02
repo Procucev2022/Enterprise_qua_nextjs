@@ -354,7 +354,7 @@ describe('Internal Tasks API & Controller', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('text/csv');
-    expect(res.text).toContain('Task ID,Title,Description');
+    expect(res.text).toContain('"Task ID","Title","Description"');
     expect(res.text).toContain('Expedite L1 pricing approval for Solar Farm RFQ');
 
     // Test with missing fields to exercise fallback branches
@@ -827,39 +827,38 @@ describe('Internal Tasks API & Controller', () => {
     expect(res.body.success).toBe(false);
   });
 
-  test('POST /api/internal-tasks dispatches notifications for assigned employee and credit approver', async () => {
+  test('POST /api/internal-tasks does NOT auto-dispatch Action Center emails for assigned employee or credit approver', async () => {
     const previousApproverEmail = process.env.CREDIT_APPROVER_EMAIL;
     process.env.CREDIT_APPROVER_EMAIL = 'approver@test.local';
     try {
-    const actionCenterNotificationService = require('../src/services/actionCenterNotificationService');
-    const notifySpy = jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockResolvedValue({ success: true });
-    jest.spyOn(internalTaskQueries, 'getInternalAssignees').mockResolvedValue([
-      { id: 'exec-1', name: 'Pavani', email: 'pavani@procucev.com' },
-    ]);
-    jest.spyOn(internalTaskQueries, 'createInternalTask').mockResolvedValue({
-      id: 'tsk_cred_101',
-      task_number: 'TASK-101',
-      title: 'Credit Increase for Acme',
-      task_category: 'CREDIT_MANAGEMENT',
-      status: 'Pending Approval',
-      priority: 'High',
-      assigned_to_user_id: 'exec-1',
-      assigned_to_name: 'Pavani',
-      credit_account_name: 'Acme Corp',
-      credit_quantity: 100,
-    });
-
-    const res = await request(app)
-      .post('/api/internal-tasks')
-      .send({
+      const actionCenterNotificationService = require('../src/services/actionCenterNotificationService');
+      const notifySpy = jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockResolvedValue({ success: true });
+      jest.spyOn(internalTaskQueries, 'getInternalAssignees').mockResolvedValue([
+        { id: 'exec-1', name: 'Pavani', email: 'pavani@procucev.com' },
+      ]);
+      jest.spyOn(internalTaskQueries, 'createInternalTask').mockResolvedValue({
+        id: 'tsk_cred_101',
+        task_number: 'TASK-101',
         title: 'Credit Increase for Acme',
-        taskCategory: 'CREDIT_MANAGEMENT',
-        assignedToName: 'Pavani',
+        task_category: 'CREDIT_MANAGEMENT',
+        status: 'Pending Approval',
+        priority: 'High',
+        assigned_to_user_id: 'exec-1',
+        assigned_to_name: 'Pavani',
+        credit_account_name: 'Acme Corp',
+        credit_quantity: 100,
       });
 
-    expect(res.status).toBe(201);
-    expect(notifySpy).toHaveBeenCalledTimes(2);
-    expect(notifySpy.mock.calls[1][0].recipientEmail).toBe('approver@test.local');
+      const res = await request(app)
+        .post('/api/internal-tasks')
+        .send({
+          title: 'Credit Increase for Acme',
+          taskCategory: 'CREDIT_MANAGEMENT',
+          assignedToName: 'Pavani',
+        });
+
+      expect(res.status).toBe(201);
+      expect(notifySpy).not.toHaveBeenCalled();
     } finally {
       if (previousApproverEmail === undefined) delete process.env.CREDIT_APPROVER_EMAIL;
       else process.env.CREDIT_APPROVER_EMAIL = previousApproverEmail;
@@ -876,7 +875,7 @@ describe('Internal Tasks API & Controller', () => {
     expect(res.body.success).toBe(false);
   });
 
-  test('PUT /api/internal-tasks/:id dispatches status update notification to requester', async () => {
+  test('PUT /api/internal-tasks/:id does NOT auto-dispatch status update notification to requester', async () => {
     const actionCenterNotificationService = require('../src/services/actionCenterNotificationService');
     const notifySpy = jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication').mockResolvedValue({ success: true });
 
@@ -897,13 +896,7 @@ describe('Internal Tasks API & Controller', () => {
       });
 
     expect(res.status).toBe(200);
-    expect(notifySpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        recipientEmail: 'ops@procucev.com',
-        subject: expect.stringContaining('Task Status Update'),
-      }),
-      expect.any(Object)
-    );
+    expect(notifySpy).not.toHaveBeenCalled();
   });
 
   test('GET /api/internal-tasks/export handles tasks with fallback attributes', async () => {

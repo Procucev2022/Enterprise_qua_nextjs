@@ -661,7 +661,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       );
       expect(resAdmin.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
 
-      // Buyer owning vendor via v-hist prefix
+      // Unowned v-hist prefix fails closed for buyers (G-03); explicit owner match succeeds.
       const resBuyer = mockRes();
       const histVendor = { id: 'v-hist-123', email: 'hist@test.com' };
       jest.spyOn(storeService, 'getVendorById').mockReturnValue(histVendor);
@@ -670,13 +670,21 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         resBuyer,
         next
       );
-      expect(resBuyer.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+      expect(resBuyer.status).toHaveBeenCalledWith(403);
 
-      // Buyer owning vendor via the v-buyer-, v-hist- and vm- import prefixes
+      // Buyer owning vendor via buyerId matching on v-buyer-, v-hist- and vm- records succeeds; unowned fails closed
       for (const testId of ['v-buyer-1', 'v-hist-1', 'vm-1']) {
+        const resBUnowned = mockRes();
+        jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: testId, email: `${testId}@test.com` });
+        await vendorController.updateVendor(
+          { user: { role: 'buyer', email: 'buyer@test.com' }, params: { id: testId }, body: { name: 'Prefix Update' } },
+          resBUnowned,
+          next
+        );
+        expect(resBUnowned.status).toHaveBeenCalledWith(403);
+
         const resB = mockRes();
-        const vPrefix = { id: testId, email: `${testId}@test.com` };
-        jest.spyOn(storeService, 'getVendorById').mockReturnValue(vPrefix);
+        jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: testId, email: `${testId}@test.com`, buyerEmail: 'buyer@test.com' });
         await vendorController.updateVendor(
           { user: { role: 'buyer', email: 'buyer@test.com' }, params: { id: testId }, body: { name: 'Prefix Update' } },
           resB,
@@ -726,12 +734,21 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       );
       expect(resBuyerForbidden.status).toHaveBeenCalledWith(403);
 
-      // Deleting non-existent vendor with buyer pattern (idempotent delete)
+      // Deleting non-existent synthetic vendor IDs: 404 for buyers, idempotent 200 for admins (G-03)
       for (const delId of ['v-hist-999', 'v-buyer-999', 'vm-999', 'v-ingest-999', 'v-bulk-999']) {
-        const resDelIdempotent = mockRes();
+        const resDelBuyer = mockRes();
         jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
         await vendorController.deleteVendor(
           { user: { role: 'buyer', email: 'b@b.com' }, params: { id: delId } },
+          resDelBuyer,
+          next
+        );
+        expect(resDelBuyer.status).toHaveBeenCalledWith(404);
+
+        const resDelIdempotent = mockRes();
+        jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+        await vendorController.deleteVendor(
+          { user: { role: 'admin', email: 'admin@procucev.com' }, params: { id: delId } },
           resDelIdempotent,
           next
         );
@@ -781,7 +798,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         next
       );
       expect(resBuyerNoAccount.json).toHaveBeenCalledWith(
-        expect.objectContaining({ success: true, deletedCount: 1, skippedIds: ['unmatched-id'] })
+        expect.objectContaining({ success: true, deletedCount: 0, skippedIds: ['v-hist-1', 'unmatched-id'] })
       );
 
       // 4. Buyer with account, existing vendor with buyerId, buyerAccountId, buyerEmail, or forbidden
@@ -811,7 +828,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         expect.objectContaining({ success: true, deletedCount: 3, skippedIds: ['v-other'] })
       );
 
-      // 5. Vendor deleting own profile
+      // 5. Vendors cannot bulk-delete vendor records (G-03)
       const vOwn = { id: 'v-self', email: 'vendor@test.com' };
       jest.spyOn(storeService, 'getVendorById').mockReturnValue(vOwn);
       const resVendorBulk = mockRes();
@@ -820,7 +837,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         resVendorBulk,
         next
       );
-      expect(resVendorBulk.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, deletedCount: 1 }));
+      expect(resVendorBulk.status).toHaveBeenCalledWith(403);
 
       // 6. Error handling -> next(err)
       jest.spyOn(storeService, 'getVendorById').mockImplementation(() => {
@@ -851,13 +868,14 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         next
       );
       expect(getBatchSpy).toHaveBeenCalledWith(['v-owned-1', 'v-denied-1', 'vm-legacy-orphan', 'nonexistent']);
-      expect(deleteBatchDbSpy).toHaveBeenCalledWith(['v-owned-1', 'vm-legacy-orphan']);
+      // Missing synthetic IDs are only auto-deleted by admins (G-03); buyers skip them.
+      expect(deleteBatchDbSpy).toHaveBeenCalledWith(['v-owned-1']);
       expect(resBatchStorage.json).toHaveBeenCalledWith(
         expect.objectContaining({
           success: true,
-          deletedCount: 2,
-          deletedIds: ['v-owned-1', 'vm-legacy-orphan'],
-          skippedIds: ['v-denied-1', 'nonexistent'],
+          deletedCount: 1,
+          deletedIds: ['v-owned-1'],
+          skippedIds: ['v-denied-1', 'vm-legacy-orphan', 'nonexistent'],
         })
       );
 
@@ -1257,7 +1275,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         // the real fix for 600k-row scale, not just the 'all' listing.
         expect(getVendorsSpy).not.toHaveBeenCalled();
         expect(res.json).toHaveBeenCalledWith(
-          expect.objectContaining({ success: true, source: 'persisted', data: [{ id: 'v-scoped-1', name: 'Scoped Vendor' }] })
+          expect.objectContaining({ success: true, source: 'persisted', data: [{ id: 'v-scoped-1', name: 'Scoped Vendor', canManage: false }] })
         );
       } finally {
         pool.pool = originalPool;
@@ -1893,7 +1911,8 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       );
       expect(Array.isArray(vListBuyer)).toBe(true);
 
-      const vListBuyerIdArg = await rootResolvers.vendors({ buyerId: 'ba-1' }, {});
+      await expect(rootResolvers.vendors({ buyerId: 'ba-1' }, {})).rejects.toThrow('No active session token provided.');
+      const vListBuyerIdArg = await rootResolvers.vendors({ buyerId: 'ba-1' }, mockContext);
       expect(Array.isArray(vListBuyerIdArg)).toBe(true);
 
       // vendor resolver by id and by buyerId
@@ -1906,7 +1925,8 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       );
       expect(singleVBuyer).toBeDefined();
 
-      const singleVBuyerArg = await rootResolvers.vendor({ id: 'v1', buyerId: 'ba-1' }, {});
+      await expect(rootResolvers.vendor({ id: 'v1', buyerId: 'ba-1' }, {})).rejects.toThrow('No active session token provided.');
+      const singleVBuyerArg = await rootResolvers.vendor({ id: 'v1', buyerId: 'ba-1' }, mockContext);
       expect(singleVBuyerArg).toBeDefined();
 
       // buyerAccounts and buyerAccount resolvers
@@ -2474,7 +2494,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       }, unownedForeignRes, jest.fn());
       expect(unownedForeignRes.status).toHaveBeenCalledWith(404);
 
-      // Unscoped findVendorMasterRecordById lookup when org candidate lookup returns null
+      // Unscoped findVendorMasterRecordById is restricted to admin/category_manager (G-03/G-58): buyer gets 404
       jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecord').mockResolvedValue(null);
       jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecordById').mockResolvedValueOnce({
         id: 'vmv-unscoped-rec',
@@ -2482,20 +2502,13 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         email: 'unscoped@master.test',
       });
       jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
-      jest.spyOn(storeService, 'empanelIngestedVendor').mockResolvedValueOnce({
-        id: 'v-ingest-unscoped',
-        name: 'Unscoped Master Co',
-        email: 'unscoped@master.test',
-        majorCategory: 'IT',
-        minorCategories: ['Laptop'],
-      });
       const unscopedMasterRes = mockRes();
       await vendorController.updateVendor({
         params: { id: 'v-master-vmv-unscoped-rec' },
         user: buyerReqUser,
         body: { majorCategory: 'IT', minorCategories: ['Laptop'] },
       }, unscopedMasterRes, jest.fn());
-      expect(unscopedMasterRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+      expect(unscopedMasterRes.status).toHaveBeenCalledWith(404);
 
       // Master record lookup where candidate email matches foreign master owned by buyer
       jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecord').mockResolvedValueOnce({

@@ -1150,8 +1150,9 @@ describe('Account Documents & Credit Workflows API', () => {
       expect(vendorDossierExtensions.assertCategoryManagerOrVendor({ user: { role: 'vendor', email: 'v@test.com' } }, resMock, null)).toBe(true);
       expect(vendorDossierExtensions.assertCategoryManagerOrVendor({ user: { role: 'buyer' } }, resMock)).toBe(false);
 
-      // resolveVendor with user email fallback
-      const vEmail = await vendorDossierExtensions.resolveVendor('missing-id', { role: 'vendor', email: mockVendor.email });
+      // resolveVendor with user email fallback only for explicit self alias ('me')
+      expect(await vendorDossierExtensions.resolveVendor('missing-id', { role: 'vendor', email: mockVendor.email })).toBeUndefined();
+      const vEmail = await vendorDossierExtensions.resolveVendor('me', { role: 'vendor', email: mockVendor.email });
       expect(vEmail).toBeDefined();
 
       // getCreditHistory with mock transactions covering all types (PURCHASE, ADJUSTMENT, UNLOCK) + batch RFQ lookup
@@ -2016,9 +2017,13 @@ describe('Account Documents & Credit Workflows API', () => {
       expect(res.body.success).toBe(false);
     });
 
-    it('finds the buyer account by session email when the id is unknown and no database is configured', async () => {
+    it('finds the buyer account by session email only for explicit self alias when no database is configured', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
-      const buyer = await accountDocumentController.findBuyerSafe('unknown-buyer-id', {
+      expect(await accountDocumentController.findBuyerSafe('unknown-buyer-id', {
+        role: 'buyer',
+        email: mockBuyer.corporateEmail,
+      })).toBeUndefined();
+      const buyer = await accountDocumentController.findBuyerSafe('me', {
         role: 'buyer',
         email: mockBuyer.corporateEmail,
       });

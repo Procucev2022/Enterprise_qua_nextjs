@@ -547,4 +547,38 @@ describe('VendorEvaluation360Dashboard', () => {
     expect(within(modal).getByText('11.25/11.25%')).toBeInTheDocument();
     expect(within(modal).getByText('0/20%')).toBeInTheDocument();
   });
+
+  it('marks evaluations seen only after a successful load and never on failed fetch', async () => {
+    const saveMock = userPreferencesClient.saveUserPreference as jest.Mock;
+    saveMock.mockClear();
+
+    // Failed fetch must NOT persist lastSeenAt or clear unseen badge
+    (client.fetchVendorEvaluation360Requests as jest.Mock).mockResolvedValueOnce({
+      records: [],
+      summary: null,
+      error: 'Server unavailable',
+    });
+    const { unmount } = render(<VendorEvaluation360Dashboard />);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Server unavailable');
+    });
+    expect(saveMock).not.toHaveBeenCalled();
+    unmount();
+
+    // Successful load persists seen cursor via user_preferences
+    (client.fetchVendorEvaluation360Requests as jest.Mock).mockResolvedValueOnce({
+      records: [RECORD_COMPLETED],
+      summary: { total: 1, pending: 0, completed: 1, withDocuments: 0, avgScore: 80 },
+      error: undefined,
+    });
+    render(<VendorEvaluation360Dashboard />);
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenCalledWith(
+        'eval_review_last_seen_at',
+        expect.objectContaining({
+          seenIds: [RECORD_COMPLETED.evaluation?.id],
+        })
+      );
+    });
+  });
 });

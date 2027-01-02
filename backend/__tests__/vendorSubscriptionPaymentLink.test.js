@@ -248,13 +248,57 @@ describe('POST /api/vendors/:id/payment-link', () => {
     spy.mockRestore();
   });
 
-  test('returns 502 when Zoho payment-link creation throws', async () => {
-    zohoPaymentService.createPaymentLink.mockRejectedValue(new Error('Zoho OAuth token refresh failed (401): invalid_client'));
+  test('returns 502 with structured redacted error logging when Zoho payment-link creation throws', async () => {
+    const { logger } = require('../src/services/loggerService');
+    const zohoErr = Object.assign(new Error('Zoho OAuth token refresh failed (401): invalid_client'), {
+      status: 401,
+      statusCode: 401,
+      zohoCode: 'invalid_client',
+      zohoMessage: 'Invalid client credentials',
+    });
+    zohoPaymentService.createPaymentLink.mockRejectedValueOnce(zohoErr);
+    const errorLogSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
 
     const res = await request(app).post(`/api/vendors/${vendor.id}/payment-link`).set(authHeader('vendor')).send({ plan: 'select' });
 
     expect(res.statusCode).toBe(502);
     expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('Unable to create a payment link right now. Please try again shortly.');
+    expect(errorLogSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Error creating Zoho payment link for vendor'),
+      expect.objectContaining({
+        error: zohoErr,
+        zohoMode: expect.any(String),
+        status: 401,
+        zohoCode: 'invalid_client',
+        zohoMessage: 'Invalid client credentials',
+        phoneNormalized: true,
+      }),
+      'VENDOR_CONTROLLER'
+    );
+    const loggedMeta = errorLogSpy.mock.calls.find(([msg]) => String(msg).includes('Error creating Zoho payment link'))[1];
+    expect(JSON.stringify(loggedMeta)).not.toContain(vendor.phone);
+    expect(JSON.stringify(loggedMeta)).not.toContain(vendor.email);
+    errorLogSpy.mockRestore();
+  });
+
+  test('returns 503 (not 502) when Zoho token cache storage fails', async () => {
+    zohoPaymentService.createPaymentLink.mockRejectedValueOnce(
+      Object.assign(new Error('Zoho OAuth token cache could not be read from storage.'), {
+        status: 503,
+        statusCode: 503,
+        code: 'ZOHO_TOKEN_STORAGE_UNAVAILABLE',
+      })
+    );
+
+    const res = await request(app)
+      .post(`/api/vendors/${vendor.id}/payment-link`)
+      .set(authHeader('vendor'))
+      .send({ plan: 'select' });
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('Payment service storage is temporarily unavailable. Please try again shortly.');
   });
 });
 

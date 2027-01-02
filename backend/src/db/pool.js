@@ -73,7 +73,14 @@ function resolveConfig(env = process.env) {
       ? parseInt(env.DATABASE_IDLE_TIMEOUT_MS, 10)
       : DEFAULT_IDLE_TIMEOUT_MS,
     // A local Postgres is assumed to be plaintext on the loopback interface.
-    ssl: isLocal ? false : { rejectUnauthorized: hasPublicCA },
+    ssl: isLocal
+      ? false
+      : {
+          rejectUnauthorized:
+            env.DATABASE_SSL_REJECT_UNAUTHORIZED !== undefined
+              ? String(env.DATABASE_SSL_REJECT_UNAUTHORIZED).toLowerCase() !== 'false'
+              : (hasPublicCA || true),
+        },
   };
 }
 

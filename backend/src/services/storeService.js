@@ -1,5 +1,6 @@
 const {
   mergeEmailLineItemQuotes,
+  parseUnitPriceToken,
 } = require('./partialQuoteHelper');
 const {
   DATABASE_HEALTH_SERVICE_LABEL,
@@ -1079,31 +1080,44 @@ class StoreService {
       const userOrgId = user.orgId || null;
       const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
 
-      if (id) {
-        const byId = pool.hasStorage()
-          ? await domainQueries.getBuyerAccountByIdFromDB(id, ...(fresh ? [{ fresh: true }] : []))
-          : this.buyerAccounts.find((a) => a.id === id) || null;
-        if (byId) return byId;
+      try {
+        if (id) {
+          const byId = pool.hasStorage()
+            ? await domainQueries.getBuyerAccountByIdFromDB(id, ...(fresh ? [{ fresh: true }] : []))
+            : this.buyerAccounts.find((a) => a.id === id) || null;
+          if (byId) return byId;
+        }
+
+        const candidates = pool.hasStorage()
+          ? (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+              ? await domainQueries.getBuyerAccountsByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))
+              : [await domainQueries.getBuyerAccountByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))].filter(Boolean))
+          : this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === target);
+
+        const matched =
+          candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+          candidates.find((a) => userPhoneDigits && normalizeDigits(a.mobileNumber) === userPhoneDigits) ||
+          candidates.find((a) => {
+            const accDigits = normalizeDigits(a.mobileNumber);
+            const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+            const hasDifferentPhone = Boolean(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+            const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+            return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
+          }) ||
+          null;
+        return matched;
+      } catch (error) {
+        logger.error('Buyer account database lookup failed; refusing to use stale in-memory identity data', {
+          error,
+          operation: 'get-buyer-account-by-email',
+        }, 'STORE_SERVICE');
+        const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+        unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+        unavailable.status = 503;
+        unavailable.statusCode = 503;
+        unavailable.cause = error;
+        throw unavailable;
       }
-
-      const candidates = pool.hasStorage()
-        ? (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
-            ? await domainQueries.getBuyerAccountsByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))
-            : [await domainQueries.getBuyerAccountByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))].filter(Boolean))
-        : this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === target);
-
-      const matched =
-        candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
-        candidates.find((a) => userPhoneDigits && normalizeDigits(a.mobileNumber) === userPhoneDigits) ||
-        candidates.find((a) => {
-          const accDigits = normalizeDigits(a.mobileNumber);
-          const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
-          const hasDifferentPhone = Boolean(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
-          const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
-          return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
-        }) ||
-        null;
-      return matched;
     }
 
     if (pool.hasStorage()) {
@@ -5477,6 +5491,11 @@ class StoreService {
       // deterministic fallback when there's nothing to summarise or the model
       // call fails, never fabricated content.
       aiSummary: rfqData.aiSummary || null,
+      // G-14: Preserve RFQ-level commercial fields in rfqs.raw across portal & email ingestion.
+      ...(typeof rfqData.paymentTerms === 'string' && rfqData.paymentTerms.trim() ? { paymentTerms: rfqData.paymentTerms.trim() } : {}),
+      ...(typeof rfqData.termsAndConditions === 'string' && rfqData.termsAndConditions.trim() ? { termsAndConditions: rfqData.termsAndConditions.trim() } : {}),
+      ...(typeof rfqData.remarks === 'string' && rfqData.remarks.trim() ? { remarks: rfqData.remarks.trim() } : {}),
+      ...(Array.isArray(rfqData.otherInformation) && rfqData.otherInformation.length > 0 ? { otherInformation: rfqData.otherInformation } : {}),
       assignedVendors: Array.isArray(rfqData.assignedVendors) ? rfqData.assignedVendors : [],
       // Counters start at zero and are driven up by real outreach. They used to be
       // seeded with a channel total of 3 and 3 messages already "delivered" on
@@ -6889,8 +6908,9 @@ class StoreService {
 
     const normalizedLines = Array.isArray(effectiveIncomingLines)
       ? effectiveIncomingLines.map((li) => {
-          const isUnquoted = li?.isQuoted === false || li?.unitPrice === null || Number(li?.unitPrice) === 0;
-          const activeUnitPrice = isUnquoted ? null : numOrNull(li?.unitPrice);
+          const parsedUnit = parseUnitPriceToken(li?.unitPrice ?? li?.unitRate);
+          const isUnquoted = li?.isQuoted === false || parsedUnit.status !== 'quoted';
+          const activeUnitPrice = isUnquoted ? null : parsedUnit.value;
           const activeAmount = isUnquoted ? null : this._resolveQuoteLineAmount(li);
           const activeDiscount = isUnquoted ? null : numOrNull(li?.discountPercent ?? li?.discount);
           const activeGst = isUnquoted ? null : numOrNull(li?.gstPercent ?? li?.taxRate ?? li?.gstRate ?? li?.taxPercent);
@@ -6921,7 +6941,24 @@ class StoreService {
             : null;
           return {
             ...li,
-            ...(isUnquoted ? { unitPrice: null, totalPrice: null, amount: null, discountPercent: null, gstPercent: null, isQuoted: false } : {}),
+            ...(isUnquoted
+              ? {
+                  unitPrice: null,
+                  unitRate: null,
+                  totalPrice: null,
+                  amount: null,
+                  discountPercent: null,
+                  discountAmount: null,
+                  taxableAmount: null,
+                  gstPercent: null,
+                  taxRate: null,
+                  taxAmount: null,
+                  gstAmount: null,
+                  leadTimeDays: null,
+                  warrantyYears: null,
+                  isQuoted: false,
+                }
+              : {}),
             ...(initialUnitPrice !== null ? { initialUnitPrice } : {}),
             ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
             ...(initialDiscountPercent !== null ? { initialDiscountPercent } : {}),
@@ -6940,11 +6977,15 @@ class StoreService {
       : null;
 
     const quoteActiveUnit = numOrNull(incomingQuote?.unitPrice);
+    // Prefer merged line-item sum when line items exist so partial-edit email resubmissions
+    // never overwrite the full merged total with a subset total.
     const quoteActiveTotal =
-      numOrNull(incomingQuote?.totalPrice) ??
-      numOrNull(incomingQuote?.totalAmount) ??
-      lineActiveSum ??
-      quoteActiveUnit;
+      (normalizedLines && normalizedLines.length > 0 && lineActiveSum !== null && lineActiveSum > 0)
+        ? lineActiveSum
+        : (numOrNull(incomingQuote?.totalPrice) ??
+          numOrNull(incomingQuote?.totalAmount) ??
+          lineActiveSum ??
+          quoteActiveUnit);
     const prevQuoteInitialUnit = previousQuote
       ? numOrNull(previousQuote.initialUnitPrice) ?? numOrNull(previousQuote.unitPrice)
       : null;
@@ -7069,7 +7110,11 @@ class StoreService {
       rfq.sourcingMode === 'v0' ||
       rfq.sourcingMode === 'version_0';
 
-    const nextStatus = isV0 ? 'Quotes Received' : (rfq.status === 'PO Generated' ? 'PO Generated' : 'In Evaluation');
+    const nextStatus = isV0
+      ? 'Quotes Received'
+      : (rfq.status === 'PO Generated' || rfq.status === 'Closed' || rfq.status === 'Expired')
+        ? rfq.status
+        : 'In Evaluation';
 
     // Requirement 1: Automatic RFQ Closure as soon as 100% of invited vendors submit valid quotes
     const assignedVendors = Array.isArray(rfq.assignedVendors) && rfq.assignedVendors.length > 0
@@ -7265,6 +7310,13 @@ class StoreService {
         persistError.statusCode = 503;
         persistError.code = 'PERSISTENCE_UNAVAILABLE';
         throw persistError;
+      }
+
+      if (rfq.status === 'Closed' || rfq.status === 'Expired') {
+        const closedErr = new Error('This RFQ is closed and no longer accepts quotations.');
+        closedErr.statusCode = 409;
+        closedErr.code = 'RFQ_CLOSED';
+        throw closedErr;
       }
 
       const existingVendorQuote = Array.isArray(rfq.quotes)
@@ -7959,7 +8011,10 @@ class StoreService {
   }
 
   async deleteRFQDurably(id) {
-    const rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
+    let rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
+    if (!rfq && pool.hasStorage() && typeof domainQueries.getRFQByIdFromDB === 'function') {
+      rfq = await domainQueries.getRFQByIdFromDB(id).catch(() => null);
+    }
     if (!rfq) return false;
 
     if (pool.hasStorage()) {
@@ -12347,6 +12402,10 @@ class StoreService {
       ...(Array.isArray(evalData.retained_ref_ids) ? { retained_ref_ids: evalData.retained_ref_ids } : {}),
       ...(Array.isArray(evalData.excluded_ref_ids) ? { excluded_ref_ids: evalData.excluded_ref_ids } : {}),
       ...(evalData.previous_evaluation_id ? { previous_evaluation_id: String(evalData.previous_evaluation_id) } : {}),
+      ...(evalData.buyerId ? { buyerId: String(evalData.buyerId) } : {}),
+      ...(evalData.buyerAccountId ? { buyerAccountId: String(evalData.buyerAccountId) } : {}),
+      ...(evalData.organizationId ? { organizationId: String(evalData.organizationId) } : {}),
+      ...(evalData.requestedByEmail ? { requestedByEmail: String(evalData.requestedByEmail) } : {}),
       systemAction: evalData.systemAction || systemAction,
       moduleScores: mergedModuleScores,
       documents: evalData.documents || [],
@@ -14202,11 +14261,12 @@ class StoreService {
     rfq.poIssueDate = issueDate;
     rfq.poFinalised = true;
 
-    // Update quotes status in rfq.quotes
+    // Update quotes status in rfq.quotes (matches purchaseOrderService.js for unregistered quotes where vendorId is null)
     if (Array.isArray(rfq.quotes)) {
       rfq.quotes = rfq.quotes.map((q) => {
-        const isAwarded = (vendorId && q.vendorId === vendorId) ||
-          (vendorName && q.vendorName && q.vendorName.toLowerCase().trim() === vendorName.toLowerCase().trim());
+        const isAwarded =
+          (vendorId && (q.vendorId === vendorId || q.id === vendorId)) ||
+          (!vendorId && vendorName && q.vendorName && q.vendorName.toLowerCase().trim() === vendorName.toLowerCase().trim());
         return {
           ...q,
           status: isAwarded ? 'Awarded' : (q.status || 'Submitted'),

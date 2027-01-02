@@ -395,8 +395,8 @@ describe('mailerService remaining branch and function tests', () => {
       const emailTwoQuotes = mailerService.buildRfqFinalComparisonEmail('buyer@test.com', {
         rfq: { rfqNumber: 'RFQ-FC-2', title: 'Two Quotes RFQ' },
         quotes: [
-          { vendorName: 'V1 Low', unitPrice: 100 },
-          { vendorName: 'V2 High', unitPrice: 200 },
+          { vendorName: 'V1 Low', unitPrice: 100, gstPercent: 0 },
+          { vendorName: 'V2 High', unitPrice: 200, gstPercent: 0 },
         ],
       });
       expect(emailTwoQuotes.html).toContain('Lowest Bid (L1)');

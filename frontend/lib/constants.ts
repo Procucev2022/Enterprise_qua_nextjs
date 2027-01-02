@@ -2855,8 +2855,11 @@ export function canBuyerManageVendor(
   } | null
 ): boolean {
   if (!vendor || vendor.isProcucevNetwork) return false;
+  if (typeof (vendor as { canManage?: unknown }).canManage === 'boolean') {
+    return (vendor as { canManage: boolean }).canManage;
+  }
   if (!isBuyerUploadedVendor(vendor)) return false;
-  if (!activeBuyerAccount && !currentUserSession) return true;
+  if (!activeBuyerAccount && !currentUserSession) return false;
 
   const buyerIds = [
     activeBuyerAccount?.id,
@@ -2906,41 +2909,29 @@ export function canBuyerManageVendor(
   const vBuyerEmail = String(vendor.buyerEmail || '').trim().toLowerCase();
   const vCompany = String(vendor.addedByBuyerCompany || '').trim().toLowerCase();
 
-  const hasExplicitBuyerId = vExplicitBuyerIds.length > 0;
   const hasExplicitOwnerId = vBuyerIds.length > 0;
-  const matchesId = hasExplicitOwnerId && buyerIds.some((bId) => vBuyerIds.includes(bId));
-  if (matchesId) {
-    return true;
+  // Deny when any explicit non-null owner ID belongs to a different tenant (conflicting IDs fail closed).
+  // Legacy rows with matching buyerId/buyerAccountId and organizationId: null remain manageable.
+  if (hasExplicitOwnerId) {
+    if (buyerIds.length === 0) return false;
+    return vBuyerIds.every((id) => buyerIds.includes(id));
   }
 
   const matchesEmail = Boolean(vBuyerEmail && buyerEmail && (vBuyerEmail === buyerEmail || buyerIds.includes(vBuyerEmail)));
-  // Match backend checkVendorOwnershipWithContext & buyerDashboardQueries: when no conflicting
-  // buyerId/buyerAccountId is set, a vendor attributed by buyerEmail remains manageable.
-  if (!hasExplicitBuyerId && matchesEmail) {
+  if (matchesEmail) {
     return true;
   }
-
-  // When an explicit owner ID is present and does not match the caller's scope, deny management
-  // instead of falling back to company name.
-  if (hasExplicitOwnerId && buyerIds.length > 0) {
-    return false;
-  }
-
-  if (!hasExplicitOwnerId) {
-    const matchesCompany = Boolean(vCompany && buyerOrg && vCompany === buyerOrg);
-    if (matchesCompany) {
-      return true;
-    }
-  }
-
   if (vBuyerEmail && buyerEmail && vBuyerEmail !== buyerEmail && !buyerIds.includes(vBuyerEmail)) {
     return false;
   }
-  if (vCompany && buyerOrg && vCompany !== buyerOrg) {
-    return false;
+
+  const matchesCompany = Boolean(vCompany && buyerOrg && vCompany === buyerOrg);
+  if (matchesCompany) {
+    return true;
   }
 
-  return true;
+  // Fail closed when no explicit owner ID, buyerEmail, or company matches the caller.
+  return false;
 }
 
 /** Classification helper: Procucev network vendor not uploaded by the buyer. */
@@ -3354,6 +3345,7 @@ export const USER_PREFERENCE_KEYS = Object.freeze({
   SCORECARD_COLUMNS: 'qua_scorecard_col_prefs',
   TICKETS_COLUMNS: 'qua_tickets_col_prefs',
   INTERNAL_TASK_COLUMNS: 'qua_internal_task_col_prefs',
+  EVAL_REVIEW_LAST_SEEN_AT: 'eval_review_last_seen_at',
 } as const);
 
 export const LEGACY_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [

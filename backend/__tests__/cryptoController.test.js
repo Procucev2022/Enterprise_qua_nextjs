@@ -11,7 +11,7 @@ describe('Crypto Controller & /api/crypto Endpoints', () => {
     test('should successfully encrypt plaintext payload', async () => {
       const res = await request(app)
         .post('/api/crypto/encrypt')
-        .set(authHeader('buyer'))
+        .set(authHeader('admin'))
         .send({ plaintext: samplePlaintext });
 
       expect(res.status).toBe(200);
@@ -25,7 +25,7 @@ describe('Crypto Controller & /api/crypto Endpoints', () => {
     test('should encrypt with custom secret and base64 encoding', async () => {
       const res = await request(app)
         .post('/api/crypto/encrypt')
-        .set(authHeader('buyer'))
+        .set(authHeader('category_manager'))
         .send({
           plaintext: samplePlaintext,
           secretKey: 'custom-controller-test-key-32b',
@@ -40,12 +40,20 @@ describe('Crypto Controller & /api/crypto Endpoints', () => {
     test('should return 400 on validation failure when plaintext is missing', async () => {
       const res = await request(app)
         .post('/api/crypto/encrypt')
-        .set(authHeader('buyer'))
+        .set(authHeader('admin'))
         .send({});
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
       expect(res.body.error).toBe('Validation failed');
+    });
+
+    test('POST /api/crypto/encrypt is restricted to admin and category_manager (G-65)', async () => {
+      const res = await request(app)
+        .post('/api/crypto/encrypt')
+        .set(authHeader('buyer'))
+        .send({ plaintext: samplePlaintext });
+      expect(res.status).toBe(403);
     });
 
     test('POST /api/crypto/encrypt requires authentication', async () => {
@@ -131,8 +139,15 @@ describe('Crypto Controller & /api/crypto Endpoints', () => {
   });
 
   describe('GET /api/crypto/status', () => {
-    test('should return crypto engine health and diagnostic status', async () => {
-      const res = await request(app).get('/api/crypto/status');
+    test('should reject anonymous and non-staff callers (G-65)', async () => {
+      const anon = await request(app).get('/api/crypto/status');
+      expect(anon.status).toBe(401);
+      const buyer = await request(app).get('/api/crypto/status').set(authHeader('buyer'));
+      expect(buyer.status).toBe(403);
+    });
+
+    test('should return crypto engine health and diagnostic status for staff', async () => {
+      const res = await request(app).get('/api/crypto/status').set(authHeader('admin'));
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);

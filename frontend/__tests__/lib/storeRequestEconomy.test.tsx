@@ -127,6 +127,41 @@ describe('lib/store.tsx - request economy', () => {
     expect(routeCollectionRequests(requestedUrls())).toEqual([]);
   });
 
+  test.each([
+    { path: '/admin/vendor-console', role: 'admin' as UserRole },
+    { path: '/category-manager/vendor-console', role: 'category_manager' as UserRole },
+  ])('$path skips /api/bootstrap, reuses loaded category taxonomy, and reloads stale RFQs', async ({ path, role }) => {
+    const app = await mountStore(role);
+    recordApiMutation();
+    mockFetch.mockClear();
+    await act(async () => {
+      await app().ensureRouteData(path, role);
+    });
+    const urls = routeCollectionRequests(requestedUrls());
+    expect(urls).not.toContain('/api/bootstrap');
+    expect(urls.some((url) => url.startsWith('/api/buyer-profile/categories'))).toBe(false);
+    expect(urls.some((url) => url.startsWith('/api/rfqs'))).toBe(true);
+  });
+
+  test('/admin/vendor-console fetches category taxonomy when not yet loaded while still skipping /api/bootstrap', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/api/buyer-profile/categories')) {
+        return respond(200, { success: true, data: [] });
+      }
+      return serveDefaults(url);
+    });
+    const app = await mountStore('admin');
+    recordApiMutation();
+    mockFetch.mockClear();
+    await act(async () => {
+      await app().ensureRouteData('/admin/vendor-console', 'admin');
+    });
+    const urls = routeCollectionRequests(requestedUrls());
+    expect(urls).not.toContain('/api/bootstrap');
+    expect(urls.some((url) => url.startsWith('/api/buyer-profile/categories'))).toBe(true);
+    expect(urls.some((url) => url.startsWith('/api/rfqs'))).toBe(true);
+  });
+
   test('a route that needs the shared collections still reloads them once they are stale', async () => {
     const app = await mountStore('admin');
     recordApiMutation();

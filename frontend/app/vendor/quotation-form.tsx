@@ -1756,7 +1756,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           ...(subtotal !== undefined && subtotal > 0 && (discountPercent > 0 || taxRate > 0) ? { subtotal } : {}),
           ...(discountPercent > 0 ? { discountPercent, discountAmount } : {}),
           ...(taxableAmount !== undefined && taxableAmount > 0 && taxableAmount !== subtotal ? { taxableAmount } : {}),
-          ...(taxRate > 0 ? { taxRate, gstPercent, taxAmount, gstAmount, taxes: taxAmount } : {}),
+          ...(taxRate >= 0 && Number.isFinite(taxRate) ? { taxRate, gstPercent, taxAmount: taxAmount ?? 0, gstAmount: taxAmount ?? 0, taxes: taxAmount ?? 0 } : {}),
           ...(lineItemQuotes ? { lineItemQuotes } : {}),
           leadTimeDays: resolvedLeadTimeDays,
           // Omitted when the vendor leaves warranty blank, rather than sent as zero years.
@@ -1853,7 +1853,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       const isDirect = !isV0 && isOwnBuyerRfq(opp.rfqNumber);
       const wasUnlocked = isRfqUnlocked(opp.rfqNumber);
 
-      const res = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}/email-preview`, {
+      // G-86: Use POST /download (authoritative unlock + credit deduction); GET /email-preview is strictly read-only.
+      const res = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}/download`, {
+        method: 'POST',
         headers: authHeaders(),
       });
       const data = await res.json();

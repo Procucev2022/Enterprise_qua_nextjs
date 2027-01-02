@@ -997,8 +997,11 @@ describe('Indian address location extraction helpers', () => {
     expect(canBuyerManageVendor(null)).toBe(false);
     expect(canBuyerManageVendor({ isProcucevNetwork: true })).toBe(false);
     expect(canBuyerManageVendor({ source: 'procucev_network' })).toBe(false);
-    expect(canBuyerManageVendor({ source: 'buyer_uploaded' })).toBe(true);
-    expect(canBuyerManageVendor({ source: 'buyer_uploaded' }, null)).toBe(true);
+    expect(canBuyerManageVendor({ source: 'buyer_uploaded' })).toBe(false);
+    expect(canBuyerManageVendor({ source: 'buyer_uploaded' }, null)).toBe(false);
+    expect(canBuyerManageVendor({ source: 'buyer_uploaded', canManage: true } as Record<string, unknown>)).toBe(true);
+    expect(canBuyerManageVendor({ source: 'buyer_uploaded', canManage: false } as Record<string, unknown>)).toBe(false);
+    expect(canBuyerManageVendor({ source: 'buyer_uploaded', buyerId: 'b-1' }, { organizationName: 'My Co' })).toBe(false);
     expect(canBuyerManageVendor({ source: 'buyer_uploaded', buyerId: 'b-1' }, { id: 'b-1' })).toBe(true);
     expect(canBuyerManageVendor({ source: 'buyer_uploaded', buyerId: 'b-2' }, { id: 'b-1' })).toBe(false);
     expect(canBuyerManageVendor({ source: 'buyer_uploaded', buyerEmail: 'other@co.test' }, { corporateEmail: 'me@co.test' })).toBe(false);

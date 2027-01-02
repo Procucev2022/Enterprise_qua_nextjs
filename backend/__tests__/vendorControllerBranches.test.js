@@ -47,18 +47,28 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
       );
     });
 
-    test('returns the default 5 free credits when vendor profile is not found', async () => {
+    test('returns 404 when explicit vendor id is not found and default 5 free credits for id=me', async () => {
       const res = mockRes();
       const next = jest.fn();
       jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
       jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
 
+      // G-05: Explicit unknown vendor ID fails closed with 404 (no enumeration/fallback grant).
       await vendorController.getVendorRfqCredits(
         { params: { id: 'v-nonexistent' }, user: { role: 'vendor', email: 'unknown@vendor.com' } },
         res,
         next
       );
-      expect(res.json).toHaveBeenCalledWith(
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
+
+      const resMe = mockRes();
+      await vendorController.getVendorRfqCredits(
+        { params: { id: 'me' }, user: { role: 'vendor', email: 'unknown@vendor.com' } },
+        resMe,
+        next
+      );
+      expect(resMe.json).toHaveBeenCalledWith(
         expect.objectContaining({
           success: true,
           data: expect.objectContaining({
@@ -1179,20 +1189,35 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
       );
       expect(deleteDurablySpy).toHaveBeenCalledWith('v-1792579884052-6ip0', 'procurement@acme.com');
 
-      // Deletion when vendor is not in memory (DB fallback / cleanup)
+      // Deletion when vendor is not in memory or DB must fail closed with 404 (G-86 / ownership safety)
       jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
       jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+      deleteDurablySpy.mockClear();
       const resCleanup = mockRes();
       await vendorController.deleteVendor(
         { params: { id: 'v-1792579884052-6ip0' }, user: buyerUser },
         resCleanup,
         next
       );
+      expect(resCleanup.status).toHaveBeenCalledWith(404);
       expect(resCleanup.json).toHaveBeenCalledWith(
-        expect.objectContaining({ success: true, message: expect.stringContaining('deleted successfully') })
+        expect.objectContaining({ success: false })
+      );
+      expect(deleteDurablySpy).not.toHaveBeenCalled();
+
+      // Bulk delete skips missing vendors and deletes owned vendors
+      const resBulkSkipped = mockRes();
+      await vendorController.bulkDeleteVendors(
+        { body: { vendorIds: ['v-1792579884052-6ip0'] }, user: buyerUser },
+        resBulkSkipped,
+        next
+      );
+      expect(resBulkSkipped.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: true, deletedCount: 0, skippedIds: ['v-1792579884052-6ip0'] })
       );
 
-      // Bulk delete
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(timestampVendor);
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(timestampVendor);
       const resBulk = mockRes();
       await vendorController.bulkDeleteVendors(
         { body: { vendorIds: ['v-1792579884052-6ip0'] }, user: buyerUser },
@@ -1480,13 +1505,13 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
         expect(vendorController.checkVendorOwnershipWithContext({ role: 'buyer' }, { addedByBuyerCompany: 'ACME CORP' }, ctx)).toBe(true);
       });
 
-      test('returns true for buyer role when vendorOrEmail is string with supported synthetic prefixes', () => {
+      test('returns false for bare synthetic vendor ID strings without an owning vendor record (G-03)', () => {
         const buyerUser = { role: 'buyer' };
-        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-hist-123', ctx)).toBe(true);
-        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-buyer-456', ctx)).toBe(true);
-        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'vm-789', ctx)).toBe(true);
-        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-ingest-321', ctx)).toBe(true);
-        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-bulk-654', ctx)).toBe(true);
+        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-hist-123', ctx)).toBe(false);
+        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-buyer-456', ctx)).toBe(false);
+        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'vm-789', ctx)).toBe(false);
+        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-ingest-321', ctx)).toBe(false);
+        expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'v-bulk-654', ctx)).toBe(false);
         expect(vendorController.checkVendorOwnershipWithContext(buyerUser, 'unsupported-999', ctx)).toBe(false);
         expect(vendorController.checkVendorOwnershipWithContext(buyerUser, '', ctx)).toBe(false);
         expect(vendorController.checkVendorOwnershipWithContext({ role: 'vendor' }, 'v-buyer-456', ctx)).toBe(false);
@@ -2531,11 +2556,11 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
         expect(await vendorController.checkVendorOwnership({ role: 'vendor', email: 'a@b.in' }, { email: 'other@b.in' })).toBe(false);
         expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, { buyerAccountId: 'other-acc' })).toBe(false);
         expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, { buyerEmail: 'other@c.in' })).toBe(false);
-        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-hist-1')).toBe(true);
-        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-buyer-1')).toBe(true);
-        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'vm-1')).toBe(true);
-        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-ingest-1')).toBe(true);
-        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-bulk-1')).toBe(true);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-hist-1')).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-buyer-1')).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'vm-1')).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-ingest-1')).toBe(false);
+        expect(await vendorController.checkVendorOwnership({ role: 'buyer', id: 'u1', email: 'b@c.in' }, 'v-bulk-1')).toBe(false);
         jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({ id: 'x', name: 'X' });
         await vendorController.updateVendor({ user: null, params: { id: 'x' }, body: { name: 'Y' } }, mockRes(), next);
 
@@ -2649,6 +2674,166 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
           next
         );
         expect(resMissingPanState.status).toHaveBeenCalledWith(400);
+      });
+    });
+
+    describe('getVendors in-memory filters and ownership/master fallback branches', () => {
+      test('filters publicOnly, buyerUploadedOnly, subscriptionOnly, search tokens, and email without DB storage', async () => {
+        const pool = require('../src/db/pool');
+        const buyerDashboardQueries = require('../src/db/buyerDashboardQueries');
+        jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+        jest.spyOn(buyerDashboardQueries, 'resolveBuyerScope').mockRejectedValueOnce(new Error('scope fail'));
+
+        const memVendors = [
+          {
+            id: 'v-mem-1',
+            name: 'Steel Corp',
+            email: 'steel@corp.test',
+            majorCategory: 'IT Hardware',
+            minorCategories: ['AI Chips', 'Servers'],
+            subscriptionPlan: 'growth',
+            isProcucevNetwork: true,
+            isBuyerUploaded: false,
+          },
+          {
+            id: 'v-mem-2',
+            name: 'Free Buyer Vendor',
+            email: 'buyer-v@corp.test',
+            majorCategory: 'Mechanical',
+            minorCategories: ['Bearings'],
+            subscriptionPlan: 'free',
+            isBuyerUploaded: true,
+            buyerId: 'ba-own-mem',
+            raw: { isSubscribed: 1 },
+          },
+          {
+            id: 'v-mem-3',
+            name: 'Inactive Vendor',
+            email: 'off@corp.test',
+            majorCategory: 'Civil',
+            status: 'Inactive',
+            isActive: false,
+            isProcucevNetwork: true,
+            vendorCategory: 'Procucev - AI Rec',
+          },
+        ];
+        jest.spyOn(storeService, 'getVendors').mockResolvedValue(memVendors);
+        jest.spyOn(storeService, 'isProcucevVendor').mockImplementation((v) => Boolean(v.isProcucevNetwork));
+        jest.spyOn(storeService, 'isBuyerUploaded').mockImplementation((v) => Boolean(v.isBuyerUploaded));
+
+        const next = jest.fn();
+
+        const resPublic = mockRes();
+        await vendorController.getVendors({ user: null, query: { publicOnly: 'true' } }, resPublic, next);
+        expect(resPublic.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        const resBuyerUp = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'buyer', email: 'm@b.test', orgId: 'ba-own-mem' }, query: { buyerUploadedOnly: 'true', activeOnly: 'true', subscriptionOnly: 'true', search: 'it bearings', email: 'buyer-v@' } },
+          resBuyerUp,
+          next
+        );
+        expect(resBuyerUp.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        const resLongSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: 'hardware', subscriptionOnly: 'true' } },
+          resLongSearch,
+          next
+        );
+        expect(resLongSearch.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        const resMinorLongSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: 'chips', subscriptionOnly: 'true' } },
+          resMinorLongSearch,
+          next
+        );
+        expect(resMinorLongSearch.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        const resShortSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: 'ai' } },
+          resShortSearch,
+          next
+        );
+        expect(resShortSearch.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        // Empty token search branch
+        const resBlankSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: '   ', activeOnly: 'true' } },
+          resBlankSearch,
+          next
+        );
+        expect(resBlankSearch.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        // Masking branches for vendor caller viewing self vs another vendor with corporateEmail/mobile/mobileNumber/contactPerson
+        memVendors.push({
+          id: 'v-mem-4',
+          name: 'Other Contact Vendor',
+          email: 'other@v.test',
+          corporateEmail: 'corp@v.test',
+          mobile: '9876543210',
+          mobileNumber: '9876543211',
+          contactPerson: 'Jane Doe',
+          isProcucevNetwork: true,
+        });
+        const resVendorCaller = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'vendor', email: 'self@v.test', vendorId: 'v-mem-1' }, query: {} },
+          resVendorCaller,
+          next
+        );
+        expect(resVendorCaller.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        const resGetByIdEmptyScope = mockRes();
+        jest.spyOn(buyerDashboardQueries, 'resolveBuyerScope').mockResolvedValueOnce({
+          ownerIds: [],
+          rfqBuyerIds: [],
+          orgIds: [],
+          orgNames: [],
+        });
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
+        await vendorController.getVendorById(
+          { user: { role: 'buyer', email: 'empty@b.test', sub: 'u-empty' }, params: { id: 'v-missing-empty' }, query: {} },
+          resGetByIdEmptyScope,
+          next
+        );
+        expect(resGetByIdEmptyScope.status).toHaveBeenCalledWith(404);
+      });
+
+      test('admin/CM falls back to findVendorMasterRecordById for synthetic master vendor IDs', async () => {
+        const vendorIngestionQueries = require('../src/db/vendorIngestionQueries');
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
+        jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecord').mockResolvedValue(null);
+        const byIdSpy = jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecordById').mockResolvedValue(null);
+
+        const res = mockRes();
+        const next = jest.fn();
+        await vendorController.updateVendorStatus(
+          {
+            user: { role: 'admin', email: 'admin@p.test' },
+            params: { id: 'vmaster-999' },
+            body: { isActive: false },
+          },
+          res,
+          next
+        );
+        expect(byIdSpy).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(404);
       });
     });
   });

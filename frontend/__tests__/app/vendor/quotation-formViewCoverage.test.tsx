@@ -765,7 +765,7 @@ describe('enquiry rows', () => {
     const rfq = makeRfq({ id: 'rfq-dl', rfqNumber: 'RFQ-DL-1', title: 'Downloadable requirement' });
     installApp({ rfqs: [rfq], vendorOpportunities: [makeOpportunity(rfq)] });
     fetchHandler = (url) =>
-      /\/email-preview/.test(url) ? Promise.reject(new Error('')) : defaultFetchHandler(url);
+      /\/download$/.test(url) ? Promise.reject(new Error('')) : defaultFetchHandler(url);
     await renderForm();
 
     fireEvent.click(within(rowFor('RFQ-DL-1')).getByRole('button', { name: /Download RFQ/ }));

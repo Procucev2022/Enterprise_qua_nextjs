@@ -10,9 +10,27 @@ const cryptoService = require('../services/cryptoService');
 const authService = require('../services/authService');
 const { extractToken } = require('../middleware/auth');
 const rfqSummaryService = require('../services/rfqSummaryService');
-const { AUTH_MESSAGES, canAccessUnmaskedVendorContacts } = require('../config/constants');
-const { sanitizePublicVendor } = require('../controllers/vendorController');
-const { applyQuotesVisibility, applyVendorBuyerPrivacy } = require('../controllers/rfqController');
+const {
+  AUTH_MESSAGES,
+  canAccessUnmaskedVendorContacts,
+  resolveBuyerSourcingMode,
+  getEntitledRfqCreationModes,
+  hasExplicitUnlimitedRfqAccess,
+} = require('../config/constants');
+const {
+  sanitizePublicVendor,
+  buildBuyerOwnershipContext,
+  checkVendorOwnershipWithContext,
+  pickVendorSelfEditFields,
+  splitBuyerLockedFields,
+  pickVendorBuyerCreateFields,
+} = require('../controllers/vendorController');
+const {
+  applyQuotesVisibility,
+  applyVendorBuyerPrivacy,
+  applyRfqVisibilityWithMasterContacts,
+  pickUpdatableRfqFields,
+} = require('../controllers/rfqController');
 const graphqlUserCache = new WeakMap();
 const graphqlBuyerAccountCache = new WeakMap();
 
@@ -20,8 +38,9 @@ async function resolveBuyerAccountForRequest(context, email) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail) return null;
   const req = context && context.req;
+  const user = req && req.user ? req.user : null;
   if (!req || typeof req !== 'object') {
-    return storeService.getBuyerAccountByEmail(email);
+    return storeService.getBuyerAccountByEmail(email, user ? { user } : undefined);
   }
   let cache = graphqlBuyerAccountCache.get(req);
   if (!cache) {
@@ -29,15 +48,20 @@ async function resolveBuyerAccountForRequest(context, email) {
     graphqlBuyerAccountCache.set(req, cache);
   }
   if (!cache.has(cleanEmail)) {
-    cache.set(cleanEmail, Promise.resolve(storeService.getBuyerAccountByEmail(email)));
+    cache.set(cleanEmail, Promise.resolve(storeService.getBuyerAccountByEmail(email, user ? { user } : undefined)));
   }
   return cache.get(cleanEmail);
 }
 
-function sanitizeRfqForScope(rfq, scope) {
+async function sanitizeRfqForScope(rfq, scope) {
   if (!rfq || !scope) return rfq;
   if (scope.role === 'vendor') {
     return applyVendorBuyerPrivacy(rfq, scope.vendor);
+  }
+  if (typeof applyRfqVisibilityWithMasterContacts === 'function') {
+    return applyRfqVisibilityWithMasterContacts(rfq, scope.role, scope.user || null, {
+      buyerAccount: scope.buyerAccount || null,
+    });
   }
   return applyQuotesVisibility(rfq, scope.role, scope.user || null);
 }
@@ -80,6 +104,13 @@ async function requireAuth(context) {
   if (!user) {
     throw new Error(token ? AUTH_MESSAGES.INVALID_SESSION_FALLBACK : AUTH_MESSAGES.NO_SESSION_TOKEN);
   }
+  // Enforce the same onboarding / temporary-password gates as REST authenticate().
+  if (user.role === 'vendor' && user.passwordChangeRequired === true) {
+    throw new Error('Change your temporary password before continuing.');
+  }
+  if (user.role === 'buyer' && (user.onboardingRequired === true || user.passwordChangeRequired === true)) {
+    throw new Error('Complete your profile verification and password change before continuing.');
+  }
   return user;
 }
 
@@ -109,7 +140,16 @@ async function requireRfqReadScope(context) {
   const user = await requireAuth(context);
   if (user.role === 'buyer') {
     const account = await resolveBuyerAccountForRequest(context, user.email);
-    return { user, role: user.role, restricted: true, buyerAccountId: account ? account.id : null };
+    const buyerContext = await buildBuyerOwnershipContext(user, { buyerAccount: account });
+    const ownerIds = Array.from(buyerContext.scopeSet || []);
+    return {
+      user,
+      role: user.role,
+      restricted: true,
+      buyerAccount: account || null,
+      buyerAccountId: account ? account.id : null,
+      ownerIds,
+    };
   }
   if (user.role === 'vendor') {
     // 'all': resolving the caller's own vendor identity by session email, not
@@ -125,17 +165,25 @@ async function requireRfqReadScope(context) {
 function rfqInScope(scope, rfq) {
   if (!scope.restricted) return true;
   if (scope.role === 'vendor') {
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const isMode3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
+    if (isMode3 && typeof storeService.evaluateMode3VendorAccess === 'function') {
+      const access = storeService.evaluateMode3VendorAccess(rfq, scope.vendor);
+      if (access && access.allowed === false) return false;
+    }
     if (storeService.vendorCoversRFQ(scope.vendor, rfq)) return true;
     if (storeService.isVendorMappedToRfqBuyer(scope.vendor, rfq)) return true;
-    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
     const isOpenMode =
       mode === 'mode_0' || mode === 'v0' || mode === 'version_0' ||
       mode === 'mode_2' || mode === 'v2' || mode === 'version_2' ||
-      mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
+      isMode3;
     if (isOpenMode) return true;
     return false;
   }
-  return rfq.buyerAccountId === scope.buyerAccountId;
+  const rfqBuyerId = String(rfq.buyerAccountId || '').trim().toLowerCase();
+  if (scope.buyerAccountId && rfqBuyerId === String(scope.buyerAccountId).trim().toLowerCase()) return true;
+  if (Array.isArray(scope.ownerIds) && rfqBuyerId && scope.ownerIds.includes(rfqBuyerId)) return true;
+  return false;
 }
 
 function isManagementUser(user) {
@@ -163,15 +211,12 @@ async function requireVendorMutationScope(context, vendorId) {
   const user = await requireAuth(context);
   const vendor = await storeService.getVendorByIdWithDBFallback(vendorId, 'all');
   if (!vendor) return { user, vendor: null };
-  if (isManagementUser(user)) return { user, vendor };
+  if (user.role === 'admin') return { user, vendor };
 
   if (user.role === 'buyer') {
     const account = await resolveBuyerAccountForRequest(context, user.email);
-    const allowedIds = [account && account.id, user.sub, user.email].filter(Boolean).map((value) => String(value).toLowerCase());
-    const ownerIds = [vendor.buyerId, vendor.buyerAccountId, vendor.buyerEmail]
-      .filter(Boolean)
-      .map((value) => String(value).toLowerCase());
-    if (ownerIds.some((ownerId) => allowedIds.includes(ownerId))) return { user, vendor };
+    const buyerContext = await buildBuyerOwnershipContext(user, { buyerAccount: account });
+    if (checkVendorOwnershipWithContext(user, vendor, buyerContext)) return { user, vendor };
   }
 
   if (user.role === 'vendor' && String(vendor.email || '').toLowerCase() === String(user.email || '').toLowerCase()) {
@@ -222,7 +267,7 @@ const rootResolvers = {
     if (status) {
       result = result.filter((r) => r.status && r.status.toLowerCase() === status.toLowerCase());
     }
-    return result.slice(offset, offset + limit).map((item) => sanitizeRfqForScope(item, scope));
+    return Promise.all(result.slice(offset, offset + limit).map((item) => sanitizeRfqForScope(item, scope)));
   },
 
   rfq: async (args = {}, context) => {
@@ -238,7 +283,7 @@ const rootResolvers = {
   vendors: async (args = {}, context = {}) => {
     const { majorCategory, source, search, offset = 0 } = args;
     const limit = Math.min(args.limit || 50, 500);
-    const user = await resolveOptionalUser(context);
+    const user = await requireRole(context, 'admin', 'category_manager', 'buyer', 'vendor');
     let buyerId = null;
     if (user && user.role === 'buyer') {
       const buyerAccount = await resolveBuyerAccountForRequest(context, user.email);
@@ -284,7 +329,7 @@ const rootResolvers = {
   },
 
   vendor: async (args = {}, context = {}) => {
-    const user = await resolveOptionalUser(context);
+    const user = await requireRole(context, 'admin', 'category_manager', 'buyer', 'vendor');
     let buyerId = null;
     if (user && user.role === 'buyer') {
       const buyerAccount = await resolveBuyerAccountForRequest(context, user.email);
@@ -294,6 +339,9 @@ const rootResolvers = {
     }
     if (args.id) {
       const found = await storeService.getVendorByIdWithDBFallback(args.id, buyerId);
+      if (user.role === 'vendor' && found && String(found.email || '').trim().toLowerCase() !== String(user.email || '').trim().toLowerCase()) {
+        return vendorForGraphQL(found, user, buyerId);
+      }
       return vendorForGraphQL(found, user, buyerId);
     }
     if (args.email) {
@@ -307,13 +355,11 @@ const rootResolvers = {
       const vendor = await domainQueries.getVendorByEmailFromDB(args.email);
       if (!vendor) return null;
       if (buyerId === 'all') return vendor;
-      if (!vendor.buyerId && !vendor.buyerAccountId) return vendorForGraphQL(vendor, user, buyerId);
+      if (user.role === 'vendor') return vendorForGraphQL(vendor, user, buyerId);
+      if (!vendor.buyerId && !vendor.buyerAccountId && !vendor.organizationId) return vendorForGraphQL(vendor, user, buyerId);
       if (!buyerId) return null;
-      const sId = String(buyerId).toLowerCase();
-      const matches =
-        (vendor.buyerId && String(vendor.buyerId).toLowerCase() === sId) ||
-        (vendor.buyerAccountId && String(vendor.buyerAccountId).toLowerCase() === sId) ||
-        (vendor.buyerEmail && String(vendor.buyerEmail).toLowerCase() === sId);
+      const buyerContext = await buildBuyerOwnershipContext(user, { buyerAccount: await resolveBuyerAccountForRequest(context, user.email) });
+      const matches = checkVendorOwnershipWithContext(user, vendor, buyerContext);
       return matches ? vendorForGraphQL(vendor, user, buyerId) : null;
     }
     return null;
@@ -336,9 +382,21 @@ const rootResolvers = {
   },
 
   evaluations: async (args = {}, context) => {
-    await requireRole(context, 'admin', 'category_manager', 'buyer');
+    const user = await requireRole(context, 'admin', 'category_manager', 'buyer');
     const limit = Math.min(args.limit || 50, 500);
-    let evals = storeService.getEvaluations(args.vendorName ? null : limit);
+    let evals = storeService.getEvaluations(user.role === 'buyer' || args.vendorName ? null : limit);
+    if (user.role === 'buyer') {
+      const buyerAccount = await resolveBuyerAccountForRequest(context, user.email);
+      const buyerContext = await buildBuyerOwnershipContext(user, { buyerAccount });
+      const scopeSet = buyerContext.scopeSet || new Set();
+      evals = evals.filter((e) => {
+        if (!e) return false;
+        const evalOwnerIds = [e.buyerId, e.buyerAccountId, e.organizationId, e.requestedByEmail]
+          .filter(Boolean)
+          .map((v) => String(v).trim().toLowerCase());
+        return evalOwnerIds.some((id) => scopeSet.has(id) || id === String(user.email || '').trim().toLowerCase());
+      });
+    }
     if (args.vendorName) {
       evals = evals.filter((e) => e.vendorName && e.vendorName.toLowerCase().includes(args.vendorName.toLowerCase()));
     }
@@ -384,11 +442,13 @@ const rootResolvers = {
 
     const all = await storeService.getAIFeedDurably(100);
     if (isBuyer) {
+      const { maskAiFeedItemForBuyer } = require('../controllers/aiFeedController');
       const buyerRfqs = storeService.getRFQs(buyerAccountId).filter((r) => r.buyerAccountId === buyerAccountId);
       const buyerRfqNumbers = new Set(buyerRfqs.map((r) => r.rfqNumber).filter(Boolean));
       return all
         .filter((item) => item.buyerAccountId === buyerAccountId || (item.rfqNumber && buyerRfqNumbers.has(item.rfqNumber)))
-        .slice(0, limit);
+        .slice(0, limit)
+        .map((item) => maskAiFeedItemForBuyer(item, user));
     }
     return all.slice(0, limit);
   },
@@ -443,6 +503,17 @@ const rootResolvers = {
   createRFQ: async ({ input }, context) => {
     const user = await requireRole(context, 'buyer', 'admin', 'category_manager');
     logger.info('GraphQL Mutation: createRFQ', { title: input.title }, 'GRAPHQL_MUTATION');
+    const requestingBuyerAccount = user.role === 'buyer'
+      ? await resolveBuyerAccountForRequest(context, user.email)
+      : null;
+    const requestedMode = input.sourcingMode || (requestingBuyerAccount ? resolveBuyerSourcingMode(requestingBuyerAccount) : 'mode_0');
+    if (user.role === 'buyer' && requestingBuyerAccount && !hasExplicitUnlimitedRfqAccess(requestingBuyerAccount)) {
+      const entitled = getEntitledRfqCreationModes(requestingBuyerAccount);
+      const entitledSet = new Set(Array.isArray(entitled) ? entitled : (entitled?.modes || []));
+      if (entitledSet.size > 0 && !entitledSet.has(requestedMode)) {
+        throw new Error(`Your current plan does not permit creating ${requestedMode} RFQs.`);
+      }
+    }
     const lineItems = Array.isArray(input.extractedEntities) ? input.extractedEntities : input.lineItems || [];
     // A model or network failure here must not block RFQ creation —
     // buildRFQSummary already falls back to a deterministic summary rather
@@ -451,10 +522,13 @@ const rootResolvers = {
       { ...input, extractedEntities: lineItems },
       { orgName: user.orgName || '' }
     );
-    const requestingBuyerAccount = await storeService.getBuyerAccountByEmail(user.email);
-    const created = await storeService.createRFQDurably({ ...input, extractedEntities: lineItems, aiSummary }, requestingBuyerAccount);
+    const created = await storeService.createRFQDurably(
+      { ...input, sourcingMode: requestedMode, extractedEntities: lineItems, aiSummary },
+      requestingBuyerAccount
+    );
     // Assigns and invites the vendors of a planned minor-category RFQ, as the REST create path does.
-    return storeService.completeRFQVendorPlan(created, { notifyShortfall: true });
+    const planned = await storeService.completeRFQVendorPlan(created, { notifyShortfall: true });
+    return sanitizeRfqForScope(planned, { user, role: user.role, buyerAccount: requestingBuyerAccount });
   },
 
   updateRFQ: async ({ id, input }, context) => {
@@ -466,17 +540,21 @@ const rootResolvers = {
     if (!existing || !rfqInScope(scope, existing)) {
       return null;
     }
-    logger.info(`GraphQL Mutation: updateRFQ ${id}`, { id, input }, 'GRAPHQL_MUTATION');
-    return storeService.updateRFQDurably(id, input);
+    const updates = typeof pickUpdatableRfqFields === 'function' ? pickUpdatableRfqFields(input || {}) : {};
+    logger.info(`GraphQL Mutation: updateRFQ ${id}`, { id, updatedFields: Object.keys(updates) }, 'GRAPHQL_MUTATION');
+    const updated = await storeService.updateRFQDurably(id, updates);
+    return sanitizeRfqForScope(updated, scope);
   },
 
   createVendor: async ({ input }, context) => {
     const user = await requireRole(context, 'buyer', 'admin', 'category_manager');
     logger.info('GraphQL Mutation: createVendor', { name: input.name }, 'GRAPHQL_MUTATION');
-    const buyerAccount = user.role === 'buyer' ? await storeService.getBuyerAccountByEmail(user.email) : null;
+    const buyerAccount = user.role === 'buyer' ? await resolveBuyerAccountForRequest(context, user.email) : null;
     const buyerId = user.role === 'buyer' ? (buyerAccount ? buyerAccount.id : user.sub || user.email) : null;
-    const vendorInput = { ...input };
     const isCmOrAdmin = user.role === 'category_manager' || user.role === 'admin';
+    const vendorInput = isCmOrAdmin ? { ...input } : pickVendorBuyerCreateFields(input || {});
+    delete vendorInput.rating;
+    delete vendorInput.score;
     if (isCmOrAdmin) {
       vendorInput.source = vendorInput.source || 'procucev_network';
       vendorInput.createdByRole = user.role;
@@ -507,19 +585,38 @@ const rootResolvers = {
   },
 
   updateVendor: async ({ id, input }, context) => {
-    await requireVendorMutationScope(context, id);
-    logger.info(`GraphQL Mutation: updateVendor ${id}`, { id, updatedFields: Object.keys(input || {}) }, 'GRAPHQL_MUTATION');
-    return storeService.updateVendorDurably(id, input);
+    const { user } = await requireVendorMutationScope(context, id);
+    let safeInput = { ...(input || {}) };
+    if (user.role === 'vendor') {
+      safeInput = pickVendorSelfEditFields(safeInput);
+    } else if (user.role === 'buyer') {
+      safeInput = splitBuyerLockedFields(safeInput).kept;
+      delete safeInput.rating;
+      delete safeInput.score;
+      delete safeInput.status;
+    }
+    logger.info(`GraphQL Mutation: updateVendor ${id}`, { id, updatedFields: Object.keys(safeInput) }, 'GRAPHQL_MUTATION');
+    return storeService.updateVendorDurably(id, safeInput);
   },
 
   deleteVendor: async ({ id }, context) => {
-    await requireVendorMutationScope(context, id);
+    const { user } = await requireVendorMutationScope(context, id);
+    if (user.role === 'vendor') {
+      throw new Error('Vendors cannot delete vendor records.');
+    }
     logger.info(`GraphQL Mutation: deleteVendor ${id}`, { id }, 'GRAPHQL_MUTATION');
     return storeService.deleteVendorDurably(id);
   },
 
   createBuyerAccount: async ({ input }, context) => {
-    await requireRole(context, 'buyer', 'admin');
+    const user = await requireRole(context, 'buyer', 'admin');
+    if (user.role !== 'admin') {
+      const targetEmail = String(input?.corporateEmail || '').trim().toLowerCase();
+      const userEmail = String(user.email || '').trim().toLowerCase();
+      if (!targetEmail || targetEmail !== userEmail) {
+        throw new Error('Only administrators can create buyer accounts for another organization.');
+      }
+    }
     logger.info('GraphQL Mutation: createBuyerAccount', { org: input.organizationName }, 'GRAPHQL_MUTATION');
     return storeService.addBuyerAccountDurably(input);
   },

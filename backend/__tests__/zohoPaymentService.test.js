@@ -6,7 +6,21 @@ const { ZOHO_CONFIG } = require('../src/config/constants');
 const zohoPaymentService = require('../src/services/zohoPaymentService');
 
 function jsonResponse(status, body) {
-  return { ok: status >= 200 && status < 300, status, json: async () => body };
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+    json: async () => body,
+  };
+}
+
+function textResponse(status, rawText) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => rawText,
+    json: async () => { throw new Error('bad json'); },
+  };
 }
 
 describe('zohoPaymentService', () => {
@@ -133,6 +147,56 @@ describe('zohoPaymentService', () => {
 
       await expect(zohoPaymentService.getValidAccessToken()).rejects.toThrow(/unknown error/);
     });
+
+    test('reads non-JSON HTML error responses and attaches redacted diagnostics', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue(null);
+      global.fetch = jest.fn().mockResolvedValue(
+        textResponse(502, '<html>Gateway error for user@example.com +919876543210 refresh_token=supersecret123</html>')
+      );
+
+      await expect(zohoPaymentService.getValidAccessToken()).rejects.toMatchObject({
+        status: 502,
+        statusCode: 502,
+        responseSnippet: expect.stringContaining('[EMAIL]'),
+      });
+      try {
+        await zohoPaymentService.getValidAccessToken();
+      } catch (err) {
+        expect(err.responseSnippet).not.toContain('user@example.com');
+        expect(err.responseSnippet).not.toContain('9876543210');
+        expect(err.responseSnippet).not.toContain('supersecret123');
+      }
+    });
+
+    test('tags token cache read and upsert failures with statusCode 503', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockRejectedValueOnce(new Error('D1 overloaded'));
+      await expect(zohoPaymentService.getValidAccessToken()).rejects.toMatchObject({
+        status: 503,
+        statusCode: 503,
+        code: 'ZOHO_TOKEN_STORAGE_UNAVAILABLE',
+      });
+
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValueOnce(null);
+      domainQueries.upsertZohoOAuthTokenInDB.mockRejectedValueOnce(new Error('D1 write failed'));
+      global.fetch = jest.fn().mockResolvedValue(jsonResponse(200, { access_token: 'tok-new', expires_in: 3600 }));
+      await expect(zohoPaymentService.getValidAccessToken()).rejects.toMatchObject({
+        status: 503,
+        statusCode: 503,
+        code: 'ZOHO_TOKEN_STORAGE_UNAVAILABLE',
+      });
+    });
+
+    test('retries TimeoutError on idempotent OAuth token refresh', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue(null);
+      const timeoutErr = Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+      global.fetch = jest
+        .fn()
+        .mockRejectedValueOnce(timeoutErr)
+        .mockResolvedValueOnce(jsonResponse(200, { access_token: 'after-timeout', expires_in: 3600 }));
+
+      await expect(zohoPaymentService.getValidAccessToken()).resolves.toBe('after-timeout');
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('createPaymentLink', () => {
@@ -192,12 +256,175 @@ describe('zohoPaymentService', () => {
     test('throws with the Zoho error when link creation fails', async () => {
       global.fetch = jest.fn().mockImplementation((url) => {
         if (String(url).includes('oauth')) return Promise.resolve(jsonResponse(200, { access_token: 'tok', expires_in: 3600 }));
-        return Promise.resolve(jsonResponse(400, { message: 'Invalid amount' }));
+        return Promise.resolve(jsonResponse(400, { code: 4001, message: 'Invalid amount' }));
       });
 
       await expect(
         zohoPaymentService.createPaymentLink({ planId: 'connect', planLabel: 'Connect', amountInr: 1, email: 'a@x.com', phone: '', returnUrl: '' })
-      ).rejects.toThrow(/Zoho payment-link creation failed \(400\): Invalid amount/);
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/Zoho payment-link creation failed \(400\): Invalid amount/),
+        status: 400,
+        statusCode: 400,
+        zohoCode: 4001,
+        zohoMessage: 'Invalid amount',
+      });
+    });
+
+    test('supports amount > 100000 (106185.84) and computes expires_at in Asia/Kolkata (IST) across midnight boundary', async () => {
+      const dateSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-02T20:00:00Z'));
+      global.fetch = jest.fn().mockImplementation((url) => {
+        if (String(url).includes('oauth')) {
+          return Promise.resolve(jsonResponse(200, { access_token: 'tok', expires_in: 3600 }));
+        }
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 0,
+            payment_links: { payment_link_id: 'zoho-gold-1', url: 'https://payments.zoho.in/gold', status: 'active' },
+          })
+        );
+      });
+
+      try {
+        const result = await zohoPaymentService.createPaymentLink({
+          planId: 'version_2',
+          planLabel: 'Version 2 Plan: Hybrid Sourcing (12 Months)',
+          amountInr: 106185.84,
+          email: 'buyer@example.com',
+          phone: '+919876543210',
+          returnUrl: 'https://qua.procucev.com/buyer/subscription-center?linkId=pl-1',
+        });
+        expect(result.zohoPaymentLinkId).toBe('zoho-gold-1');
+        const paymentCall = global.fetch.mock.calls.find(([url]) => String(url).includes('paymentlinks'));
+        const body = JSON.parse(paymentCall[1].body);
+        expect(body.amount).toBe(106185.84);
+        expect(body.expires_at).toBe('2027-01-04');
+        expect(paymentCall[1].signal).toBeDefined();
+      } finally {
+        dateSpy.mockRestore();
+      }
+    });
+
+    test('rejects HTTP 200 responses with nonzero Zoho code or missing url/payment_link_id', async () => {
+      global.fetch = jest.fn().mockImplementation((url) => {
+        if (String(url).includes('oauth')) return Promise.resolve(jsonResponse(200, { access_token: 'tok', expires_in: 3600 }));
+        return Promise.resolve(jsonResponse(200, { code: 5002, message: 'Merchant restricted' }));
+      });
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).rejects.toMatchObject({ status: 200, zohoCode: 5002, zohoMessage: 'Merchant restricted' });
+
+      global.fetch = jest.fn().mockImplementation((url) => {
+        if (String(url).includes('oauth')) return Promise.resolve(jsonResponse(200, { access_token: 'tok', expires_in: 3600 }));
+        return Promise.resolve(jsonResponse(200, { code: 0, payment_links: { payment_link_id: 'only-id' } }));
+      });
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).rejects.toMatchObject({ status: 200, zohoMessage: 'missing payment_link_id or url' });
+    });
+
+    test('retries Workers Network connection lost but does NOT retry TimeoutError on POST /paymentlinks', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue({
+        access_token: 'cached-tok',
+        expiry_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      global.fetch = jest
+        .fn()
+        .mockRejectedValueOnce(new TypeError('Network connection lost'))
+        .mockResolvedValueOnce(
+          jsonResponse(200, { payment_links: { payment_link_id: 'zoho-net-ok', url: 'https://payments.zoho.in/ok', status: 'active' } })
+        );
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).resolves.toMatchObject({ zohoPaymentLinkId: 'zoho-net-ok' });
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+
+      const timeoutErr = Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+      global.fetch = jest.fn().mockRejectedValue(timeoutErr);
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).rejects.toThrow('The operation timed out.');
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('captures redacted HTML snippet on non-JSON payment-link failure', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue({
+        access_token: 'cached-tok',
+        expiry_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      global.fetch = jest.fn().mockResolvedValue(
+        textResponse(503, '<html>Service Unavailable Authorization: Zoho-oauthtoken secret_tok_999</html>')
+      );
+      try {
+        await zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' });
+        throw new Error('should have thrown');
+      } catch (err) {
+        expect(err.status).toBe(503);
+        expect(err.responseSnippet).toContain('Service Unavailable');
+        expect(err.responseSnippet).not.toContain('secret_tok_999');
+      }
+    });
+
+    test('handles unreadable res.text() and non-object res.json() cleanly', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue({
+        access_token: 'cached-tok',
+        expiry_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        text: async () => { throw new Error('stream read failed'); },
+        json: async () => ['not-an-object'],
+      });
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).rejects.toMatchObject({ status: 500, message: expect.stringMatching(/unknown error/) });
+    });
+
+    test('does not retry AbortError on POST /paymentlinks and respects custom invalid timeout fallback', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue({
+        access_token: 'cached-tok',
+        expiry_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      const prevTimeout = ZOHO_CONFIG.REQUEST_TIMEOUT_MS;
+      ZOHO_CONFIG.REQUEST_TIMEOUT_MS = 0;
+      const abortErr = Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      global.fetch = jest.fn().mockRejectedValue(abortErr);
+      try {
+        await expect(
+          zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+        ).rejects.toThrow('Aborted');
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+      } finally {
+        ZOHO_CONFIG.REQUEST_TIMEOUT_MS = prevTimeout;
+      }
+    });
+
+    test('does not retry falsy thrown values', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue({
+        access_token: 'cached-tok',
+        expiry_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      global.fetch = jest.fn().mockRejectedValue(null);
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).rejects.toBeNull();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('handles empty text response and non-object JSON payload cleanly', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue({
+        access_token: 'cached-tok',
+        expiry_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      global.fetch = jest.fn().mockResolvedValue(textResponse(502, ''));
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/unknown error/) });
+
+      global.fetch = jest.fn().mockResolvedValue(textResponse(200, '["array-not-object"]'));
+      await expect(
+        zohoPaymentService.createPaymentLink({ planId: 'version_2', planLabel: 'Gold', amountInr: 106185.84, email: 'a@x.com', phone: '+919876543210', returnUrl: '' })
+      ).rejects.toMatchObject({ status: 200, zohoMessage: 'missing payment_link_id or url' });
     });
   });
 
@@ -227,10 +454,29 @@ describe('zohoPaymentService', () => {
     test('throws with the Zoho error when the status fetch fails', async () => {
       global.fetch = jest.fn().mockImplementation((url) => {
         if (String(url).includes('oauth')) return Promise.resolve(jsonResponse(200, { access_token: 'tok', expires_in: 3600 }));
-        return Promise.resolve(jsonResponse(404, { message: 'Not found' }));
+        return Promise.resolve(jsonResponse(404, { code: 4040, message: 'Not found' }));
       });
 
-      await expect(zohoPaymentService.getPaymentLinkStatus('zoho-x')).rejects.toThrow(/Zoho payment-link status fetch failed \(404\): Not found/);
+      await expect(zohoPaymentService.getPaymentLinkStatus('zoho-x')).rejects.toMatchObject({
+        message: expect.stringMatching(/Zoho payment-link status fetch failed \(404\): Not found/),
+        status: 404,
+        statusCode: 404,
+        zohoCode: 4040,
+        zohoMessage: 'Not found',
+      });
+    });
+
+    test('retains HTML responseSnippet when status fetch returns non-JSON error', async () => {
+      domainQueries.getZohoOAuthTokenFromDB.mockResolvedValue({
+        access_token: 'cached-tok',
+        expiry_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      global.fetch = jest.fn().mockResolvedValue(textResponse(503, '<html>Down for maintenance</html>'));
+
+      await expect(zohoPaymentService.getPaymentLinkStatus('zoho-html')).rejects.toMatchObject({
+        status: 503,
+        responseSnippet: '<html>Down for maintenance</html>',
+      });
     });
   });
 

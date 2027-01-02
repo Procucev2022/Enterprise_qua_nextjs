@@ -2,6 +2,7 @@ const request = require('supertest');
 const app = require('../src/app');
 const {
   clientErrorRateLimiter,
+  createEndpointRateLimiter,
   validateClientError,
   rateLimiter,
 } = require('../src/middleware/rateLimiter');
@@ -255,6 +256,47 @@ describe('Rate Limiter & Client Error Validation Middleware Suite', () => {
         expect(resBlocked.headers['retry-after']).toBe('60');
       } finally {
         process.env.CLIENT_ERROR_RATE_LIMIT = oldLimit;
+      }
+    });
+
+    test('createEndpointRateLimiter prefers cf-connecting-ip, gives localhost higher dev limit, prunes stale buckets, and resets', () => {
+      const origEnv = process.env.NODE_ENV;
+      const origNow = Date.now;
+      try {
+        process.env.NODE_ENV = 'production';
+        const limiter = createEndpointRateLimiter({ maxRequests: 2, devMaxRequests: 5, windowMs: 1000, message: 'Slow down' });
+        const next = jest.fn();
+        const mkRes = () => ({ setHeader: jest.fn(), status: jest.fn().mockReturnThis(), json: jest.fn() });
+
+        // Prefers cf-connecting-ip over x-forwarded-for
+        const reqExt = { headers: { 'cf-connecting-ip': '198.51.100.7', 'x-forwarded-for': '203.0.113.1' } };
+        limiter(reqExt, mkRes(), next);
+        limiter(reqExt, mkRes(), next);
+        const resBlocked = mkRes();
+        limiter(reqExt, resBlocked, next);
+        expect(next).toHaveBeenCalledTimes(2);
+        expect(resBlocked.setHeader).toHaveBeenCalledWith('Retry-After', '1');
+        expect(resBlocked.status).toHaveBeenCalledWith(429);
+
+        // Localhost gets generous devMaxRequests even when NODE_ENV=production
+        const reqLocal = { ip: '127.0.0.1', headers: {} };
+        for (let i = 0; i < 5; i++) limiter(reqLocal, mkRes(), next);
+        expect(next).toHaveBeenCalledTimes(7);
+
+        // Prunes stale entries when bucket exceeds 1000 IPs
+        const baseNow = 1000000;
+        Date.now = jest.fn(() => baseNow);
+        for (let i = 0; i <= 1002; i++) limiter({ ip: `10.1.${Math.floor(i / 250)}.${i % 250}` }, mkRes(), next);
+        Date.now = jest.fn(() => baseNow + 5000);
+        limiter({ ip: '198.51.100.99' }, mkRes(), next);
+
+        limiter.reset();
+        const resAfterReset = mkRes();
+        limiter(reqExt, resAfterReset, next);
+        expect(resAfterReset.status).not.toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = origEnv;
+        Date.now = origNow;
       }
     });
   });

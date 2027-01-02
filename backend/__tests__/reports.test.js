@@ -42,12 +42,9 @@ describe('Reports Controller & Endpoints Suite', () => {
   describe('Helper Functions', () => {
     test('parseDateRange with valid dates', () => {
       const { fromDate, toDate } = parseDateRange('2026-01-01', '2026-01-10');
-      expect(fromDate.getFullYear()).toBe(2026);
-      expect(fromDate.getMonth()).toBe(0);
-      expect(fromDate.getDate()).toBe(1);
-      expect(fromDate.getHours()).toBe(0);
-      expect(toDate.getDate()).toBe(10);
-      expect(toDate.getHours()).toBe(23);
+      // Dates are interpreted as IST day boundaries (UTC+05:30).
+      expect(fromDate.toISOString()).toBe('2025-12-31T18:30:00.000Z');
+      expect(toDate.toISOString()).toBe('2026-01-10T18:29:59.999Z');
     });
 
     test('parseDateRange with invalid date strings falls back to defaults', () => {
@@ -57,12 +54,12 @@ describe('Reports Controller & Endpoints Suite', () => {
       expect(fromDate.getTime()).toBeLessThan(toDate.getTime());
 
       const res1 = parseDateRange('2026-01-01', 'invalid-end');
-      expect(res1.fromDate.getFullYear()).toBe(2026);
+      expect(res1.fromDate.toISOString()).toBe('2025-12-31T18:30:00.000Z');
       expect(res1.toDate).toBeInstanceOf(Date);
 
       const res2 = parseDateRange('invalid-start', '2026-01-10');
       expect(res2.fromDate).toBeInstanceOf(Date);
-      expect(res2.toDate.getDate()).toBe(10);
+      expect(res2.toDate.toISOString()).toBe('2026-01-10T18:29:59.999Z');
     });
 
     test('parseDateRange with undefined params', () => {
@@ -101,7 +98,7 @@ describe('Reports Controller & Endpoints Suite', () => {
       expect(formatDateTimeISO('')).toBe('');
       expect(formatDateTimeISO(null)).toBe('');
       expect(formatDateTimeISO('invalid-date')).toBe('');
-      expect(formatDateTimeISO('2026-05-15T12:30:45Z')).toBe('2026-05-15 12:30:45');
+      expect(formatDateTimeISO('2026-05-15T12:30:45Z')).toBe('2026-05-15 18:00:45');
     });
 
     test('str handles truthy and fallback values', () => {
@@ -157,9 +154,9 @@ describe('Reports Controller & Endpoints Suite', () => {
     });
 
     test('getBuyerLastLogin covers authentic lastLogin and returns empty string when missing', () => {
-      expect(getBuyerLastLogin({ lastLogin: '2026-03-01T12:00:00Z' })).toBe('2026-03-01 12:00:00');
-      expect(getBuyerLastLogin({ lastLoginDate: '2026-03-02T12:00:00Z' })).toBe('2026-03-02 12:00:00');
-      expect(getBuyerLastLogin({ last_login_at: '2026-03-03T12:00:00Z' })).toBe('2026-03-03 12:00:00');
+      expect(getBuyerLastLogin({ lastLogin: '2026-03-01T12:00:00Z' })).toBe('2026-03-01 17:30:00');
+      expect(getBuyerLastLogin({ lastLoginDate: '2026-03-02T12:00:00Z' })).toBe('2026-03-02 17:30:00');
+      expect(getBuyerLastLogin({ last_login_at: '2026-03-03T12:00:00Z' })).toBe('2026-03-03 17:30:00');
       expect(getBuyerLastLogin(null, { createdAt: '2026-03-04T12:00:00Z' })).toBe('');
       expect(getBuyerLastLogin(null, null)).toBe('');
     });
@@ -173,9 +170,9 @@ describe('Reports Controller & Endpoints Suite', () => {
     });
 
     test('getVendorLastLogin covers authentic lastLogin and returns empty string when missing', () => {
-      expect(getVendorLastLogin({ lastLogin: '2026-03-01T12:00:00Z' })).toBe('2026-03-01 12:00:00');
-      expect(getVendorLastLogin({ lastLoginDate: '2026-03-02T12:00:00Z' })).toBe('2026-03-02 12:00:00');
-      expect(getVendorLastLogin({ last_login_at: '2026-03-03T12:00:00Z' })).toBe('2026-03-03 12:00:00');
+      expect(getVendorLastLogin({ lastLogin: '2026-03-01T12:00:00Z' })).toBe('2026-03-01 17:30:00');
+      expect(getVendorLastLogin({ lastLoginDate: '2026-03-02T12:00:00Z' })).toBe('2026-03-02 17:30:00');
+      expect(getVendorLastLogin({ last_login_at: '2026-03-03T12:00:00Z' })).toBe('2026-03-03 17:30:00');
       expect(getVendorLastLogin(null, '2026-03-03T12:00:00Z')).toBe('');
       expect(getVendorLastLogin(null, null)).toBe('');
     });

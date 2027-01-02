@@ -329,10 +329,28 @@ describe('Worker cron jobs', () => {
     chasers.dispatchDueChaserJobs.mockRejectedValue(new Error('chaser failure'));
     emailGateway.pollBothInboxesOnce.mockRejectedValue(new Error('mail failure'));
 
-    await expect(worker.scheduled({ cron: '* * * * *' }, {}, {})).rejects.toThrow('chaser failure');
+    await expect(worker.scheduled({ cron: '* * * * *' }, {}, {})).rejects.toThrow('mail failure');
+    expect(emailGateway.pollBothInboxesOnce).toHaveBeenCalledTimes(1);
+    expect(chasers.dispatchDueChaserJobs).toHaveBeenCalledTimes(1);
     expect(chasers.dispatchDueRFQComparisonJobs).toHaveBeenCalledTimes(1);
     expect(store.closeExpiredRFQsDurably).toHaveBeenCalledTimes(1);
-    expect(emailGateway.pollBothInboxesOnce).toHaveBeenCalledTimes(1);
+  });
+
+  test('polls inboxes before outbox, chasers, and comparison jobs on the minute cron', async () => {
+    const worker = await loadWorker();
+    const order = [];
+    emailGateway.pollBothInboxesOnce.mockImplementation(async () => { order.push('poll'); });
+    eventOutbox.dispatchScheduledEventOutboxJobs.mockImplementation(async () => { order.push('outbox'); });
+    chasers.dispatchDueChaserJobs.mockImplementation(async () => { order.push('chaser'); });
+    chasers.dispatchDueRFQComparisonJobs.mockImplementation(async () => { order.push('comparison'); });
+    store.closeExpiredRFQsDurably.mockImplementation(async () => { order.push('closeExpired'); });
+
+    await worker.scheduled({ cron: '* * * * *' }, {}, {});
+
+    expect(order[0]).toBe('poll');
+    expect(order.indexOf('poll')).toBeLessThan(order.indexOf('outbox'));
+    expect(order.indexOf('poll')).toBeLessThan(order.indexOf('chaser'));
+    expect(order.indexOf('poll')).toBeLessThan(order.indexOf('comparison'));
   });
 
   test('the reconciliation trigger does not hydrate the store, even when the store has not been hydrated', async () => {
@@ -395,7 +413,7 @@ describe('Worker cron jobs', () => {
     const evilRes = await worker.fetch(new Request('https://api.example.test/api/evaluations', {
       headers: { Origin: 'https://evil.example' },
     }), {}, {});
-    expect(evilRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(evilRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
 
     originalFetch.mockResolvedValueOnce(new Response('ok', {
       status: 200,
@@ -404,11 +422,22 @@ describe('Worker cron jobs', () => {
         'Access-Control-Allow-Methods': 'GET',
         'Access-Control-Allow-Headers': 'Authorization',
         'Access-Control-Expose-Headers': 'X-Custom',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Referrer-Policy': 'no-referrer',
       },
     }));
     const existingRes = await worker.fetch(new Request('https://api.example.test/health'), {}, {});
     expect(existingRes.headers.get('Access-Control-Allow-Origin')).toBe('https://custom.example');
     expect(existingRes.headers.get('Access-Control-Expose-Headers')).toBe('X-Custom');
+    expect(existingRes.headers.get('X-Frame-Options')).toBe('SAMEORIGIN');
+
+    const prevCors = process.env.CORS_ALLOWED_ORIGINS;
+    process.env.CORS_ALLOWED_ORIGINS = '';
+    originalFetch.mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    const wildcardRes = await worker.fetch(new Request('https://api.example.test/health'), {}, {});
+    expect(wildcardRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    process.env.CORS_ALLOWED_ORIGINS = prevCors;
 
     originalFetch.mockRejectedValueOnce(new Error('boom'));
     const errRes = await worker.fetch(new Request('https://api.example.test/api/evaluations/analyze-documents', {
@@ -423,6 +452,6 @@ describe('Worker cron jobs', () => {
     originalFetch.mockRejectedValueOnce('raw-failure');
     const rawErrRes = await worker.fetch({}, {}, {});
     expect(rawErrRes.status).toBe(500);
-    expect(rawErrRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(rawErrRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
   });
 });

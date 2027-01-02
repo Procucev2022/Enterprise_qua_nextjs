@@ -402,9 +402,15 @@ function computeComparableTotals(quote, rfq) {
     }
   });
 
-  if (!matchedAny) {
+  if (!matchedAny && lines.length === 0) {
     const explicitTotal = Number(quote?.totalPrice ?? quote?.totalAmount);
     totalAmount = Number.isFinite(explicitTotal) && explicitTotal > 0 ? explicitTotal : 0;
+  }
+
+  const rawDelivery = Number(quote?.deliveryCharges);
+  const deliveryCharges = Number.isFinite(rawDelivery) && rawDelivery > 0 ? round2(rawDelivery) : 0;
+  if (matchedAny || totalAmount > 0) {
+    totalAmount += deliveryCharges;
   }
 
   return {
@@ -426,7 +432,8 @@ function hasMissingGstOnQuotedRows(quote, rfq) {
   const quoteHasGstPct = parseOptionalPercentToken(quote?.gstPercent ?? quote?.taxRate).status === 'value';
   const quoteHasTaxAmount =
     (quote?.gstAmount !== null && quote?.gstAmount !== undefined && Number.isFinite(Number(quote.gstAmount)) && Number(quote.gstAmount) > 0) ||
-    (quote?.taxAmount !== null && quote?.taxAmount !== undefined && Number.isFinite(Number(quote.taxAmount)) && Number(quote.taxAmount) > 0);
+    (quote?.taxAmount !== null && quote?.taxAmount !== undefined && Number.isFinite(Number(quote.taxAmount)) && Number(quote.taxAmount) > 0) ||
+    (quote?.taxes !== null && quote?.taxes !== undefined && Number.isFinite(Number(quote.taxes)) && Number(quote.taxes) > 0);
 
   if (rfqItems.length === 0) {
     const unit = parseUnitPriceToken(quote?.unitPrice);
@@ -443,7 +450,11 @@ function hasMissingGstOnQuotedRows(quote, rfq) {
       const lineTaxRaw = matched.gstAmount ?? matched.taxAmount ?? matched.tax;
       const lineHasTaxAmt = lineTaxRaw !== null && lineTaxRaw !== undefined && Number.isFinite(Number(lineTaxRaw)) && Number(lineTaxRaw) > 0;
       if (explicitNull && !lineHasTaxAmt) return true;
-      if (!lineHasGstPct && !lineHasTaxAmt && !quoteHasGstPct && !quoteHasTaxAmount) return true;
+      // When multiple lineItemQuotes are present, require per-row GST so Item 1 / quote-level
+      // aggregates never mask missing GST on Item 2+. Single-line quotes may carry quote-level taxes.
+      if (!lineHasGstPct && !lineHasTaxAmt && (lines.length > 1 || (!quoteHasGstPct && !quoteHasTaxAmount))) {
+        return true;
+      }
     } else if (lines.length === 0) {
       const unit = parseUnitPriceToken(quote?.unitPrice);
       if (unit.status === 'quoted' && !quoteHasGstPct && !quoteHasTaxAmount) {

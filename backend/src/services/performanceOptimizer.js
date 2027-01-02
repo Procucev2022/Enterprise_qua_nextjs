@@ -89,8 +89,10 @@ class PerformanceOptimizer {
     const start = Date.now();
     const beforeAudit = this.auditPerformance();
 
-    // 1. Flush stale cache entries
-    queryCache.invalidate('expired');
+    // 1. Prune expired cache entries via supported cache cleanup API (no bogus 'expired' tag).
+    if (typeof queryCache.pruneExpired === 'function') {
+      queryCache.pruneExpired();
+    }
 
     // 2. Clear query auditor older records if exceeding threshold
     if (queryAuditor.slowQueries.length > 30) {
