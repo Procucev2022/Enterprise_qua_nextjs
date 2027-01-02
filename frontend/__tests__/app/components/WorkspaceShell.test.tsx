@@ -21,13 +21,19 @@ jest.mock('@/lib/authClient', () => ({
 }));
 
 // The shell composes several heavy screens; they are not under test here.
-jest.mock('@/app/components/SupportChatWidget', () => () => <div data-testid="support-chat" />);
-jest.mock('@/app/buyer/initial-setup-modal', () => () => <div data-testid="initial-setup" />);
-jest.mock('@/app/components/RoleNavigation', () => ({ onLogout }: { onLogout?: () => void }) => (
-  <button type="button" onClick={onLogout}>
-    rail-sign-out
-  </button>
-));
+jest.mock('@/app/components/SupportChatWidget', () => function MockSupportChatWidget() {
+  return <div data-testid="support-chat" />;
+});
+jest.mock('@/app/buyer/initial-setup-modal', () => function MockInitialSetupModal() {
+  return <div data-testid="initial-setup" />;
+});
+jest.mock('@/app/components/RoleNavigation', () => function MockRoleNavigation({ onLogout }: { onLogout?: () => void }) {
+  return (
+    <button type="button" onClick={onLogout}>
+      rail-sign-out
+    </button>
+  );
+});
 
 describe('WorkspaceShell route guard', () => {
   const setIsLoggedIn = jest.fn();
@@ -95,8 +101,12 @@ describe('WorkspaceShell route guard', () => {
     );
 
     expect(screen.getByText('buyer screen')).toBeInTheDocument();
-    expect(screen.getByRole('main').className).toContain('lg:pl-[262px]');
-    expect(screen.getByRole('main').className).not.toContain('overflow-y-auto');
+    expect(screen.queryAllByRole('main')).toHaveLength(0);
+    const content = screen.getByTestId('workspace-content');
+    expect(content.className).toContain('lg:pl-[262px]');
+    expect(content.className).toContain('overflow-x-clip');
+    expect(content.className).not.toContain('overflow-x-hidden');
+    expect(content.className).not.toContain('overflow-y-auto');
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
