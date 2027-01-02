@@ -46,6 +46,10 @@ function cleanText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function normalizeRemarkKey(value: string): string {
+  return value.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 function normalizeOtherInfo(value: RfqRemarksSourceLike['otherInformation']): string[] {
   const rawList = Array.isArray(value)
     ? value.map((entry) => cleanText(entry)).filter(Boolean)
@@ -87,7 +91,14 @@ export function resolveRfqRemarksDisplay<T extends RfqRemarksItemLike>(
     }
   });
 
-  const showItemRemarksColumn = itemsWithRemarks.length >= 2;
+  const allRowsShareIdenticalRemark =
+    safeItems.length >= 2 &&
+    itemsWithRemarks.length === safeItems.length &&
+    itemsWithRemarks.every(
+      (entry) => normalizeRemarkKey(entry.remark) === normalizeRemarkKey(itemsWithRemarks[0].remark)
+    );
+
+  const showItemRemarksColumn = itemsWithRemarks.length >= 2 && !allRowsShareIdenticalRemark;
   const bottomEntries: RfqRemarkEntry[] = [];
 
   const paymentTerms = cleanText(rfq?.paymentTerms);
@@ -118,7 +129,16 @@ export function resolveRfqRemarksDisplay<T extends RfqRemarksItemLike>(
     });
   }
 
-  if (itemsWithRemarks.length === 1) {
+  if (allRowsShareIdenticalRemark) {
+    const sharedRemark = itemsWithRemarks[0].remark;
+    if (!generalRemarks || normalizeRemarkKey(generalRemarks) !== normalizeRemarkKey(sharedRemark)) {
+      bottomEntries.push({
+        key: generalRemarks ? 'hoisted-item-remarks' : 'remarks',
+        label: labels.remarks,
+        value: sharedRemark,
+      });
+    }
+  } else if (itemsWithRemarks.length === 1) {
     const single = itemsWithRemarks[0];
     const itemName = cleanText(single.item?.itemName);
     const shortName = itemName.length > 40 ? `${itemName.slice(0, 37)}...` : itemName;

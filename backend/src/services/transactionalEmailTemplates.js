@@ -472,6 +472,21 @@ function buildEmail2_RfqCreated(params = {}) {
   const rfqSummaryUrl = params.rfq_summary_url || `${getPublicFrontendUrl()}/buyer/rfq-summary`;
   const pendingConfirmation = Boolean(params.pendingBuyerConfirmation);
 
+  const itemsWithRemarks = [];
+  items.forEach((it, index) => {
+    const rawRemark = it?.remarks ?? it?.rm;
+    const remark = typeof rawRemark === 'string' ? rawRemark.trim() : '';
+    if (remark) {
+      itemsWithRemarks.push({ item: it, index, remark });
+    }
+  });
+  const normalizeRemarkKey = (value) => value.replace(/\s+/g, ' ').trim().toLowerCase();
+  const allRowsShareIdenticalRemark =
+    items.length >= 2 &&
+    itemsWithRemarks.length === items.length &&
+    itemsWithRemarks.every((entry) => normalizeRemarkKey(entry.remark) === normalizeRemarkKey(itemsWithRemarks[0].remark));
+  const showItemRemarksColumn = itemsWithRemarks.length >= 2 && !allRowsShareIdenticalRemark;
+
   const commercialEntries = [];
   const paymentTermsText = typeof params.paymentTerms === 'string' ? params.paymentTerms.trim() : '';
   const termsText = typeof params.termsAndConditions === 'string' ? params.termsAndConditions.trim() : '';
@@ -483,6 +498,18 @@ function buildEmail2_RfqCreated(params = {}) {
   if (termsText) commercialEntries.push({ label: 'Terms & Conditions', value: termsText });
   if (remarksText) commercialEntries.push({ label: 'Remarks', value: remarksText });
   if (otherInfoList.length > 0) commercialEntries.push({ label: 'Other Information', value: otherInfoList.join('\n') });
+  if (allRowsShareIdenticalRemark) {
+    const sharedRemark = itemsWithRemarks[0].remark;
+    if (!remarksText || normalizeRemarkKey(remarksText) !== normalizeRemarkKey(sharedRemark)) {
+      commercialEntries.push({ label: 'Remarks', value: sharedRemark });
+    }
+  } else if (itemsWithRemarks.length === 1) {
+    const single = itemsWithRemarks[0];
+    const itemName = typeof single.item?.item_name === 'string' ? single.item.item_name.trim() : '';
+    const shortName = itemName.length > 40 ? `${itemName.slice(0, 37)}...` : itemName;
+    const itemLabel = shortName ? `Item #${single.index + 1} (${shortName})` : `Item #${single.index + 1}`;
+    commercialEntries.push({ label: itemLabel, value: single.remark });
+  }
 
   const commercialText = commercialEntries.length > 0
     ? `\n\nRemarks / Other Information:\n${commercialEntries.map((e) => `${e.label}: ${e.value}`).join('\n')}`
@@ -510,7 +537,13 @@ function buildEmail2_RfqCreated(params = {}) {
   const subject = `Congratulations, RFQ ${rfqId} is live. Qua AI is on it`;
 
   const itemsText = items.length > 0
-    ? items.map((it, idx) => `${idx + 1}. ${optionalText(it.item_name)} | ${optionalText(it.item_spec)} | Qty: ${optionalText(it.qty)} | Unit: ${optionalText(it.uom)}`).join('\n')
+    ? items.map((it, idx) => {
+        const base = `${idx + 1}. ${optionalText(it.item_name)} | ${optionalText(it.item_spec)} | Qty: ${optionalText(it.qty)} | Unit: ${optionalText(it.uom)}`;
+        if (!showItemRemarksColumn) return base;
+        const rawRemark = it?.remarks ?? it?.rm;
+        const remark = typeof rawRemark === 'string' && rawRemark.trim() ? rawRemark.trim() : '—';
+        return `${base} | Remarks: ${remark}`;
+      }).join('\n')
     : TEMPLATE_MESSAGES.NOT_SPECIFIED;
 
   const text = `Hi ${firstName},
@@ -543,18 +576,24 @@ ${QUA_AI_EMAIL_SUPPORT.TEAM_SIGNATURE}
 ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
 
   const itemsRows = items.length > 0
-    ? items.map((it, idx) => `
+    ? items.map((it, idx) => {
+        const rawRemark = it?.remarks ?? it?.rm;
+        const remarkCell = showItemRemarksColumn
+          ? `\n          <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-size: 13px; white-space: pre-line;">${escapeHtml(typeof rawRemark === 'string' && rawRemark.trim() ? rawRemark.trim() : '—')}</td>`
+          : '';
+        return `
         <tr>
           <td style="padding: 8px 12px; border: 1px solid #e2e8f0; text-align: center;">${idx + 1}</td>
           <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: 600;">${escapeHtml(optionalText(it.item_name))}</td>
           <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-size: 13px;">${escapeHtml(optionalText(it.item_spec))}</td>
           <td style="padding: 8px 12px; border: 1px solid #e2e8f0; text-align: center;">${escapeHtml(optionalText(it.qty))}</td>
-          <td style="padding: 8px 12px; border: 1px solid #e2e8f0; text-align: center;">${escapeHtml(optionalText(it.uom))}</td>
+          <td style="padding: 8px 12px; border: 1px solid #e2e8f0; text-align: center;">${escapeHtml(optionalText(it.uom))}</td>${remarkCell}
         </tr>
-      `).join('')
+      `;
+      }).join('')
     : `
         <tr>
-          <td colspan="5" style="padding: 8px 12px; border: 1px solid #e2e8f0; color: #64748b;">${TEMPLATE_MESSAGES.NOT_SPECIFIED}</td>
+          <td colspan="${showItemRemarksColumn ? 6 : 5}" style="padding: 8px 12px; border: 1px solid #e2e8f0; color: #64748b;">${TEMPLATE_MESSAGES.NOT_SPECIFIED}</td>
         </tr>
       `;
 
@@ -615,7 +654,7 @@ ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
           <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 32%;">Item</th>
           <th style="padding: 8px 12px; border: 1px solid #cbd5e1;">Specification</th>
           <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 12%; text-align: center;">Qty</th>
-          <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 12%; text-align: center;">Unit</th>
+          <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 12%; text-align: center;">Unit</th>${showItemRemarksColumn ? '\n          <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 18%;">Remarks</th>' : ''}
         </tr>
       </thead>
       <tbody>

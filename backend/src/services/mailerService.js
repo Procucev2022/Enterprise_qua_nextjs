@@ -3757,6 +3757,7 @@ function buildRfqAcknowledgementEmail(params = {}) {
         item_spec: it.item_spec || it.technicalSpecs || it.specifications || it.specs || it.description,
         qty: it.qty != null ? it.qty : it.quantity,
         uom: it.uom || it.unit,
+        remarks: typeof (it.remarks ?? it.rm) === 'string' ? (it.remarks ?? it.rm).trim() : '',
       }))
     : [];
 
