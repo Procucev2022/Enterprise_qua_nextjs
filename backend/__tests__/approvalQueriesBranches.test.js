@@ -132,11 +132,11 @@ describe('processApprovalAction on the D1 path', () => {
     );
   });
 
-  test('synchronizes linked internal tasks and notifies applicant on management approval', async () => {
+  test('synchronizes linked internal tasks and notifies applicant ONLY for allowlisted APPROVED management approval', async () => {
     const internalTaskQueries = require('../src/db/internalTaskQueries');
     const syncSpy = jest.spyOn(internalTaskQueries, 'syncLinkedTasksForApproval').mockResolvedValue([]);
     d1Bridge.batchD1.mockResolvedValueOnce([
-      { rows: [{ id: 'ma-1', request_number: 'MA-1', status: 'Approved', applicant_email: 'applicant@procure.test', value_impact: '10 Credits' }] },
+      { rows: [{ id: 'ma-1', request_number: 'MA-1', module: 'Offline Payments', status: 'Approved', applicant_email: 'applicant@procure.test', value_impact: 'INR 5000' }] },
       { rows: [{ id: 'evt-1' }] },
     ]);
 
@@ -157,6 +157,15 @@ describe('processApprovalAction on the D1 path', () => {
         }),
         ACTOR
       );
+
+      // Non-allowlisted management approval (e.g. credit increase) must NOT send email
+      notifier.dispatchActionCenterCommunication.mockClear();
+      d1Bridge.batchD1.mockResolvedValueOnce([
+        { rows: [{ id: 'ma-2', request_number: 'MA-2', module: 'Buyer Credit Addition', status: 'Approved', applicant_email: 'applicant@procure.test', value_impact: '10 Credits' }] },
+        { rows: [{ id: 'evt-2' }] },
+      ]);
+      await approvalQueries.processApprovalAction('MA-2', { ...APPROVAL_INPUT, remarks: 'Credits ok.' }, ACTOR);
+      expect(notifier.dispatchActionCenterCommunication).not.toHaveBeenCalled();
     } finally {
       syncSpy.mockRestore();
     }
@@ -332,7 +341,14 @@ describe('processApprovalAction on the generic approvals table', () => {
     });
   });
 
-  test('approves a generic request, records the history entry, and notifies the requester', async () => {
+  test('approves an allowlisted generic request (Offline Payments / Trial Periods), records history, and notifies requester', async () => {
+    const offlineRow = { ...genericRow, module: 'Offline Payments' };
+    pool.query.mockImplementation(async (sql, params) => {
+      if (/UPDATE approvals/.test(sql)) return { rows: [{ ...offlineRow, status: params[0] }] };
+      if (/FROM approvals WHERE/.test(sql)) return { rows: [offlineRow] };
+      return { rows: [] };
+    });
+
     const approval = await approvalQueries.processApprovalAction(
       'APR-1',
       APPROVAL_INPUT,
@@ -360,8 +376,37 @@ describe('processApprovalAction on the generic approvals table', () => {
     expect(logger.audit).toHaveBeenCalledWith('Approval approved', 'approver-1', expect.any(Object), 'APR-1');
   });
 
-  test('rejects a generic request with its remarks and audits by the actor name when no id or email is known', async () => {
+  test('enforces strict allowlist: sends ONLY on APPROVED Offline Payments / Trial Periods; skips credit, discount, unknown & all rejections', () => {
+    const check = approvalQueries.shouldSendApprovalDecisionEmail;
+    expect(check({ module: 'Offline Payments' }, 'Approved')).toBe(true);
+    expect(check({ module: 'Offline Payment' }, 'Approved')).toBe(true);
+    expect(check({ raw: { request_type: 'Trial Periods' } }, 'Approved')).toBe(true);
+    expect(check({ request_type: 'Trial Period' }, 'Approved')).toBe(true);
+
+    // Non-allowlisted approved requests -> false
+    expect(check({ module: 'Buyer Credit Addition' }, 'Approved')).toBe(false);
+    expect(check({ module: 'Buyer Credit Deletion' }, 'Approved')).toBe(false);
+    expect(check({ module: 'Seller Credit Addition' }, 'Approved')).toBe(false);
+    expect(check({ module: 'Seller Credit Deletion' }, 'Approved')).toBe(false);
+    expect(check({ module: 'Discounts' }, 'Approved')).toBe(false);
+    expect(check({ module: 'Unknown Type' }, 'Approved')).toBe(false);
+    expect(check({ module: null }, 'Approved')).toBe(false);
+    expect(check(null, 'Approved')).toBe(false);
+
+    // Rejections of allowlisted types -> false
+    expect(check({ module: 'Offline Payments' }, 'Rejected')).toBe(false);
+    expect(check({ module: 'Trial Periods' }, 'Rejected')).toBe(false);
+  });
+
+  test('rejects a generic request with its remarks and does NOT email requester, auditing by actor name', async () => {
+    notifier.dispatchActionCenterCommunication.mockClear();
     const actor = { name: 'Srinu Sir' };
+    const offlineRow = { ...genericRow, module: 'Offline Payments' };
+    pool.query.mockImplementation(async (sql, params) => {
+      if (/UPDATE approvals/.test(sql)) return { rows: [{ ...offlineRow, status: params[0] }] };
+      if (/FROM approvals WHERE/.test(sql)) return { rows: [offlineRow] };
+      return { rows: [] };
+    });
 
     await approvalQueries.processApprovalAction(
       'APR-1',
@@ -369,16 +414,19 @@ describe('processApprovalAction on the generic approvals table', () => {
       actor
     );
 
-    expect(notifier.dispatchActionCenterCommunication).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining('has been rejected by Srinu Sir. Remarks: Over budget.') }),
-      actor
-    );
+    expect(notifier.dispatchActionCenterCommunication).not.toHaveBeenCalled();
     expect(logger.audit).toHaveBeenCalledWith('Approval rejected', 'Srinu Sir', expect.any(Object), 'APR-1');
   });
 
   test('completes the decision when the requester notifier is unavailable', async () => {
     const original = notifier.dispatchActionCenterCommunication;
     delete notifier.dispatchActionCenterCommunication;
+    const offlineRow = { ...genericRow, module: 'Offline Payments' };
+    pool.query.mockImplementation(async (sql, params) => {
+      if (/UPDATE approvals/.test(sql)) return { rows: [{ ...offlineRow, status: params[0] }] };
+      if (/FROM approvals WHERE/.test(sql)) return { rows: [offlineRow] };
+      return { rows: [] };
+    });
 
     try {
       await expect(approvalQueries.processApprovalAction('APR-1', APPROVAL_INPUT, ACTOR)).resolves.toMatchObject({
@@ -390,9 +438,10 @@ describe('processApprovalAction on the generic approvals table', () => {
   });
 
   test('addresses the requester by applicant email when neither the maker nor applicant name is recorded', async () => {
+    const offlineRow = { ...genericRow, module: 'Trial Periods', applicant_name: null };
     pool.query.mockImplementation(async (sql, params) => {
-      if (/UPDATE approvals/.test(sql)) return { rows: [{ ...genericRow, applicant_name: null, status: params[0] }] };
-      if (/FROM approvals WHERE/.test(sql)) return { rows: [{ ...genericRow, applicant_name: null }] };
+      if (/UPDATE approvals/.test(sql)) return { rows: [{ ...offlineRow, status: params[0] }] };
+      if (/FROM approvals WHERE/.test(sql)) return { rows: [offlineRow] };
       return { rows: [] };
     });
 

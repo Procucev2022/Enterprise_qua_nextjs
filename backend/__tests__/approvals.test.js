@@ -486,7 +486,7 @@ describe('Approvals API & Controller', () => {
       }
     });
 
-    it('decides a generic approval, records history, and notifies the requester', async () => {
+    it('decides a generic approval, records history, and does NOT notify requester on rejection', async () => {
       runInTransaction(jest.fn().mockResolvedValueOnce({ rows: [] }));
       const dispatchSpy = jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication')
         .mockResolvedValue({});
@@ -503,11 +503,7 @@ describe('Approvals API & Controller', () => {
       const updateParams = querySpy.mock.calls[1][1];
       expect(updateParams[0]).toBe('Rejected');
       expect(JSON.parse(updateParams[4]).history).toEqual([expect.objectContaining({ action: 'REJECTED', actor_name: 'Sudheer Sir' })]);
-      expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
-        entityType: 'approval',
-        recipientEmail: 'ravi@example.com',
-        channel: 'EMAIL',
-      }), actor);
+      expect(dispatchSpy).not.toHaveBeenCalled();
     });
 
     it('warns instead of notifying when the approval holds no requester email', async () => {
@@ -525,11 +521,13 @@ describe('Approvals API & Controller', () => {
 
     it('logs a requester notification failure without failing the decision', async () => {
       runInTransaction(jest.fn().mockResolvedValueOnce({ rows: [] }));
+      jest.spyOn(internalTaskQueries, 'syncLinkedTasksForApproval').mockResolvedValue([]);
       jest.spyOn(actionCenterNotificationService, 'dispatchActionCenterCommunication')
         .mockRejectedValue(new Error('mail offline'));
+      const allowlisted = approvalRow({ module: 'Offline Payments', raw: JSON.stringify({ request_type: 'Offline Payments', history: [] }) });
       querySpy
-        .mockResolvedValueOnce({ rows: [approvalRow()] })
-        .mockResolvedValueOnce({ rows: [approvalRow({ status: 'Approved' })] });
+        .mockResolvedValueOnce({ rows: [allowlisted] })
+        .mockResolvedValueOnce({ rows: [{ ...allowlisted, status: 'Approved' }] });
 
       await expect(approvalQueries.processApprovalAction('REQ-DB-1', body, actor)).resolves.toMatchObject({ status: 'Approved' });
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('requester notification failed'), expect.any(Object), 'APPROVAL_QUERIES');

@@ -93,6 +93,33 @@ describe('resolveRfqRemarksDisplay — all 4 dynamic cases', () => {
     });
     expect(state.bottomEntries[1].label).toContain('...');
   });
+
+  it('hoists identical all-row remarks once into bottomEntries and hides the Remarks column', () => {
+    const items = [
+      makeItem(1, 'Deliver   to  Gate 2'),
+      makeItem(2, 'deliver to gate 2'),
+      makeItem(3, '  Deliver to Gate 2  '),
+    ];
+    const state = resolveRfqRemarksDisplay({}, items);
+    expect(state.showItemRemarksColumn).toBe(false);
+    expect(state.showBottomRemarks).toBe(true);
+    expect(state.bottomEntries).toEqual([
+      { key: 'remarks', label: 'Remarks', value: 'Deliver   to  Gate 2' },
+    ]);
+
+    const deduped = resolveRfqRemarksDisplay({ remarks: 'deliver to gate 2' }, items);
+    expect(deduped.showItemRemarksColumn).toBe(false);
+    expect(deduped.bottomEntries).toEqual([
+      { key: 'remarks', label: 'Remarks', value: 'deliver to gate 2' },
+    ]);
+
+    const distinctHeader = resolveRfqRemarksDisplay({ remarks: 'Payment Net 30' }, items);
+    expect(distinctHeader.showItemRemarksColumn).toBe(false);
+    expect(distinctHeader.bottomEntries).toEqual([
+      { key: 'remarks', label: 'Remarks', value: 'Payment Net 30' },
+      { key: 'hoisted-item-remarks', label: 'Remarks', value: 'Deliver   to  Gate 2' },
+    ]);
+  });
 });
 
 describe('lineItemsToCsv — dynamic Remarks column', () => {

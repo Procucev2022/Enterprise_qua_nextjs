@@ -485,6 +485,29 @@ async function revertFailedApproval(approvalId, previousRaw) {
   pool.queryCache.invalidate('approvals');
 }
 
+// Strict allowlist for automatic [Approval Update] requester emails.
+// Fail-closed: only APPROVED decisions for these exact repo-verified types send email.
+const APPROVAL_DECISION_EMAIL_ALLOWLIST = new Set([
+  'offline payments',
+  'offline payment',
+  'trial periods',
+  'trial period',
+]);
+
+function shouldSendApprovalDecisionEmail(approval, decision) {
+  if (String(decision || '').trim().toUpperCase() !== 'APPROVED') return false;
+  if (!approval || typeof approval !== 'object') return false;
+  const candidates = [
+    approval.module,
+    approval.request_type,
+    approval.raw && approval.raw.request_type,
+  ];
+  return candidates.some((value) => {
+    if (typeof value !== 'string') return false;
+    return APPROVAL_DECISION_EMAIL_ALLOWLIST.has(value.trim().toLowerCase());
+  });
+}
+
 /**
  * Process approval or rejection action.
  * For Buyer Credit Additions, updates buyer credit balance and synchronizes corresponding internal task.
@@ -632,7 +655,7 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
         }, 'APPROVAL_QUERIES');
       }
 
-      if (managementApproval.applicant_email) {
+      if (managementApproval.applicant_email && shouldSendApprovalDecisionEmail(managementApproval, normalizedAction)) {
         try {
           const actionCenterNotificationService = require('../services/actionCenterNotificationService');
           if (actionCenterNotificationService?.dispatchActionCenterCommunication) {
@@ -770,13 +793,14 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
       }
     }
 
-    // The requester is notified only when the record holds a requester address.
+    // The requester is notified only when the record holds a requester address
+    // AND matches the strict APPROVED allowlist (Offline Payments / Trial Periods).
     if (!updatedApproval.applicant_email) {
       logger.warn('Approval decision saved but no requester email is recorded, so no notification was sent', {
         approvalId: updatedApproval.id,
         requestNumber: updatedApproval.request_number,
       }, 'APPROVAL_QUERIES');
-    } else {
+    } else if (shouldSendApprovalDecisionEmail(updatedApproval, normalizedAction)) {
       try {
         const actionCenterNotificationService = require('../services/actionCenterNotificationService');
         if (actionCenterNotificationService?.dispatchActionCenterCommunication) {
@@ -820,6 +844,7 @@ module.exports = {
   createApproval,
   prepareApprovalCreate,
   processApprovalAction,
+  shouldSendApprovalDecisionEmail,
   hydrateApprovalRow,
   getModuleFilterVariants,
 };

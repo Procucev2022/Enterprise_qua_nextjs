@@ -3757,6 +3757,7 @@ function buildRfqAcknowledgementEmail(params = {}) {
         item_spec: it.item_spec || it.technicalSpecs || it.specifications || it.specs || it.description,
         qty: it.qty != null ? it.qty : it.quantity,
         uom: it.uom || it.unit,
+        remarks: typeof (it.remarks ?? it.rm) === 'string' ? (it.remarks ?? it.rm).trim() : '',
       }))
     : [];
 
@@ -3774,6 +3775,11 @@ function buildRfqAcknowledgementEmail(params = {}) {
     suppliers_invited: suppliersInvited,
     items: normalizedItems,
     rfq_summary_url: rfqSummaryUrl || `${getPublicFrontendUrl()}/buyer/rfq-summary`,
+    pendingBuyerConfirmation: Boolean(params.pendingBuyerConfirmation),
+    paymentTerms: params.paymentTerms,
+    termsAndConditions: params.termsAndConditions,
+    remarks: params.remarks,
+    otherInformation: params.otherInformation,
   });
 
   if (params.pendingBuyerConfirmation) {

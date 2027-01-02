@@ -246,6 +246,153 @@ describe('Qua AI Transactional Email Templates Suite', () => {
         "Email template EMAIL_2_RFQ_CREATED requires 'suppliers_invited'"
       );
     });
+
+    test('uses non-contradictory held wording when pendingBuyerConfirmation is true', () => {
+      const result = buildEmail2_RfqCreated({
+        first_name: 'Veera',
+        rfq_id: 'RFQ-HOLD-1',
+        suppliers_invited: 0,
+        item_count: 1,
+        pendingBuyerConfirmation: true,
+      });
+      expect(result.text).toContain('held pending your confirmation within 1 hour before going out to matched suppliers');
+      expect(result.html).toContain('held pending your confirmation within 1 hour before going out to matched suppliers');
+      expect(result.text).not.toContain('has gone out to');
+      expect(result.html).not.toContain('has gone out to');
+    });
+
+    test('keeps live wording unchanged when pendingBuyerConfirmation is false', () => {
+      const result = buildEmail2_RfqCreated({
+        first_name: 'Veera',
+        rfq_id: 'RFQ-LIVE-1',
+        suppliers_invited: 5,
+        item_count: 1,
+        pendingBuyerConfirmation: false,
+      });
+      expect(result.text).toContain('Congratulations! Your RFQ is live and has gone out to 5 matched suppliers.');
+      expect(result.html).toContain('5 matched suppliers');
+    });
+
+    test('renders optional dynamic commercial fields HTML-escaped when present and omits when empty', () => {
+      const withCommercial = buildEmail2_RfqCreated({
+        first_name: 'Veera',
+        rfq_id: 'RFQ-COMM-1',
+        suppliers_invited: 3,
+        item_count: 1,
+        paymentTerms: 'Net 30 Days <urgent>',
+        termsAndConditions: 'Standard warranty & GST extra',
+        remarks: 'Deliver before 2027-01-21',
+        otherInformation: ['ISO 9001 required', 'Sample <approved>'],
+      });
+      expect(withCommercial.text).toContain('Remarks / Other Information:');
+      expect(withCommercial.text).toContain('Payment Terms: Net 30 Days <urgent>');
+      expect(withCommercial.text).toContain('Terms & Conditions: Standard warranty & GST extra');
+      expect(withCommercial.text).toContain('Remarks: Deliver before 2027-01-21');
+      expect(withCommercial.text).toContain('Other Information: ISO 9001 required\nSample <approved>');
+      expect(withCommercial.html).toContain('Remarks / Other Information');
+      expect(withCommercial.html).toContain('Net 30 Days &lt;urgent&gt;');
+      expect(withCommercial.html).toContain('Standard warranty &amp; GST extra');
+      expect(withCommercial.html).toContain('Deliver before 2027-01-21');
+      expect(withCommercial.html).toContain('ISO 9001 required');
+      expect(withCommercial.html).toContain('Sample &lt;approved&gt;');
+
+      const withoutCommercial = buildEmail2_RfqCreated({
+        first_name: 'Veera',
+        rfq_id: 'RFQ-COMM-0',
+        suppliers_invited: 3,
+        item_count: 1,
+        paymentTerms: '   ',
+        otherInformation: [],
+      });
+      expect(withoutCommercial.text).not.toContain('Remarks / Other Information');
+      expect(withoutCommercial.html).not.toContain('Remarks / Other Information');
+
+      const withStringOtherInfo = buildEmail2_RfqCreated({
+        first_name: 'Veera',
+        rfq_id: 'RFQ-COMM-STR',
+        suppliers_invited: 2,
+        item_count: 1,
+        otherInformation: 'Single note string',
+      });
+      expect(withStringOtherInfo.text).toContain('Other Information: Single note string');
+      expect(withStringOtherInfo.html).toContain('Single note string');
+    });
+
+    test('applies dynamic per-item remarks parity rules in buyer acknowledgement email', () => {
+      // 0 item remarks: fixed 5-column table, no bottom block
+      const zeroRemarks = buildEmail2_RfqCreated({
+        rfq_id: 'RFQ-RM-0',
+        suppliers_invited: 2,
+        items: [
+          { item_name: 'Bolt M8', item_spec: 'SS304', qty: 10, uom: 'Nos' },
+          { item_name: 'Nut M8', item_spec: 'SS304', qty: 10, uom: 'Nos' },
+        ],
+      });
+      expect(zeroRemarks.html).not.toContain('>Remarks</th>');
+      expect(zeroRemarks.html).not.toContain('Remarks / Other Information');
+      expect(zeroRemarks.text).not.toContain('Remarks / Other Information');
+
+      // 1 item remark: 5-column table + footer entry with item reference
+      const oneRemark = buildEmail2_RfqCreated({
+        rfq_id: 'RFQ-RM-1',
+        suppliers_invited: 2,
+        items: [
+          { item_name: 'Bolt M8', item_spec: 'SS304', qty: 10, uom: 'Nos', remarks: 'Urgent <lot>' },
+          { item_name: 'Nut M8', item_spec: 'SS304', qty: 10, uom: 'Nos' },
+        ],
+      });
+      expect(oneRemark.html).not.toContain('>Remarks</th>');
+      expect(oneRemark.html).toContain('Remarks / Other Information');
+      expect(oneRemark.html).toContain('Item #1 (Bolt M8)');
+      expect(oneRemark.html).toContain('Urgent &lt;lot&gt;');
+      expect(oneRemark.text).toContain('Item #1 (Bolt M8): Urgent <lot>');
+
+      // 2+ distinct/partial item remarks: 6-column table with Remarks after Unit and "—" for blanks
+      const partialRemarks = buildEmail2_RfqCreated({
+        rfq_id: 'RFQ-RM-2',
+        suppliers_invited: 2,
+        items: [
+          { item_name: 'Bolt M8', item_spec: 'SS304', qty: 10, uom: 'Nos', remarks: 'Sample <req>' },
+          { item_name: 'Nut M8', item_spec: 'SS304', qty: 10, uom: 'Nos' },
+          { item_name: 'Washer M8', item_spec: 'SS304', qty: 20, uom: 'Nos', rm: 'Only Siemens' },
+        ],
+      });
+      expect(partialRemarks.html).toContain('>Remarks</th>');
+      expect(partialRemarks.html).toContain('Sample &lt;req&gt;');
+      expect(partialRemarks.html).toContain('Only Siemens');
+      expect(partialRemarks.html).toContain('>—</td>');
+      expect(partialRemarks.text).toContain('1. Bolt M8 | SS304 | Qty: 10 | Unit: Nos | Remarks: Sample <req>');
+      expect(partialRemarks.text).toContain('2. Nut M8 | SS304 | Qty: 10 | Unit: Nos | Remarks: —');
+      expect(partialRemarks.text).toContain('3. Washer M8 | SS304 | Qty: 20 | Unit: Nos | Remarks: Only Siemens');
+      expect(partialRemarks.html).not.toContain('Remarks / Other Information');
+
+      // All rows identical (>= 2 rows, same normalized text): 5-column table + hoisted once, HTML-escaped
+      const identicalRemarks = buildEmail2_RfqCreated({
+        rfq_id: 'RFQ-RM-ID',
+        suppliers_invited: 2,
+        items: [
+          { item_name: 'Bolt M8', item_spec: 'SS304', qty: 10, uom: 'Nos', remarks: 'Deliver  before <2027-01-21>' },
+          { item_name: 'Nut M8', item_spec: 'SS304', qty: 10, uom: 'Nos', remarks: 'deliver before <2027-01-21>' },
+        ],
+      });
+      expect(identicalRemarks.html).not.toContain('>Remarks</th>');
+      expect(identicalRemarks.html).toContain('Remarks / Other Information');
+      expect(identicalRemarks.html).toContain('Deliver  before &lt;2027-01-21&gt;');
+      expect(identicalRemarks.text).toContain('Remarks: Deliver  before <2027-01-21>');
+
+      // Dedupe when RFQ-level remarks already matches identical row remarks
+      const dedupedIdentical = buildEmail2_RfqCreated({
+        rfq_id: 'RFQ-RM-DEDUPE',
+        suppliers_invited: 2,
+        remarks: 'deliver before <2027-01-21>',
+        items: [
+          { item_name: 'Bolt M8', item_spec: 'SS304', qty: 10, uom: 'Nos', remarks: 'Deliver  before <2027-01-21>' },
+          { item_name: 'Nut M8', item_spec: 'SS304', qty: 10, uom: 'Nos', remarks: 'deliver before <2027-01-21>' },
+        ],
+      });
+      const matches = dedupedIdentical.text.match(/Remarks:/g) || [];
+      expect(matches).toHaveLength(1);
+    });
   });
 
   describe('Email 3 : New RFQ intimation', () => {
