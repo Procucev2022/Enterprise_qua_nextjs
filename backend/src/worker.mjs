@@ -190,7 +190,11 @@ async function scheduled(controller, workerEnv, ctx) {
     await hydratePromise;
   };
   if (isEmailGateway) {
+    // Poll inboxes first so a slow downstream queue job (outbox, chasers, comparisons)
+    // cannot starve inbound RFQ / quote ingestion. Error isolation in runCronJobsInTurn
+    // ensures a poll failure still lets all remaining cron jobs run.
     await runCronJobsInTurn([
+      () => emailGatewayService.pollBothInboxesOnce(),
       () => eventOutboxService.dispatchScheduledEventOutboxJobs(),
       () => rfqChaserScheduler.dispatchDueChaserJobs(),
       () => rfqChaserScheduler.dispatchDueRFQComparisonJobs(),
@@ -201,7 +205,6 @@ async function scheduled(controller, workerEnv, ctx) {
         ? [() => rfqChaserScheduler.dispatchScheduledMode0QuoteEmailJobs()]
         : []),
       () => storeService.closeExpiredRFQsDurably(),
-      () => emailGatewayService.pollBothInboxesOnce(),
     ]);
     return;
   }

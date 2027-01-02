@@ -890,32 +890,66 @@ describe('emailGatewayService.pollViaGmailApi', () => {
     await emailGatewayService.pollViaGmailApi(config);
     expect(skipWarnings()).toHaveLength(3);
 
-    // An already-persisted cooldown loaded by a fresh cold-started isolate logs once at INFO
-    // instead of repeating WARN alerts across every isolate recycle.
+    // An already-persisted cooldown loaded by a fresh isolate still logs at WARN (throttled per 5 min)
+    // so revoked credentials never go silently invisible in Cloudflare Workers Logs.
     emailGatewayService.resetPollCooldownWarnings();
-    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
     const isPersistedSpy = jest.spyOn(mailTransport, 'isPersistedCooldown').mockReturnValue(true);
     await emailGatewayService.pollViaGmailApi(config);
     await emailGatewayService.pollViaGmailApi(config);
-    expect(skipWarnings()).toHaveLength(3);
-    const persistedInfos = info.mock.calls.filter(([message]) => message === 'Email gateway poll skipped: Gmail credentials are cooling down');
-    expect(persistedInfos).toHaveLength(1);
-    expect(persistedInfos[0][1]).toEqual(expect.objectContaining({
+    expect(skipWarnings()).toHaveLength(4);
+    expect(skipWarnings()[3][1]).toEqual(expect.objectContaining({
       providerKey: 'gmail:buyer:warnonce',
       persisted: true,
     }));
+
+    // After the 5-minute throttle window elapses, the cooldown warning repeats cleanly.
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60 * 1000);
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(5);
+    nowSpy.mockRestore();
     isPersistedSpy.mockRestore();
     emailGatewayService.resetPollCooldownWarnings();
   });
 
-  test('pollBothInboxesOnce names the skipped mailboxes in its summary', async () => {
+  test('pollViaGmailApi logs a throttled WARN when Gmail OAuth client is not configured', async () => {
+    emailGatewayService.resetPollCooldownWarnings();
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    jest.spyOn(mailerService, 'getGmailOAuthClient').mockReturnValue(null);
+    const config = { enabled: true, isVendorMailbox: false };
+
+    const first = await emailGatewayService.pollViaGmailApi(config);
+    const second = await emailGatewayService.pollViaGmailApi(config);
+    expect(first).toEqual(expect.objectContaining({ skipped: true, status: 'not_configured' }));
+    expect(second).toEqual(expect.objectContaining({ skipped: true, status: 'not_configured' }));
+    const notConfiguredWarns = warn.mock.calls.filter(
+      ([msg]) => msg === 'Email gateway poll skipped: Gmail OAuth client is not configured'
+    );
+    expect(notConfiguredWarns).toHaveLength(1);
+    expect(notConfiguredWarns[0][1]).toEqual(expect.objectContaining({
+      mailbox: 'buyer',
+      status: 'not_configured',
+    }));
+
+    // After throttle window, WARN repeats.
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60 * 1000);
+    await emailGatewayService.pollViaGmailApi(config);
+    const afterThrottle = warn.mock.calls.filter(
+      ([msg]) => msg === 'Email gateway poll skipped: Gmail OAuth client is not configured'
+    );
+    expect(afterThrottle).toHaveLength(2);
+    nowSpy.mockRestore();
+    emailGatewayService.resetPollCooldownWarnings();
+  });
+
+  test('pollBothInboxesOnce names the skipped mailboxes in its WARN summary', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
     const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
     jest.spyOn(emailGatewayService, 'pollOnce').mockResolvedValueOnce({ skipped: true, status: 'cooling_down', reason: 'revoked' });
     jest.spyOn(emailGatewayService, 'pollVendorViaGmailApi').mockResolvedValueOnce({ skipped: true, reason: 'disabled' });
 
     await emailGatewayService.pollBothInboxesOnce();
 
-    expect(info).toHaveBeenCalledWith(
+    expect(warn).toHaveBeenCalledWith(
       'Dual-inbox poll completed: 0 ingested of 0 considered across mailboxes; 2 skipped (buyer:cooling_down, vendor:skipped)',
       expect.objectContaining({ skippedMailboxes: ['buyer:cooling_down', 'vendor:skipped'] }),
       'EMAIL_GATEWAY'
