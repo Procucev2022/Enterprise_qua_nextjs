@@ -14,45 +14,125 @@ const { ZOHO_CONFIG } = require('../config/constants');
 const domainQueries = require('../db/domainQueries');
 const { logger } = require('./loggerService');
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const SNIPPET_MAX_CHARS = 300;
+const PRE_RESPONSE_NETWORK_ERROR_PATTERN = /fetch failed|network connection lost|connection reset|econnreset|socket hang up/i;
+const TRANSIENT_NETWORK_ERROR_PATTERN = /fetch failed|network connection lost|connection reset|econnreset|socket hang up|etimedout|timed out/i;
+
+function sanitizeZohoSnippet(rawText) {
+  if (!rawText) return '';
+  return String(rawText)
+    .replace(/\s+/g, ' ')
+    .replace(/("(?:access_token|refresh_token|client_secret|authorization|signing_key)"\s*:\s*")[^"]*(")/gi, '$1[REDACTED]$2')
+    .replace(/\b(access_token|refresh_token|client_secret|authorization)=[^&\s]+/gi, '$1=[REDACTED]')
+    .replace(/\b(Zoho-oauthtoken|Bearer)\s+[^\s"']+/gi, '$1 [REDACTED]')
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL]')
+    .replace(/\+?\d[\d\s.-]{8,}\d/g, '[PHONE]')
+    .trim()
+    .slice(0, SNIPPET_MAX_CHARS);
+}
+
+async function readZohoResponse(res) {
+  const rawText = typeof res?.text === 'function'
+    ? await res.text().catch(() => '')
+    : '';
+  let data = {};
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      data = {};
+    }
+  } else if (typeof res?.json === 'function') {
+    const parsed = await res.json().catch(() => ({}));
+    data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  }
+  const responseSnippet = sanitizeZohoSnippet(rawText);
+  return { data, responseSnippet };
+}
+
+function buildZohoError(message, { status, zohoCode = null, zohoMessage = null, responseSnippet = '', rawResponse = undefined } = {}) {
+  const error = new Error(message);
+  if (status !== undefined) {
+    error.status = status;
+    error.statusCode = status;
+  }
+  if (zohoCode !== null && zohoCode !== undefined) error.zohoCode = zohoCode;
+  if (zohoMessage !== null && zohoMessage !== undefined) error.zohoMessage = zohoMessage;
+  if (responseSnippet) error.responseSnippet = responseSnippet;
+  if (rawResponse !== undefined) error.rawResponse = rawResponse;
+  return error;
+}
+
+function markTokenStorageError(operation, err) {
+  const message = operation === 'read'
+    ? 'Zoho OAuth token cache could not be read from storage.'
+    : 'Zoho OAuth token cache could not be saved to storage.';
+  const storageError = new Error(message);
+  storageError.status = 503;
+  storageError.statusCode = 503;
+  storageError.code = 'ZOHO_TOKEN_STORAGE_UNAVAILABLE';
+  storageError.cause = err;
+  return storageError;
+}
+
+function computeExpiresAtIst(nowMs = Date.now()) {
+  // Tomorrow's calendar date in Asia/Kolkata (+05:30), so 00:00-05:29 IST never resolves to today.
+  return new Date(nowMs + 24 * 60 * 60 * 1000 + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function isRetryableNetworkError(err, { retryOnTimeout = true } = {}) {
+  if (!err) return false;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+    return retryOnTimeout;
+  }
+  if (!(err instanceof TypeError)) return false;
+  const pattern = retryOnTimeout ? TRANSIENT_NETWORK_ERROR_PATTERN : PRE_RESPONSE_NETWORK_ERROR_PATTERN;
+  return pattern.test(err.message || '');
+}
+
+function resolveRequestTimeoutMs() {
+  const configured = Number(ZOHO_CONFIG.REQUEST_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
 /**
- * `fetch`, retried on a raw network-level failure.
+ * `fetch`, retried on transient network failures with a bounded request timeout.
  *
- * Node's global fetch (undici) keeps a persistent keep-alive connection pool
- * per origin for the life of the process. Observed live against the real
- * accounts.zoho.in/payments.zoho.in hosts: once that pool's connection to a
- * given origin goes bad (the remote end silently closes it, a NAT/proxy
- * resets it, etc.), every subsequent call in this long-running server process
- * fails with an opaque `TypeError: fetch failed` — while a fresh, short-lived
- * process (its own clean connection pool) succeeds immediately against the
- * identical request. A retry recovers from this because undici discards the
- * dead connection and opens a new one on the next attempt, without needing to
- * reach into undici's connection-pool internals directly.
- *
- * Up to 2 retries (3 attempts total), not 1: observed live that a single
- * immediate retry can still land on the same degraded network state and fail
- * too — a real buyer's payment-link request failed on both the first attempt
- * and its one retry, each ~10-20s later, while a fresh short-lived process
- * making the identical call succeeded immediately every time. A short delay
- * before each retry gives a genuinely transient blip more room to clear,
- * rather than firing both attempts back-to-back into the same bad state.
+ * Non-idempotent calls (POST /paymentlinks) pass `{ retryOnTimeout: false }` so
+ * a timeout after the request may already have reached Zoho never creates a
+ * duplicate payment link.
  */
-async function fetchWithRetry(url, init, attempt = 1) {
+async function fetchWithRetry(url, init = {}, options = {}, attempt = 1) {
   const MAX_ATTEMPTS = 3;
   const RETRY_DELAY_MS = 400;
+  const retryOnTimeout = options.retryOnTimeout !== false;
+  const timeoutMs = resolveRequestTimeoutMs();
+  const hasAbortTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  const fetchInit = init.signal || !hasAbortTimeout
+    ? init
+    : { ...init, signal: AbortSignal.timeout(timeoutMs) };
+
   try {
-    return await fetch(url, init);
+    return await fetch(url, fetchInit);
   } catch (err) {
-    if (!(err instanceof TypeError) || !/fetch failed/i.test(err.message || '') || attempt >= MAX_ATTEMPTS) {
+    if (!isRetryableNetworkError(err, { retryOnTimeout }) || attempt >= MAX_ATTEMPTS) {
       throw err;
     }
-    logger.warn(`Zoho fetch failed (attempt ${attempt}/${MAX_ATTEMPTS}), retrying with a fresh connection`, { url }, 'ZOHO_PAYMENT_SERVICE');
+    logger.warn(
+      `Zoho fetch failed (attempt ${attempt}/${MAX_ATTEMPTS}), retrying with a fresh connection`,
+      { url, errorName: err.name, errorMessage: err.message, retryOnTimeout },
+      'ZOHO_PAYMENT_SERVICE'
+    );
     await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-    return fetchWithRetry(url, init, attempt + 1);
+    return fetchWithRetry(url, init, options, attempt + 1);
   }
 }
 
 /**
- * Fetch (and cache in Postgres) a valid Zoho OAuth access token.
+ * Fetch (and cache in Postgres/D1) a valid Zoho OAuth access token.
  *
  * Mirrors ZohoOAuthService.getValidAccessToken: reuse the cached token while it
  * has more than TOKEN_REFRESH_BUFFER_MS left, otherwise exchange the one
@@ -63,10 +143,20 @@ async function fetchWithRetry(url, init, attempt = 1) {
  */
 async function getValidAccessToken() {
   if (!ZOHO_CONFIG.REFRESH_TOKEN) {
-    throw new Error('Zoho refresh token not configured (ZOHO_REFRESH_TOKEN).');
+    logger.error(
+      'Zoho refresh token not configured for active mode',
+      { mode: ZOHO_CONFIG.MODE },
+      'ZOHO_PAYMENT_SERVICE'
+    );
+    throw new Error(`Zoho refresh token not configured (ZOHO_REFRESH_TOKEN) for mode '${ZOHO_CONFIG.MODE}'.`);
   }
 
-  const cached = await domainQueries.getZohoOAuthTokenFromDB();
+  let cached;
+  try {
+    cached = await domainQueries.getZohoOAuthTokenFromDB();
+  } catch (err) {
+    throw markTokenStorageError('read', err);
+  }
   if (cached && cached.access_token && cached.expiry_time) {
     const expiresAt = new Date(cached.expiry_time).getTime();
     if (expiresAt - Date.now() > ZOHO_CONFIG.TOKEN_REFRESH_BUFFER_MS) {
@@ -85,15 +175,27 @@ async function getValidAccessToken() {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
-  });
+  }, { retryOnTimeout: true });
 
-  const data = await res.json().catch(() => ({}));
+  const { data, responseSnippet } = await readZohoResponse(res);
   if (!res.ok || !data.access_token) {
-    throw new Error(`Zoho OAuth token refresh failed (${res.status}): ${data.error || 'unknown error'}`);
+    const zohoCode = data.error ?? data.code ?? null;
+    const zohoMessage = data.error_description || data.message || data.error || null;
+    const detail = zohoMessage || responseSnippet || 'unknown error';
+    throw buildZohoError(`Zoho OAuth token refresh failed (${res.status}): ${detail}`, {
+      status: res.status,
+      zohoCode,
+      zohoMessage,
+      responseSnippet,
+    });
   }
 
   const expiryTime = new Date(Date.now() + Number(data.expires_in || 0) * 1000).toISOString();
-  await domainQueries.upsertZohoOAuthTokenInDB({ accessToken: data.access_token, expiryTime });
+  try {
+    await domainQueries.upsertZohoOAuthTokenInDB({ accessToken: data.access_token, expiryTime });
+  } catch (err) {
+    throw markTokenStorageError('write', err);
+  }
   return data.access_token;
 }
 
@@ -104,15 +206,15 @@ async function zohoAuthHeader() {
 }
 
 /**
- * Create a Zoho payment link for a vendor's subscription upgrade.
+ * Create a Zoho payment link for a vendor's or buyer's subscription upgrade.
  *
  * `amountInr` is expected pre-computed (GST-inclusive) by the caller —
- * config.computeZohoPlanAmount — so this module stays a pure Zoho API client
- * with no pricing logic of its own.
+ * config.computeZohoPlanAmount / computeZohoBuyerPlanAmount — so this module
+ * stays a pure Zoho API client with no pricing logic of its own.
  */
 async function createPaymentLink({ planId, planLabel, amountInr, email, phone, returnUrl }) {
   const authHeader = await zohoAuthHeader();
-  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const expiresAt = computeExpiresAtIst();
 
   const requestBody = {
     amount: amountInr,
@@ -123,24 +225,36 @@ async function createPaymentLink({ planId, planLabel, amountInr, email, phone, r
     reference_id: `PLAN-${planId}-${Date.now()}`,
     notify_user: true,
     return_url: returnUrl,
-    expires_at: tomorrow,
+    expires_at: expiresAt,
   };
 
   const url = `${ZOHO_CONFIG.PAYMENTS_BASE_URL}/paymentlinks?account_id=${encodeURIComponent(ZOHO_CONFIG.ACCOUNT_ID)}`;
+  // Do not retry POST /paymentlinks after a timeout to avoid duplicate payment links.
   const res = await fetchWithRetry(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeader },
     body: JSON.stringify(requestBody),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.payment_links) {
-    throw new Error(`Zoho payment-link creation failed (${res.status}): ${data.message || 'unknown error'}`);
+  }, { retryOnTimeout: false });
+  const { data, responseSnippet } = await readZohoResponse(res);
+  const hasNonZeroCode = data.code !== undefined && data.code !== null && Number(data.code) !== 0;
+  const linkObj = data.payment_links;
+  const hasValidLink = Boolean(linkObj && linkObj.payment_link_id && linkObj.url);
+  if (!res.ok || hasNonZeroCode || !hasValidLink) {
+    const zohoCode = data.code ?? data.error ?? null;
+    const zohoMessage = data.message || data.error_description || data.error || (res.ok && !hasNonZeroCode ? 'missing payment_link_id or url' : null);
+    const detail = zohoMessage || responseSnippet || 'unknown error';
+    throw buildZohoError(`Zoho payment-link creation failed (${res.status}): ${detail}`, {
+      status: res.status,
+      zohoCode,
+      zohoMessage,
+      responseSnippet,
+    });
   }
 
   return {
-    zohoPaymentLinkId: data.payment_links.payment_link_id,
-    paymentUrl: data.payment_links.url,
-    status: data.payment_links.status,
+    zohoPaymentLinkId: linkObj.payment_link_id,
+    paymentUrl: linkObj.url,
+    status: linkObj.status,
     rawResponse: data,
   };
 }
@@ -149,15 +263,19 @@ async function createPaymentLink({ planId, planLabel, amountInr, email, phone, r
 async function getPaymentLinkStatus(zohoPaymentLinkId) {
   const authHeader = await zohoAuthHeader();
   const url = `${ZOHO_CONFIG.PAYMENTS_BASE_URL}/paymentlinks/${encodeURIComponent(zohoPaymentLinkId)}?account_id=${encodeURIComponent(ZOHO_CONFIG.ACCOUNT_ID)}`;
-  const res = await fetchWithRetry(url, { method: 'GET', headers: { Accept: 'application/json', ...authHeader } });
-  const data = await res.json().catch(() => ({}));
+  const res = await fetchWithRetry(url, { method: 'GET', headers: { Accept: 'application/json', ...authHeader } }, { retryOnTimeout: true });
+  const { data, responseSnippet } = await readZohoResponse(res);
   if (!res.ok || !data.payment_links) {
-    const error = new Error(`Zoho payment-link status fetch failed (${res.status}): ${data.message || 'unknown error'}`);
-    error.status = res.status;
-    error.statusCode = res.status;
-    error.zohoMessage = data.message;
-    error.rawResponse = data;
-    throw error;
+    const zohoCode = data.code ?? data.error ?? null;
+    const zohoMessage = data.message || data.error_description || data.error || null;
+    const detail = zohoMessage || responseSnippet || 'unknown error';
+    throw buildZohoError(`Zoho payment-link status fetch failed (${res.status}): ${detail}`, {
+      status: res.status,
+      zohoCode,
+      zohoMessage,
+      responseSnippet,
+      rawResponse: data,
+    });
   }
   return {
     status: data.payment_links.status,

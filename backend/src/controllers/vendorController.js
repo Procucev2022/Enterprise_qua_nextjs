@@ -3194,6 +3194,7 @@ async function updateSubscription(req, res, next) {
 const ZOHO_PAYABLE_PLANS = ['connect', 'select'];
 
 async function createSubscriptionPaymentLink(req, res, next) {
+  let phoneNormalized = false;
   try {
     const { id } = req.params;
     const { plan, billingDuration = '12_months', duration } = req.body || {};
@@ -3263,6 +3264,7 @@ async function createSubscriptionPaymentLink(req, res, next) {
     const returnUrl = `${returnBase}/vendor/vendor-subscription?linkId=${linkId}`;
 
     const normalizedPhone = normalizePhone(phone) || phone;
+    phoneNormalized = Boolean(normalizePhone(phone));
     const result = await zohoPaymentService.createPaymentLink({
       planId: plan,
       planLabel,
@@ -3293,13 +3295,30 @@ async function createSubscriptionPaymentLink(req, res, next) {
     logger.info(`Created Zoho payment link for vendor ${id} (${plan}, ${normalizedDuration})`, { id, plan, billingDuration: normalizedDuration, zohoPaymentLinkId: link.zohoPaymentLinkId }, 'VENDOR_CONTROLLER');
     res.json({ success: true, data: { paymentUrl: link.paymentUrl, paymentLinkId: link.id, status: link.status } });
   } catch (err) {
-    logger.error(`Error creating Zoho payment link for vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
+    logger.error(
+      `Error creating Zoho payment link for vendor ${req.params.id}`,
+      {
+        error: err,
+        zohoMode: ZOHO_CONFIG.MODE,
+        status: err?.status ?? err?.statusCode ?? null,
+        zohoCode: err?.zohoCode ?? null,
+        zohoMessage: err?.zohoMessage ?? null,
+        phoneNormalized,
+      },
+      'VENDOR_CONTROLLER'
+    );
     const paymentLinkPersistenceFailed = err && err.code === 'PAYMENT_LINK_PERSISTENCE_UNAVAILABLE';
-    res.status(paymentLinkPersistenceFailed ? 503 : 502).json({
+    const tokenStorageFailed = err && err.code === 'ZOHO_TOKEN_STORAGE_UNAVAILABLE';
+    const persistenceUnavailable = err && (err.statusCode === 503 || paymentLinkPersistenceFailed || tokenStorageFailed);
+    res.status(persistenceUnavailable ? 503 : 502).json({
       success: false,
       error: paymentLinkPersistenceFailed
         ? PERSISTENCE_MESSAGES.PAYMENT_LINK_TRACKING_FAILED
-        : 'Unable to create a payment link right now. Please try again shortly.',
+        : tokenStorageFailed
+          ? 'Payment service storage is temporarily unavailable. Please try again shortly.'
+          : persistenceUnavailable
+            ? PERSISTENCE_MESSAGES.DATABASE_UNAVAILABLE
+            : 'Unable to create a payment link right now. Please try again shortly.',
     });
   }
 }

@@ -300,7 +300,7 @@ describe('buyerAccountController branches', () => {
       await buyerAccountController.createSubscriptionPaymentLink(paymentRequest({ plan: 'version_1' }), res, jest.fn());
 
       expect(identitySpy).toHaveBeenCalledWith(OWNER_EMAIL);
-      expect(zohoPaymentService.createPaymentLink).toHaveBeenCalledWith(expect.objectContaining({ phone: '9123456789' }));
+      expect(zohoPaymentService.createPaymentLink).toHaveBeenCalledWith(expect.objectContaining({ phone: '+919123456789' }));
     });
 
     test('logs an identity lookup failure and refuses when no phone is available anywhere', async () => {
