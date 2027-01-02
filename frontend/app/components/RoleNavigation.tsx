@@ -6,7 +6,10 @@ import { usePathname } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { ROLE_SIDEBAR_NAV, ROLE_WORKSPACE_META, SIDEBAR_LAYOUT } from '@/lib/constants';
 import { EVALUATION_REVIEW_UPDATED_EVENT } from '@/lib/evaluationRubric';
-import { fetchPendingEvaluationReviewCount } from '@/lib/vendorEvaluation360Client';
+import {
+  fetchPendingEvaluationReviewCount,
+  resetPendingEvaluationReviewCountCache,
+} from '@/lib/vendorEvaluation360Client';
 import { startVisibleInterval } from '@/lib/visibleInterval';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
@@ -79,7 +82,7 @@ interface NavGroup {
  * bottom gutters, and collapses to an off-canvas drawer on small screens.
  */
 export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
-  const { currentRole, isLoggedIn } = useApp();
+  const { currentRole, isLoggedIn, currentUserSession } = useApp();
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
@@ -87,24 +90,37 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
 
   const role: UserRole = currentRole ?? 'buyer';
   const canShowEvalReviewBadge = isLoggedIn && (role === 'admin' || role === 'category_manager');
+  const currentUserKey = String(currentUserSession?.email || currentUserSession?.id || '').trim().toLowerCase();
 
-  const refreshPendingEvalReviewCount = useCallback(async () => {
+  const refreshPendingEvalReviewCount = useCallback(async (force = false) => {
     if (!canShowEvalReviewBadge) return;
-    const count = await fetchPendingEvaluationReviewCount();
+    const count = await fetchPendingEvaluationReviewCount(force ? { force: true } : undefined);
     if (count !== null) {
       setPendingEvalReviewCount(count);
     }
   }, [canShowEvalReviewBadge]);
 
-  // Fetch CM/Admin Evaluations badge count on mount, when opening Evaluations, after any review action, and on visible interval
+  // Reset cached count whenever the signed-in user identity changes so User A's cache never leaks to User B.
+  useEffect(() => {
+    if (typeof resetPendingEvaluationReviewCountCache === 'function') {
+      resetPendingEvaluationReviewCountCache();
+    }
+  }, [currentUserKey]);
+
+  // Fetch CM/Admin Evaluations badge count on mount, when switching users/routes, after review/seen events, and on visible interval
   useEffect(() => {
     if (!canShowEvalReviewBadge) {
       setPendingEvalReviewCount(0);
       return;
     }
     void refreshPendingEvalReviewCount();
-    const handleReviewUpdated = () => {
-      void refreshPendingEvalReviewCount();
+    const handleReviewUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ pendingReviewCount?: number }> | undefined)?.detail;
+      if (typeof detail?.pendingReviewCount === 'number' && Number.isFinite(detail.pendingReviewCount)) {
+        setPendingEvalReviewCount(Math.max(0, Math.floor(detail.pendingReviewCount)));
+        return;
+      }
+      void refreshPendingEvalReviewCount(true);
     };
     window.addEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handleReviewUpdated);
     const stopInterval = startVisibleInterval(() => {
@@ -114,7 +130,7 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
       window.removeEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handleReviewUpdated);
       stopInterval();
     };
-  }, [canShowEvalReviewBadge, pathname, refreshPendingEvalReviewCount]);
+  }, [canShowEvalReviewBadge, currentUserKey, pathname, refreshPendingEvalReviewCount]);
 
   // Close off-canvas drawer after Next.js route completion rather than on <Link> click
   // so Link navigation from qualification-form / item-catalogue is never cancelled.
@@ -200,7 +216,7 @@ export default function RoleNavigation({ onLogout }: RoleNavigationProps) {
           </span>
         )}
 
-        {isActive && (
+        {isActive && !(canShowEvalReviewBadge && item.id === 'vendor_evaluation_summary' && pendingEvalReviewCount === 0) && (
           <span
             aria-hidden="true"
             title={NAV.activeModuleIndicator}

@@ -133,8 +133,13 @@ function isPastDate(dateStr) {
   if (!trimmed) return false;
   const dateOnly = trimmed.slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOnly)) return false;
-  const today = new Date().toISOString().slice(0, 10);
-  return dateOnly < today;
+  const todayIst = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  return dateOnly < todayIst;
 }
 
 /** Buyer-facing reason for each attachment rejection. */
@@ -286,9 +291,15 @@ async function canAccessRfq(req, rfq) {
   if (!scope.restricted) return true;
   if (scope.role === 'vendor') return canVendorViewRfq(scope.vendor, rfq);
   if (scope.role === 'buyer') {
-    if (!scope.buyerAccountId) return false;
-    if (rfq.buyerAccountId === scope.buyerAccountId) return true;
-    if (Array.isArray(rfq.sharedBuyerAccountIds) && rfq.sharedBuyerAccountIds.includes(scope.buyerAccountId)) {
+    const allowedIds = new Set(
+      [scope.buyerAccountId, ...(scope.buyerScope?.rfqBuyerIds || []), ...(scope.buyerScope?.ownerIds || [])]
+        .filter(Boolean)
+        .map((val) => String(val).trim().toLowerCase())
+    );
+    if (allowedIds.size === 0) return false;
+    const rfqBuyerId = String(rfq.buyerAccountId || '').trim().toLowerCase();
+    if (rfqBuyerId && allowedIds.has(rfqBuyerId)) return true;
+    if (Array.isArray(rfq.sharedBuyerAccountIds) && rfq.sharedBuyerAccountIds.some((sid) => allowedIds.has(String(sid || '').trim().toLowerCase()))) {
       return true;
     }
     return false;
@@ -1048,6 +1059,7 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
                 const maskedName = isOwn ? (v.vendorName || v.name || '') : getMaskedLabel(v, idx);
                 const redactedRow = {
                   ...v,
+                  ...(!isOwn ? { vendorId: `masked-v-${idx + 1}` } : {}),
                   vendorName: maskedName,
                   ...(v.name !== undefined ? { name: maskedName } : {}),
                   ...(v.companyName !== undefined || !isOwn ? { companyName: isOwn ? v.companyName : maskedName } : {}),
@@ -1061,6 +1073,26 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
                   mobile: null,
                   mobileNumber: null,
                   contactPerson: null,
+                  ...(!isOwn ? {
+                    gstin: null,
+                    gst: null,
+                    pan: null,
+                    panNumber: null,
+                    taxId: null,
+                    address: null,
+                    factoryAddress: null,
+                    website: null,
+                    brandName: null,
+                    alternateEmail: null,
+                    alternatePhone: null,
+                    whatsappNumber: null,
+                    raw: null,
+                    remarks: null,
+                    pincode: null,
+                    city: null,
+                    state: null,
+                    location: null,
+                  } : {}),
                   ...(v.call && typeof v.call === 'object' ? { call: sanitizeChannelObj(v.call) } : {}),
                   ...(v.whatsapp && typeof v.whatsapp === 'object' ? { whatsapp: sanitizeChannelObj(v.whatsapp) } : {}),
                   ...(v.sms && typeof v.sms === 'object' ? { sms: sanitizeChannelObj(v.sms) } : {}),
@@ -1082,10 +1114,39 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null, buyerA
       }
     : rfq.followUpData;
 
+  // G-11: When caller cannot view unmasked vendor contacts, redact non-buyer-owned entries in rfq.quotes too.
+  const { redactBlindRfqText } = require('../services/blindRedaction');
+  const redactedQuotes = Array.isArray(rfq.quotes)
+    ? rfq.quotes.map((q, qIdx) => {
+        if (!q || typeof q !== 'object') return q;
+        const master = resolveVendorMasterRecord(q, dbVendorMap);
+        const isOwn = isBuyerOwnedVendorEntry(q, rfq, master);
+        if (isOwn) return q;
+        const maskedName = getMaskedLabel(q, qIdx);
+        return {
+          ...q,
+          vendorName: maskedName,
+          vendorEmail: null,
+          vendorPhone: null,
+          submittedByEmail: null,
+          companyName: maskedName,
+          ...(typeof q.remarks === 'string' ? { remarks: redactBlindRfqText(q.remarks, rfq) } : {}),
+          ...(Array.isArray(q.attachments)
+            ? {
+                attachments: q.attachments.map((att, aIdx) =>
+                  att && typeof att === 'object' ? { ...att, fileName: `Bid-Attachment-${aIdx + 1}` } : att
+                ),
+              }
+            : {}),
+        };
+      })
+    : rfq.quotes;
+
   return {
     ...rfq,
     ...(redactedAssigned !== undefined ? { assignedVendors: redactedAssigned } : {}),
     ...(redactedFollowUp !== undefined ? { followUpData: redactedFollowUp } : {}),
+    ...(Array.isArray(redactedQuotes) ? { quotes: redactedQuotes } : {}),
   };
 }
 
@@ -1337,82 +1398,7 @@ function redactPhoneNumbersLinear(input) {
  * Redact buyer contact and company identity tokens from free-form RFQ commercial/remarks text
  * when exposing Mode 3 double-blind RFQs to non-awarded vendors.
  */
-function redactBlindRfqText(text, sourceRfq) {
-  if (typeof text !== 'string' || !text.trim()) return text;
-  let result = text;
-  // Strip email addresses, URLs, Indian GSTINs, and phone numbers (linear-time scanner)
-  result = result.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted]');
-  result = result.replace(/\bhttps?:\/\/\S+|\bwww\.\S+/gi, '[redacted]');
-  result = result.replace(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/gi, '[redacted]');
-  result = redactPhoneNumbersLinear(result);
-  // Strip trailing email sign-off/signature blocks
-  result = result.replace(/\n\s*(?:thanks\s*(?:&|and)\s*regards|warm\s+regards|best\s+regards|regards|sincerely|cheers)\b[\s\S]*$/i, '').trim();
-
-  // Strip known buyer company/name tokens if present on the source RFQ
-  const identityTokens = [
-    sourceRfq?.buyerCompany,
-    sourceRfq?.buyerAccountName,
-    sourceRfq?.buyerName,
-    sourceRfq?.raisedByName,
-    sourceRfq?.buyerEmail,
-    sourceRfq?.raisedByEmail,
-  ]
-    .map((val) => (typeof val === 'string' ? val.trim() : ''))
-    .filter((val) => val.length >= 3)
-    .sort((a, b) => b.length - a.length);
-
-  for (const token of identityTokens) {
-    if (!token) continue;
-    const lowerToken = token.toLowerCase();
-    const lowerResult = result.toLowerCase();
-    let nextResult = '';
-    let searchFrom = 0;
-    let matchIdx = lowerResult.indexOf(lowerToken, searchFrom);
-    while (matchIdx !== -1) {
-      nextResult += result.slice(searchFrom, matchIdx) + '[redacted]';
-      searchFrom = matchIdx + lowerToken.length;
-      matchIdx = lowerResult.indexOf(lowerToken, searchFrom);
-    }
-    if (searchFrom > 0) {
-      result = nextResult + result.slice(searchFrom);
-    }
-  }
-  return result.trim();
-}
-
-function redactBlindRfqCommercialFields(targetRfq, sourceRfq) {
-  if (!targetRfq) return targetRfq;
-  const next = { ...targetRfq };
-  if (typeof next.paymentTerms === 'string') {
-    next.paymentTerms = redactBlindRfqText(next.paymentTerms, sourceRfq);
-  }
-  if (typeof next.termsAndConditions === 'string') {
-    next.termsAndConditions = redactBlindRfqText(next.termsAndConditions, sourceRfq);
-  }
-  if (typeof next.remarks === 'string') {
-    next.remarks = redactBlindRfqText(next.remarks, sourceRfq);
-  }
-  if (Array.isArray(next.otherInformation)) {
-    next.otherInformation = next.otherInformation
-      .map((entry) => (typeof entry === 'string' ? redactBlindRfqText(entry, sourceRfq).trim() : entry))
-      .filter((entry) => typeof entry === 'string' ? entry.length > 0 : Boolean(entry));
-  }
-  if (Array.isArray(next.extractedEntities)) {
-    next.extractedEntities = next.extractedEntities.map((item) =>
-      item && typeof item.remarks === 'string'
-        ? { ...item, remarks: redactBlindRfqText(item.remarks, sourceRfq) }
-        : item
-    );
-  }
-  if (Array.isArray(next.items)) {
-    next.items = next.items.map((item) =>
-      item && typeof item.remarks === 'string'
-        ? { ...item, remarks: redactBlindRfqText(item.remarks, sourceRfq) }
-        : item
-    );
-  }
-  return next;
-}
+const { redactBlindRfqText, redactBlindRfqCommercialFields } = require('../services/blindRedaction');
 
 /**
  * Everything a vendor receives about an RFQ: buyer contact privacy (below), then only the vendor's
@@ -3169,11 +3155,20 @@ async function uploadRFQAttachment(req, res, next) {
       return res.status(400).json({ success: false, error: Object.values(errors)[0], fieldErrors: errors });
     }
 
-    const result = await rfqAttachmentService.saveAttachment({
-      fileName: body.fileName,
-      mimeType: body.mimeType,
-      content: body.content,
-    });
+    const uploadScope = await resolveRfqReadScope(req).catch(() => null);
+    const result = await rfqAttachmentService.saveAttachment(
+      {
+        fileName: body.fileName,
+        mimeType: body.mimeType,
+        content: body.content,
+      },
+      undefined,
+      {
+        ...(body.rfqId ? { rfqId: String(body.rfqId) } : {}),
+        ...(uploadScope?.buyerAccountId ? { buyerAccountId: String(uploadScope.buyerAccountId) } : {}),
+        ...(req.user?.email ? { ownerEmail: String(req.user.email).toLowerCase() } : {}),
+      }
+    );
 
     if (result.status !== rfqAttachmentService.ATTACHMENT_STATUS.SAVED) {
       logger.warn(
@@ -3212,6 +3207,107 @@ async function downloadRFQAttachment(req, res, next) {
     if (!stored) {
       logger.warn('Attachment not found', { attachmentId }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: 'That document is no longer available.' });
+    }
+
+    // Enforce tenant ownership using stored R2/S3 customMetadata (no schema change needed).
+    const role = req.user?.role;
+    if (role !== 'admin' && role !== 'category_manager') {
+      const access = stored.access || null;
+      if (access && access.rfqId) {
+        const linkedRfq = await storeService.getRFQByIdAsync(access.rfqId);
+        if (!linkedRfq || !(await canAccessRfq(req, linkedRfq))) {
+          return res.status(404).json({ success: false, error: 'That document is no longer available.' });
+        }
+      } else if (access && (access.buyerAccountId || access.ownerEmail)) {
+        const scope = await resolveRfqReadScope(req);
+        const userEmail = String(req.user?.email || '').trim().toLowerCase();
+        const ownerEmail = String(access.ownerEmail || '').trim().toLowerCase();
+        const ownerBuyerId = String(access.buyerAccountId || '').trim().toLowerCase();
+        const buyerIds = new Set(
+          [scope?.buyerAccountId, ...(scope?.buyerScope?.ownerIds || [])]
+            .filter(Boolean)
+            .map((v) => String(v).trim().toLowerCase())
+        );
+        const matchesOwner =
+          Boolean(ownerEmail && userEmail && ownerEmail === userEmail) ||
+          Boolean(ownerBuyerId && buyerIds.has(ownerBuyerId));
+        if (!matchesOwner) {
+          return res.status(404).json({ success: false, error: 'That document is no longer available.' });
+        }
+      } else {
+        // Legacy attachment without ownership metadata (G-23): resolve owning RFQ from
+        // rfqs.attachments, quotes[].attachments, or broadcasts[].attachments in memory first,
+        // then fall back to a validated-UUID DB lookup on cold isolates. Still fail closed (404).
+        const rfqHasAttachment = (r) => {
+          if (!r || typeof r !== 'object') return { found: false, isQuoteAtt: false, quote: null };
+          const target = String(attachmentId);
+          if (Array.isArray(r.attachments) && r.attachments.some((a) => String(a?.id || '') === target)) {
+            return { found: true, isQuoteAtt: false, quote: null };
+          }
+          if (Array.isArray(r.broadcasts) && r.broadcasts.some((b) => Array.isArray(b?.attachments) && b.attachments.some((a) => String(a?.id || '') === target))) {
+            return { found: true, isQuoteAtt: false, quote: null };
+          }
+          if (Array.isArray(r.quotes)) {
+            const matchedQuote = r.quotes.find((q) => Array.isArray(q?.attachments) && q.attachments.some((a) => String(a?.id || '') === target));
+            if (matchedQuote) {
+              return { found: true, isQuoteAtt: true, quote: matchedQuote };
+            }
+          }
+          return { found: false, isQuoteAtt: false, quote: null };
+        };
+
+        let candidateRfq = null;
+        let matchInfo = { found: false, isQuoteAtt: false, quote: null };
+        const memRfqs = typeof storeService.getRFQs === 'function' ? storeService.getRFQs() : [];
+        for (const r of memRfqs) {
+          const info = rfqHasAttachment(r);
+          if (info.found) {
+            candidateRfq = r;
+            matchInfo = info;
+            break;
+          }
+        }
+
+        if (!candidateRfq && pool.hasStorage() && RFQ_ATTACHMENT_CONFIG.ID_PATTERN.test(String(attachmentId || ''))) {
+          try {
+            const pattern = `%${String(attachmentId)}%`;
+            const dbRes = await pool.query(
+              'SELECT id, rfq_number, raw FROM rfqs WHERE raw LIKE $1 LIMIT 5',
+              [pattern],
+              { d1: true, d1Text: 'SELECT id, rfq_number, raw FROM rfqs WHERE raw LIKE ? LIMIT 5', d1Params: [pattern] }
+            );
+            for (const row of dbRes?.rows || []) {
+              const parsed = typeof row?.raw === 'string' ? JSON.parse(row.raw || '{}') : (row?.raw || {});
+              const hydrated = { ...parsed, id: row?.id || parsed.id, rfqNumber: row?.rfq_number || parsed.rfqNumber };
+              const info = rfqHasAttachment(hydrated);
+              if (info.found) {
+                candidateRfq = hydrated;
+                matchInfo = info;
+                break;
+              }
+            }
+          } catch (lookupErr) {
+            logger.warn('Legacy attachment RFQ lookup failed', { attachmentId, error: lookupErr?.message }, 'RFQ_CONTROLLER');
+          }
+        }
+
+        if (!candidateRfq || !(await canAccessRfq(req, candidateRfq))) {
+          return res.status(404).json({ success: false, error: 'That document is no longer available.' });
+        }
+        if (matchInfo.isQuoteAtt) {
+          if (role === 'vendor') {
+            const callerVendor = await resolveVendorForUser(req.user);
+            if (!callerVendor || String(matchInfo.quote?.vendorId || '') !== String(callerVendor.id)) {
+              return res.status(404).json({ success: false, error: 'That document is no longer available.' });
+            }
+          } else if (role === 'buyer') {
+            const visible = applyQuotesVisibility(candidateRfq, role, req.user || null);
+            if (visible?.quotesHidden) {
+              return res.status(404).json({ success: false, error: 'That document is no longer available.' });
+            }
+          }
+        }
+      }
     }
 
     const fileName = stored.meta && stored.meta.fileName ? stored.meta.fileName : 'attachment';
@@ -3552,7 +3648,7 @@ async function extendRFQ(req, res, next) {
 async function deleteRFQ(req, res, next) {
   const { id } = req.params;
   try {
-    const existing = storeService.getRFQById(id);
+    const existing = await storeService.getRFQByIdAsync(id);
     if (!existing || !(await canAccessRfq(req, existing))) {
       logger.warn(`RFQ not found for deletion: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
@@ -3856,6 +3952,14 @@ async function addQuote(req, res, next) {
     const resolvedQuoteWarranty =
       optionalQuoteNumber(warrantyYears) ?? (itemWarranties.length > 0 ? Math.max(...itemWarranties) : null);
 
+    const validatedDiscountPct = parseOptionalPercentToken(discountPercent);
+    if (validatedDiscountPct.status === 'invalid') {
+      return res.status(400).json({ success: false, error: 'discountPercent must be between 0 and 99.99.' });
+    }
+    const validatedTaxPct = parseOptionalPercentToken(gstPercent ?? taxRate);
+    if (validatedTaxPct.status === 'invalid') {
+      return res.status(400).json({ success: false, error: 'taxRate/gstPercent must be between 0 and 99.99.' });
+    }
     const resolvedQuoteCurrency = normalizeCurrencyCode(req.body?.currency || targetRfq.currency);
     const resolvedQuoteCurrencyName = resolveCurrencyNameForCode(
       resolvedQuoteCurrency,
@@ -3876,11 +3980,11 @@ async function addQuote(req, res, next) {
       totalPrice: resolvedQuoteTotalPrice,
       totalAmount: resolvedQuoteTotalPrice,
       subtotal: resolvedQuoteSubtotal,
-      discountPercent: optionalQuoteNumber(discountPercent),
+      discountPercent: validatedDiscountPct.status === 'value' ? validatedDiscountPct.value : null,
       discountAmount: resolvedQuoteDiscountAmount,
       taxableAmount: resolvedQuoteTaxableAmount,
-      taxRate: optionalQuoteNumber(taxRate ?? gstPercent),
-      gstPercent: optionalQuoteNumber(gstPercent ?? taxRate),
+      taxRate: validatedTaxPct.status === 'value' ? validatedTaxPct.value : null,
+      gstPercent: validatedTaxPct.status === 'value' ? validatedTaxPct.value : null,
       taxAmount: resolvedQuoteTaxAmount,
       gstAmount: resolvedQuoteTaxAmount,
       taxes: resolvedQuoteTaxAmount,
@@ -4095,18 +4199,15 @@ async function generateEmailPreview(req, res, next) {
 
     if (req.user && req.user.role === 'vendor') {
       const requestingVendor = await resolveVendorForUser(req.user);
-      if (requestingVendor) {
-        if (isRfqClosedOrExpired(rfq)) {
-          return res.status(400).json({
-            success: false,
-            closed: true,
-            error: 'This RFQ is closed and can no longer be downloaded.',
-          });
-        }
-        // Counted inside unlockRFQForVendor, and only when the download is new.
-        const unlockResult = await storeService.unlockRFQForVendor(requestingVendor.id, rfq.id);
-        if (respondToVendorUnlockFailure(res, unlockResult)) return;
+      if (requestingVendor && isRfqClosedOrExpired(rfq)) {
+        return res.status(400).json({
+          success: false,
+          closed: true,
+          error: 'This RFQ is closed and can no longer be downloaded.',
+        });
       }
+      // G-86: GET /email-preview is strictly read-only — zero credit deduction on GET.
+      // Credit unlock happens exclusively on POST /api/rfqs/:id/download.
     }
 
     // The preview is addressed to the vendor named in ?vendorId=, with its name, contact person and
@@ -4341,17 +4442,61 @@ async function approvePO(req, res, next) {
     if (!['buyer', 'category_manager', 'admin'].includes(req.user.role)) {
       return res.status(403).json({ success: false, error: 'You do not have permission to approve a pre-purchase order.' });
     }
-    const { vendorId, vendorName, totalAmount, approverNotes } = req.body;
-    if (!vendorName || !totalAmount) {
-      logger.warn(`Failed to approve PO for RFQ ${id}: Missing vendorName or totalAmount`, { id, body: req.body }, 'RFQ_CONTROLLER');
-      return res.status(400).json({ success: false, error: 'vendorName and totalAmount are required.' });
+    const existing = await storeService.getRFQByIdAsync(id);
+    if (!existing || !(await canAccessRfq(req, existing))) {
+      return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
-    logger.info(`Approving Pre-Purchase Order for RFQ ${id}`, { id, vendorId, vendorName, totalAmount, approverNotes }, 'RFQ_CONTROLLER');
+    const { vendorId, quoteId, vendorName, totalAmount, approverNotes } = req.body || {};
+    const parsedAmount = Number(totalAmount);
+    const awardLookupId = quoteId || vendorId || '';
+    if ((!vendorName && !awardLookupId) || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      logger.warn(`Failed to approve PO for RFQ ${id}: Missing or invalid vendorName/totalAmount`, { id, body: req.body }, 'RFQ_CONTROLLER');
+      return res.status(400).json({ success: false, error: 'vendorName and a positive finite totalAmount are required.' });
+    }
+
+    let matchingQuote = null;
+    if (Array.isArray(existing.quotes) && existing.quotes.length > 0 && awardLookupId) {
+      matchingQuote = existing.quotes.find(
+        (q) =>
+          (quoteId && q?.id && String(q.id) === String(quoteId)) ||
+          (vendorId && q?.vendorId && String(q.vendorId) === String(vendorId)) ||
+          (vendorId && q?.id && String(q.id) === String(vendorId))
+      ) || null;
+      if (!matchingQuote) {
+        return res.status(400).json({
+          success: false,
+          error: 'Selected vendor does not have a submitted quote on this RFQ.',
+        });
+      }
+    }
+
+    // Resolve canonical vendor identity server-side so masked Mode 0 / Mode 3 labels
+    // (e.g. "Procucev Verified Vendor #1") are never sealed onto an official PO.
+    const canonicalVendorId = matchingQuote ? (matchingQuote.vendorId || matchingQuote.id || vendorId) : vendorId;
+    const canonicalVendorName = matchingQuote ? (matchingQuote.vendorName || vendorName) : vendorName;
+    if (!canonicalVendorName || (!matchingQuote && isMaskedConfidentialVendorName(canonicalVendorName))) {
+      return res.status(400).json({ success: false, error: 'vendorName and a positive finite totalAmount are required.' });
+    }
+
+    if (existing.poFinalised) {
+      const existingVendorId = String(existing.awardedVendorId || '').trim().toLowerCase();
+      const incomingVendorId = String(canonicalVendorId || '').trim().toLowerCase();
+      const existingTotal = Number(existing.awardedAmount ?? existing.poTotalAmount ?? 0);
+      const vendorMismatch = existingVendorId && incomingVendorId && existingVendorId !== incomingVendorId;
+      const amountMismatch = Number.isFinite(existingTotal) && existingTotal > 0 && Math.abs(existingTotal - parsedAmount) > 0.01;
+      if (vendorMismatch || amountMismatch) {
+        return res.status(409).json({
+          success: false,
+          error: 'A Purchase Order has already been finalized for this RFQ with different award terms.',
+        });
+      }
+    }
+    logger.info(`Approving Pre-Purchase Order for RFQ ${id}`, { id, vendorId: canonicalVendorId, totalAmount: parsedAmount, approverNotes }, 'RFQ_CONTROLLER');
     const result = await storeService.approvePurchaseOrderDurably(
       id,
-      vendorId,
-      vendorName,
-      totalAmount,
+      canonicalVendorId,
+      canonicalVendorName,
+      parsedAmount,
       approverNotes,
       req.user.email
     );
@@ -4555,7 +4700,7 @@ async function addBroadcast(req, res, next) {
     return res.status(201).json({
       success: true,
       data: result.broadcast,
-      rfq: result.updatedRfq,
+      rfq: await visibleRfqForCaller(req, result.updatedRfq),
     });
   } catch (err) {
     logger.error(`Error publishing broadcast for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
@@ -5002,6 +5147,7 @@ module.exports = {
   applyBuyerVendorContactVisibility,
   hydrateVendorMasterMapForRfqs,
   applyRfqVisibilityWithMasterContacts,
+  pickUpdatableRfqFields,
   handleCallWebhook,
   verifyCallWebhookAuthenticity,
   verifyCallWebhookSignature,

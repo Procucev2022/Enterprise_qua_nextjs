@@ -71,6 +71,11 @@ function parsePositiveFiniteNumber(value: unknown): number | null {
   return parsed !== null && parsed > 0 ? parsed : null;
 }
 
+function parseNonNegativeFiniteNumber(value: unknown): number | null {
+  const parsed = parseOptionalFiniteNumber(value);
+  return parsed !== null && parsed >= 0 ? parsed : null;
+}
+
 function roundToTwoDecimals(value: number): number {
   return Number(value.toFixed(2));
 }
@@ -121,7 +126,7 @@ export function downloadMultiSheetWorkbook(
   const sheetNames: string[] = [];
 
   sheets.forEach(({ name, rows, header, worksheet }) => {
-    const safeName = name.slice(0, 31);
+    const safeName = name.replace(/[:\\/?*[\]]/g, '_').slice(0, 31);
     const ws = worksheet || (rows ? (header ? XLSX.utils.json_to_sheet(rows, { header }) : XLSX.utils.json_to_sheet(rows)) : XLSX.utils.aoa_to_sheet([]));
     sheetsObj[safeName] = ws;
     sheetNames.push(safeName);
@@ -177,9 +182,10 @@ function hasPositiveLinePricing(pricing: BidComparisonLineItemPricing): boolean 
 export function resolveLineItemPricing(
   quote: QuoteComparison,
   item: ExtractedEntity,
-  lineItemsCount: number
+  lineItemsCount: number,
+  rfqItems?: ExtractedEntity[]
 ): BidComparisonLineItemPricing {
-  const matched = findVendorLineItemPrice(quote, item);
+  const matched = findVendorLineItemPrice(quote, item, rfqItems);
   const rawQty = parseOptionalFiniteNumber(item.quantity);
   const qty = rawQty !== null && rawQty > 0 ? rawQty : 0;
 
@@ -312,7 +318,7 @@ export function resolveLineItemGstPercent(
 
   const matched = pricing.matched as LineItemWithTaxFields | undefined;
   if (matched) {
-    const explicitLineRate = parsePositiveFiniteNumber(
+    const explicitLineRate = parseNonNegativeFiniteNumber(
       matched.taxRate ?? matched.gstPercent ?? matched.gstRate ?? matched.taxPercent
     );
     if (explicitLineRate !== null) {
@@ -329,7 +335,7 @@ export function resolveLineItemGstPercent(
   }
 
   const extQuote = quote as QuoteWithTaxFields & { gstRate?: number; taxPercent?: number };
-  const explicitQuoteRate = parsePositiveFiniteNumber(
+  const explicitQuoteRate = parseNonNegativeFiniteNumber(
     extQuote.taxRate ?? extQuote.gstPercent ?? extQuote.gstRate ?? extQuote.taxPercent
   );
   if (explicitQuoteRate !== null) {
@@ -340,7 +346,7 @@ export function resolveLineItemGstPercent(
   const hasAnyPerLineGst = lineItems.some((li) => {
     const extLi = li as LineItemWithTaxFields;
     return (
-      parsePositiveFiniteNumber(extLi.taxRate ?? extLi.gstPercent ?? extLi.gstRate ?? extLi.taxPercent) !== null ||
+      parseNonNegativeFiniteNumber(extLi.taxRate ?? extLi.gstPercent ?? extLi.gstRate ?? extLi.taxPercent) !== null ||
       parsePositiveFiniteNumber(extLi.taxAmount ?? extLi.gstAmount ?? extLi.tax) !== null
     );
   });
@@ -367,7 +373,7 @@ export function formatGstPercentLabel(
   gstPercent: number | null | undefined,
   emptyFallback: string = EMPTY_CELL
 ): string {
-  if (typeof gstPercent !== 'number' || !Number.isFinite(gstPercent) || gstPercent <= 0) {
+  if (typeof gstPercent !== 'number' || !Number.isFinite(gstPercent) || gstPercent < 0) {
     return emptyFallback;
   }
   return `${roundToTwoDecimals(gstPercent)}%`;
@@ -713,7 +719,7 @@ export function computeQuoteSummary(
   if (explicitTax !== null && explicitTax > 0) {
     gstAmount = explicitTax;
   } else if (taxRate !== null && taxRate > 0 && netTaxableBase !== null && netTaxableBase > 0) {
-    gstAmount = Math.round((netTaxableBase * taxRate) / 100);
+    gstAmount = roundToTwoDecimals((netTaxableBase * taxRate) / 100);
   } else if (lineItemTaxSum > 0) {
     gstAmount = lineItemTaxSum;
   }
@@ -1065,7 +1071,7 @@ export function buildBidComparisonWorksheet(
   safeQuotes.forEach((quote, qIdx) => {
     const startCol = 4 + qIdx * perVendorCols;
     const rankInfo = rankMap.get(quote.vendorId || `idx-${qIdx}`);
-    const rank = rankInfo?.rank ?? qIdx + 1;
+    const rank = rankInfo?.rank ?? 0;
     const fillRgb = RANK_HEADER_FILL_RGB[rank] || RANK_DEFAULT_FILL_RGB;
 
     for (let offset = 0; offset < perVendorCols; offset++) {

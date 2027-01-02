@@ -54,7 +54,7 @@ function notifyCommittedAward(store, rfq, values) {
     store.notifyBuyer(rfq.buyerAccountId || values.approverEmail, {
       kind: 'po_approved',
       title: `Pre-PO Approved — ${rfq.rfqNumber}`,
-      message: `Pre-Purchase order ${values.poNumber} awarded to ${values.vendorName} (₹${Number(values.totalAmount).toLocaleString()}).`,
+      message: `Pre-Purchase order ${values.poNumber} awarded to ${values.vendorName} (${require('../config/constants').formatCurrencyValue(values.totalAmount, rfq.currency)}).`,
       meta: {
         poNumber: values.poNumber,
         rfqNumber: rfq.rfqNumber,
@@ -72,6 +72,11 @@ function notifyCommittedAward(store, rfq, values) {
   }
 
   if (!values.vendorId) return;
+  const matchedQuote = Array.isArray(rfq.quotes)
+    ? rfq.quotes.find((q) => q && (q.vendorId === values.vendorId || q.id === values.vendorId))
+    : null;
+  // Unregistered email quotes fall back to quote.id as awardedVendorId; do not notify a quote ID.
+  if (matchedQuote && !matchedQuote.vendorId && matchedQuote.id === values.vendorId) return;
   try {
     const vendorNotification = store._buildNotification({
       recipientType: 'vendor',
@@ -110,12 +115,14 @@ async function approvePurchaseOrderDurably(store, rfqNumber, vendorId, vendorNam
     return store.approvePurchaseOrder(rfqNumber, vendorId, vendorName, totalAmount, approverNotes, approverEmail);
   }
 
-  const poNumber = rfq.poNumber || (`PO-2026-` + (rfqNumber || '').replace('RFQ-2026-', ''));
-  const issueDate = rfq.poIssueDate || new Date().toISOString().substring(0, 10);
+  const poYear = new Date().getUTCFullYear();
+  const poNumber = rfq.poNumber || (`PO-${poYear}-` + String(rfqNumber || '').replace(/^RFQ-\d{4}-/i, ''));
+  const issueDate = rfq.poIssueDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const actorEmail = approverEmail || (store.activeBuyerAccount
     ? store.activeBuyerAccount.corporateEmail
     : SYSTEM_ACTOR_EMAIL);
-  const auditAction = `Formally approved & sealed Pre-Purchase Order ${poNumber} awarded to ${vendorName} (₹${Number(totalAmount).toLocaleString()}). Notes: ${approverNotes}`;
+  const formattedPoAmount = require('../config/constants').formatCurrencyValue(totalAmount, rfq.currency);
+  const auditAction = `Formally approved & sealed Pre-Purchase Order ${poNumber} awarded to ${vendorName} (${formattedPoAmount}). Notes: ${approverNotes}`;
   const auditEntry = createAuditEntry({
     userEmail: actorEmail,
     action: auditAction,
@@ -125,8 +132,9 @@ async function approvePurchaseOrderDurably(store, rfqNumber, vendorId, vendorNam
 
   const quotes = Array.isArray(rfq.quotes)
     ? rfq.quotes.map((quote) => {
-      const isAwarded = (vendorId && quote.vendorId === vendorId) ||
-        (vendorName && quote.vendorName && quote.vendorName.toLowerCase().trim() === vendorName.toLowerCase().trim());
+      const isAwarded =
+        (vendorId && (quote.vendorId === vendorId || quote.id === vendorId)) ||
+        (!vendorId && vendorName && quote.vendorName && quote.vendorName.toLowerCase().trim() === vendorName.toLowerCase().trim());
       return {
         ...quote,
         status: isAwarded ? 'Awarded' : (quote.status || 'Submitted'),

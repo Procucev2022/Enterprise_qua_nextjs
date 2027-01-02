@@ -8,13 +8,294 @@
 // loan figure is assumed.
 // ==============================================================================
 
+const crypto = require('crypto');
+const pool = require('./pool');
 const internalTaskQueries = require('./internalTaskQueries');
 const ticketQueries = require('./ticketQueries');
+const userPreferencesQueries = require('./userPreferencesQueries');
 const d1Bridge = require('./d1Bridge');
+const {
+  SCORECARD_DEFAULT_ROSTER_NAMES,
+  SCORECARD_ROSTER_USER_KEY,
+  SCORECARD_ROSTER_PREF_KEY,
+} = require('../config/constants');
 
 const SCORECARD_ERRORS = Object.freeze({
   INVALID_CUSTOM_DATE: 'The custom date range needs valid startDate and endDate values.',
+  NAME_REQUIRED: 'Person name is required.',
+  NAME_TOO_LONG: 'Person name must be 100 characters or fewer.',
+  ROLE_TOO_LONG: 'Role must be 80 characters or fewer.',
+  EMAIL_INVALID: 'Please provide a valid email address.',
+  DUPLICATE_MEMBER: 'This person is already on the Scorecard roster.',
+  MEMBER_NOT_FOUND: 'This person was not found on the Scorecard roster.',
+  STORAGE_UNAVAILABLE: 'Scorecard roster storage is temporarily unavailable. Please retry shortly.',
 });
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeRosterKey(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function makeRosterSlug(name) {
+  const clean = normalizeRosterKey(name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return `roster-${clean || 'member'}`;
+}
+
+function createScorecardError(message, code, statusCode) {
+  const error = new Error(message);
+  error.code = code;
+  error.statusCode = statusCode;
+  return error;
+}
+
+function sanitizeRosterConfig(raw) {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const hiddenSet = new Set();
+  if (Array.isArray(obj.hiddenKeys)) {
+    for (const item of obj.hiddenKeys) {
+      const k = normalizeRosterKey(item);
+      if (k) hiddenSet.add(k);
+    }
+  }
+  const addedPeople = [];
+  const addedSeen = new Set();
+  if (Array.isArray(obj.addedPeople)) {
+    for (const p of obj.addedPeople) {
+      if (!p || typeof p !== 'object') continue;
+      const name = String(p.name || '').trim().replace(/\s+/g, ' ');
+      const key = normalizeRosterKey(name);
+      if (!name || !key || addedSeen.has(key)) continue;
+      addedSeen.add(key);
+      const id = String(p.id || '').trim() || makeRosterSlug(name);
+      const role = p.role ? String(p.role).trim() : null;
+      const email = p.email ? String(p.email).trim() : null;
+      addedPeople.push({ id, name, role, email });
+    }
+  }
+  return { hiddenKeys: Array.from(hiddenSet), addedPeople };
+}
+
+async function getScorecardRosterConfig() {
+  if (!pool.hasStorage()) return { hiddenKeys: [], addedPeople: [] };
+  const prefs = await userPreferencesQueries.getPreferencesForUser(SCORECARD_ROSTER_USER_KEY);
+  return sanitizeRosterConfig(prefs?.[SCORECARD_ROSTER_PREF_KEY]);
+}
+
+async function saveScorecardRosterConfig(config) {
+  if (!pool.hasStorage()) {
+    throw createScorecardError(SCORECARD_ERRORS.STORAGE_UNAVAILABLE, 'PERSISTENCE_UNAVAILABLE', 503);
+  }
+  const normalized = sanitizeRosterConfig(config);
+  await userPreferencesQueries.upsertPreferenceForUser(
+    SCORECARD_ROSTER_USER_KEY,
+    SCORECARD_ROSTER_PREF_KEY,
+    normalized
+  );
+  return normalized;
+}
+
+/**
+ * Restrict the Scorecard roster strictly to the Action Center "All Users" default list
+ * plus manually added people, minus hidden/removed entries. Keeps distinct entries
+ * (such as 'Sudheer', 'Sudheer Kangala', and 'Sudheer Sir') separate without merging.
+ */
+function resolveScorecardRoster(allAssignees = [], rosterConfig = { hiddenKeys: [], addedPeople: [] }) {
+  const config = sanitizeRosterConfig(rosterConfig);
+  const hiddenSet = new Set(config.hiddenKeys);
+  const assigneeByKey = new Map();
+  for (const a of Array.isArray(allAssignees) ? allAssignees : []) {
+    if (!a || !a.name) continue;
+    const k = normalizeRosterKey(a.name);
+    if (k && !assigneeByKey.has(k)) assigneeByKey.set(k, a);
+  }
+
+  const members = [];
+  const visibleKeys = new Set();
+  const defaultKeys = new Set();
+
+  for (const displayName of SCORECARD_DEFAULT_ROSTER_NAMES) {
+    const key = normalizeRosterKey(displayName);
+    defaultKeys.add(key);
+    const matched = assigneeByKey.get(key) || null;
+    const matchIdKey = matched?.id ? normalizeRosterKey(matched.id) : null;
+    if (hiddenSet.has(key) || (matchIdKey && hiddenSet.has(matchIdKey))) continue;
+    visibleKeys.add(key);
+    members.push({
+      id: matched?.id || makeRosterSlug(displayName),
+      matchId: matched?.id || null,
+      name: displayName,
+      role: matched?.role || null,
+      email: matched?.email || null,
+      project: matched?.project || null,
+      source: 'default',
+    });
+  }
+
+  for (const person of config.addedPeople) {
+    const key = normalizeRosterKey(person.name);
+    if (visibleKeys.has(key)) continue;
+    const matched = assigneeByKey.get(key) || null;
+    visibleKeys.add(key);
+    members.push({
+      id: person.id,
+      matchId: matched?.id || (person.id && !person.id.startsWith('sc-') && !person.id.startsWith('roster-') ? person.id : null),
+      name: person.name,
+      role: person.role || matched?.role || null,
+      email: person.email || matched?.email || null,
+      project: matched?.project || null,
+      source: 'added',
+    });
+  }
+
+  const availableCandidates = [];
+  const candidateKeys = new Set();
+  for (const displayName of SCORECARD_DEFAULT_ROSTER_NAMES) {
+    const key = normalizeRosterKey(displayName);
+    if (visibleKeys.has(key) || candidateKeys.has(key)) continue;
+    const matched = assigneeByKey.get(key) || null;
+    candidateKeys.add(key);
+    availableCandidates.push({
+      id: matched?.id || makeRosterSlug(displayName),
+      name: displayName,
+      role: matched?.role || null,
+      email: matched?.email || null,
+      removedDefault: true,
+    });
+  }
+  for (const a of Array.isArray(allAssignees) ? allAssignees : []) {
+    if (!a || !a.name) continue;
+    const key = normalizeRosterKey(a.name);
+    if (!key || visibleKeys.has(key) || candidateKeys.has(key)) continue;
+    candidateKeys.add(key);
+    availableCandidates.push({
+      id: a.id || makeRosterSlug(a.name),
+      name: String(a.name).trim(),
+      role: a.role || null,
+      email: a.email || null,
+      removedDefault: defaultKeys.has(key),
+    });
+  }
+
+  return {
+    members,
+    availableCandidates,
+    rosterMeta: {
+      defaultCount: SCORECARD_DEFAULT_ROSTER_NAMES.length,
+      hiddenCount: config.hiddenKeys.length,
+      addedCount: config.addedPeople.length,
+    },
+  };
+}
+
+async function addScorecardRosterMember({ name, role = null, email = null, existingId = null } = {}) {
+  const cleanName = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!cleanName) {
+    throw createScorecardError(SCORECARD_ERRORS.NAME_REQUIRED, 'VALIDATION_FAILED', 400);
+  }
+  if (cleanName.length > 100) {
+    throw createScorecardError(SCORECARD_ERRORS.NAME_TOO_LONG, 'VALIDATION_FAILED', 400);
+  }
+  const cleanRole = role ? String(role).trim() : null;
+  if (cleanRole && cleanRole.length > 80) {
+    throw createScorecardError(SCORECARD_ERRORS.ROLE_TOO_LONG, 'VALIDATION_FAILED', 400);
+  }
+  const cleanEmail = email ? String(email).trim() : null;
+  if (cleanEmail && (cleanEmail.length > 200 || !EMAIL_PATTERN.test(cleanEmail))) {
+    throw createScorecardError(SCORECARD_ERRORS.EMAIL_INVALID, 'VALIDATION_FAILED', 400);
+  }
+  if (!pool.hasStorage()) {
+    throw createScorecardError(SCORECARD_ERRORS.STORAGE_UNAVAILABLE, 'PERSISTENCE_UNAVAILABLE', 503);
+  }
+
+  const key = normalizeRosterKey(cleanName);
+  const currentConfig = await getScorecardRosterConfig();
+  const allAssignees = await internalTaskQueries.getInternalAssignees();
+  const { members } = resolveScorecardRoster(allAssignees, currentConfig);
+
+  if (members.some((m) => normalizeRosterKey(m.name) === key)) {
+    throw createScorecardError(SCORECARD_ERRORS.DUPLICATE_MEMBER, 'CONFLICT', 409);
+  }
+
+  const defaultDisplayName = SCORECARD_DEFAULT_ROSTER_NAMES.find((n) => normalizeRosterKey(n) === key) || null;
+  const matched = (Array.isArray(allAssignees) ? allAssignees : []).find((a) => normalizeRosterKey(a?.name) === key) || null;
+  const matchedIdKey = matched?.id ? normalizeRosterKey(matched.id) : null;
+
+  let nextConfig;
+  let member;
+  let restored = false;
+
+  if (defaultDisplayName) {
+    restored = true;
+    nextConfig = {
+      hiddenKeys: currentConfig.hiddenKeys.filter((h) => h !== key && (!matchedIdKey || h !== matchedIdKey)),
+      addedPeople: currentConfig.addedPeople,
+    };
+    member = {
+      id: matched?.id || makeRosterSlug(defaultDisplayName),
+      name: defaultDisplayName,
+      role: matched?.role || cleanRole || null,
+      email: matched?.email || cleanEmail || null,
+      source: 'default',
+    };
+  } else {
+    const cleanExistingId = existingId ? String(existingId).trim() : null;
+    member = {
+      id: cleanExistingId || matched?.id || `sc-${crypto.randomBytes(6).toString('hex')}`,
+      name: cleanName,
+      role: cleanRole || matched?.role || null,
+      email: cleanEmail || matched?.email || null,
+      source: 'added',
+    };
+    nextConfig = {
+      hiddenKeys: currentConfig.hiddenKeys.filter((h) => h !== key),
+      addedPeople: [...currentConfig.addedPeople, { id: member.id, name: member.name, role: member.role, email: member.email }],
+    };
+  }
+
+  const savedConfig = await saveScorecardRosterConfig(nextConfig);
+  return { member, restored, rosterConfig: savedConfig };
+}
+
+async function removeScorecardRosterMember(memberIdOrName) {
+  const target = String(memberIdOrName || '').trim();
+  if (!target) {
+    throw createScorecardError(SCORECARD_ERRORS.MEMBER_NOT_FOUND, 'NOT_FOUND', 404);
+  }
+  if (!pool.hasStorage()) {
+    throw createScorecardError(SCORECARD_ERRORS.STORAGE_UNAVAILABLE, 'PERSISTENCE_UNAVAILABLE', 503);
+  }
+
+  const targetKey = normalizeRosterKey(target);
+  const currentConfig = await getScorecardRosterConfig();
+  const allAssignees = await internalTaskQueries.getInternalAssignees();
+  const { members } = resolveScorecardRoster(allAssignees, currentConfig);
+  const found = members.find((m) => m.id === target || normalizeRosterKey(m.name) === targetKey);
+  if (!found) {
+    throw createScorecardError(SCORECARD_ERRORS.MEMBER_NOT_FOUND, 'NOT_FOUND', 404);
+  }
+
+  const foundKey = normalizeRosterKey(found.name);
+  let nextConfig;
+  if (found.source === 'added') {
+    nextConfig = {
+      hiddenKeys: currentConfig.hiddenKeys,
+      addedPeople: currentConfig.addedPeople.filter(
+        (p) => p.id !== found.id && normalizeRosterKey(p.name) !== foundKey
+      ),
+    };
+  } else {
+    const hiddenSet = new Set(currentConfig.hiddenKeys);
+    hiddenSet.add(foundKey);
+    nextConfig = {
+      hiddenKeys: Array.from(hiddenSet),
+      addedPeople: currentConfig.addedPeople,
+    };
+  }
+
+  const savedConfig = await saveScorecardRosterConfig(nextConfig);
+  return { removed: { id: found.id, name: found.name, source: found.source }, rosterConfig: savedConfig };
+}
 
 function safePercentage(numerator, denominator) {
   const num = Number(numerator) || 0;
@@ -94,11 +375,12 @@ function isInDateRange(createdAt, range) {
   return time >= new Date(range.startDate).getTime() && time <= new Date(range.endDate).getTime();
 }
 
-/** True when a task or ticket is assigned to the staff member, by name or by user id. */
+/** True when a task or ticket is assigned to the staff member, by name or by real user id. */
 function isAssignedTo(record, member) {
-  const recordName = String(record.assigned_to_name || '').toLowerCase();
-  const byName = Boolean(member.name) && recordName === String(member.name).toLowerCase();
-  const byId = Boolean(member.id) && record.assigned_to_user_id === member.id;
+  const recordName = normalizeRosterKey(record.assigned_to_name);
+  const byName = Boolean(member.name) && recordName === normalizeRosterKey(member.name);
+  const realId = member.matchId !== undefined ? member.matchId : member.id;
+  const byId = Boolean(realId) && record.assigned_to_user_id === realId;
   return byName || byId;
 }
 
@@ -159,6 +441,7 @@ function buildMemberScore(member, tasks, tickets) {
     role: member.role || null,
     email: member.email || null,
     project: member.project || null,
+    source: member.source || 'default',
     operations: {
       tasksCompleted,
       tasksAssigned,
@@ -270,21 +553,25 @@ async function getScorecardData({
   };
   const isD1 = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
   let allTasks;
-  let staff;
+  let allAssignees;
   let ticketsRes;
+  let rosterConfig;
   if (isD1) {
     // Run sequentially on D1 so multiple multi-statement queries do not burst into one overload window.
     allTasks = await internalTaskQueries.listAllInternalTasks();
-    staff = await internalTaskQueries.getInternalAssignees();
+    allAssignees = await internalTaskQueries.getInternalAssignees();
     ticketsRes = await ticketQueries.getTickets(ticketParams);
+    rosterConfig = await getScorecardRosterConfig();
   } else {
-    [allTasks, staff, ticketsRes] = await Promise.all([
+    [allTasks, allAssignees, ticketsRes, rosterConfig] = await Promise.all([
       internalTaskQueries.listAllInternalTasks(),
       internalTaskQueries.getInternalAssignees(),
       ticketQueries.getTickets(ticketParams),
+      getScorecardRosterConfig(),
     ]);
   }
 
+  const { members: staff, availableCandidates, rosterMeta } = resolveScorecardRoster(allAssignees, rosterConfig);
   const tasks = allTasks.filter((t) => isInDateRange(t.created_at, dateRange));
   const tickets = (ticketsRes?.rows || []).filter((t) => isInDateRange(t.created_at, dateRange));
 
@@ -316,6 +603,8 @@ async function getScorecardData({
     executiveId,
     pillarSummary: buildPillarSummary(primarySource),
     teamScores,
+    availableCandidates,
+    rosterMeta,
   };
 }
 
@@ -323,4 +612,9 @@ module.exports = {
   getScorecardData,
   resolveDateRange,
   safePercentage,
+  normalizeRosterKey,
+  getScorecardRosterConfig,
+  resolveScorecardRoster,
+  addScorecardRosterMember,
+  removeScorecardRosterMember,
 };

@@ -538,9 +538,13 @@ async function exportCsv(req, res) {
       'Acknowledgement Status',
     ];
 
-    const escapeCsv = (str) => `"${String(str ?? '').replace(/"/g, '""')}"`;
+    const escapeCsv = (str) => {
+      const raw = String(str ?? '');
+      const safe = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
 
-    const csvRows = [headers.join(',')];
+    const csvRows = [headers.map(escapeCsv).join(',')];
     for (const a of result.accounts) {
       csvRows.push(
         [
@@ -550,9 +554,9 @@ async function exportCsv(req, res) {
           escapeCsv(a.contactPerson),
           escapeCsv(a.email),
           escapeCsv(a.phoneNumber),
-          a.availableCredits,
-          a.totalCredits,
-          a.creditsUsed,
+          escapeCsv(a.availableCredits),
+          escapeCsv(a.totalCredits),
+          escapeCsv(a.creditsUsed),
           escapeCsv(a.accountStatus),
           escapeCsv(a.registrationDate),
           escapeCsv(a.lastActivity),
@@ -564,7 +568,7 @@ async function exportCsv(req, res) {
       );
     }
 
-    const csvContent = csvRows.join('\r\n');
+    const csvContent = `\uFEFF${csvRows.join('\r\n')}`;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="payment_dues_report.csv"');
     return res.status(200).send(csvContent);

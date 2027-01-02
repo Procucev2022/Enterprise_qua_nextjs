@@ -37,10 +37,10 @@ router.post(
 // Autonomous mailbox gateway. Registered before '/:id' so neither path segment is
 // read as an RFQ identifier. Status is diagnostic; the manual check exists so a
 // buyer can pull the mailbox now instead of waiting for the next interval.
-router.get('/email-gateway/status', authenticate, rfqController.getEmailGatewayStatus);
-router.post('/email-gateway/poll', authenticate, rfqController.pollEmailGateway);
+router.get('/email-gateway/status', authenticate, requireRole('admin', 'category_manager'), rfqController.getEmailGatewayStatus);
+router.post('/email-gateway/poll', authenticate, requireRole('admin', 'category_manager'), rfqController.pollEmailGateway);
 // Buyer-triggered request to email a vendor to update their category
-router.post('/request-vendor-category-update', authenticate, rfqController.requestVendorCategoryUpdate);
+router.post('/request-vendor-category-update', authenticate, requireRole('buyer', 'category_manager', 'admin'), rfqController.requestVendorCategoryUpdate);
 // OBD automated call completion & DTMF response webhook (Signed/Authenticated callback)
 router.post(
   '/call-webhook',
@@ -50,7 +50,7 @@ router.post(
 // Registered before '/:id' so 'attachments' is not read as an RFQ identifier.
 // Both require a session: an attachment is commercial-in-confidence, so the
 // download must never be anonymous.
-router.post('/attachments', authenticate, rfqController.uploadRFQAttachment);
+router.post('/attachments', authenticate, requireRole('buyer', 'category_manager', 'admin'), rfqController.uploadRFQAttachment);
 router.get('/attachments/:attachmentId', authenticate, rfqController.downloadRFQAttachment);
 router.post('/:id/quote-attachments', authenticate, rfqController.uploadQuoteAttachment);
 router.get('/:id/quote-attachments/:attachmentId', authenticate, rfqController.downloadQuoteAttachment);
@@ -78,7 +78,7 @@ router.post(
   requireRole('buyer', 'category_manager'),
   rfqController.initiateVendorCall
 );
-router.post('/:id/approve-po', authenticate, rfqController.approvePO);
+router.post('/:id/approve-po', authenticate, requireRole('buyer', 'category_manager', 'admin'), rfqController.approvePO);
 // Download / unlock an RFQ with free credit deduction check
 router.post('/:id/download', authenticate, rfqController.downloadRFQ);
 // The preview embeds the RFQ's commercial detail, so it cannot be anonymous.
@@ -104,6 +104,6 @@ router.post(
   requireRole('buyer', 'category_manager', 'admin'),
   rfqController.assignBuyerVendors
 );
-router.post('/:id/validate-vendor-categories', authenticate, rfqController.validateVendorCategories);
+router.post('/:id/validate-vendor-categories', authenticate, requireRole('buyer', 'category_manager', 'admin'), rfqController.validateVendorCategories);
 
 module.exports = router;

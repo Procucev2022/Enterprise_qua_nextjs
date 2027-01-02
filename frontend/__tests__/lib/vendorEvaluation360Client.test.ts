@@ -436,15 +436,24 @@ describe('vendorEvaluation360Client', () => {
   });
 
   it('fetches pending evaluation review count and dispatches review-updated event', async () => {
-    const { fetchPendingEvaluationReviewCount, notifyEvaluationReviewUpdated } = require('@/lib/vendorEvaluation360Client');
+    const {
+      fetchPendingEvaluationReviewCount,
+      notifyEvaluationReviewUpdated,
+      resetPendingEvaluationReviewCountCache,
+    } = require('@/lib/vendorEvaluation360Client');
     const { EVALUATION_REVIEW_UPDATED_EVENT } = require('@/lib/evaluationRubric');
+    resetPendingEvaluationReviewCountCache();
 
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: async () => ({ success: true, data: { pendingReviewCount: 4 } }),
     });
     await expect(fetchPendingEvaluationReviewCount()).resolves.toBe(4);
+    // Coalesces repeated calls within TTL window without hitting fetch again
+    await expect(fetchPendingEvaluationReviewCount()).resolves.toBe(4);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
 
+    resetPendingEvaluationReviewCountCache();
     (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, status: 403 });
     await expect(fetchPendingEvaluationReviewCount()).resolves.toBeNull();
 
@@ -474,5 +483,126 @@ describe('vendorEvaluation360Client', () => {
     notifyEvaluationReviewUpdated();
     expect(handler).toHaveBeenCalledTimes(1);
     window.removeEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handler);
+  });
+
+  it('deduplicates concurrent fetchPendingEvaluationReviewCount and fetchVendorEvaluation360Requests calls', async () => {
+    const {
+      fetchPendingEvaluationReviewCount,
+      fetchVendorEvaluation360Requests,
+      resetPendingEvaluationReviewCountCache,
+    } = require('@/lib/vendorEvaluation360Client');
+    resetPendingEvaluationReviewCountCache();
+    (global.fetch as jest.Mock).mockClear();
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: { pendingReviewCount: 7 } }),
+    });
+    const [c1, c2] = await Promise.all([
+      fetchPendingEvaluationReviewCount(),
+      fetchPendingEvaluationReviewCount(),
+    ]);
+    expect([c1, c2]).toEqual([7, 7]);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: [], summary: { total: 0, completed: 0, pending: 0, withDocuments: 0, avgScore: null } }),
+    });
+    const [r1, r2] = await Promise.all([
+      fetchVendorEvaluation360Requests(),
+      fetchVendorEvaluation360Requests(),
+    ]);
+    expect(r1.records).toEqual([]);
+    expect(r2.records).toEqual([]);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('markEvaluationsAsSeen persists max submission timestamp (ignoring updatedAt) and dispatches cleared event only on success', async () => {
+    const { markEvaluationsAsSeen } = require('@/lib/vendorEvaluation360Client');
+    const { authClient } = require('@/lib/authClient');
+    const { USER_PREFERENCE_KEYS } = require('@/lib/constants');
+    const { EVALUATION_REVIEW_UPDATED_EVENT } = require('@/lib/evaluationRubric');
+
+    const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token-eval-seen');
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) });
+    const receivedDetails: unknown[] = [];
+    const handler = (e: Event) => receivedDetails.push((e as CustomEvent).detail);
+    window.addEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handler);
+
+    const records = [
+      {
+        id: 'r-pending',
+        hasEvaluation: false,
+        evaluatedAt: '2027-01-05T00:00:00.000Z',
+        evaluation: null,
+      },
+      {
+        id: 'r-iso',
+        hasEvaluation: true,
+        evaluatedAt: '2026-12-30T10:00:00.000Z',
+        evaluation: {
+          id: 'ev-iso',
+          submissionDate: '2026-12-31T14:50:00.000Z',
+          updatedAt: '2027-02-01T00:00:00.000Z',
+        },
+      },
+      {
+        id: 'r-epoch',
+        hasEvaluation: true,
+        evaluatedAt: '2026-12-20',
+        evaluation: {
+          id: 'eval-1798800000000',
+          submissionDate: '2026-12-20',
+        },
+      },
+      {
+        id: 'r-created',
+        hasEvaluation: true,
+        evaluatedAt: '2026-12-25',
+        evaluation: {
+          id: 'ev-created',
+          submissionDate: '2026-12-25',
+          createdAt: '2026-12-25T09:00:00.000Z',
+        },
+      },
+      {
+        id: 'r-date',
+        hasEvaluation: true,
+        evaluatedAt: '2026-12-10',
+        evaluation: {
+          id: 'ev-date-only',
+          submissionDate: '2026-12-10',
+        },
+      },
+    ];
+
+    await expect(markEvaluationsAsSeen(records)).resolves.toBe(true);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `/api/user-preferences/${encodeURIComponent(USER_PREFERENCE_KEYS.EVAL_REVIEW_LAST_SEEN_AT)}`,
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({
+          value: {
+            lastSeenAt: new Date(1798800000000).toISOString(),
+            seenIds: ['ev-iso', 'eval-1798800000000', 'ev-created', 'ev-date-only'],
+          },
+        }),
+      })
+    );
+    expect(receivedDetails).toEqual([{ pendingReviewCount: 0 }]);
+
+    // Empty records fall back to current ISO timestamp; failed save does NOT emit cleared event
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, status: 503 });
+    await expect(markEvaluationsAsSeen([])).resolves.toBe(false);
+    expect(receivedDetails).toHaveLength(1);
+
+    // Empty page when summary reports completed evaluations exist MUST NOT advance lastSeenAt to Date.now()
+    const beforeEmptyPage = (global.fetch as jest.Mock).mock.calls.length;
+    await expect(markEvaluationsAsSeen([], { total: 5, completed: 5, pending: 0, withDocuments: 0, avgScore: 80 })).resolves.toBe(false);
+    expect((global.fetch as jest.Mock).mock.calls.length).toBe(beforeEmptyPage);
+
+    window.removeEventListener(EVALUATION_REVIEW_UPDATED_EVENT, handler);
+    tokenSpy.mockRestore();
   });
 });

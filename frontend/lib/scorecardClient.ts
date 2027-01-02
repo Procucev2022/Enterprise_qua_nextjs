@@ -66,3 +66,76 @@ export async function fetchScorecardData(params: ScorecardParams = {}): Promise<
     };
   }
 }
+
+export interface AddScorecardRosterMemberPayload {
+  name: string;
+  role?: string | null;
+  email?: string | null;
+  existingId?: string | null;
+}
+
+export interface ScorecardRosterMutationResult {
+  success: boolean;
+  restored?: boolean;
+  error?: string;
+  status?: number;
+}
+
+export async function addScorecardRosterMember(
+  payload: AddScorecardRosterMemberPayload
+): Promise<ScorecardRosterMutationResult> {
+  try {
+    const res = await fetch('/api/scorecard/roster', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({} as { success?: boolean; error?: string; data?: { restored?: boolean } }));
+    if (!res.ok || json.success !== true) {
+      return {
+        success: false,
+        status: res.status,
+        error: json.error || formatString(UI_STRINGS.dataLoad.failedWithStatus, {
+          resource: UI_STRINGS.dataLoad.resources.scorecard,
+          status: res.status,
+        }),
+      };
+    }
+    return { success: true, restored: Boolean(json.data?.restored), status: res.status };
+  } catch (error: unknown) {
+    logger.error('Add scorecard roster member failed', { error }, SCORECARD_LOG_CATEGORY);
+    return {
+      success: false,
+      error: formatString(UI_STRINGS.dataLoad.networkFailed, { resource: UI_STRINGS.dataLoad.resources.scorecard }),
+    };
+  }
+}
+
+export async function removeScorecardRosterMember(
+  memberId: string
+): Promise<ScorecardRosterMutationResult> {
+  try {
+    const res = await fetch(`/api/scorecard/roster/${encodeURIComponent(memberId)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const json = await res.json().catch(() => ({} as { success?: boolean; error?: string }));
+    if (!res.ok || json.success !== true) {
+      return {
+        success: false,
+        status: res.status,
+        error: json.error || formatString(UI_STRINGS.dataLoad.failedWithStatus, {
+          resource: UI_STRINGS.dataLoad.resources.scorecard,
+          status: res.status,
+        }),
+      };
+    }
+    return { success: true, status: res.status };
+  } catch (error: unknown) {
+    logger.error('Remove scorecard roster member failed', { error }, SCORECARD_LOG_CATEGORY);
+    return {
+      success: false,
+      error: formatString(UI_STRINGS.dataLoad.networkFailed, { resource: UI_STRINGS.dataLoad.resources.scorecard }),
+    };
+  }
+}

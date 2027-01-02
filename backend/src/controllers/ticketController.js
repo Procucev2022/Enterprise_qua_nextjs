@@ -330,24 +330,29 @@ async function exportTickets(req, res) {
       'Resolution Notes',
     ];
 
+    const escapeCsv = (val) => {
+      const raw = String(val ?? '');
+      const safe = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const rows = result.rows.map((t) => [
-      `"${t.ticket_number || ''}"`,
-      `"${(t.subject || '').replace(/"/g, '""')}"`,
-      `"${t.status || ''}"`,
-      `"${t.priority || ''}"`,
-      `"${t.category || ''}"`,
-      `"${(t.project || '').replace(/"/g, '""')}"`,
-      `"${(t.customer_name || '').replace(/"/g, '""')}"`,
-      `"${(t.assigned_to_name || '').replace(/"/g, '""')}"`,
-      `"${t.assigned_team || ''}"`,
-      `"${t.due_date || ''}"`,
-      `"${t.created_at || ''}"`,
-      `"${(t.resolution_notes || '').replace(/"/g, '""')}"`,
+      escapeCsv(t.ticket_number || ''),
+      escapeCsv(t.subject || ''),
+      escapeCsv(t.status || ''),
+      escapeCsv(t.priority || ''),
+      escapeCsv(t.category || ''),
+      escapeCsv(t.project || ''),
+      escapeCsv(t.customer_name || ''),
+      escapeCsv(t.assigned_to_name || ''),
+      escapeCsv(t.assigned_team || ''),
+      escapeCsv(t.due_date || ''),
+      escapeCsv(t.created_at || ''),
+      escapeCsv(t.resolution_notes || ''),
     ]);
 
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+    const csvContent = `\uFEFF${[headers.map(escapeCsv).join(','), ...rows.map((r) => r.join(','))].join('\r\n')}`;
 
-    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="tickets-export-${Date.now()}.csv"`);
     return res.send(csvContent);
   } catch (err) {

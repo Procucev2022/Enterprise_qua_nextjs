@@ -1054,5 +1054,50 @@ describe('Dossier Tab Enhancements', () => {
       await expect(domainQueries.getVendorsPageFromDB({ limit: 5, skipCount: true })).rejects.toThrow('No retryable fn');
       d1Bridge.isRetryableD1Error = origIsRetryable;
     });
+
+    test('addQuoteCredits uses d1Bridge.getD1Binding() and batchD1(binding, [{ text, params }]) on D1 (G-22)', async () => {
+      const d1Bridge = require('../src/db/d1Bridge');
+      const vendorDossierExtensions = require('../src/controllers/vendorDossierExtensions');
+      const storeService = require('../src/services/storeService');
+      const creditLedger = require('../src/services/vendorCreditLedgerService');
+      const fakeBinding = { id: 'd1-binding-stub' };
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(fakeBinding);
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([{ rows: [] }, { rows: [] }]);
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+        id: 'v-d1-credit-1',
+        name: 'Credit D1 Vendor',
+        email: 'c@v.test',
+        freeQuotationCredits: 2,
+      });
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({
+        id: 'v-d1-credit-1',
+        name: 'Credit D1 Vendor',
+        email: 'c@v.test',
+        freeQuotationCredits: 2,
+      });
+      jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({ freeCreditsRemaining: 2, isSubscribed: false });
+      jest.spyOn(creditLedger, 'reconcileCreditsSnapshotWithLedger').mockResolvedValue({ freeCreditsRemaining: 2, isSubscribed: false });
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      const next = jest.fn();
+
+      await vendorDossierExtensions.addQuoteCredits(
+        {
+          params: { id: 'v-d1-credit-1' },
+          body: { amount: 3, reason: 'Support grant' },
+          user: { role: 'admin', email: 'admin@procucev.com', name: 'Admin' },
+        },
+        res,
+        next
+      );
+
+      expect(next).not.toHaveBeenCalled();
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      expect(batchSpy.mock.calls[0][0]).toBe(fakeBinding);
+      expect(batchSpy.mock.calls[0][1]).toHaveLength(2);
+      expect(batchSpy.mock.calls[0][1][0].text).toContain('json_set');
+      expect(batchSpy.mock.calls[0][1][1].text).toContain('vendor_credit_transactions');
+    });
   });
 });

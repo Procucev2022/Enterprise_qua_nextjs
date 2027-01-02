@@ -1894,3 +1894,185 @@ describe('isChaserDispatchEnabled (who may send reminders from the queue)', () =
     }
   });
 });
+
+describe('targeted coverage boost for comparison, follow-up, reminder-email, and batch-fire fallbacks', () => {
+  const pool = require('../src/db/pool');
+  const storeService = require('../src/services/storeService');
+
+  test('covers schedulePersistedBuyerComparison guard/non-D1 branch and _persistBuyerComparisonJob error catch', async () => {
+    expect(scheduler.schedulePersistedBuyerComparison(null, null)).toBeNull();
+    const prevEnv = globalThis.__CF_ENV__;
+    delete globalThis.__CF_ENV__;
+    try {
+      const id = scheduler.schedulePersistedBuyerComparison(
+        { id: 'rfq-cmp-1', rfqNumber: 'RFQ-CMP-1' },
+        { id: 'cmp-job-1', rfqId: 'rfq-cmp-1', rfqNumber: 'RFQ-CMP-1', fireAt: new Date(Date.now() + 60000).toISOString() }
+      );
+      expect(id).toBe('cmp-job-1');
+    } finally {
+      if (prevEnv !== undefined) globalThis.__CF_ENV__ = prevEnv;
+    }
+
+    const warnSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
+    jest.spyOn(rfqComparisonQueueQueries, 'insertRFQComparisonJobInDB').mockRejectedValueOnce(new Error('cmp persist fail'));
+    scheduler.scheduleBuyerComparison({ id: 'rfq-cmp-err', rfqNumber: 'RFQ-CMP-ERR' }, 60000);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  test('covers _updateLiveFollowUpStats upsert fallback rejection and outer catch with null vendor', async () => {
+    const origPersist = storeService._persistRFQ;
+    const origUpsert = domainQueries.upsertRFQInDB;
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      delete storeService._persistRFQ;
+      domainQueries.upsertRFQInDB = jest.fn().mockRejectedValueOnce(new Error('upsert fail'));
+      const rfqObj = { id: 'rfq-fup-fb', rfqNumber: 'RFQ-FUP-FB', followUpData: { vendors: [] } };
+      jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce(rfqObj);
+      scheduler._updateLiveFollowUpStats('RFQ-FUP-FB', 'email', { id: 'v-fup-1', name: 'Fup Vendor', email: 'f@v.test' }, rfqObj, {});
+      jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce(rfqObj);
+      scheduler._updateLiveFollowUpStats('RFQ-FUP-FB', 'sms', { id: 'v-fup-1', name: 'Fup Vendor', email: 'f@v.test' }, rfqObj, { persist: false });
+      jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce(rfqObj);
+      scheduler._updateLiveFollowUpStats('RFQ-FUP-FB', 'whatsapp', { id: 'v-fup-1', name: 'Fup Vendor', email: 'f@v.test' }, rfqObj, { persist: false });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(domainQueries.upsertRFQInDB).toHaveBeenCalled();
+
+      // Trigger outer catch with null vendor
+      jest.spyOn(storeService, 'getRFQById').mockImplementationOnce(() => {
+        throw new Error('store read fail');
+      });
+      scheduler._updateLiveFollowUpStats('RFQ-FUP-ERR', 'sms', null, null, {});
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      storeService._persistRFQ = origPersist;
+      domainQueries.upsertRFQInDB = origUpsert;
+    }
+  });
+
+  test('covers _dispatchReminderEmail assigned/follow-up matching, already-sent skip, and tracked DB invite lookup', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      // Already sent 24h reminder matched via vendorEmail and assignedVendors matched via vendorId/email
+      const rfqAlready = {
+        id: 'rfq-rem-already',
+        rfqNumber: 'RFQ-REM-ALREADY',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        assignedVendors: [null, { id: 'other-id', email: 'other@x.com' }, { vendorId: 'v-rem-1', email: 'rem@v.test' }],
+        followUpData: {
+          vendors: [
+            { id: 'other-id', corporateEmail: 'other@x.com' },
+            { vendorEmail: 'rem@v.test', email24h: { is24hReminderSent: true } },
+          ],
+        },
+      };
+      jest.spyOn(storeService, 'getRFQById').mockReturnValue(rfqAlready);
+      const alreadyRes = await scheduler._dispatchReminderEmail(
+        rfqAlready,
+        { id: 'v-rem-1', name: 'Rem Vendor', email: 'rem@v.test' },
+        {},
+        'job-rem-already',
+        1,
+        { firedJobIds: [] }
+      );
+      expect(alreadyRes).toEqual({ channel: 'email', skipped: true, reason: 'already_sent' });
+
+      // Tracked DB invite lookup (both matched and rejected paths)
+      const rfqTracked = {
+        id: 'rfq-rem-tracked',
+        rfqNumber: 'RFQ-REM-TRACKED',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        assignedVendors: [{ id: 'other-1' }, { corporateEmail: 'tracked@v.test' }],
+        followUpData: { vendors: [{ vendorId: 'v-other' }, { email: 'tracked@v.test' }] },
+      };
+      jest.spyOn(storeService, 'getRFQById').mockReturnValue(rfqTracked);
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(domainQueries, 'findRfqVendorInvitesByRfqNumberFromDB').mockResolvedValueOnce([
+        { vendor_id: 'v-trk-1', vendor_email: 'tracked@v.test', mailbox_channel: 'direct' },
+      ]);
+      jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValueOnce({ sent: true, messageId: 'rem-ok' });
+      const trackedRes = await scheduler._dispatchReminderEmail(
+        rfqTracked,
+        { id: 'v-trk-1', name: 'Tracked Vendor', email: 'tracked@v.test' },
+        {},
+        'job-rem-trk',
+        1,
+        { firedJobIds: [] }
+      );
+      expect(trackedRes.sent).toBe(true);
+
+      // Rejected DB invite lookup gracefully falls back to []
+      jest.spyOn(domainQueries, 'findRfqVendorInvitesByRfqNumberFromDB').mockRejectedValueOnce(new Error('invite read fail'));
+      jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValueOnce({ sent: true, messageId: 'rem-ok-2' });
+      const fallbackRes = await scheduler._dispatchReminderEmail(
+        rfqTracked,
+        { id: '', name: 'NoId Vendor', email: 'tracked@v.test' },
+        {},
+        'job-rem-fb',
+        1,
+        { firedJobIds: [] }
+      );
+      expect(fallbackRes.sent).toBe(true);
+
+      // Unmatched vendor with null entries exercises remaining matching predicates
+      jest.spyOn(domainQueries, 'findRfqVendorInvitesByRfqNumberFromDB').mockResolvedValueOnce([
+        null,
+        { vendor_id: 'nope', vendor_email: 'nope@v.test' },
+        { vendor_email: 'nomatch@v.test' },
+      ]);
+      jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValueOnce({ sent: true, messageId: 'rem-ok-3' });
+      const unmatchedRes = await scheduler._dispatchReminderEmail(
+        { id: 'rfq-rem-empty', rfqNumber: 'RFQ-REM-EMPTY', status: 'Quotes Pending', sourcingMode: 'mode_1' },
+        { id: 'v-unm', name: 'Unmatched', email: 'unm@v.test' },
+        {},
+        'job-rem-unm',
+        1,
+        { firedJobIds: [] }
+      );
+      expect(unmatchedRes.sent).toBe(true);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  test('covers dispatchDueChaserJobs singular-fired fallback, upsertRFQInDB catch, and dispatchDueV0BuyerQuotationJobs', async () => {
+    const origBatchFired = domainQueries.markChaserJobsFiredInDB;
+    const origSingleFired = domainQueries.markChaserJobFiredInDB;
+    const origNodeEnv = process.env.NODE_ENV;
+    const origDispatchEnabled = process.env.CHASER_DISPATCH_ENABLED;
+    process.env.NODE_ENV = 'production';
+    process.env.CHASER_DISPATCH_ENABLED = 'true';
+    try {
+      delete domainQueries.markChaserJobsFiredInDB;
+      domainQueries.markChaserJobFiredInDB = jest.fn().mockResolvedValue(true);
+      const liveRfq = { id: 'rfq-batch-fb', rfqNumber: 'RFQ-BATCH-FB', status: 'Quotes Pending', followUpData: { vendors: [] } };
+      jest.spyOn(domainQueries, 'claimDueChaserJobsFromDB').mockResolvedValueOnce([
+        { id: 'job-b1', rfq_number: 'RFQ-BATCH-FB', rfq_id: 'rfq-batch-fb', vendor_id: 'v-b1', vendor_name: 'B1', vendor_phone: '9876543210', channel: 'sms', attempts: 1 },
+        { id: 'job-b2', rfq_number: 'RFQ-BATCH-FB', rfq_id: 'rfq-batch-fb', vendor_id: 'v-b2', vendor_name: 'B2', vendor_phone: '9876543211', channel: 'sms', attempts: 1 },
+      ]);
+      jest.spyOn(domainQueries, 'getRFQByNumberFromDB').mockResolvedValue(liveRfq);
+      jest.spyOn(domainQueries, 'upsertRFQInDB').mockRejectedValueOnce(new Error('persist batch fail'));
+      jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-b' });
+      const errSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const summary = await scheduler.dispatchDueChaserJobs(10);
+      expect(summary.claimed).toBe(2);
+      expect(domainQueries.markChaserJobFiredInDB).toHaveBeenCalledTimes(2);
+      expect(errSpy).toHaveBeenCalled();
+
+      const v0Spy = jest.spyOn(storeService, 'dispatchDueV0BuyerQuotations').mockResolvedValueOnce({ dispatched: 1 });
+      await expect(scheduler.dispatchDueV0BuyerQuotationJobs(5)).resolves.toEqual({ dispatched: 1 });
+      expect(v0Spy).toHaveBeenCalledWith(5, {});
+    } finally {
+      domainQueries.markChaserJobsFiredInDB = origBatchFired;
+      domainQueries.markChaserJobFiredInDB = origSingleFired;
+      process.env.NODE_ENV = origNodeEnv;
+      if (origDispatchEnabled === undefined) delete process.env.CHASER_DISPATCH_ENABLED;
+      else process.env.CHASER_DISPATCH_ENABLED = origDispatchEnabled;
+    }
+  });
+});

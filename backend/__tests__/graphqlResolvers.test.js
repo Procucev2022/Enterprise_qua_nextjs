@@ -189,23 +189,27 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       source: 'buyer_manual',
     });
 
-    const all = await rootResolvers.vendors();
+    // G-06: Anonymous vendor directory queries are rejected.
+    await expect(rootResolvers.vendors()).rejects.toThrow('No active session token provided.');
+    const extBuyerCtx = { req: { user: { role: 'buyer', email: 'ext-viewer@buyer.test' } } };
+
+    const all = await rootResolvers.vendors({}, extBuyerCtx);
     expect(all.length).toBeGreaterThan(0);
 
-    const byCat = await rootResolvers.vendors({ majorCategory: 'Mechanical' });
+    const byCat = await rootResolvers.vendors({ majorCategory: 'Mechanical' }, extBuyerCtx);
     expect(byCat.length).toBeGreaterThan(0);
 
-    const bySource = await rootResolvers.vendors({ source: 'buyer_manual' });
+    const bySource = await rootResolvers.vendors({ source: 'buyer_manual' }, extBuyerCtx);
     expect(bySource.length).toBeGreaterThan(0);
 
-    const bySearchName = await rootResolvers.vendors({ search: 'Resolver Filter' });
+    const bySearchName = await rootResolvers.vendors({ search: 'Resolver Filter' }, extBuyerCtx);
     expect(bySearchName.length).toBeGreaterThan(0);
 
-    const bySearchEmail = await rootResolvers.vendors({ search: '@' });
+    const bySearchEmail = await rootResolvers.vendors({ search: '@' }, extBuyerCtx);
     expect(bySearchEmail.length).toBeGreaterThan(0);
 
     // A search that matches nothing returns empty rather than the whole roster.
-    expect(await rootResolvers.vendors({ search: 'no-such-vendor-anywhere' })).toEqual([]);
+    expect(await rootResolvers.vendors({ search: 'no-such-vendor-anywhere' }, extBuyerCtx)).toEqual([]);
   });
 
   test('vendor resolver looks up by id and email or returns null', async () => {
@@ -215,17 +219,20 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       majorCategory: 'Engineering Spares - Electrical',
     });
 
-    expect(await rootResolvers.vendor({ id: created.id })).toEqual(expect.objectContaining({
+    await expect(rootResolvers.vendor({ id: created.id })).rejects.toThrow('No active session token provided.');
+    const extBuyerCtx = { req: { user: { role: 'buyer', email: 'ext-viewer@buyer.test' } } };
+
+    expect(await rootResolvers.vendor({ id: created.id }, extBuyerCtx)).toEqual(expect.objectContaining({
       id: created.id,
       email: 'lXXXX@resolver-vendor.test',
     }));
-    expect(await rootResolvers.vendor({ email: created.email })).toEqual(expect.objectContaining({
+    expect(await rootResolvers.vendor({ email: created.email }, extBuyerCtx)).toEqual(expect.objectContaining({
       id: created.id,
       email: 'lXXXX@resolver-vendor.test',
     }));
-    expect(await rootResolvers.vendor({ id: 'non-existent-vendor' })).toBeNull();
-    expect(await rootResolvers.vendor({ email: 'unknown@email.com' })).toBeNull();
-    expect(await rootResolvers.vendor({})).toBeNull();
+    expect(await rootResolvers.vendor({ id: 'non-existent-vendor' }, extBuyerCtx)).toBeNull();
+    expect(await rootResolvers.vendor({ email: 'unknown@email.com' }, extBuyerCtx)).toBeNull();
+    expect(await rootResolvers.vendor({}, extBuyerCtx)).toBeNull();
   });
 
   // When a DB pool IS configured, both resolvers route through the bounded
@@ -250,7 +257,10 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
         .spyOn(domainQueries, 'getVendorsPageFromDB')
         .mockResolvedValue({ rows: [dbVendor], total: 1 });
 
-      const result = await rootResolvers.vendors({ majorCategory: 'IT', search: 'db', limit: 10, offset: 0 });
+      const extBuyerCtx = { req: { user: { role: 'buyer', email: 'ext-viewer@buyer.test' } } };
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      await expect(rootResolvers.vendors({ majorCategory: 'IT' })).rejects.toThrow('No active session token provided.');
+      const result = await rootResolvers.vendors({ majorCategory: 'IT', search: 'db', limit: 10, offset: 0 }, extBuyerCtx);
 
       expect(pageSpy).toHaveBeenCalledWith(
         expect.objectContaining({ limit: 10, offset: 0, search: 'db', category: 'IT' })
@@ -258,7 +268,7 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       expect(result).toEqual([expect.objectContaining({ id: dbVendor.id, email: 'dXXXX@example.com' })]);
 
       // The `source` filter is applied client-side after the DB page load.
-      const filteredOut = await rootResolvers.vendors({ source: 'buyer_manual' });
+      const filteredOut = await rootResolvers.vendors({ source: 'buyer_manual' }, extBuyerCtx);
       expect(filteredOut).toEqual([]);
     });
 
@@ -266,9 +276,11 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       const emailSpy = jest.spyOn(domainQueries, 'getVendorByEmailFromDB');
       jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
 
-      // Public vendor (no buyerId/buyerAccountId) is visible to anyone.
+      // Public vendor (no buyerId/buyerAccountId) is visible to an authenticated caller with masked email.
+      const extBuyerCtx = { req: { user: { role: 'buyer', email: 'ext-viewer@buyer.test' } } };
       emailSpy.mockResolvedValueOnce({ id: 'v-db-3', email: 'public@example.com' });
-      expect(await rootResolvers.vendor({ email: 'public@example.com' })).toEqual(expect.objectContaining({
+      await expect(rootResolvers.vendor({ email: 'public@example.com' })).rejects.toThrow('No active session token provided.');
+      expect(await rootResolvers.vendor({ email: 'public@example.com' }, extBuyerCtx)).toEqual(expect.objectContaining({
         id: 'v-db-3',
         email: 'pXXXX@example.com',
       }));
@@ -285,7 +297,7 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       expect(await rootResolvers.vendor({ email: 'scoped@example.com' }, unscopedCtx)).toBeNull();
 
       emailSpy.mockResolvedValueOnce(null);
-      expect(await rootResolvers.vendor({ email: 'not-found@example.com' })).toBeNull();
+      expect(await rootResolvers.vendor({ email: 'not-found@example.com' }, extBuyerCtx)).toBeNull();
 
       const privateVendor = { id: 'v-private-admin', email: 'private@example.com', buyerId: 'buyer-owner' };
       emailSpy.mockResolvedValueOnce(privateVendor);
@@ -344,14 +356,19 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
   test('evaluations resolver filters by vendorName or returns all for a signed-in buyer', async () => {
     // The single fabricated 360° audit that used to be seeded is gone, so a real
     // evaluation is recorded before the filters are asserted.
+    // G-26: Evaluations resolver scopes buyer reads to evaluations owned by that buyer.
     storeService.createEvaluation({
       vendorName: 'Resolver Evaluation Vendor',
       category: 'Engineering Spares - Mechanical',
+      requestedByEmail: TEST_USERS.buyer.email,
     });
 
     const context = contextFor('buyer');
     const all = await rootResolvers.evaluations({}, context);
     expect(all.length).toBeGreaterThan(0);
+
+    const otherBuyerCtx = { req: { user: { role: 'buyer', email: 'other-buyer@external.test' } } };
+    expect(await rootResolvers.evaluations({}, otherBuyerCtx)).toEqual([]);
 
     const filtered = await rootResolvers.evaluations({ vendorName: 'Resolver Evaluation' }, context);
     expect(filtered.length).toBeGreaterThan(0);
@@ -475,14 +492,19 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       { id: createdVendor.id, input: { rating: 4.9 } },
       buyerCtx
     );
-    expect(updatedVendor.rating).toBe(4.9);
+    // G-06: Buyers cannot tamper rating via GraphQL updateVendor.
+    expect(updatedVendor.rating).toBeNull();
 
     const deleted = await rootResolvers.deleteVendor({ id: createdVendor.id }, buyerCtx);
     expect(deleted).toBe(true);
 
-    const createdBuyer = await rootResolvers.createBuyerAccount(
+    await expect(rootResolvers.createBuyerAccount(
       { input: { organizationName: 'Resolver Org', corporateEmail: 'resolver@org.com', contactPerson: 'Buyer' } },
       buyerCtx
+    )).rejects.toThrow('Only administrators can create buyer accounts for another organization.');
+    const createdBuyer = await rootResolvers.createBuyerAccount(
+      { input: { organizationName: 'Resolver Org', corporateEmail: 'resolver@org.com', contactPerson: 'Buyer' } },
+      adminCtx
     );
     expect(createdBuyer.organizationName).toBe('Resolver Org');
 
@@ -602,17 +624,18 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       const vendorsBuyer = await rootResolvers.vendors({}, buyerCtx);
       expect(Array.isArray(vendorsBuyer)).toBe(true);
 
-      // vendors with explicit args.buyerId
-      const vendorsExplicit = await rootResolvers.vendors({ buyerId: 'b-explicit' }, {});
-      expect(Array.isArray(vendorsExplicit)).toBe(true);
+      // G-06: anonymous callers cannot supply explicit args.buyerId to bypass auth.
+      await expect(rootResolvers.vendors({ buyerId: 'b-explicit' }, {})).rejects.toThrow('No active session token provided.');
 
       // vendor by id with buyer context
-      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ id: 'v-b-1' });
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ id: 'v-b-1', email: 'v1@test.com' });
       const vendorById = await rootResolvers.vendor({ id: 'v-b-1' }, buyerCtx);
       expect(vendorById.id).toBe('v-b-1');
 
-      // vendor by id with explicit args.buyerId
-      const vendorExplicit = await rootResolvers.vendor({ id: 'v-b-1', buyerId: 'b-explicit' }, {});
+      // vendor by id ignores explicit args.buyerId for an anonymous caller
+      await expect(rootResolvers.vendor({ id: 'v-b-1', buyerId: 'b-explicit' }, {})).rejects.toThrow('No active session token provided.');
+      const extBuyerCtx = { req: { user: { role: 'buyer', email: 'ext-viewer@buyer.test' } } };
+      const vendorExplicit = await rootResolvers.vendor({ id: 'v-b-1', buyerId: 'b-explicit' }, extBuyerCtx);
       expect(vendorExplicit.id).toBe('v-b-1');
       expect(vendorExplicit.email).not.toBe('v1@test.com');
     });
@@ -632,8 +655,8 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
       const foundMatch = await rootResolvers.vendor({ email: 'scoped@test.com', buyerId: 'b-other' }, buyerContext);
       expect(foundMatch).toEqual(scopedVendor);
 
-      const anonymous = await rootResolvers.vendor({ email: 'scoped@test.com', buyerId: 'b-owner-1' }, {});
-      expect(anonymous).toBeNull();
+      await expect(rootResolvers.vendor({ email: 'scoped@test.com', buyerId: 'b-owner-1' }, {}))
+        .rejects.toThrow('No active session token provided.');
     });
 
     test('vendor mutations enforce buyer ownership, vendor self ownership, and management access', async () => {
@@ -802,6 +825,158 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
         if (prevDirect === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
         else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = prevDirect;
       }
+    });
+  });
+
+  describe('GraphQL resolver auth gates, scoping, and mutation edges', () => {
+    test('enforces passwordChangeRequired for vendor and onboardingRequired for buyer', async () => {
+      await expect(
+        rootResolvers.rfqs({}, { req: { user: { role: 'vendor', email: 'pw@v.test', passwordChangeRequired: true } } })
+      ).rejects.toThrow('Change your temporary password before continuing.');
+
+      await expect(
+        rootResolvers.rfqs({}, { req: { user: { role: 'buyer', email: 'ob@b.test', onboardingRequired: true } } })
+      ).rejects.toThrow('Complete your profile verification and password change before continuing.');
+    });
+
+    test('scopes Mode 3 / open mode RFQs for vendors and ownerIds for buyers', async () => {
+      const m3Rfq = storeService.createRFQ(
+        { title: 'M3 Blocked RFQ', category: 'IT', sourcingMode: 'mode_3', status: 'Quotes Pending' },
+        { id: 'ba-m3-gql', corporateEmail: 'm3-owner@buyer.test' }
+      );
+      const m1Rfq = storeService.createRFQ(
+        { title: 'M1 Unmapped RFQ', category: 'Mining', sourcingMode: 'mode_1', status: 'Quotes Pending' },
+        { id: 'ba-m1-gql', corporateEmail: 'm1-owner@buyer.test' }
+      );
+
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-m3-gql', email: TEST_USERS.vendor.email, majorCategory: 'IT' });
+      jest.spyOn(storeService, 'evaluateMode3VendorAccess').mockReturnValue({ allowed: false });
+      jest.spyOn(storeService, 'vendorCoversRFQ').mockReturnValue(false);
+      jest.spyOn(storeService, 'isVendorMappedToRfqBuyer').mockReturnValue(false);
+
+      expect(await rootResolvers.rfq({ id: m3Rfq.id }, contextFor('vendor'))).toBeNull();
+      expect(await rootResolvers.rfq({ id: m1Rfq.id }, contextFor('vendor'))).toBeNull();
+
+      storeService.evaluateMode3VendorAccess.mockReturnValue({ allowed: true });
+      const m3Allowed = await rootResolvers.rfq({ id: m3Rfq.id }, contextFor('vendor'));
+      expect(m3Allowed?.id).toBe(m3Rfq.id);
+
+      // Buyer scope match via ownerIds (sibling/legacy account ID)
+      const siblingRfq = storeService.createRFQ(
+        { title: 'Sibling RFQ', category: 'IT', sourcingMode: 'mode_1', status: 'Quotes Pending' },
+        { id: 'ba-primary-gql', corporateEmail: 'sib@buyer.test' }
+      );
+      expect(await rootResolvers.rfq({ id: siblingRfq.id }, { req: { user: { role: 'buyer', email: 'sib@buyer.test', orgId: 'ba-primary-gql' } } })).not.toBeNull();
+    });
+
+    test('enforces vendor privacy, updateVendor field filtering, deleteVendor denial, and createBuyerAccount scoping', async () => {
+      const ownVendor = { id: 'v-gql-mut-1', email: TEST_USERS.vendor.email, name: 'Self Vendor', buyerId: 'ba-other-gql', rating: 2 };
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(ownVendor);
+      const updateSpy = jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValue({ ...ownVendor, name: 'Updated' });
+
+      // Vendor self-edit strips protected rating/status fields
+      await rootResolvers.updateVendor({ id: ownVendor.id, input: { name: 'Updated', rating: 5, status: 'Approved' } }, contextFor('vendor'));
+      expect(updateSpy).toHaveBeenCalledWith(ownVendor.id, { name: 'Updated' });
+
+      // Unauthorized buyer denied
+      await expect(
+        rootResolvers.updateVendor({ id: ownVendor.id, input: { name: 'Hijack' } }, contextFor('buyer'))
+      ).rejects.toThrow('You do not have permission to modify this vendor.');
+
+      // Authorized buyer strips rating/score/status
+      const buyerAcc = storeService.addBuyerAccount({ organizationName: 'GQL Own Org', corporateEmail: 'own-upd@buyer.test' });
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+        id: 'v-gql-own-b',
+        email: 'bv@sup.in',
+        buyerAccountId: buyerAcc.id,
+        buyerEmail: 'own-upd@buyer.test',
+      });
+      await rootResolvers.updateVendor(
+        { id: 'v-gql-own-b', input: { name: 'Buyer Renamed', rating: 5, score: 99, status: 'Approved' } },
+        { req: { user: { role: 'buyer', email: 'own-upd@buyer.test' } } }
+      );
+      expect(updateSpy).toHaveBeenLastCalledWith('v-gql-own-b', { name: 'Buyer Renamed' });
+
+      // Vendor cannot delete vendor records
+      await expect(
+        rootResolvers.deleteVendor({ id: ownVendor.id }, contextFor('vendor'))
+      ).rejects.toThrow('Vendors cannot delete vendor records.');
+
+      // Buyer cannot create buyer account for another org email
+      await expect(
+        rootResolvers.createBuyerAccount({ input: { organizationName: 'Other Org', corporateEmail: 'other-org@buyer.test' } }, contextFor('buyer'))
+      ).rejects.toThrow('Only administrators can create buyer accounts for another organization.');
+
+      const addBuyerSpy = jest.spyOn(storeService, 'addBuyerAccountDurably').mockResolvedValue({ id: 'ba-self-created' });
+      await rootResolvers.createBuyerAccount(
+        { input: { organizationName: 'Self Org', corporateEmail: TEST_USERS.buyer.email } },
+        contextFor('buyer')
+      );
+      expect(addBuyerSpy).toHaveBeenCalledTimes(1);
+
+      // Missing vendor returns null/result cleanly via admin
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
+      updateSpy.mockResolvedValueOnce(null);
+      expect(await rootResolvers.updateVendor({ id: 'missing-v', input: { name: 'X' } }, contextFor('admin'))).toBeNull();
+
+      // Vendor read masking for unrelated external buyer (non-@procucev.com) vs full read
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+        id: 'v-priv-gql',
+        name: 'Private Vendor',
+        email: 'secret@priv.test',
+        buyerId: buyerAcc.id,
+        buyerEmail: 'own-upd@buyer.test',
+      });
+      const maskedRead = await rootResolvers.vendor(
+        { id: 'v-priv-gql' },
+        { req: { user: { role: 'buyer', email: 'stranger@external.test' } } }
+      );
+      expect(maskedRead.email).not.toBe('secret@priv.test');
+
+      // Vendor reading another vendor's profile gets masked response; omitted args return null
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce({
+        id: 'v-other-gql',
+        name: 'Other Vendor',
+        email: 'other@sup.test',
+        phone: '9876543210',
+      });
+      const vendorOther = await rootResolvers.vendor({ id: 'v-other-gql' }, contextFor('vendor'));
+      expect(vendorOther.email).not.toBe('other@sup.test');
+      expect(await rootResolvers.vendor({}, contextFor('admin'))).toBeNull();
+
+      // createRFQ enforces plan sourcingMode entitlement for buyer
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+        id: 'ba-mode0-only',
+        corporateEmail: 'm0@ext.test',
+        subscriptionMode: 'mode_0',
+        sourcingMode: 'mode_0',
+        remainingFreeRFQs: 0,
+      });
+      await expect(
+        rootResolvers.createRFQ(
+          { input: { title: 'Blocked Mode 3', category: 'IT', sourcingMode: 'mode_3' } },
+          { req: { user: { role: 'buyer', email: 'm0@ext.test' } } }
+        )
+      ).rejects.toThrow('Your current plan does not permit creating mode_3 RFQs.');
+
+      // updateRFQ returns null for vendors and missing RFQs
+      expect(await rootResolvers.updateRFQ({ id: seededRfq.id, input: { title: 'Nope' } }, contextFor('vendor'))).toBeNull();
+      expect(await rootResolvers.updateRFQ({ id: 'does-not-exist', input: { title: 'Nope' } }, contextFor('admin'))).toBeNull();
+
+      // toRemediationResult fallback branches (remediationId null, failed status, empty strings, null durationMs)
+      const { logErrorResolver } = require('../src/services/logErrorResolver');
+      jest.spyOn(logErrorResolver, 'diagnoseErrors').mockReturnValueOnce([]);
+      jest.spyOn(logErrorResolver, 'executeRemediation').mockResolvedValueOnce({ success: false });
+      const rem = await rootResolvers.autoResolveLogErrors({ action: 'noop-test' }, contextFor('admin'));
+      expect(rem.remediationsApplied[0]).toEqual({
+        remediationId: null,
+        actionType: '',
+        success: false,
+        status: 'failed',
+        message: '',
+        timestamp: '',
+        durationMs: null,
+      });
     });
   });
 });

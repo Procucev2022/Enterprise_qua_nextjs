@@ -27,6 +27,8 @@ const SENSITIVE_LOG_KEYS = new Set([
   'password', 'passwordhash', 'passcode', 'otp', 'otpcode', 'token', 'accesstoken',
   'refreshtoken', 'bearertoken', 'secret', 'authorization', 'cookie', 'apikey', 'apitoken',
   'sessionid', 'sessiontoken', 'jwt', 'privatekey', 'encryptionkey', 'secretkey', 'clientsecret',
+  'signature', 'gstin', 'pan', 'pannumber', 'aadhaar', 'bankaccount', 'accountnumber',
+  'ifsc', 'ifsccode', 'webhooksecret', 'hmac', 'xsignature', 'masterkey',
 ]);
 // queryid: a hex hash of the SQL text. One made only of digits was masked as a phone number
 // ("queryId":"***68"), so its slow-query warnings could not be matched to the statement.
@@ -65,7 +67,7 @@ function redactLogValue(value, key = '', seen = new WeakSet(), preserveAuditIden
   if (preserveAuditIdentity && normalizedKey === 'useremail') return value;
 
   if (typeof value === 'string') {
-    if (/(email|recipientemail|^to)$/.test(normalizedKey) && value.includes('@')) return maskEmail(value);
+    if (/(email|emailaddress|recipientemail|^to)$/.test(normalizedKey) && value.includes('@')) return maskEmail(value);
     if (/(phone|mobile|msisdn|telephone|formattednumber)/.test(normalizedKey) && value.replace(/\D/g, '').length >= 7) {
       return maskPhone(value);
     }

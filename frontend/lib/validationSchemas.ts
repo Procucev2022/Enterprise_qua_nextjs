@@ -448,7 +448,7 @@ export const PAN_PATTERN = /^[A-Z]{5}[0-9]{4}[A-Z]$/i;
 
 export const DUMMY_PANS = new Set<string>();
 
-/** True for a placeholder PAN. Empty set ensures no dummy PAN restrictions. */
+/** True for a placeholder PAN. Empty set ensures no dummy PAN restrictions (matches commit 23e726f8). */
 export function isDummyPan(pan: unknown): boolean {
   if (!pan || typeof pan !== 'string') return false;
   const clean = pan.trim().toUpperCase();

@@ -29,13 +29,13 @@ describe('Database pool (Neon PostgreSQL)', () => {
       expect(config.ssl).toEqual({ rejectUnauthorized: true });
     });
 
-    test('relaxes certificate verification for a non-Neon host (e.g. Aiven, self-signed CA)', () => {
+    test('keeps strict certificate verification by default for a non-Neon host (e.g. Aiven) unless opted out', () => {
       const config = dbPool.resolveConfig({
         DATABASE_URL: 'postgres://user:pass@some-service.aivencloud.com:5432/db?sslmode=require',
       });
 
       expect(config.connectionString).toBe('postgres://user:pass@some-service.aivencloud.com:5432/db');
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({ rejectUnauthorized: true });
     });
 
     test('honours explicit pool size and timeout overrides', () => {

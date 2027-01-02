@@ -1152,8 +1152,13 @@ describe('gateway endpoints', () => {
     expect(res.status).toBe(401);
   });
 
-  test('status reports the gateway state', async () => {
+  test('status rejects a buyer session with 403', async () => {
     const res = await request(app).get('/api/rfqs/email-gateway/status').set(authHeader('buyer'));
+    expect(res.status).toBe(403);
+  });
+
+  test('status reports the gateway state', async () => {
+    const res = await request(app).get('/api/rfqs/email-gateway/status').set(authHeader('admin'));
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveProperty('configured');
     expect(res.body.data).toHaveProperty('ingestedStatus');
@@ -1161,7 +1166,7 @@ describe('gateway endpoints', () => {
 
   test('status surfaces an unexpected fault', async () => {
     jest.spyOn(emailGatewayService, 'getStatus').mockRejectedValue(new Error('boom'));
-    const res = await request(app).get('/api/rfqs/email-gateway/status').set(authHeader('buyer'));
+    const res = await request(app).get('/api/rfqs/email-gateway/status').set(authHeader('admin'));
     expect(res.status).toBeGreaterThanOrEqual(500);
   });
 
@@ -1172,14 +1177,14 @@ describe('gateway endpoints', () => {
 
   // Switched off is an expected state, not a failure.
   test('poll reports a skipped run as a conflict', async () => {
-    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('buyer'));
+    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('admin'));
     expect(res.status).toBe(409);
     expect(res.body.error).toBe(EMAIL_GATEWAY_MESSAGES.NOT_CONFIGURED);
   });
 
   test('poll reports a mailbox failure as a bad gateway', async () => {
     jest.spyOn(emailGatewayService, 'pollOnce').mockResolvedValue({ error: 'authentication failed' });
-    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('buyer'));
+    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('admin'));
     expect(res.status).toBe(502);
     expect(res.body.error).toContain('authentication failed');
   });
@@ -1188,14 +1193,14 @@ describe('gateway endpoints', () => {
     jest
       .spyOn(emailGatewayService, 'pollOnce')
       .mockResolvedValue({ skipped: false, considered: 3, ingested: 2, pending: 1, outcomes: [] });
-    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('buyer'));
+    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('admin'));
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ considered: 3, ingested: 2, pending: 1 });
   });
 
   test('poll surfaces an unexpected fault', async () => {
     jest.spyOn(emailGatewayService, 'pollOnce').mockRejectedValue(new Error('boom'));
-    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('buyer'));
+    const res = await request(app).post('/api/rfqs/email-gateway/poll').set(authHeader('admin'));
     expect(res.status).toBeGreaterThanOrEqual(500);
   });
 });

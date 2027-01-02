@@ -34,7 +34,7 @@ describe('resolveRfqRemarksDisplay — all 4 dynamic cases', () => {
         paymentTerms: 'Net 30',
         termsAndConditions: '1 year warranty',
         remarks: 'Deliver to Gate 2',
-        otherInformation: ['GST extra', 'Sample before dispatch'],
+        otherInformation: ['GST extra', 'gst extra', 'Sample before dispatch'],
       },
       items
     );

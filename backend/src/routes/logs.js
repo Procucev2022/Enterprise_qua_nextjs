@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const logsController = require('../controllers/logsController');
 const { authenticate, authenticateTelemetry, requireRole } = require('../middleware/auth');
-const { clientErrorRateLimiter, validateClientError, rateLimiter } = require('../middleware/rateLimiter');
+const { clientErrorRateLimiter, createEndpointRateLimiter, validateClientError } = require('../middleware/rateLimiter');
+const logIngestionRateLimiter = createEndpointRateLimiter({ maxRequests: 120, devMaxRequests: 1200, message: 'Too many log ingestion requests. Please slow down.' });
 
 // POST / is the client-side logging beacon every logged-in user's frontend ships
 // events to — any authenticated role, not just admin. It checks the token signature
@@ -14,7 +15,7 @@ const { clientErrorRateLimiter, validateClientError, rateLimiter } = require('..
 // Public client error beacon for early boot, login, and registration crashes
 router.post('/client-error', clientErrorRateLimiter, validateClientError, logsController.createLog);
 
-router.post('/', authenticateTelemetry, logsController.createLog);
+router.post('/', authenticateTelemetry, logIngestionRateLimiter, logsController.createLog);
 
 router.use(authenticate, requireRole('admin'));
 

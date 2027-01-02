@@ -89,9 +89,10 @@ describe('durable purchase-order approval', () => {
       store, 'RFQ-2026-001', 'vendor-winner', 'Winner Co', 5000, 'best quote', 'buyer@example.com'
     );
 
+    const expectedPo = `PO-${new Date().getFullYear()}-001`;
     expect(response).toMatchObject({
       success: true,
-      poNumber: 'PO-2026-001',
+      poNumber: expectedPo,
       rfqNumber: 'RFQ-2026-001',
       vendorId: 'vendor-winner',
       vendorName: 'Winner Co',
@@ -143,11 +144,12 @@ describe('durable purchase-order approval', () => {
       store, '', null, 'Winner Co', 0, ''
     );
 
-    expect(response.poNumber).toBe('PO-2026-');
+    const expectedDefaultPo = `PO-${new Date().getFullYear()}-`;
+    expect(response.poNumber).toBe(expectedDefaultPo);
     expect(querySpy.mock.calls[0][0].auditEntry.userEmail).toBe('active-buyer@example.com');
     expect(querySpy.mock.calls[0][0].auditEntry.previousHash).toBe('');
     expect(store.rfqs[0].id).toBe('new-persisted-id');
-    expect(auditSpy).toHaveBeenCalledWith('Formally approved & sealed Pre-Purchase Order PO-2026- awarded to Winner Co (₹0). Notes: ', 'system@procucev.ai', expect.any(Object), '');
+    expect(auditSpy).toHaveBeenCalledWith(`Formally approved & sealed Pre-Purchase Order ${expectedDefaultPo} awarded to Winner Co (₹0). Notes: `, 'system@procucev.ai', expect.any(Object), '');
   });
 
   test('supports an RFQ without quotes, award vendor, or line items', async () => {
@@ -226,5 +228,32 @@ describe('durable purchase-order approval', () => {
       store, 'RFQ-2026-001', 'vendor-winner', 'Winner Co', 5000
     )).resolves.toMatchObject({ success: true });
     expect(loggerSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('awards unregistered quote (vendorId: null) by quote.id without sending a phantom vendor notification', async () => {
+    const store = createStore({
+      id: 'rfq-unreg-1',
+      rfqNumber: 'RFQ-2027-UNREG',
+      status: 'Quotes Received',
+      buyerAccountId: 'buyer-1',
+      quotes: [
+        { id: 'q-unreg-1', vendorId: null, vendorName: 'Email Quote Supplier', status: 'Submitted' },
+        { id: 'q-other-2', vendorId: 'v-other-2', vendorName: 'Other Supplier', status: 'Submitted' },
+      ],
+    });
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(purchaseOrderQueries, 'approvePurchaseOrderInDB').mockImplementation(async ({ updates, auditEntry }) => {
+      expect(updates.quotes[0]).toMatchObject({ id: 'q-unreg-1', status: 'Awarded', awarded: true });
+      expect(updates.quotes[1]).toMatchObject({ id: 'q-other-2', status: 'Submitted', awarded: false });
+      return { rfq: { ...store.rfqs[0], ...updates }, auditEntry };
+    });
+    jest.spyOn(logger, 'audit').mockImplementation(() => {});
+
+    const res = await purchaseOrderService.approvePurchaseOrderDurably(
+      store, 'RFQ-2027-UNREG', 'q-unreg-1', 'Email Quote Supplier', 9900, 'best', 'buyer@example.com'
+    );
+    expect(res).toMatchObject({ success: true, vendorId: 'q-unreg-1', vendorName: 'Email Quote Supplier' });
+    expect(store._buildNotification).not.toHaveBeenCalled();
+    expect(store.notifyBuyer).toHaveBeenCalledTimes(1);
   });
 });

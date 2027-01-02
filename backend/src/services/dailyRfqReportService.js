@@ -16,6 +16,7 @@ const mailerService = require('./mailerService');
 const eventOutboxService = require('./eventOutboxService');
 const pool = require('../db/pool');
 const { logger } = require('./loggerService');
+const { escapeHtml } = require('./transactionalEmailTemplates');
 const {
   DAILY_RFQ_REPORT_CONFIG,
   DEFAULT_CATEGORY_TAXONOMY,
@@ -205,7 +206,7 @@ function formatRfqTime(createdAt, timezone = DAILY_RFQ_REPORT_CONFIG.DEFAULT_TIM
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).format(d);
 }
 
@@ -266,14 +267,38 @@ async function getDailyRfqReportData({
     ? String(targetDate).trim()
     : getYesterdayDateStr(new Date(), safeTz);
 
-  // Sync latest RFQs from database / store
-  if (typeof storeService.syncRFQsFromDB === 'function') {
-    await storeService.syncRFQsFromDB().catch((err) => {
-      logger.warn('Failed to sync RFQs before daily report generation', { error: err.message }, LOG_CATEGORY);
-    });
+  // G-78: Query rfqs directly using idx_rfqs_created_at bounds when storage is available
+  // instead of syncing the full collection into memory.
+  let allRfqs = [];
+  if (pool.hasStorage() && !fromDate && !toDate && safeTz === 'Asia/Kolkata') {
+    try {
+      const { getIstDayUtcBounds } = require('./portalDailyRfqSummaryService');
+      const { startIso, endIso, d1SpaceStart } = getIstDayUtcBounds(reportDateStr);
+      const res = await pool.query(
+        'SELECT id, rfq_number, created_at, raw FROM rfqs WHERE created_at >= $1 AND created_at <= $2 ORDER BY created_at ASC',
+        [startIso, endIso],
+        {
+          d1: true,
+          d1Text: 'SELECT id, rfq_number, created_at, raw FROM rfqs WHERE created_at >= ? AND created_at <= ? ORDER BY created_at ASC',
+          d1Params: [d1SpaceStart, endIso],
+        }
+      );
+      allRfqs = (res.rows || []).map((row) => {
+        const parsed = typeof row.raw === 'string' ? JSON.parse(row.raw || '{}') : (row.raw || {});
+        return { ...parsed, id: row.id || parsed.id, rfqNumber: row.rfq_number || parsed.rfqNumber, createdAt: parsed.createdAt || row.created_at };
+      });
+    } catch (err) {
+      logger.warn('Indexed daily RFQ query failed; falling back to store snapshot', { error: err.message }, LOG_CATEGORY);
+      allRfqs = Array.isArray(storeService.getRFQs()) ? storeService.getRFQs() : [];
+    }
+  } else {
+    if (typeof storeService.syncRFQsFromDB === 'function') {
+      await storeService.syncRFQsFromDB().catch((err) => {
+        logger.warn('Failed to sync RFQs before daily report generation', { error: err.message }, LOG_CATEGORY);
+      });
+    }
+    allRfqs = Array.isArray(storeService.getRFQs()) ? storeService.getRFQs() : [];
   }
-
-  const allRfqs = Array.isArray(storeService.getRFQs()) ? storeService.getRFQs() : [];
 
   const matchedRfqs = allRfqs.filter((rfq) => {
     if (!rfq || !rfq.createdAt) return false;
@@ -382,25 +407,25 @@ function buildDailyRfqEmailHtml({ reportDateFormatted, reportDate, summary, rfqs
         .map(
           (r) => `
         <tr style="border-bottom: 1px solid #e2e8f0; font-size: 13px;">
-          <td style="padding: 10px 12px; font-weight: bold; text-align: center; color: #64748b;">${r.index}</td>
-          <td style="padding: 10px 12px; font-weight: bold; color: #0284c7; font-family: monospace;">${r.rfqNumber}</td>
-          <td style="padding: 10px 12px; color: #1e293b; max-width: 220px; word-break: break-word;">${r.title}</td>
+          <td style="padding: 10px 12px; font-weight: bold; text-align: center; color: #64748b;">${escapeHtml(r.index)}</td>
+          <td style="padding: 10px 12px; font-weight: bold; color: #0284c7; font-family: monospace;">${escapeHtml(r.rfqNumber)}</td>
+          <td style="padding: 10px 12px; color: #1e293b; max-width: 220px; word-break: break-word;">${escapeHtml(r.title)}</td>
           <td style="padding: 10px 12px; text-align: center;">
             <span style="display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd;">
-              ${r.sourcingModeLabel}
+              ${escapeHtml(r.sourcingModeLabel)}
             </span>
           </td>
           <td style="padding: 10px 12px; text-align: center;">
             <span style="display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;">
-              ${r.sourceLabel}
+              ${escapeHtml(r.sourceLabel)}
             </span>
           </td>
-          <td style="padding: 10px 12px; color: #334155;">${resolveRfqCategory(r)}</td>
-          <td style="padding: 10px 12px; color: #334155;">${r.buyerAccountName}</td>
-          <td style="padding: 10px 12px; text-align: center; color: #64748b; font-size: 12px;">${r.createdAtFormatted}</td>
+          <td style="padding: 10px 12px; color: #334155;">${escapeHtml(resolveRfqCategory(r))}</td>
+          <td style="padding: 10px 12px; color: #334155;">${escapeHtml(r.buyerAccountName)}</td>
+          <td style="padding: 10px 12px; text-align: center; color: #64748b; font-size: 12px;">${escapeHtml(r.createdAtFormatted)}</td>
           <td style="padding: 10px 12px; text-align: center;">
             <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; background: #fef9c3; color: #854d0e;">
-              ${r.status}
+              ${escapeHtml(r.status)}
             </span>
           </td>
         </tr>`
@@ -445,7 +470,7 @@ function buildDailyRfqEmailHtml({ reportDateFormatted, reportDate, summary, rfqs
                   <strong>Reporting Window:</strong> Yesterday, ${reportDateFormatted} (00:00 - 23:59 IST)
                 </td>
                 <td align="right">
-                  <strong>Recipient:</strong> ${recipients.join(', ')}
+                  <strong>Recipient:</strong> ${escapeHtml(recipients.join(', '))}
                 </td>
               </tr>
             </table>

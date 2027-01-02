@@ -51,18 +51,21 @@ function buildEffectiveBuyerModeSql(dialect, alias = 'b') {
     ? `(${jt('trialActive')} IN (1, 'true'))`
     : `(${lowerClean('trialActive')} IN ('true', '1'))`;
 
+  const d1SafeDatetime = (field, dateOnlySuffix) =>
+    `CASE WHEN length(trim(${jt(field)})) = 10 THEN datetime(trim(${jt(field)}) || '${dateOnlySuffix}') ELSE datetime(trim(${jt(field)})) END`;
+
   const trialStartOk = isD1
-    ? `(${clean('trialStartDate')} IS NULL OR (CASE WHEN length(trim(${jt('trialStartDate')})) = 10 THEN trim(${jt('trialStartDate')}) <= date('now', '+5 hours', '+30 minutes') ELSE datetime(substr(replace(trim(${jt('trialStartDate')}), 'T', ' '), 1, 19)) <= datetime('now') END))`
+    ? `(${clean('trialStartDate')} IS NULL OR (${d1SafeDatetime('trialStartDate', ' 00:00:00')}) <= datetime('now'))`
     : `(${clean('trialStartDate')} IS NULL OR (CASE WHEN length(trim(${jt('trialStartDate')})) = 10 THEN trim(${jt('trialStartDate')}) <= to_char(timezone('Asia/Kolkata', now()), 'YYYY-MM-DD') WHEN trim(${jt('trialStartDate')}) ~ '^\\d{4}-\\d{2}-\\d{2}' THEN (${jt('trialStartDate')})::timestamptz <= now() ELSE false END))`;
 
   const trialEndOk = isD1
-    ? `(${clean('trialEndDate')} IS NOT NULL AND (CASE WHEN length(trim(${jt('trialEndDate')})) = 10 THEN trim(${jt('trialEndDate')}) >= date('now', '+5 hours', '+30 minutes') ELSE datetime(substr(replace(trim(${jt('trialEndDate')}), 'T', ' '), 1, 19)) > datetime('now') END))`
+    ? `(${clean('trialEndDate')} IS NOT NULL AND (${d1SafeDatetime('trialEndDate', ' 18:29:59')}) > datetime('now'))`
     : `(${clean('trialEndDate')} IS NOT NULL AND (CASE WHEN length(trim(${jt('trialEndDate')})) = 10 THEN trim(${jt('trialEndDate')}) >= to_char(timezone('Asia/Kolkata', now()), 'YYYY-MM-DD') WHEN trim(${jt('trialEndDate')}) ~ '^\\d{4}-\\d{2}-\\d{2}' THEN (${jt('trialEndDate')})::timestamptz > now() ELSE false END))`;
 
   const activeTrialCond = `(${trialFlagCond} AND ${trialStartOk} AND ${trialEndOk})`;
 
   const notExpiredCond = isD1
-    ? `(${lowerClean('subscriptionStatus')} NOT IN ('expired', 'inactive') AND (${clean('subscriptionExpiry')} IS NULL OR datetime(substr(replace(trim(${jt('subscriptionExpiry')}), 'T', ' '), 1, 19)) >= datetime('now')) AND (${clean('expiresAt')} IS NULL OR datetime(substr(replace(trim(${jt('expiresAt')}), 'T', ' '), 1, 19)) >= datetime('now')))`
+    ? `(${lowerClean('subscriptionStatus')} NOT IN ('expired', 'inactive') AND (${clean('subscriptionExpiry')} IS NULL OR (${d1SafeDatetime('subscriptionExpiry', ' 18:29:59')}) >= datetime('now')) AND (${clean('expiresAt')} IS NULL OR (${d1SafeDatetime('expiresAt', ' 18:29:59')}) >= datetime('now')))`
     : `(${lowerClean('subscriptionStatus')} NOT IN ('expired', 'inactive') AND (${clean('subscriptionExpiry')} IS NULL OR NOT (trim(${jt('subscriptionExpiry')}) ~ '^\\d{4}-\\d{2}-\\d{2}') OR (${jt('subscriptionExpiry')})::timestamptz >= now()) AND (${clean('expiresAt')} IS NULL OR NOT (trim(${jt('expiresAt')}) ~ '^\\d{4}-\\d{2}-\\d{2}') OR (${jt('expiresAt')})::timestamptz >= now()))`;
 
   const planExpr = lowerClean('subscriptionPlan');

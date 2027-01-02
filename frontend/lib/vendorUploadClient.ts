@@ -637,7 +637,8 @@ export function downloadSkippedDuplicatesCsv(
   if (typeof window === 'undefined' || records.length === 0) return;
   const escapeCsvCell = (value: unknown) => {
     const raw = String(value ?? '');
-    return /[",\n\r]/.test(raw) ? `"${raw.replace(/"/g, '""')}"` : raw;
+    const safe = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
+    return /[",\n\r]/.test(safe) || safe !== raw ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   const header = ['Row Number', 'Vendor Code', 'Company Name', 'Email', 'Phone', 'GSTIN', 'Match Type', 'Skip Reason'];
   const lines = [
@@ -657,7 +658,7 @@ export function downloadSkippedDuplicatesCsv(
         .join(',')
     ),
   ];
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -874,7 +875,8 @@ export function downloadSkippedDuplicatePosCsv(
   if (typeof window === 'undefined' || records.length === 0) return;
   const escapeCsvCell = (value: unknown) => {
     const raw = String(value ?? '');
-    return /[",\n\r]/.test(raw) ? `"${raw.replace(/"/g, '""')}"` : raw;
+    const safe = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
+    return /[",\n\r]/.test(safe) || safe !== raw ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   const header = [
     'Row Number',
@@ -907,7 +909,7 @@ export function downloadSkippedDuplicatePosCsv(
         .join(',')
     ),
   ];
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

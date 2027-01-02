@@ -59,7 +59,7 @@ function decodeXmlEntities(text) {
 }
 
 /** Normalize raw attachment content into a Node Buffer. */
-function toAttachmentBuffer(rawContent) {
+function toAttachmentBuffer(rawContent, { isBase64 = false } = {}) {
   if (!rawContent) return null;
   if (Buffer.isBuffer(rawContent)) return rawContent;
   if (rawContent instanceof Uint8Array || ArrayBuffer.isView(rawContent)) {
@@ -71,8 +71,12 @@ function toAttachmentBuffer(rawContent) {
   if (typeof rawContent === 'string') {
     const trimmed = rawContent.trim();
     if (!trimmed) return null;
-    if (/^[A-Za-z0-9+/\r\n]+=*$/.test(trimmed) && trimmed.length >= 4 && trimmed.length % 4 === 0) {
-      return Buffer.from(trimmed.replace(/\s+/g, ''), 'base64');
+    const compact = trimmed.replace(/\s+/g, '');
+    const looksBase64 =
+      isBase64 ||
+      (compact.length >= 24 && compact.length % 4 === 0 && /^[A-Za-z0-9+/]+=*$/.test(compact));
+    if (looksBase64) {
+      return Buffer.from(compact, 'base64');
     }
     return Buffer.from(rawContent, 'utf8');
   }
@@ -199,6 +203,7 @@ function parseZipEntries(buf) {
       let ptr = cdOffset;
       while (ptr + 46 <= cdOffset + cdSize && entries.size < maxEntries) {
         if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+        const gpFlags = buf.readUInt16LE(ptr + 8);
         const compMethod = buf.readUInt16LE(ptr + 10);
         const compSize = buf.readUInt32LE(ptr + 20);
         const uncompSize = buf.readUInt32LE(ptr + 24);
@@ -211,6 +216,11 @@ function parseZipEntries(buf) {
 
         const name = buf.subarray(ptr + 46, ptr + 46 + fnLen).toString('utf8').toLowerCase();
         ptr = headerEnd;
+
+        if ((gpFlags & 0x01) !== 0) {
+          state.hasEncryptedEntry = true;
+          continue;
+        }
 
         if (!name || name.endsWith('/') || uncompSize > maxEntryBytes || localOffset + 30 > buf.length) continue;
         if (buf.readUInt32LE(localOffset) !== 0x04034b50) continue;
@@ -870,7 +880,7 @@ function extractRtfText(rtfSource) {
         if (skipDestinations.has(word) && skipDepth === null) {
           skipDepth = stack.length;
         }
-        if (skipDepth === null) {
+        if (skipDepth === null && out.length < QUOTE_DOCUMENT_EXTRACTOR_CONFIG.MAX_UNCOMPRESSED_ENTRY_BYTES) {
           if (word === 'par' || word === 'line' || word === 'row') out.push('\n');
           else if (word === 'tab' || word === 'cell') out.push(' | ');
           else if (word === 'u' && param !== undefined) {
@@ -888,7 +898,7 @@ function extractRtfText(rtfSource) {
       i += 1;
       continue;
     }
-    if (skipDepth === null) out.push(ch);
+    if (skipDepth === null && out.length < QUOTE_DOCUMENT_EXTRACTOR_CONFIG.MAX_UNCOMPRESSED_ENTRY_BYTES) out.push(ch);
     i += 1;
   }
   return out.join('').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
@@ -1008,6 +1018,7 @@ function extractPdfTextFromBuffer(buffer) {
   };
 
   const streamMarker = /stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g;
+  let totalInflatedBytes = 0;
   let sm;
   while ((sm = streamMarker.exec(binary)) !== null) {
     const rawStream = sm[1];
@@ -1016,9 +1027,14 @@ function extractPdfTextFromBuffer(buffer) {
 
     const streamBytes = Buffer.from(rawStream, 'latin1');
     for (const inflateFn of [zlib.inflateSync, zlib.inflateRawSync]) {
+      const remainingBudget = QUOTE_DOCUMENT_EXTRACTOR_CONFIG.MAX_TOTAL_UNCOMPRESSED_BYTES - totalInflatedBytes;
+      if (remainingBudget <= 0) break;
       try {
-        const out = inflateFn(streamBytes, { maxOutputLength: QUOTE_DOCUMENT_EXTRACTOR_CONFIG.MAX_UNCOMPRESSED_ENTRY_BYTES });
+        const out = inflateFn(streamBytes, {
+          maxOutputLength: Math.min(QUOTE_DOCUMENT_EXTRACTOR_CONFIG.MAX_UNCOMPRESSED_ENTRY_BYTES, remainingBudget),
+        });
         if (out && out.length > 0) {
+          totalInflatedBytes += out.length;
           decodePdfTextOperators(out.toString('latin1'));
           break;
         }
@@ -1026,10 +1042,10 @@ function extractPdfTextFromBuffer(buffer) {
         // Ignore streams that use non-deflate filters (e.g. DCTDecode images)
       }
     }
-    if (lines.length >= 600) break;
+    if (lines.length >= 600 || totalInflatedBytes >= QUOTE_DOCUMENT_EXTRACTOR_CONFIG.MAX_TOTAL_UNCOMPRESSED_BYTES) break;
   }
 
-  return Array.from(new Set(lines)).join('\n').trim();
+  return lines.join('\n').trim();
 }
 
 /** Format CSV/TSV text cleanly with pipe-delimited columns for Gemini extraction. */

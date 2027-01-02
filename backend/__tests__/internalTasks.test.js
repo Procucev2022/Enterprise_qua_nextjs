@@ -354,7 +354,7 @@ describe('Internal Tasks API & Controller', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('text/csv');
-    expect(res.text).toContain('Task ID,Title,Description');
+    expect(res.text).toContain('"Task ID","Title","Description"');
     expect(res.text).toContain('Expedite L1 pricing approval for Solar Farm RFQ');
 
     // Test with missing fields to exercise fallback branches

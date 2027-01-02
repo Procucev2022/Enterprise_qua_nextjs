@@ -26,6 +26,16 @@ async function getDBStatus(req, res, next) {
   try {
     logger.info('Checking database connection status', {}, 'DB_CONTROLLER');
     const health = await pool.checkDatabaseHealth();
+    const isAuthenticated = Boolean(req.user);
+    if (!isAuthenticated) {
+      return res.json({
+        success: true,
+        isConfigured: health.isConfigured,
+        isConnected: health.isConnected,
+        providerLabel: health.providerLabel,
+        latencyMs: health.latencyMs,
+      });
+    }
     res.json({
       success: true,
       ...health,

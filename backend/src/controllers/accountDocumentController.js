@@ -99,7 +99,7 @@ async function findBuyerSafe(id, user) {
       throw persistenceUnavailable(err);
     }
   }
-  if (!buyer && user?.role === 'buyer' && user.email && storeService.getBuyerAccountByEmail) {
+  if (!buyer && (id === 'me' || id === 'current') && user?.role === 'buyer' && user.email && storeService.getBuyerAccountByEmail) {
     buyer = await storeService.getBuyerAccountByEmail(user.email);
   }
   return buyer;
@@ -135,7 +135,7 @@ async function getBuyerDocuments(req, res, next) {
 
     const documents = await accountDocumentQueries.listAccountDocuments({
       accountType: 'buyer',
-      accountId: id,
+      accountId: buyer.id,
       category,
       type,
       search,
@@ -181,7 +181,7 @@ async function uploadBuyerDocument(req, res, next) {
       {
         ...validation.sanitizedData,
         accountType: 'buyer',
-        accountId: id,
+        accountId: buyer.id,
       },
       actor
     );
@@ -213,7 +213,7 @@ async function deleteBuyerDocument(req, res, next) {
     }
     if (!assertCategoryManagerOrBuyer(req, res, buyer)) return;
 
-    const deleted = await accountDocumentQueries.deleteAccountDocument(docId, 'buyer', id);
+    const deleted = await accountDocumentQueries.deleteAccountDocument(docId, 'buyer', buyer.id);
     if (!deleted) {
       return res.status(404).json({ success: false, error: `Document "${docId}" not found for this account.` });
     }

@@ -163,7 +163,7 @@ function mockFetchImpl(url: string, options: any = {}) {
   if (/\/api\/rfqs\/[^/]+\/quotes$/.test(url)) {
     return Promise.resolve({ ok: true, json: async () => ({ success: true, data: {} }) });
   }
-  if (/\/api\/rfqs\/[^/]+\/email-preview/.test(url)) {
+  if (/\/api\/rfqs\/[^/]+\/(?:download|email-preview)/.test(url)) {
     return Promise.resolve({ ok: true, json: async () => ({ success: true, data: {} }) });
   }
   if (/\/api\/rfqs\/[^/]+\/approve-po$/.test(url)) {

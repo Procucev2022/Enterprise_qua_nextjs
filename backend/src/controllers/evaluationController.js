@@ -6,6 +6,8 @@ const rfqAttachmentService = require('../services/rfqAttachmentService');
 const crypto = require('crypto');
 const accountDocumentQueries = require('../db/accountDocumentQueries');
 const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
+const userPreferencesQueries = require('../db/userPreferencesQueries');
+const { USER_PREFERENCE_CONFIG } = require('../config/constants');
 const pool = require('../db/pool');
 const { logger } = require('../services/loggerService');
 const { VALIDATION_SCHEMAS, validatePayload } = require('../config/validationSchemas');
@@ -164,6 +166,59 @@ function resolveBuyerDetails(vendor, evaluation, lookups) {
     ),
     buyerPhone: firstText(matched.mobileNumber, matched.phone),
   };
+}
+
+const EVAL_ID_EPOCH_PATTERN = /^eval-(\d{13})(?:\D|$)/;
+const ISO_HAS_TIME_PATTERN = /[T\s]\d{2}:\d{2}/;
+const MAX_SEEN_EVAL_IDS = 100;
+
+/**
+ * Canonical UTC submission timestamp (ms) for an evaluation.
+ * Deliberately ignores `updatedAt`/`updated_at` so CM/Admin review actions
+ * never re-trigger the unread sidebar badge.
+ */
+function resolveEvaluationSubmissionMs(ev) {
+  if (!ev || typeof ev !== 'object') return 0;
+  const subRaw = typeof ev.submissionDate === 'string' ? ev.submissionDate.trim() : '';
+  if (subRaw && ISO_HAS_TIME_PATTERN.test(subRaw)) {
+    const ms = toTimestampMs(subRaw);
+    if (ms > 0) return ms;
+  }
+  const createdMs = toTimestampMs(ev.createdAt);
+  if (createdMs > 0) return createdMs;
+  const idStr = typeof ev.id === 'string' ? ev.id.trim() : '';
+  const idMatch = EVAL_ID_EPOCH_PATTERN.exec(idStr);
+  if (idMatch) {
+    const idMs = Number(idMatch[1]);
+    if (Number.isFinite(idMs) && idMs > 0) return idMs;
+  }
+  return toTimestampMs(subRaw);
+}
+
+function parseEvalReviewSeenCursor(rawPref) {
+  if (typeof rawPref === 'string') {
+    const ms = toTimestampMs(rawPref);
+    return {
+      lastSeenMs: ms,
+      seenIds: new Set(),
+      rawLastSeenAt: ms > 0 ? new Date(ms).toISOString() : null,
+    };
+  }
+  if (rawPref && typeof rawPref === 'object' && !Array.isArray(rawPref)) {
+    const ms = toTimestampMs(rawPref.lastSeenAt);
+    const seenIds = new Set(
+      (Array.isArray(rawPref.seenIds) ? rawPref.seenIds : [])
+        .filter((id) => typeof id === 'string' && id.trim())
+        .slice(0, MAX_SEEN_EVAL_IDS)
+        .map((id) => id.trim())
+    );
+    return {
+      lastSeenMs: ms,
+      seenIds,
+      rawLastSeenAt: ms > 0 ? new Date(ms).toISOString() : null,
+    };
+  }
+  return { lastSeenMs: 0, seenIds: new Set(), rawLastSeenAt: null };
 }
 
 function evaluationTimestampMs(ev) {
@@ -431,13 +486,18 @@ async function loadEvaluationRequestsSources(hasStorage, limit) {
     };
   }
 
-  const [dbRequestedVendors, dbEvaluations, dbBuyersRes, dbAccountDocs, dbUploadBatches] = await Promise.all([
-    evaluation360Queries.getEvaluationRequestedVendorsFromDB(limit),
-    domainQueries.getEvaluationsFromDB(limit),
-    domainQueries.getBuyerAccountsFromDB(1000),
-    accountDocumentQueries.getAllAccountDocuments({ activeOnly: true }).catch(() => []),
-    vendorUploadHistoryQueries.listAllUploadHistory(500).catch(() => []),
-  ]);
+  // Serialize D1 reads via executeQueries (avoids concurrent overload burst).
+  const dbRequestedVendors = await evaluation360Queries.getEvaluationRequestedVendorsFromDB(limit);
+  const dbEvaluations = await domainQueries.getEvaluationsFromDB(limit);
+  const dbBuyersRes = await domainQueries.getBuyerAccountsFromDB(1000);
+  const dbAccountDocs = await accountDocumentQueries.getAllAccountDocuments({ activeOnly: true }).catch((err) => {
+    logger.warn('Failed to load account documents for evaluations', { error: err?.message }, 'EVALUATION_CONTROLLER');
+    return [];
+  });
+  const dbUploadBatches = await vendorUploadHistoryQueries.listAllUploadHistory(500).catch((err) => {
+    logger.warn('Failed to load upload history for evaluations', { error: err?.message }, 'EVALUATION_CONTROLLER');
+    return [];
+  });
 
   let requestedVendors = Array.isArray(dbRequestedVendors) ? dbRequestedVendors : [];
   const evaluations = Array.isArray(dbEvaluations) ? dbEvaluations : [];
@@ -1440,33 +1500,16 @@ async function analyzeDocuments(req, res, next) {
   let hardTimer = setTimeout(() => {
     if (responded || res.headersSent) return;
     responded = true;
-    logger.warn('analyze-documents hit hard 55s server deadline; returning graceful timeout JSON', {
+    logger.warn('analyze-documents hit hard 55s server deadline; returning 504 timeout JSON', {
       total_ms: Date.now() - reqStartMs,
       deadline_ms: EVALUATION_SCAN_DEADLINE_MS,
     }, 'EVAL_TIMING');
-    res.status(200).json({
-      success: true,
-      data: {
-        run_id: `run_timeout_${crypto.randomUUID()}`,
-        rubric_version: 'v1.0',
-        prompt_version: 'v2.0',
-        model_id: 'deadline-timeout',
-        threshold_config_version: 'v1.0',
-        identity_status: 'NOT_FOUND_IN_DOC',
-        verified_overall_score: 0,
-        indicator_score_found_only: null,
-        evidence_coverage_pct: 0,
-        status: 'DISQUALIFIED SUPPLIER',
-        contradiction_count: 0,
-        conflict_count: 0,
-        security_flags: [],
-        manual_review_required: true,
-        timed_out: true,
-        truncation_notes: [documentParserRegistry.SCAN_LIMIT_MESSAGE],
-        criteria_results: [],
-        uploaded_documents: [],
-        scan_duration_ms: Date.now() - reqStartMs,
-      },
+    res.status(504).json({
+      success: false,
+      code: 'EVALUATION_SCAN_TIMEOUT',
+      timed_out: true,
+      error: documentParserRegistry.SCAN_LIMIT_MESSAGE,
+      scan_duration_ms: Date.now() - reqStartMs,
     });
   }, EVALUATION_SCAN_DEADLINE_MS);
   if (typeof hardTimer.unref === 'function') hardTimer.unref();
@@ -2886,14 +2929,52 @@ async function getPendingEvaluationReviewCount(req, res, next) {
       reviewsByEvalId = await evaluationEvidenceQueries.getCriterionReviewsByEvaluationIds(evalIds).catch(() => new Map());
     }
 
-    const count = latestByVendor.filter((ev) =>
+    const pendingReviewEvals = latestByVendor.filter((ev) =>
       isEvaluationAwaitingReview(ev, reviewsByEvalId.get(ev.id) || ev.criterionReviews || {})
-    ).length;
+    );
+
+    const latestPendingSubmissionMs = pendingReviewEvals.reduce(
+      (max, ev) => Math.max(max, resolveEvaluationSubmissionMs(ev)),
+      0
+    );
+
+    // Filter out pending-verification submissions this specific CM/Admin user has already seen.
+    let seenCursor = { lastSeenMs: 0, seenIds: new Set(), rawLastSeenAt: null };
+    const userKey = String(req.user?.email || req.user?.sub || '').trim().toLowerCase();
+    if (hasStorage && userKey && typeof userPreferencesQueries.getPreferencesForUser === 'function') {
+      try {
+        const prefs = await userPreferencesQueries.getPreferencesForUser(userKey);
+        seenCursor = parseEvalReviewSeenCursor(prefs?.[USER_PREFERENCE_CONFIG.KEYS.EVAL_REVIEW_LAST_SEEN_AT]);
+      } catch (prefErr) {
+        logger.warn('Could not load evaluation seen cursor preference', { error: prefErr?.message }, 'EVALUATION_CONTROLLER');
+      }
+    }
+
+    const hasSeenCursor = seenCursor.lastSeenMs > 0 || seenCursor.seenIds.size > 0;
+    const unseenPendingEvals = !hasSeenCursor
+      ? pendingReviewEvals
+      : pendingReviewEvals.filter((ev) => {
+          const subMs = resolveEvaluationSubmissionMs(ev);
+          // Check newer submission timestamp FIRST so a resubmission reusing an existing
+          // eval-<epochMs> ID with an updated submissionDate is never suppressed by seenIds.
+          if (seenCursor.lastSeenMs > 0 && subMs > seenCursor.lastSeenMs) {
+            return true;
+          }
+          const evId = ev && ev.id ? String(ev.id).trim() : '';
+          if (evId && seenCursor.seenIds.has(evId)) return false;
+          if (seenCursor.lastSeenMs > 0) {
+            return false;
+          }
+          return true;
+        });
 
     return res.json({
       success: true,
       data: {
-        pendingReviewCount: count,
+        pendingReviewCount: unseenPendingEvals.length,
+        totalPendingReviewCount: pendingReviewEvals.length,
+        latestSubmissionAt: latestPendingSubmissionMs > 0 ? new Date(latestPendingSubmissionMs).toISOString() : null,
+        lastSeenAt: seenCursor.rawLastSeenAt,
       },
     });
   } catch (err) {
@@ -2913,5 +2994,7 @@ module.exports = {
   reviewCriterionRemark,
   downloadEvaluationDocument,
   isEvaluationAwaitingReview,
+  resolveEvaluationSubmissionMs,
+  parseEvalReviewSeenCursor,
   syncAttachmentStatusFromReviews,
 };

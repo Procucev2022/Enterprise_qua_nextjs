@@ -158,6 +158,30 @@ describe('aiFeedController & resolvers coverage', () => {
       expect(data.length).toBeLessThanOrEqual(2);
     });
 
+    test('masks vendor contacts and network names for non-privileged buyers', async () => {
+      expect(aiFeedController.maskAiFeedItemForBuyer(null, { role: 'buyer' })).toBeNull();
+      const networkItem = {
+        title: 'Quote from Secret Corp',
+        message: 'Secret Corp submitted a bid',
+        vendorName: 'Secret Corp',
+        recipient: 'secret@corp.test',
+        isBuyerUploaded: false,
+      };
+      expect(aiFeedController.maskAiFeedItemForBuyer(networkItem, { role: 'admin' })).toBe(networkItem);
+      const masked = aiFeedController.maskAiFeedItemForBuyer(networkItem, { role: 'buyer', email: 'buyer@external.com' });
+      expect(masked.recipient).toBe('[Confidential]');
+      expect(masked.vendorName).toBe('Procucev Verified Vendor');
+      expect(masked.title).toBe('Quote from Procucev Verified Vendor');
+      expect(masked.message).toBe('Procucev Verified Vendor submitted a bid');
+
+      const buyerOwned = aiFeedController.maskAiFeedItemForBuyer(
+        { ...networkItem, isBuyerUploaded: true, title: 123, message: null },
+        { role: 'buyer', email: 'buyer@external.com' }
+      );
+      expect(buyerOwned.vendorName).toBe('Secret Corp');
+      expect(buyerOwned.recipient).toBe('[Confidential]');
+    });
+
     test('calls next on error', async () => {
       const res = mockRes();
       const next = jest.fn();

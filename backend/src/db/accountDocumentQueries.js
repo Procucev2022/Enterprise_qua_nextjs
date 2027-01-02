@@ -484,6 +484,7 @@ async function getAllAccountDocuments(filters = {}) {
         FROM account_documents
        ${whereClause}
        ORDER BY created_at DESC
+       LIMIT 1000
     `;
     const d1QueryText = `
       SELECT id, account_type, account_id, document_name, file_name, file_size, mime_type,
@@ -491,6 +492,7 @@ async function getAllAccountDocuments(filters = {}) {
         FROM account_documents
        ${d1WhereClause}
        ORDER BY created_at DESC
+       LIMIT 1000
     `;
     const result = await pool.query(queryText, values, {
       d1: true,

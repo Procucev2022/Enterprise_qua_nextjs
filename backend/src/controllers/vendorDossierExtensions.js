@@ -65,15 +65,20 @@ function assertCategoryManagerOrVendor(req, res, vendorOrEmail = null) {
 }
 
 async function resolveVendor(id, user) {
+  const isSelfAlias = id === 'me' || id === 'current';
+  if (isSelfAlias) {
+    if (user?.role === 'vendor' && user.email) {
+      let selfVendor = storeService.getVendorById(user.email, 'all');
+      if (!selfVendor) {
+        selfVendor = await storeService.getVendorByIdWithDBFallback(user.email, 'all');
+      }
+      return selfVendor;
+    }
+    return null;
+  }
   let vendor = storeService.getVendorById(id, 'all');
   if (!vendor) {
     vendor = await storeService.getVendorByIdWithDBFallback(id, 'all');
-  }
-  if (!vendor && user?.role === 'vendor' && user.email) {
-    vendor = storeService.getVendorById(user.email, 'all');
-    if (!vendor) {
-      vendor = await storeService.getVendorByIdWithDBFallback(user.email, 'all');
-    }
   }
   return vendor;
 }
@@ -210,8 +215,6 @@ async function getVendorCommunications(req, res, next) {
       vendor.id,
       vendor.userId,
       vendor.vendorId,
-      id,
-      req.params?.id,
     ].filter(Boolean);
     const emails = [vendor.email, vendor.contactEmail].filter(Boolean);
     const phones = [vendor.phone, vendor.mobile, vendor.mobileNumber].filter(Boolean);
@@ -516,7 +519,7 @@ async function getVendorPaymentHistory(req, res, next) {
     try {
       const internalTaskQueries = require('../db/internalTaskQueries');
       const { resolveSellerOfflinePaymentPlan } = require('../config/constants');
-      const offlineTasks = await internalTaskQueries.getOfflinePaymentTasksForAccount('SELLER', [vendor.id, id].filter(Boolean));
+      const offlineTasks = await internalTaskQueries.getOfflinePaymentTasksForAccount('SELLER', [vendor.id].filter(Boolean));
       for (const task of offlineTasks) {
         payments.push(
           internalTaskQueries.mapOfflinePaymentTaskToHistoryItem(task, {
@@ -628,36 +631,52 @@ async function addQuoteCredits(req, res, next) {
 
     // Authoritative database update and audit trail within an atomic transaction block
     if (pool.hasStorage()) {
-      const client = (pool.pool && typeof pool.pool.connect === 'function')
-        ? await pool.pool.connect()
-        : (typeof pool.connect === 'function' ? await pool.connect() : pool);
-      let inTx = false;
-      try {
-        if (typeof client.query === 'function') {
-          await client.query('BEGIN');
-          inTx = true;
-          await client.query(
-            "UPDATE vendors SET raw = jsonb_set(COALESCE(raw, '{}'::jsonb), '{freeQuotationCredits}', $1) WHERE id = $2",
-            [JSON.stringify(updatedBalance), vendor.id]
-          );
-          await client.query(
-            `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
-             ON CONFLICT (idempotency_key) DO NOTHING`,
-            [tx.id, tx.vendorId, tx.rfqId, tx.transactionType, tx.amount, tx.balanceAfter, tx.idempotencyKey]
-          );
-          await client.query('COMMIT');
-          inTx = false;
-        }
-      } catch (dbErr) {
-        if (inTx && typeof client.query === 'function') {
-          try {
-            await client.query('ROLLBACK');
-          } catch (rollbackError) {
-            logger.error('Vendor quote-credit transaction rollback failed', {
-              error: rollbackError,
-              operation: 'rollback-vendor-quote-credit-transaction',
-              vendorId: vendor.id,
+      const d1Bridge = require('../db/d1Bridge');
+      const d1Binding = typeof d1Bridge.getD1Binding === 'function' ? d1Bridge.getD1Binding() : null;
+      if (d1Binding) {
+        await d1Bridge.batchD1(d1Binding, [
+          {
+            text: `UPDATE vendors SET raw = json_set(COALESCE(raw, '{}'), '$.freeQuotationCredits', json($1)) WHERE id = $2`,
+            params: [JSON.stringify(updatedBalance), vendor.id],
+          },
+          {
+            text: `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+                   ON CONFLICT (idempotency_key) DO NOTHING`,
+            params: [tx.id, tx.vendorId, tx.rfqId, tx.transactionType, tx.amount, tx.balanceAfter, tx.idempotencyKey],
+          },
+        ]);
+      } else {
+        const client = (pool.pool && typeof pool.pool.connect === 'function')
+          ? await pool.pool.connect()
+          : (typeof pool.connect === 'function' ? await pool.connect() : pool);
+        let inTx = false;
+        try {
+          if (typeof client.query === 'function') {
+            await client.query('BEGIN');
+            inTx = true;
+            await client.query(
+              "UPDATE vendors SET raw = jsonb_set(COALESCE(raw, '{}'::jsonb), '{freeQuotationCredits}', $1) WHERE id = $2",
+              [JSON.stringify(updatedBalance), vendor.id]
+            );
+            await client.query(
+              `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+               ON CONFLICT (idempotency_key) DO NOTHING`,
+              [tx.id, tx.vendorId, tx.rfqId, tx.transactionType, tx.amount, tx.balanceAfter, tx.idempotencyKey]
+            );
+            await client.query('COMMIT');
+            inTx = false;
+          }
+        } catch (dbErr) {
+          if (inTx && typeof client.query === 'function') {
+            try {
+              await client.query('ROLLBACK');
+            } catch (rollbackError) {
+              logger.error('Vendor quote-credit transaction rollback failed', {
+                error: rollbackError,
+                operation: 'rollback-vendor-quote-credit-transaction',
+                vendorId: vendor.id,
               transactionId: tx.id,
             }, 'VENDOR_CONTROLLER');
           }
@@ -671,6 +690,7 @@ async function addQuoteCredits(req, res, next) {
         if (client && typeof client.release === 'function') {
           client.release();
         }
+      }
       }
     }
 

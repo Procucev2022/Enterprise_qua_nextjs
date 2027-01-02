@@ -66,12 +66,19 @@ function errorHandler(err, req, res, next) {
   if (typeof res.getHeader === 'function' && typeof res.setHeader === 'function') {
     if (!res.getHeader('Access-Control-Allow-Origin')) {
       const origin = req.headers?.origin;
-      const allowlist = String(process.env.CORS_ALLOWED_ORIGINS || '')
+      const configuredAllowlist = String(process.env.CORS_ALLOWED_ORIGINS || '')
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const allowedOrigin = origin && allowlist.includes(origin) ? origin : '*';
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      const localOrigins = ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:4000'];
+      if (configuredAllowlist.length > 0) {
+        const effectiveAllowlist = [...localOrigins, ...configuredAllowlist];
+        if (origin && effectiveAllowlist.includes(origin)) {
+          res.setHeader('Access-Control-Allow-Origin', origin);
+        }
+      } else {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+      }
     }
     if (!res.getHeader('Access-Control-Allow-Headers')) {
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With,Accept');

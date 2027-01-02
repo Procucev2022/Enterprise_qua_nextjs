@@ -134,7 +134,7 @@ function defaultMockFetchImpl(url: string, options: any = {}) {
       json: async () => ({ success: true, data: {} }),
     });
   }
-  if (/\/api\/rfqs\/[^/]+\/email-preview/.test(url)) {
+  if (/\/api\/rfqs\/[^/]+\/(?:download|email-preview)/.test(url)) {
     return Promise.resolve({
       ok: true,
       json: async () => ({ success: true, data: {} }),
@@ -410,7 +410,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     fireEvent.click(downloadBtns[0]);
     fireEvent.click(downloadBtns[1]);
     expect(global.fetch).not.toHaveBeenCalledWith(
-      expect.stringContaining("/email-preview"),
+      expect.stringContaining("/download"),
       expect.anything(),
     );
     unmountStandard();
@@ -438,7 +438,7 @@ describe("QuotationForm Comprehensive Suite", () => {
       fireEvent.click(unlockedDownloadBtns[1]);
     });
     expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/email-preview"),
+      expect.stringContaining("/download"),
       expect.anything(),
     );
     unmountConnect();
@@ -1027,7 +1027,7 @@ describe("QuotationForm Comprehensive Suite", () => {
       fireEvent.click(downloadBtns[0]);
     });
     expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/email-preview"),
+      expect.stringContaining("/download"),
       expect.objectContaining({
         headers: expect.objectContaining({
           "Content-Type": "application/json",
@@ -1038,7 +1038,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     // Now make the download endpoint fail
     (global.fetch as jest.Mock).mockImplementation(
       (url: string, options: any = {}) => {
-        if (/\/email-preview/.test(url)) {
+        if (/\/download$/.test(url)) {
           return Promise.resolve({
             ok: false,
             json: async () => ({ success: false, error: "RFQ not found" }),
@@ -1074,7 +1074,7 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     await waitFor(() =>
       expect(rfqSpecific).toHaveBeenCalledWith(
-        expect.stringContaining("/email-preview"),
+        expect.stringContaining("/download"),
         expect.anything(),
       ),
     );
