@@ -7,7 +7,7 @@ import { fetchCategoryTaxonomy } from '@/lib/buyerProfileClient';
 import { getMajorCategories, getMinorCategories } from '@/lib/categoryTaxonomy';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import { LOADING_INDICATOR_TEST_IDS, formatCurrency } from '@/lib/constants';
-import type { MajorMinorCategory, RFQItem, RFQVendorCandidate } from '@/lib/types';
+import type { RFQItem, RFQVendorCandidate } from '@/lib/types';
 
 // Same client mocks as vendor-console-behavior.test.tsx and vendor-console-table.test.tsx.
 jest.mock('@/lib/store', () => ({ useApp: jest.fn() }));
@@ -138,18 +138,25 @@ beforeEach(() => {
 });
 
 describe('VendorConsole loading states', () => {
-  test('shows a loading state and spinning counters, not zeros or "No Vendors Found", during the first vendor load', async () => {
+  test('shows 20 fixed-height skeleton rows inside the table and shimmer placeholders, not zeros or "No Vendors Found", during the first vendor load', async () => {
     mockFetchAllVendors.mockReturnValue(deferred().promise);
     renderConsole();
-    // The taxonomy request settles; the vendor page stays pending.
     await flushPromises();
 
     expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(LOADING.messages.vendors);
     expect(screen.queryByText(NO_VENDORS_FOUND)).not.toBeInTheDocument();
-    // Three stream counters and the summary line.
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByRole('columnheader').length).toBeGreaterThan(0);
+    const skeletonRows = within(table).getAllByTestId('vendor-console-skeleton-row');
+    expect(skeletonRows).toHaveLength(20);
+    skeletonRows.forEach((row) => expect(row.className).toContain('h-10'));
+    // Three stream tab shimmer placeholders and one summary shimmer placeholder (no circular spinner rings).
+    expect(within(streamBar()).getAllByTestId('vendor-tab-count-skeleton')).toHaveLength(3);
+    expect(within(streamBar()).getByTestId('vendor-summary-skeleton')).toBeInTheDocument();
     expect(within(streamBar()).getAllByRole('img', { name: LOADING.value })).toHaveLength(4);
     expect(within(streamBar()).queryByText('0')).not.toBeInTheDocument();
     expect(screen.queryByText(TOTAL_SUPPLIERS_SUMMARY)).not.toBeInTheDocument();
+    expect(mockFetchCategoryTaxonomy).not.toHaveBeenCalled();
     // Nothing is on screen yet, so nothing is shown as syncing.
     expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.syncing)).not.toBeInTheDocument();
   });
@@ -296,21 +303,21 @@ describe('VendorConsole loading states', () => {
     expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.state)).not.toBeInTheDocument();
   });
 
-  test('shows the categories as loading, not "No categories", until the taxonomy request settles', async () => {
-    const taxonomy = deferred<{ success: boolean; data: MajorMinorCategory[] }>();
-    mockFetchCategoryTaxonomy.mockReturnValue(taxonomy.promise);
+  test('reuses store categoryTaxonomy without firing a duplicate fetchCategoryTaxonomy request', async () => {
+    mockUseApp.mockReturnValue({
+      rfqs: [],
+      isLoadingRFQs: false,
+      categoryTaxonomy: [{ majorCategory: 'Hydraulics', minorCategories: ['Valves'] }],
+      isLoadingCategoryTaxonomy: false,
+    });
     renderConsole();
     await screen.findByTestId(`vendor-card-${networkVendor.id}`);
 
-    fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: DIVISION } });
-    expect(minorPlaceholder()).toBe(LOADING.messages.categories);
-
-    await act(async () => {
-      taxonomy.resolve({ success: true, data: [] });
-    });
+    expect(mockFetchCategoryTaxonomy).not.toHaveBeenCalled();
+    expect(screen.getByRole('option', { name: 'Hydraulics' })).toBeInTheDocument();
+    fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: 'Hydraulics' } });
     await flushPromises();
-
-    expect(minorPlaceholder()).toBe(NO_CATEGORIES);
+    expect(screen.getByRole('option', { name: 'Valves' })).toBeInTheDocument();
   });
 
   test('shows the categories as loading while the store taxonomy is still loading with none loaded', async () => {
@@ -328,5 +335,21 @@ describe('VendorConsole loading states', () => {
     rerender(<VendorConsole onNavigateToMatrix={jest.fn()} />);
 
     expect(minorPlaceholder()).toBe(NO_CATEGORIES);
+  });
+
+  test('re-fetches cleanly under React StrictMode and never surfaces an aborted mount error', async () => {
+    mockFetchAllVendors
+      .mockResolvedValueOnce({ success: false, reason: 'ABORTED', error: UI_STRINGS.auth.requestCancelled })
+      .mockResolvedValueOnce(page([networkVendor, selfVendor]));
+
+    render(
+      <React.StrictMode>
+        <VendorConsole onNavigateToMatrix={jest.fn()} />
+      </React.StrictMode>
+    );
+
+    expect(await screen.findByTestId(`vendor-card-${networkVendor.id}`)).toBeInTheDocument();
+    expect(screen.queryByText(UI_STRINGS.auth.requestCancelled)).not.toBeInTheDocument();
+    expect(mockFetchAllVendors).toHaveBeenCalledTimes(2);
   });
 });

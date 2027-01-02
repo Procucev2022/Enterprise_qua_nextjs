@@ -400,49 +400,41 @@ function assertBuyerOwnsVendor(buyerContextOrAccount, vendor) {
   const matchesEmail = Boolean(vBuyerEmail && (vBuyerEmail === buyerEmail || scopeSet.has(vBuyerEmail)));
 
   // Strictly block network/platform vendors unless explicitly owned by this buyer's org.
+  const vendorCategory = String(vendor.vendorCategory || '').trim().toLowerCase();
   const isNetworkVendor =
     NETWORK_SOURCE_SET.has(src) ||
     vendor.isProcucevNetwork === true ||
-    vendor.isBuyerUploaded === false;
-  if (isNetworkVendor && !matchesOwnerId) {
+    vendor.isBuyerUploaded === false ||
+    vendorCategory === 'procucev network' ||
+    vendorCategory === 'procucev - ai rec';
+  if (isNetworkVendor) {
     return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
   }
 
-  if (matchesOwnerId) {
-    return { ok: true };
-  }
-
-  // Allow vendors attributed by buyerEmail when no conflicting buyerId/buyerAccountId is set
-  // (matches canonical buyer directory scoping in buyerDashboardQueries.js).
-  if (!isNetworkVendor && !hasExplicitBuyerId && matchesEmail) {
-    return { ok: true };
-  }
-
-  // If owned explicitly by a DIFFERENT buyer, always deny.
-  if (hasExplicitOwnerId && !matchesOwnerId) {
+  // Conflicting explicit non-null owner IDs fail closed.
+  if (ownerIds.some((id) => !scopeSet.has(id))) {
     return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
   }
 
-  if (!hasExplicitOwnerId) {
-    const matchesCompany = Boolean(vCompany && buyerCompany && vCompany === buyerCompany);
-    if (matchesCompany) {
-      return { ok: true };
-    }
-    if (vBuyerEmail && buyerEmail && vBuyerEmail !== buyerEmail) {
-      return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
-    }
-  }
-
-  // Buyer-uploaded source or prefix without conflicting owner
-  const hasBuyerPrefix = Boolean(
-    vendor.id && BUYER_ID_PREFIXES.some((prefix) => String(vendor.id).startsWith(prefix))
-  );
-  if (
-    !isNetworkVendor &&
-    (BUYER_OWNED_SOURCE_SET.has(src) || vendor.isUploaded === true || vendor.isBuyerUploaded === true || hasBuyerPrefix)
-  ) {
+  if (hasExplicitOwnerId) {
     return { ok: true };
   }
+
+  // Allow vendors attributed by buyerEmail when no explicit owner ID is set.
+  if (matchesEmail) {
+    return { ok: true };
+  }
+  if (vBuyerEmail && buyerEmail && vBuyerEmail !== buyerEmail) {
+    return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
+  }
+
+  const matchesCompany = Boolean(vCompany && buyerCompany && vCompany === buyerCompany);
+  if (matchesCompany) {
+    return { ok: true };
+  }
+
+  // Fail closed when no explicit owner ID, buyerEmail, or company matches the caller.
+  return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
 
   return { ok: false, ...BUYER_EVALUATION_ERRORS.VENDOR_NOT_OWNED };
 }

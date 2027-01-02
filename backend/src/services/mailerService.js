@@ -116,7 +116,7 @@ function getTransporter() {
     family: 4, // CRITICAL: Force IPv4 socket to prevent IPv6 errno -101 ESOCKET on Render/AWS/Docker
     auth: { user, pass },
     tls: {
-      rejectUnauthorized: false,
+      rejectUnauthorized: String(process.env.SMTP_TLS_REJECT_UNAUTHORIZED || 'true').toLowerCase() !== 'false',
     },
     connectionTimeout: 25000,
     greetingTimeout: 25000,
@@ -283,7 +283,7 @@ function getVendorTransporter() {
     family: 4,
     auth: { user, pass },
     tls: {
-      rejectUnauthorized: false,
+      rejectUnauthorized: String(process.env.SMTP_TLS_REJECT_UNAUTHORIZED || 'true').toLowerCase() !== 'false',
     },
     connectionTimeout: 25000,
     greetingTimeout: 25000,
@@ -1303,6 +1303,7 @@ function emailGatewayAddress() {
  * @returns {boolean}
  */
 function isBuyerUploadedVendor(vendor, context = {}, rfq = {}) {
+  const { isVendorOwnedByRfqBuyer } = require('./blindRedaction');
   const ctx = context || {};
   if (typeof ctx.isBuyerUploaded === 'boolean') {
     return ctx.isBuyerUploaded;
@@ -1319,6 +1320,12 @@ function isBuyerUploadedVendor(vendor, context = {}, rfq = {}) {
   }
   if (!v && !ctx.vendorSource && !ctx.source && !ctx.vendorCategory) {
     return false;
+  }
+  const hasRfqTenant = Boolean(
+    rfq && (rfq.buyerAccountId || rfq.buyerId || rfq.organizationId || rfq.orgId || rfq.buyerEmail || rfq.buyerAccountName || rfq.buyerCompany)
+  );
+  if (v && hasRfqTenant) {
+    return isVendorOwnedByRfqBuyer(v, rfq);
   }
   if (v && (v.addedByBuyerCompany || v.buyerAccountId || v.buyerId)) {
     return true;
@@ -1393,11 +1400,15 @@ function buildRfqInviteEmail(to, context = {}) {
     vendor,
     customNote,
   } = context;
-  const customNoteText = typeof customNote === 'string' ? customNote.trim() : '';
-  const customNoteHtml = customNoteText
-    ? `<p style="padding: 10px 12px; background: #eff6ff; border-left: 3px solid #0b63f6; color: #0f172a; margin: 12px 0;">${escapeHtml(customNoteText)}</p>`
-    : '';
+  const { redactBlindRfqText } = require('./blindRedaction');
+  const { isMode3SourcingMode } = require('../config/constants');
   const isBuyerVendor = isBuyerUploadedVendor(vendor, context, rfq);
+  const shouldRedactBlind = !isBuyerVendor && isMode3SourcingMode(rfq);
+  const customNoteText = typeof customNote === 'string' ? customNote.trim() : '';
+  const safeCustomNote = shouldRedactBlind ? redactBlindRfqText(customNoteText, rfq) : customNoteText;
+  const customNoteHtml = safeCustomNote
+    ? `<p style="padding: 10px 12px; background: #eff6ff; border-left: 3px solid #0b63f6; color: #0f172a; margin: 12px 0;">${escapeHtml(safeCustomNote)}</p>`
+    : '';
   const routing = resolveVendorInviteRouting(vendor, context, rfq);
   const buyerName = rfq.buyerAccountName ? String(rfq.buyerAccountName).trim() : null;
   const introMessage = isReminder
@@ -1418,12 +1429,19 @@ function buildRfqInviteEmail(to, context = {}) {
   const itemRows = items
     .slice(0, 20)
     .map(
-      (it, idx) =>
-        `<tr>
-          <td style="padding: 8px 10px; border: 1px solid #cbd5e1; font-weight: 600; color: #0f172a;">${idx + 1}. ${it.itemName || it.name || it.item_name || MAILER_NOT_SPECIFIED}${it.technicalSpecs || it.specifications || it.specs || it.description ? `<br/><span style="font-weight: normal; font-size: 11px; color: #64748b;">Specs: ${it.technicalSpecs || it.specifications || it.specs || it.description}</span>` : ''}</td>
+      (it, idx) => {
+        const rawItemName = it.itemName || it.name || it.item_name || MAILER_NOT_SPECIFIED;
+        const safeItemName = shouldRedactBlind ? redactBlindRfqText(String(rawItemName), rfq) : rawItemName;
+        const rawSpecs = it.technicalSpecs || it.specifications || it.specs || it.description || '';
+        const safeSpecs = shouldRedactBlind && rawSpecs ? redactBlindRfqText(String(rawSpecs), rfq) : rawSpecs;
+        const rawLoc = it.deliveryLocation || it.location || rfq.deliveryLocation || '-';
+        const safeLoc = shouldRedactBlind && rawLoc && rawLoc !== '-' ? redactBlindRfqText(String(rawLoc), rfq) : rawLoc;
+        return `<tr>
+          <td style="padding: 8px 10px; border: 1px solid #cbd5e1; font-weight: 600; color: #0f172a;">${idx + 1}. ${safeItemName}${safeSpecs ? `<br/><span style="font-weight: normal; font-size: 11px; color: #64748b;">Specs: ${safeSpecs}</span>` : ''}</td>
           <td style="padding: 8px 10px; border: 1px solid #cbd5e1; text-align: center; font-weight: bold; color: #1e293b;">${itemQuantityText(it)}</td>
-          <td style="padding: 8px 10px; border: 1px solid #cbd5e1; font-size: 12px; color: #475569;">${it.deliveryLocation || it.location || rfq.deliveryLocation || '-'}</td>
-        </tr>`
+          <td style="padding: 8px 10px; border: 1px solid #cbd5e1; font-size: 12px; color: #475569;">${safeLoc}</td>
+        </tr>`;
+      }
     )
     .join('');
 
@@ -2220,7 +2238,13 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
   const matrixUrl = `${frontendUrl}/buyer/quote-matrix?rfq=${encodeURIComponent(rfq.rfqNumber || rfq.id || '')}`;
   const rfqDetailsUrl = `${frontendUrl}/buyer/rfq-details?rfq=${encodeURIComponent(rfq.rfqNumber || rfq.id || '')}`;
 
-  const attachmentsHtml = buildQuoteAttachmentsHtml(quote);
+  const { isMode3SourcingMode } = require('../config/constants');
+  const { isVendorOwnedByRfqBuyer } = require('./blindRedaction');
+  const isMode3 = isMode3SourcingMode(rfq);
+  const isQuoteVendorOwnedByBuyer = isVendorOwnedByRfqBuyer(quote, rfq);
+  const shouldMaskQuoteVendor = (isV0 || isMode3) && !isQuoteVendorOwnedByBuyer;
+  const displayQuoteVendorName = shouldMaskQuoteVendor ? 'Procucev Verified Vendor' : quote.vendorName;
+  const attachmentsHtml = shouldMaskQuoteVendor ? '' : buildQuoteAttachmentsHtml(quote);
 
   if (isSealed) {
     const unsealDateStr = windowEndMs > 0
@@ -2229,7 +2253,7 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
 
     const inner = `
       <p>${recipientName ? `Dear <strong>${recipientName}</strong>,` : 'Hello,'}</p>
-      <p>${quote.vendorName ? `<strong>${quote.vendorName}</strong> has` : 'A vendor has'} submitted a quotation against your RFQ.</p>
+      <p>${displayQuoteVendorName ? `<strong>${displayQuoteVendorName}</strong> has` : 'A vendor has'} submitted a quotation against your RFQ.</p>
       <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 14px 16px; margin: 16px 0;">
         <p style="margin: 0 0 6px 0; color: #92400e; font-weight: bold; font-size: 13px;">
           🔒 Commercial Bid Details Sealed (48-Hour Bidding Period Active)
@@ -2244,7 +2268,7 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
       <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #f8fafc;">
         ${row('RFQ Number', rfq.rfqNumber)}
         ${row('Requirement', rfq.title)}
-        ${row('Vendor', quote.vendorName)}
+        ${row('Vendor', displayQuoteVendorName)}
         ${row('Vendor Category', quote.vendorCategory)}
         ${row('Submission Status', 'Quotation Received & Sealed')}
         ${row('Commercial Details', 'Hidden for 48 hours (bidding integrity window)')}
@@ -2261,7 +2285,7 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
     return {
       from: fromAddress(),
       to,
-      subject: `New quote on ${rfq.rfqNumber}${quote.vendorName ? ` from ${quote.vendorName}` : ''} (Sealed for 48h)`,
+      subject: `New quote on ${rfq.rfqNumber}${displayQuoteVendorName ? ` from ${displayQuoteVendorName}` : ''} (Sealed for 48h)`,
       html: wrapEmail('PROCUCEV ENTERPRISE', 'Quotation Received (Sealed)', inner),
     };
   }
@@ -2271,11 +2295,11 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
 
   const inner = `
     <p>${recipientName ? `Dear <strong>${recipientName}</strong>,` : 'Hello,'}</p>
-    <p>${quote.vendorName ? `<strong>${quote.vendorName}</strong> has` : 'A vendor has'} submitted a quotation against your RFQ.</p>
+    <p>${displayQuoteVendorName ? `<strong>${displayQuoteVendorName}</strong> has` : 'A vendor has'} submitted a quotation against your RFQ.</p>
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #f8fafc;">
       ${row('RFQ Number', rfq.rfqNumber)}
       ${row('Requirement', rfq.title)}
-      ${row('Vendor', quote.vendorName)}
+      ${row('Vendor', displayQuoteVendorName)}
       ${row('Vendor Category', quote.vendorCategory)}
       ${row('Unit price', quote.unitPrice != null ? formatCurrencyValue(quote.unitPrice, quoteCurrency) : null)}
       ${row('Total price', quote.totalPrice != null ? formatCurrencyValue(quote.totalPrice, quoteCurrency) : null)}
@@ -2302,7 +2326,7 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
   return {
     from: fromAddress(),
     to,
-    subject: `New quote on ${rfq.rfqNumber}${quote.vendorName ? ` from ${quote.vendorName}` : ''}`,
+    subject: `New quote on ${rfq.rfqNumber}${displayQuoteVendorName ? ` from ${displayQuoteVendorName}` : ''}`,
     html: wrapEmail('PROCUCEV ENTERPRISE', 'Quotation Received', inner),
   };
 }
@@ -2377,17 +2401,45 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
 
   const resolvedUrl = comparisonUrl || `${base}/buyer/quote-matrix?rfq=${encodeURIComponent(rfqNumber)}`;
 
-  const sortedQuotes = quotesList.slice().sort((a, b) => (Number(a.totalPrice) || Number(a.unitPrice) || 0) - (Number(b.totalPrice) || Number(b.unitPrice) || 0));
-  const quotesRows = sortedQuotes.map((q, idx) => {
-    const isLowest = idx === 0 && sortedQuotes.length > 1;
-    const attachmentsHtml = buildQuoteAttachmentsHtml(q);
+  const { partitionAndRankQuotes } = require('./partialQuoteHelper');
+  const { isMode3SourcingMode } = require('../config/constants');
+  const { isVendorOwnedByRfqBuyer } = require('./blindRedaction');
+  const isMode3Blind = isMode3SourcingMode(rfq);
+  const { orderedQuotes } = partitionAndRankQuotes(rfq, quotesList);
+  const maskedQuotesForExcel = isMode3Blind
+    ? orderedQuotes.map((entry, idx) =>
+        isVendorOwnedByRfqBuyer(entry.quote, rfq)
+          ? entry.quote
+          : { ...entry.quote, maskedVendorName: `Procucev Verified Vendor #${idx + 1}` }
+      )
+    : quotesList;
+  const quotesRows = orderedQuotes.map((entry, idx) => {
+    const q = entry.quote;
+    const isLowest = entry.rank === 1 && !entry.completeness?.isPartialQuote && !entry.hasMissingGst;
+    const isPartial = Boolean(entry.completeness?.isPartialQuote);
+    const isGstPending = Boolean(entry.hasMissingGst);
+    const isOwnVendor = isVendorOwnedByRfqBuyer(q, rfq);
+    const displayVendorName = (isMode3Blind && !isOwnVendor)
+      ? `Procucev Verified Vendor #${idx + 1}`
+      : (q.vendorName || MAILER_NOT_SPECIFIED);
+    const attachmentsHtml = (isMode3Blind && !isOwnVendor) ? '' : buildQuoteAttachmentsHtml(q);
+    const badgeHtml = isLowest
+      ? '<span style="background: #16a34a; color: white; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: 6px;">Lowest Bid (L1)</span>'
+      : isGstPending
+      ? '<span style="background: #d97706; color: white; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: 6px;">Not Ranked — GST Pending (NM)</span>'
+      : isPartial
+      ? '<span style="background: #64748b; color: white; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: 6px;">Not Ranked (Partial)</span>'
+      : entry.rank > 1
+      ? `<span style="background: #0284c7; color: white; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: 6px;">L${entry.rank}</span>`
+      : '';
+    const displayPrice = entry.totals?.totalAmount > 0 ? entry.totals.totalAmount : q.unitPrice;
     return `
       <tr style="border-bottom: 1px solid #e2e8f0; ${isLowest ? 'background: #f0fdf4;' : ''}">
         <td style="padding: 10px; font-size: 13px; font-weight: 600; color: #0f172a;">
-          ${idx + 1}. ${q.vendorName || MAILER_NOT_SPECIFIED}
-          ${isLowest ? '<span style="background: #16a34a; color: white; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: 6px;">Lowest Bid (L1)</span>' : ''}
+          ${idx + 1}. ${displayVendorName}
+          ${badgeHtml}
         </td>
-        <td style="padding: 10px; font-size: 13px; font-weight: bold; color: #1e293b;">${q.unitPrice != null ? formatCurrencyValue(q.unitPrice, rfqCurrency) : '-'}</td>
+        <td style="padding: 10px; font-size: 13px; font-weight: bold; color: #1e293b;">${displayPrice != null ? formatCurrencyValue(displayPrice, rfqCurrency) : '-'}</td>
         <td style="padding: 10px; font-size: 13px; color: #334155;">${q.leadTimeDays != null ? `${q.leadTimeDays} days` : '-'}</td>
         <td style="padding: 10px; font-size: 13px; color: #334155;">${q.warrantyYears != null ? `${q.warrantyYears} yr(s)` : '-'}</td>
         <td style="padding: 10px; font-size: 13px; color: #334155;">${q.aiMatchScore != null ? `${q.aiMatchScore}%` : '-'}</td>
@@ -2397,7 +2449,11 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
     `;
   }).join('');
 
-  const excelAttachments = buildComparisonExcelAttachments({ ...rfq, currency: rfqCurrency }, quotesList);
+  const excelAttachments = buildComparisonExcelAttachments(
+    { ...rfq, currency: rfqCurrency },
+    maskedQuotesForExcel,
+    { maskVendorNames: isMode3Blind }
+  );
 
   const subject = `Final RFQ Comparison & Closure Summary – RFQ #${rfqNumber}`;
   const inner = `

@@ -1280,7 +1280,7 @@ describe('buyerAccountController branches', () => {
       const res = mockRes();
       await buyerAccountController.getBuyerUploadedVendors({
         user: { role: 'buyer', email: OWNER_EMAIL },
-        params: { id: 'ba-unknown' },
+        params: { id: 'me' },
       }, res, jest.fn());
 
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({

@@ -403,7 +403,10 @@ async function assertSessionActive(token) {
     }
   } catch (err) {
     if (d1Bridge.isRetryableD1Error(err) || d1Bridge.isD1Overloaded()) {
-      logger.warn('D1 overloaded during session revocation check, trusting verified token', { signature: verification.signature }, 'AUTH_SERVICE');
+      const tokenFingerprint = verification.signature
+        ? crypto.createHash('sha256').update(String(verification.signature)).digest('hex').slice(0, 12)
+        : null;
+      logger.warn('D1 overloaded during session revocation check, trusting verified token', { tokenFingerprint }, 'AUTH_SERVICE');
       return { valid: true, user: verification.user };
     }
     logger.error('Could not check whether the session token was revoked', err, 'AUTH_SERVICE');

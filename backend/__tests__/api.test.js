@@ -105,8 +105,12 @@ describe('API Route Endpoints', () => {
         contactPerson: 'Karan Adani',
         mobileNumber: '+91 98000 12345',
         industrySector: 'Infrastructure & Port Logistics',
-        sourcingMode: 'mode_2',
       };
+      const forbiddenModeRes = await request(app)
+        .post('/api/buyer-accounts')
+        .set(authHeader('buyer'))
+        .send({ ...newAcc, sourcingMode: 'mode_2' });
+      expect(forbiddenModeRes.statusCode).toBe(403);
       const res = await request(app).post('/api/buyer-accounts').set(authHeader('buyer')).send(newAcc);
       expect(res.statusCode).toBe(201);
       expect(res.body.success).toBe(true);
@@ -171,10 +175,15 @@ describe('API Route Endpoints', () => {
     });
 
     test('PUT /api/buyer-accounts/:id still allows resetting subscriptionPlan to free_trial', async () => {
+      const forbiddenCredits = await request(app)
+        .put(`/api/buyer-accounts/${testAccountId}`)
+        .set(authHeader('buyer'))
+        .send({ remainingFreeRFQs: 5 });
+      expect(forbiddenCredits.statusCode).toBe(403);
       const res = await request(app)
         .put(`/api/buyer-accounts/${testAccountId}`)
         .set(authHeader('buyer'))
-        .send({ subscriptionPlan: 'free_trial', remainingFreeRFQs: 5 });
+        .send({ subscriptionPlan: 'free_trial' });
       expect(res.statusCode).toBe(200);
       expect(res.body.data.subscriptionPlan).toBe('free_trial');
     });
@@ -589,10 +598,11 @@ describe('API Route Endpoints', () => {
       expect(res.statusCode).toBe(403);
     });
 
-    test('DELETE /api/vendors/:id removes vendor', async () => {
-      // Only the owning vendor (or an admin) may delete the profile; it was
-      // created above under the 'vendor' test user's own session email.
-      const res = await request(app).delete(`/api/vendors/${testVendorId}`).set(authHeader('vendor'));
+    test('DELETE /api/vendors/:id forbids vendors and allows admin removal', async () => {
+      // Vendors cannot delete vendor records (G-03); admins may delete them.
+      const forbidden = await request(app).delete(`/api/vendors/${testVendorId}`).set(authHeader('vendor'));
+      expect(forbidden.statusCode).toBe(403);
+      const res = await request(app).delete(`/api/vendors/${testVendorId}`).set(authHeader('admin'));
       expect(res.statusCode).toBe(200);
     });
 
@@ -630,9 +640,11 @@ describe('API Route Endpoints', () => {
 
       expect(bulkRes.statusCode).toBe(200);
       expect(bulkRes.body.success).toBe(true);
-      expect(bulkRes.body.deletedCount).toBe(3);
+      // Missing synthetic IDs are skipped for non-admin callers (only admins may idempotently clean them up).
+      expect(bulkRes.body.deletedCount).toBe(2);
       expect(bulkRes.body.deletedIds).toContain(id1);
       expect(bulkRes.body.deletedIds).toContain(id2);
+      expect(bulkRes.body.skippedIds).toContain('v-hist-nonexistent-999');
 
       // 5. Verify they no longer exist
       const check1 = await request(app).get(`/api/vendors/${id1}`).set(authHeader('buyer'));
@@ -1440,7 +1452,7 @@ describe('API Route Endpoints', () => {
       const vendorAfter = await request(app)
         .get(`/api/vendors/${encodeURIComponent(freeVendorRes.body.data.id)}`)
         .set(header);
-      expect(vendorAfter.body.data.rfqDownloadsUsed || 0).toBe(1);
+      expect(vendorAfter.body.data.rfqDownloadsUsed || 0).toBe(0);
     });
 
     test('GET /api/rfqs/:id/email-preview keeps succeeding for a vendor whose usage counter is already past the old quota', async () => {
@@ -1555,9 +1567,35 @@ describe('API Route Endpoints', () => {
     });
 
     test('GET /api/db/status returns health status', async () => {
-      const res = await request(app).get('/api/db/status');
+      const anonRes = await request(app).get('/api/db/status');
+      expect(anonRes.statusCode).toBe(200);
+      expect(anonRes.body).not.toHaveProperty('provider');
+      expect(anonRes.body).not.toHaveProperty('poolStatus');
+      const res = await request(app).get('/api/db/status').set(authHeader('admin'));
       expect(res.statusCode).toBe(200);
       expect(res.body).toHaveProperty('provider');
+    });
+
+    test('applies baseline security headers and CORS allowlist dynamically', async () => {
+      const prevCors = process.env.CORS_ALLOWED_ORIGINS;
+      try {
+        process.env.CORS_ALLOWED_ORIGINS = 'https://app.procucev.com';
+        const allowedRes = await request(app).get('/health').set('Origin', 'https://app.procucev.com');
+        expect(allowedRes.statusCode).toBe(200);
+        expect(allowedRes.headers['x-content-type-options']).toBe('nosniff');
+        expect(allowedRes.headers['x-frame-options']).toBe('DENY');
+        expect(allowedRes.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+        expect(allowedRes.headers['access-control-allow-origin']).toBe('https://app.procucev.com');
+
+        const localRes = await request(app).get('/health').set('Origin', 'http://localhost:3000');
+        expect(localRes.headers['access-control-allow-origin']).toBe('http://localhost:3000');
+
+        const blockedRes = await request(app).get('/health').set('Origin', 'https://untrusted.example');
+        expect(blockedRes.headers['access-control-allow-origin']).toBeUndefined();
+      } finally {
+        if (prevCors === undefined) delete process.env.CORS_ALLOWED_ORIGINS;
+        else process.env.CORS_ALLOWED_ORIGINS = prevCors;
+      }
     });
 
     test('GET /api/ai-feed is role-scoped, and browsers cannot create feed items over HTTP', async () => {
@@ -1605,7 +1643,7 @@ describe('API Route Endpoints', () => {
     // plus a `domainStore.mode` saying whether the app was serving persisted rows
     // or in-memory seed data; neither distinction exists now.
     test('GET /api/db/status reports the single database connection and what is loaded', async () => {
-      const res = await request(app).get('/api/db/status');
+      const res = await request(app).get('/api/db/status').set(authHeader('admin'));
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body).toHaveProperty('poolStatus');

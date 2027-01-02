@@ -81,8 +81,7 @@ describe('vendor source classification', () => {
 
 test('filters the two supplier streams and audits a quotation with real metrics and matrix navigation', async () => {
   (useApp as jest.Mock).mockReturnValue({ rfqs: [rfq, { ...rfq, id: 'no-quote', quotes: [] }],
-    categoryTaxonomy: [null, {}, { majorCategory: ' Store Category ' }] });
-  (fetchCategoryTaxonomy as jest.Mock).mockResolvedValue({ success: true, data: [{ majorCategory: 'API Category' }] });
+    categoryTaxonomy: [null, {}, { majorCategory: ' Store Category ' }, { majorCategory: 'API Category' }] });
   (fetchAllVendors as jest.Mock).mockResolvedValue(page([
     candidate,
     { ...candidate, id: 'self-vendor', name: 'Self Supplier', contactPerson: '', source: 'self_onboarded' },
@@ -143,14 +142,15 @@ test('keeps latest category results when a slower initial request arrives later'
 });
 
 test('minor category filter is scoped to the selected major and sent as minors in the payload', async () => {
-  (fetchCategoryTaxonomy as jest.Mock).mockResolvedValue({
-    success: true,
-    data: [
+  (useApp as jest.Mock).mockReturnValue({
+    rfqs: [],
+    categoryTaxonomy: [
       { majorCategory: 'IT', minorCategories: ['Laptops', 'Servers'] },
       { majorCategory: 'Cables', minorCategories: ['Power Cables'] },
     ],
   });
   render(<VendorConsole onNavigateToMatrix={jest.fn()} />);
+  expect(fetchCategoryTaxonomy).not.toHaveBeenCalled();
   const minorSelect = await screen.findByRole('combobox', { name: 'Category' });
   expect(minorSelect).toBeDisabled();
 
@@ -209,7 +209,7 @@ describe('pincode filter and filter combinations', () => {
     { name: 'search + pincode', category: '', minor: '', pin: '400', search: 'acme' },
     { name: 'all filters', category: 'IT', minor: 'Printers', pin: '500', search: 'acme' },
   ])('$name: page 1 and Load more send the same combination', async ({ category, minor, pin, search }) => {
-    (fetchCategoryTaxonomy as jest.Mock).mockResolvedValue(taxonomy);
+    (useApp as jest.Mock).mockReturnValue({ rfqs: [], categoryTaxonomy: taxonomy.data });
     (fetchAllVendors as jest.Mock).mockResolvedValue(page([candidate], 1, 2));
     render(<VendorConsole onNavigateToMatrix={jest.fn()} />);
     await screen.findByRole('option', { name: 'IT' });
@@ -244,17 +244,19 @@ test('ignores stale pagination responses and treats an exact category search as 
   expect(fetchAllVendors).toHaveBeenLastCalledWith(expect.objectContaining({ category: 'Cables', search: '' }));
 });
 
-test('uses fallback categories and renders sparse vendors when taxonomy lookup fails', async () => {
+test('uses fallback categories and renders sparse vendors when taxonomy is empty', async () => {
   (getMajorCategories as jest.Mock).mockReturnValue([]);
-  (fetchCategoryTaxonomy as jest.Mock).mockRejectedValue(new Error('Taxonomy unavailable'));
+  (useApp as jest.Mock).mockReturnValue({ rfqs: [], categoryTaxonomy: [] });
   (fetchAllVendors as jest.Mock).mockResolvedValue(page([{ ...candidate, name: '', contactPerson: '', email: '', phone: '', majorCategory: '' }]));
   render(<VendorConsole onNavigateToMatrix={jest.fn()} />);
   expect(await screen.findByTestId(`vendor-card-${candidate.id}`)).toBeInTheDocument();
+  expect(fetchCategoryTaxonomy).not.toHaveBeenCalled();
 });
 
-test('retains fallback options when a taxonomy response contains blank categories', async () => {
-  (fetchCategoryTaxonomy as jest.Mock).mockResolvedValue({ success: true, data: [{ majorCategory: '' }] });
+test('retains fallback options when store taxonomy contains blank categories', async () => {
+  (useApp as jest.Mock).mockReturnValue({ rfqs: [], categoryTaxonomy: [{ majorCategory: '' }] });
   render(<VendorConsole onNavigateToMatrix={jest.fn()} />);
   await screen.findByTestId(`vendor-card-${candidate.id}`);
   expect(screen.getByRole('option', { name: 'Cables' })).toBeInTheDocument();
+  expect(fetchCategoryTaxonomy).not.toHaveBeenCalled();
 });

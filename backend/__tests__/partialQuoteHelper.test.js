@@ -37,6 +37,8 @@ describe('partialQuoteHelper (backend)', () => {
 
     test('rejects negative and invalid non-numeric prices', () => {
       expect(parseUnitPriceToken(-10).status).toBe('invalid');
+      expect(parseUnitPriceToken('-10').status).toBe('invalid');
+      expect(parseUnitPriceToken('9'.repeat(309)).status).toBe('invalid');
       expect(parseUnitPriceToken('abc').status).toBe('invalid');
       expect(parseUnitPriceToken('12x').status).toBe('invalid');
       expect(parseUnitPriceToken(true).status).toBe('invalid');
@@ -256,6 +258,8 @@ describe('partialQuoteHelper (backend)', () => {
       expect(parseOptionalNonNegativeToken(0).value).toBe(0);
       expect(parseOptionalNonNegativeToken(NaN).status).toBe('invalid');
       expect(parseOptionalNonNegativeToken(-1).status).toBe('invalid');
+      expect(parseOptionalNonNegativeToken('-1').status).toBe('invalid');
+      expect(parseOptionalNonNegativeToken('9'.repeat(309)).status).toBe('invalid');
       expect(parseOptionalNonNegativeToken(true).status).toBe('invalid');
       expect(parseOptionalNonNegativeToken('1e999').status).toBe('invalid');
     });
@@ -305,8 +309,11 @@ describe('partialQuoteHelper (backend)', () => {
         totalAmount: 500,
       });
       expect(computeComparableTotals({ unitPrice: 0, totalPrice: 0 }, { lineItems: [] }).totalAmount).toBe(0);
+      expect(computeComparableTotals({ totalPrice: 777, deliveryCharges: 50, lineItemQuotes: [] }, multiRfq).totalAmount).toBe(827);
+      expect(computeComparableTotals({ totalPrice: 0, lineItemQuotes: [] }, multiRfq).totalAmount).toBe(0);
       expect(computeComparableTotals({ unitPrice: 100, discountPercent: 10, gstPercent: 18, lineItemQuotes: [] }, multiRfq).totalAmount).toBeGreaterThan(0);
-      expect(computeComparableTotals({ totalPrice: 777, lineItemQuotes: [{ itemName: 'Unmatched', unitPrice: 10, isQuoted: true }] }, multiRfq).totalAmount).toBe(777);
+      // G-84: when lineItemQuotes is non-empty but no rows match/are quoted, do not fall back to stale totalPrice.
+      expect(computeComparableTotals({ totalPrice: 777, lineItemQuotes: [{ itemName: 'Unmatched', unitPrice: 10, isQuoted: true }] }, multiRfq).totalAmount).toBe(0);
     });
 
     test('covers partitionAndRankQuotes tie-breaks and mergeEmailLineItemQuotes edge cases', () => {

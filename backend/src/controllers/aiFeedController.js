@@ -1,5 +1,24 @@
 const storeService = require('../services/storeService');
 const { logger } = require('../services/loggerService');
+const { canAccessUnmaskedVendorContacts } = require('../config/constants');
+
+function maskAiFeedItemForBuyer(item, user) {
+  if (!item || typeof item !== 'object') return item;
+  if (canAccessUnmaskedVendorContacts(user)) return item;
+  const masked = { ...item };
+  if (masked.recipient) masked.recipient = '[Confidential]';
+  if (masked.vendorName && !masked.isBuyerUploaded) {
+    const rawName = String(masked.vendorName);
+    masked.vendorName = 'Procucev Verified Vendor';
+    if (typeof masked.title === 'string' && rawName.length >= 3) {
+      masked.title = masked.title.split(rawName).join('Procucev Verified Vendor');
+    }
+    if (typeof masked.message === 'string' && rawName.length >= 3) {
+      masked.message = masked.message.split(rawName).join('Procucev Verified Vendor');
+    }
+  }
+  return masked;
+}
 
 /**
  * Which AI feed / follow-up alerts a caller may see.
@@ -62,6 +81,7 @@ async function getAIFeed(req, res, next) {
     if (limit) {
       feed = feed.slice(0, limit);
     }
+    feed = feed.map((item) => maskAiFeedItemForBuyer(item, req.user));
 
     res.json({ success: true, data: feed });
   } catch (err) {
@@ -73,4 +93,5 @@ async function getAIFeed(req, res, next) {
 module.exports = {
   getAIFeed,
   resolveAiFeedReadScope,
+  maskAiFeedItemForBuyer,
 };

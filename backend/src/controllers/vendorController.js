@@ -121,6 +121,15 @@ async function buildBuyerOwnershipContext(user, precomputed = {}) {
   };
 }
 
+function isSharedNetworkVendor(vendor) {
+  if (!vendor || typeof vendor !== 'object') return false;
+  return (
+    ['true', '1'].includes(String(vendor.isProcucevNetwork).toLowerCase()) ||
+    ['false', '0'].includes(String(vendor.isBuyerUploaded).toLowerCase()) ||
+    ['procucev network', 'procucev - ai rec'].includes(String(vendor.vendorCategory || '').trim().toLowerCase())
+  );
+}
+
 function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = null) {
   if (!user) return false;
   if (user.role === 'admin') return true;
@@ -134,88 +143,51 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
     const { scopeSet, sId, uEmail, orgName } = buyerContext;
 
     if (typeof vendorOrEmail === 'object' && vendorOrEmail !== null) {
-      const vBuyerId = vendorOrEmail.buyerId ? String(vendorOrEmail.buyerId).toLowerCase() : '';
-      const vBuyerAccountId = vendorOrEmail.buyerAccountId ? String(vendorOrEmail.buyerAccountId).toLowerCase() : '';
+      if (isSharedNetworkVendor(vendorOrEmail)) {
+        return false;
+      }
+
+      const vBuyerId = vendorOrEmail.buyerId ? String(vendorOrEmail.buyerId).trim().toLowerCase() : '';
+      const vBuyerAccountId = vendorOrEmail.buyerAccountId ? String(vendorOrEmail.buyerAccountId).trim().toLowerCase() : '';
       const vOrgId = (
         vendorOrEmail.organizationId ||
         vendorOrEmail.orgId ||
         vendorOrEmail.buyerOrganizationId
       )
-        ? String(vendorOrEmail.organizationId || vendorOrEmail.orgId || vendorOrEmail.buyerOrganizationId).toLowerCase()
+        ? String(vendorOrEmail.organizationId || vendorOrEmail.orgId || vendorOrEmail.buyerOrganizationId).trim().toLowerCase()
         : '';
-      const vBuyerEmail = vendorOrEmail.buyerEmail ? String(vendorOrEmail.buyerEmail).toLowerCase() : '';
-      const vCompany = vendorOrEmail.addedByBuyerCompany ? String(vendorOrEmail.addedByBuyerCompany).toLowerCase() : '';
+      const vBuyerEmail = vendorOrEmail.buyerEmail ? String(vendorOrEmail.buyerEmail).trim().toLowerCase() : '';
+      const vCompany = vendorOrEmail.addedByBuyerCompany ? String(vendorOrEmail.addedByBuyerCompany).trim().toLowerCase() : '';
 
-      const hasExplicitBuyerId = Boolean(vBuyerId || vBuyerAccountId);
-      const hasExplicitOwnerId = Boolean(hasExplicitBuyerId || vOrgId);
-      const matchesBuyerId =
-        (vBuyerId && (vBuyerId === sId || scopeSet.has(vBuyerId))) ||
-        (vBuyerAccountId && (vBuyerAccountId === sId || scopeSet.has(vBuyerAccountId))) ||
-        (vOrgId && (vOrgId === sId || scopeSet.has(vOrgId)));
-      if (matchesBuyerId) {
-        return true;
-      }
-      const matchesBuyerEmail = Boolean(
-        vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail))
-      );
-      if (!hasExplicitBuyerId && matchesBuyerEmail) {
-        return true;
-      }
-      if (!hasExplicitOwnerId) {
-        const matchesCompany = Boolean(vCompany && orgName && vCompany === orgName);
-        if (matchesCompany) {
-          return true;
-        }
-      }
+      const inScope = (val) => Boolean(val && (val === sId || scopeSet.has(val)));
+      const inEmailScope = (val) => Boolean(val && (val === uEmail || val === sId || scopeSet.has(val)));
 
-      // If it belongs to a different buyer explicitly, deny
+      // Deny if any explicit non-null owner ID belongs to a different tenant (conflicting IDs fail closed).
       if (
-        (vBuyerId && !scopeSet.has(vBuyerId) && vBuyerId !== sId) ||
-        (vBuyerAccountId && !scopeSet.has(vBuyerAccountId) && vBuyerAccountId !== sId) ||
-        (vOrgId && !scopeSet.has(vOrgId) && vOrgId !== sId) ||
-        (vBuyerEmail && !scopeSet.has(vBuyerEmail) && vBuyerEmail !== uEmail && vBuyerEmail !== sId)
+        (vBuyerId && !inScope(vBuyerId)) ||
+        (vBuyerAccountId && !inScope(vBuyerAccountId)) ||
+        (vOrgId && !inScope(vOrgId))
       ) {
         return false;
       }
 
-      // Check buyer source or buyer-prefixed ID or buyer empanelment.
-      // Note: vendor_master_ingestion / v-master-* records are only owned when their
-      // organizationId/buyerId matches the caller (handled above by matchesBuyerId) so
-      // unowned shared/platform master records still restrict non-category edits cleanly.
-      const isBuyerSource = [
-        'buyer_uploaded',
-        'buyer_manual',
-        'buyer_excel',
-        'historical_purchase_dump',
-        'buyer',
-        'buyer_vendor',
-        'private_roster',
-        'manual_buyer_upload',
-      ].includes(String(vendorOrEmail.source || vendorOrEmail.uploadSource || '').toLowerCase());
-
-      const hasBuyerPrefix = vendorOrEmail.id && (
-        String(vendorOrEmail.id).startsWith('v-hist-') ||
-        String(vendorOrEmail.id).startsWith('v-buyer-') ||
-        String(vendorOrEmail.id).startsWith('vm-') ||
-        String(vendorOrEmail.id).startsWith('v-ingest-') ||
-        String(vendorOrEmail.id).startsWith('v-bulk-')
-      );
-
-      if (isBuyerSource || hasBuyerPrefix || vendorOrEmail.isBuyerEmpanelled === true || vendorOrEmail.empanelledByBuyer === true) {
+      const hasExplicitOwnerId = Boolean(vBuyerId || vBuyerAccountId || vOrgId);
+      if (hasExplicitOwnerId) {
         return true;
       }
-    } else if (typeof vendorOrEmail === 'string') {
-      const idStr = String(vendorOrEmail).trim();
-      if (
-        idStr.startsWith('v-hist-') ||
-        idStr.startsWith('v-buyer-') ||
-        idStr.startsWith('vm-') ||
-        idStr.startsWith('v-ingest-') ||
-        idStr.startsWith('v-bulk-')
-      ) {
+
+      if (vBuyerEmail) {
+        return inEmailScope(vBuyerEmail);
+      }
+
+      if (vCompany && orgName && vCompany === orgName) {
         return true;
       }
+
+      // Fail closed when a vendor record carries no matching owner ID, buyerEmail, or company.
+      return false;
     }
+    return false;
   }
 
   return false;
@@ -228,12 +200,8 @@ async function resolveOptionalBuyerContext(user, precomputed = {}, condition = t
 
 function resolveVendorCanManage(vendor, user, buyerContext = null) {
   if (!vendor || typeof vendor !== 'object' || !user) return false;
-  if (user.role === 'buyer') {
-    const isNetworkFlagged =
-      ['true', '1'].includes(String(vendor.isProcucevNetwork).toLowerCase()) ||
-      ['false', '0'].includes(String(vendor.isBuyerUploaded).toLowerCase()) ||
-      ['procucev network', 'procucev - ai rec'].includes(String(vendor.vendorCategory || '').trim().toLowerCase());
-    if (isNetworkFlagged) return false;
+  if (user.role === 'buyer' && isSharedNetworkVendor(vendor)) {
+    return false;
   }
   return checkVendorOwnershipWithContext(user, vendor, buyerContext);
 }
@@ -501,8 +469,16 @@ function sanitizePublicVendor(vendor, options = {}) {
 function maskVendorResponseForCaller(vendor, user, { publicOnly = false } = {}) {
   const clean = withoutTemporaryPassword(vendor);
   if (!clean) return clean;
-  if (canAccessUnmaskedVendorContacts(user) || (user && user.role === 'vendor')) {
+  if (canAccessUnmaskedVendorContacts(user)) {
     return clean;
+  }
+  if (user && user.role === 'vendor') {
+    const uEmail = String(user.email || '').trim().toLowerCase();
+    const vEmail = String(clean.email || clean.corporateEmail || '').trim().toLowerCase();
+    const isSelf =
+      Boolean(uEmail && vEmail && uEmail === vEmail) ||
+      Boolean(user.vendorId && clean.id && String(user.vendorId) === String(clean.id));
+    if (isSelf) return clean;
   }
   const src = String(clean.source || '').trim().toLowerCase();
   const isNetworkFlagged = Boolean(
@@ -1060,7 +1036,7 @@ async function getVendors(req, res, next) {
         const pageBuyerContext = await resolveOptionalBuyerContext(
           user,
           { buyerAccount },
-          !publicOnly && buyerUploadedOnly
+          !publicOnly
         );
         return res.json({
           success: true,
@@ -1737,7 +1713,7 @@ async function updateVendor(req, res, next) {
     );
 
     let buyerCategoryOnlyPlatformEdit = false;
-    if (isBuyerCategoryRequest && !hasExplicitTenantOwner) {
+    if (isBuyerCategoryRequest && !hasExplicitTenantOwner && !isSharedNetworkVendor(existing)) {
       const isOwner = await checkVendorOwnership(req.user, existing);
       if (!isOwner) {
         buyerCategoryOnlyPlatformEdit = true;
@@ -1942,7 +1918,7 @@ async function resolveOrPromoteVendorForStatusChange({ id, user, isActive, metad
         masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
         if (masterRec) break;
       }
-      if (!masterRec) {
+      if (!masterRec && (user?.role === 'admin' || user?.role === 'category_manager')) {
         masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
       }
       const candidateEmail = masterRec ? String(masterRec.email || metadataHint.vendorEmail || '').trim().toLowerCase() : '';
@@ -2252,17 +2228,20 @@ async function deleteVendor(req, res, next) {
       existing = storeService.getVendorById(id, 'all');
     }
     if (!existing) {
-      // If it's a buyer vendor ID pattern or buyer session, handle deletion idempotently
-      if (
-        (req.user && (req.user.role === 'buyer' || req.user.role === 'admin')) &&
-        (id.startsWith('v-') || id.startsWith('vm-'))
-      ) {
+      if (req.user?.role === 'vendor') {
+        return res.status(403).json({ success: false, error: 'Vendors cannot delete vendor records.' });
+      }
+      // Only admins may idempotently clean up missing synthetic vendor IDs.
+      if (canDeleteMissingVendorId(req.user, id)) {
         logger.info(`Cleaning up vendor ID ${id}`, { id }, 'VENDOR_CONTROLLER');
         await storeService.deleteVendorDurably(id, req.user && req.user.email);
         return res.json({ success: true, message: `Vendor ${id} deleted successfully.` });
       }
       logger.warn(`Vendor not found for deletion: ${id}`, { id }, 'VENDOR_CONTROLLER');
       return res.status(404).json({ success: false, error: `Vendor with ID ${id} not found.` });
+    }
+    if (req.user?.role === 'vendor') {
+      return res.status(403).json({ success: false, error: 'Vendors cannot delete vendor records.' });
     }
     if (!(await assertVendorOwnership(req, res, existing))) return;
     logger.info(`Deleting vendor ${id}`, { id }, 'VENDOR_CONTROLLER');
@@ -2275,7 +2254,7 @@ async function deleteVendor(req, res, next) {
 }
 
 function canDeleteMissingVendorId(user, id) {
-  return (user.role === 'buyer' || user.role === 'admin') && (id.startsWith('v-') || id.startsWith('vm-'));
+  return user?.role === 'admin' && (id.startsWith('v-') || id.startsWith('vm-'));
 }
 
 async function bulkDeleteVendors(req, res, next) {
@@ -2290,6 +2269,9 @@ async function bulkDeleteVendors(req, res, next) {
     const user = req.user;
     if (!user) {
       return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    if (user.role === 'vendor') {
+      return res.status(403).json({ success: false, error: 'Vendors cannot delete vendor records.' });
     }
 
     const deletedIds = [];
@@ -2701,7 +2683,7 @@ async function resolveFallbackVendorRecord({
             break;
           }
         }
-        if (!hasMasterRecord && typeof vendorIngestionQueries.findVendorMasterRecordById === 'function') {
+        if (!hasMasterRecord && (user?.role === 'admin' || user?.role === 'category_manager') && typeof vendorIngestionQueries.findVendorMasterRecordById === 'function') {
           const foundById = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
           if (foundById) {
             preloadedMasterRecord = foundById;
@@ -2724,7 +2706,7 @@ async function resolveFallbackVendorRecord({
         masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
         if (masterRec) break;
       }
-      if (!masterRec) {
+      if (!masterRec && (user?.role === 'admin' || user?.role === 'category_manager')) {
         masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
       }
     }
@@ -3858,6 +3840,19 @@ async function getVendorRfqCredits(req, res, next) {
         (typeof storeService.getVendorByIdWithDBFallback === 'function'
           ? await storeService.getVendorByIdWithDBFallback(id, 'all', { fresh: true }).catch(() => null)
           : null) || storeService.getVendorById(id, 'all');
+      if (user.role === 'vendor') {
+        if (!vendor) {
+          return res.status(404).json({ success: false, error: `Vendor with ID ${id} not found.` });
+        }
+        const uEmail = String(user.email || '').trim().toLowerCase();
+        const vEmail = String(vendor.email || vendor.corporateEmail || '').trim().toLowerCase();
+        const isOwnVendor =
+          Boolean(uEmail && vEmail && uEmail === vEmail) ||
+          Boolean(user.vendorId && vendor.id && String(user.vendorId) === String(vendor.id));
+        if (!isOwnVendor) {
+          return res.status(403).json({ success: false, error: 'You do not have permission to view another vendor\'s RFQ credits.' });
+        }
+      }
     }
     if (!vendor && user.email) {
       vendor =
@@ -4382,5 +4377,8 @@ module.exports = {
   resolveFallbackVendorRecord,
   empanelFallbackVendorForEvaluation,
   resolveOrPromoteVendorForStatusChange,
+  pickVendorSelfEditFields,
+  splitBuyerLockedFields,
+  pickVendorBuyerCreateFields,
   ...vendorDossierExtensions,
 };

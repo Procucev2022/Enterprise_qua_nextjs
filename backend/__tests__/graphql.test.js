@@ -274,7 +274,9 @@ describe('GraphQL API & Controller Integration Tests', () => {
       }
     `;
     const resUpdateVendor = await request(app).post('/graphql').set(authHeader('buyer')).send({ query: updateVendorMutation }).expect(200);
-    expect(resUpdateVendor.body.data.updateVendor.rating).toBe(4.9);
+    // G-06: Buyers cannot tamper rating/score via GraphQL updateVendor.
+    expect(resUpdateVendor.body.data.updateVendor.rating).toBeNull();
+    expect(resUpdateVendor.body.data.updateVendor.score).toBeNull();
 
     // 5. Delete Vendor
     const deleteVendorMutation = `
@@ -300,7 +302,12 @@ describe('GraphQL API & Controller Integration Tests', () => {
         }
       }
     `;
-    const resCreateBuyer = await request(app).post('/graphql').set(authHeader('buyer')).send({ query: createBuyerMutation }).expect(200);
+    // G-06: Non-admin buyers cannot create buyer accounts for another organization.
+    const resCreateBuyerDenied = await request(app).post('/graphql').set(authHeader('buyer')).send({ query: createBuyerMutation }).expect(200);
+    expect(resCreateBuyerDenied.body.data.createBuyerAccount).toBeNull();
+    expect(resCreateBuyerDenied.body.errors?.[0]?.message).toMatch(/Only administrators/i);
+
+    const resCreateBuyer = await request(app).post('/graphql').set(authHeader('admin')).send({ query: createBuyerMutation }).expect(200);
     expect(resCreateBuyer.body.data.createBuyerAccount.organizationName).toBe('JSW Energy Limited');
 
     // 7. Clear Query Cache

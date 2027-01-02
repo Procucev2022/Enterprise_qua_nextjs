@@ -291,7 +291,7 @@ describe('paymentDuesController branches', () => {
 
       const csv = res.send.mock.calls[0][0];
       const [header, row] = csv.split('\r\n');
-      expect(header.startsWith('Account ID,Account Type,Company Name')).toBe(true);
+      expect(header.startsWith('\uFEFF"Account ID","Account Type","Company Name"')).toBe(true);
       expect(row).toContain('"Buyer Org One",""');
       expect(row).toContain('"\u2013","\u2013","Not Notified"');
       expect(res.setHeader).toHaveBeenCalledWith('Content-Disposition', 'attachment; filename="payment_dues_report.csv"');

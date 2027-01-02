@@ -185,7 +185,7 @@ CRITICAL COMPACT ROW ARRAY SPECIFICATION (MANDATORY FOR SPEED & COMPLETE RECALL)
   5. unitPrice (Number or null): Stated unit price as a plain number if stated.
   6. totalPrice (Number or null): Stated line total price as a plain number if stated.
   7. minorCategory (String, MANDATORY): Choose the single best-fitting minor category for this line item copied exactly from the Minor categories in the CATEGORY LIST.
-- Optional trailing elements if stated in document: [..., brand, targetDate, deliveryLocation].
+- Optional trailing elements if stated in document: [..., brand, targetDate, deliveryLocation, remarks].
 - Trailing nulls at the end of the item array may be omitted to save tokens (e.g. ["Hex bolt M8x250", 25, "PCS"]).
 - Extract EVERY SINGLE valid line item from page 1 through the very last page without stopping early or summarizing.
 
@@ -2848,7 +2848,7 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
     const rawItemName = (descIdx !== -1 && cells[descIdx]) ? String(cells[descIdx]).trim() : '';
     const matchedRfqItem = rawItemName
       ? matchCanonicalRfqItem({ itemName: rawItemName }, rfqItems, uniqueNameMap)
-      : (Array.isArray(rfqItems) && rfqItems[i] ? rfqItems[i] : null);
+      : null;
     const rawRateCell = cells[rateIdx];
     const unwrappedRateCell = typeof rawRateCell === 'string'
       ? rawRateCell.trim().replace(/^\[(.+)\]$/, '$1').trim()
@@ -2856,7 +2856,7 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
     const parsedRate = parseUnitPriceToken(unwrappedRateCell);
 
     if (parsedRate.status === 'unquoted') {
-      if (parsedRate.explicitNa && matchedRfqItem) {
+      if (matchedRfqItem) {
         lineItemQuotes.push(buildUnquotedLineItem(matchedRfqItem));
       }
       continue;
@@ -2873,9 +2873,9 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
     const gstParsed = gstIdx !== -1 ? parseOptionalPercentToken(unwrapBracket(cells[gstIdx])) : { status: 'empty', value: null };
     const discountVal = discParsed.status === 'value' ? discParsed.value : null;
     const gstVal = gstParsed.status === 'value' ? gstParsed.value : null;
-    const explicitAmount = amountIdx !== -1 ? parseTableNumericCell(cells[amountIdx]) : null;
     const math = computeQuotedLineMath(quantity, unitRate, discountVal, gstVal);
-    const amount = explicitAmount !== null ? explicitAmount : math.lineTotal;
+    // Deterministic math wins over vendor-entered Amount cell to prevent pre-GST/0/negative overrides.
+    const amount = math.lineTotal;
 
     const itemName = rawItemName || matchedRfqItem?.itemName || matchedRfqItem?.description || null;
     const specs = (specsIdx !== -1 && cells[specsIdx] && cells[specsIdx] !== '-')
@@ -2927,7 +2927,10 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
     } else if (norm.includes('warranty')) {
       warranty = val;
       const m = val.match(/\d+(?:\.\d+)?/);
-      if (m) warrantyYears = Number(m[0]);
+      if (m) {
+        const numericVal = Number(m[0]);
+        warrantyYears = /month/i.test(val) ? Number((numericVal / 12).toFixed(2)) : numericVal;
+      }
     } else if (norm.includes('payment terms')) {
       paymentTerms = val;
     } else if (norm.includes('remarks')) {
@@ -2942,6 +2945,7 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
     }
   }
   for (const rowSet of candidateRowSets) {
+    if (rowSet === matchedRows) continue;
     for (const cells of rowSet) {
       if (cells.length >= 2) {
         applyCommercialTerm(cells[0], cells[1]);
@@ -2963,6 +2967,8 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
   ) / 100;
   const first = quotedTableLines[0] || null;
 
+  const allQuotedHaveSameDiscount = quotedTableLines.length > 0 && quotedTableLines.every((l) => l.discountPercent === quotedTableLines[0].discountPercent);
+  const allQuotedHaveSameGst = quotedTableLines.length > 0 && quotedTableLines.every((l) => l.gstPercent === quotedTableLines[0].gstPercent);
   const detectedCurrency = detectCurrencyFromText(`${input.subject || ''}\n${text}`) || normalizeCurrencyCode(rfqContext?.currency);
   return {
     success: true,
@@ -2971,8 +2977,8 @@ function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
     unitRate: first ? first.unitRate : null,
     totalPrice: quotedTableLines.length > 0 ? totalPrice : null,
     amount: quotedTableLines.length > 0 ? totalPrice : null,
-    discountPercent: first ? first.discountPercent : null,
-    gstPercent: first ? first.gstPercent : null,
+    discountPercent: allQuotedHaveSameDiscount ? quotedTableLines[0].discountPercent : null,
+    gstPercent: allQuotedHaveSameGst ? quotedTableLines[0].gstPercent : null,
     leadTimeDays,
     warrantyYears,
     warranty,

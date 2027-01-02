@@ -2,12 +2,11 @@
 
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useApp } from '@/lib/store';
-import { MajorMinorCategory, RFQItem, RFQVendorCandidate, VendorPageMeta } from '@/lib/types';
+import { RFQItem, RFQVendorCandidate, VendorPageMeta } from '@/lib/types';
 import { fetchAllVendors } from '@/lib/rfqClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
-import { fetchCategoryTaxonomy } from '@/lib/buyerProfileClient';
 import { getMajorCategories, getMinorCategories } from '@/lib/categoryTaxonomy';
-import { LOADING_INDICATOR_SIZES, formatCurrency } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, LOADING_INDICATOR_TEST_IDS, formatCurrency } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { exportReportToCsv } from '@/lib/reportsClient';
 import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
@@ -243,11 +242,7 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
-  const [categoryOptions, setCategoryOptions] = useState<string[]>(() => getMajorCategories());
   const [minorFilter, setMinorFilter] = useState('');
-  const [taxonomyGroups, setTaxonomyGroups] = useState<MajorMinorCategory[]>([]);
-  // The category taxonomy is requested on mount, so the first paint treats it as loading.
-  const [taxonomyLoading, setTaxonomyLoading] = useState(true);
   // Pincode prefix filter: digits only, applied once it has 3–6 digits.
   const [pincodeInput, setPincodeInput] = useState('');
   const [debouncedPincode, setDebouncedPincode] = useState('');
@@ -275,27 +270,9 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
     return () => clearTimeout(t);
   }, [pincodeInput]);
 
-  useEffect(() => {
-    void fetchCategoryTaxonomy()
-      .then((result) => {
-        if (result.success && Array.isArray(result.data) && result.data.length > 0) {
-          setTaxonomyGroups(result.data);
-          const fetched = result.data.map((c) => c.majorCategory).filter(Boolean);
-          if (fetched.length > 0) {
-            setCategoryOptions(fetched);
-          }
-        }
-      })
-      .catch(() => {
-        // Fall back gracefully to standard major categories
-      })
-      .finally(() => setTaxonomyLoading(false));
-  }, []);
-
   const effectiveCategoryOptions = useMemo(() => {
     const set = new Set<string>();
-    const baseOptions = categoryOptions.length > 0 ? categoryOptions : getMajorCategories();
-    baseOptions.forEach((cat) => {
+    getMajorCategories().forEach((cat) => {
       if (cat && cat.trim()) set.add(cat.trim());
     });
     if (Array.isArray(categoryTaxonomy)) {
@@ -307,31 +284,27 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
       if (v?.majorCategory?.trim()) set.add(v.majorCategory.trim());
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [categoryOptions, categoryTaxonomy, fetchedVendors]);
+  }, [categoryTaxonomy, fetchedVendors]);
 
-  // Minor categories under the selected major: API taxonomy first, then the app
-  // context taxonomy, then the bundled registry.
+  // Minor categories under the selected major: app context taxonomy first, then the bundled registry.
   const minorCategoryOptions = useMemo(() => {
     if (!categoryFilter) return [];
     const key = categoryFilter.toLowerCase().trim();
     const set = new Set<string>();
-    const addFrom = (groups: MajorMinorCategory[] | undefined | null) => {
-      if (!Array.isArray(groups)) return;
-      groups.forEach((g) => {
+    if (Array.isArray(categoryTaxonomy)) {
+      categoryTaxonomy.forEach((g) => {
         if (g?.majorCategory?.toLowerCase().trim() !== key) return;
         (g.minorCategories || []).forEach((m) => {
           if (m && m.trim()) set.add(m.trim());
         });
       });
-    };
-    addFrom(taxonomyGroups);
-    addFrom(categoryTaxonomy);
+    }
     if (set.size === 0) getMinorCategories(categoryFilter).forEach((m) => m && set.add(m.trim()));
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [categoryFilter, taxonomyGroups, categoryTaxonomy]);
-  // While a taxonomy is still loading, an empty category list for the chosen division is not yet a
-  // real "No categories".
-  const minorCategoriesLoading = taxonomyLoading || (isLoadingCategoryTaxonomy && !categoryTaxonomy?.length);
+  }, [categoryFilter, categoryTaxonomy]);
+  // While the store taxonomy is still loading with nothing cached yet, an empty category list for
+  // the chosen division is not yet a real "No categories".
+  const minorCategoriesLoading = Boolean(isLoadingCategoryTaxonomy) && !categoryTaxonomy?.length;
 
   const pincodeDigits = pincodeInput.replace(/\D/g, '');
   const pincodeIsPartial = pincodeDigits.length > 0 && pincodeDigits.length < PINCODE_MIN_DIGITS;
@@ -361,7 +334,13 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
   // applied.
   const fetchSeqRef = useRef(0);
   const vendorFetchAbortRef = useRef<AbortController | null>(null);
-  useEffect(() => () => vendorFetchAbortRef.current?.abort(), []);
+  useEffect(() => {
+    return () => {
+      vendorFetchAbortRef.current?.abort();
+      // Reset so React StrictMode's remount re-issues the initial request after aborting mount 1.
+      lastFetchedKeyRef.current = null;
+    };
+  }, []);
   useEffect(() => {
     const filters = buildVendorFilters();
     const key = `${filters.search}|${filters.category}|${filters.minors.join(',')}|${filters.pincode}`;
@@ -380,11 +359,11 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
         ...filters,
       })
     ).then((result) => {
-      if (seq !== fetchSeqRef.current) return;
+      if (controller.signal.aborted || seq !== fetchSeqRef.current) return;
       if (result.success) {
         setFetchedVendors(result.candidates);
         setVendorsPagination(result.pagination);
-      } else {
+      } else if (result.reason !== 'ABORTED') {
         setVendorsError(result.error);
       }
       setVendorsLoading(false);
@@ -430,11 +409,11 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
         ...filters,
       })
     ).then((result) => {
-      if (seq !== fetchSeqRef.current) return;
+      if (controller.signal.aborted || seq !== fetchSeqRef.current) return;
       if (result.success) {
         setFetchedVendors(result.candidates);
         setVendorsPagination(result.pagination);
-      } else {
+      } else if (result.reason !== 'ABORTED') {
         setVendorsError(result.error);
       }
       setVendorsLoading(false);
@@ -674,7 +653,7 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
   };
 
   return (
-    <div className="space-y-3 animate-fade-in pb-10">
+    <div className="space-y-3 pb-10">
       {/* Hidden Accessible Context Selectors for Full Accessibility & Test Compatibility */}
       <div className="sr-only" aria-hidden="false">
         <span>Active Context Selection:</span>
@@ -735,7 +714,7 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* ROW 1: STREAM BAR (SINGLE HORIZONTAL LINE) */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <div className="flex items-center justify-between gap-2 whitespace-nowrap overflow-x-auto py-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 whitespace-nowrap overflow-y-hidden py-1">
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -749,9 +728,18 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
             <Globe size={13} />
             <span>All Suppliers</span>
             <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-white/20 dark:bg-black/20 font-mono">
-              <LoadingValue loading={vendorListLoading} size={BADGE_SPINNER_SIZE}>
-                {filteredByDropdownVendors.length}
-              </LoadingValue>
+              {vendorListLoading ? (
+                <span
+                  role="img"
+                  aria-label={LOADING.value}
+                  data-testid="vendor-tab-count-skeleton"
+                  className="inline-flex items-center justify-center w-4 h-[15px] align-middle"
+                >
+                  <span className="inline-block w-3.5 h-2 rounded-sm bg-current opacity-25 animate-pulse" />
+                </span>
+              ) : (
+                filteredByDropdownVendors.length
+              )}
             </span>
           </button>
 
@@ -767,9 +755,18 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
             <ShieldCheck size={13} />
             <span>1. CM Uploaded & Procucev</span>
             <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-200/50 dark:bg-emerald-800/50 font-mono">
-              <LoadingValue loading={vendorListLoading} size={BADGE_SPINNER_SIZE}>
-                {cmProcucevVendors.length}
-              </LoadingValue>
+              {vendorListLoading ? (
+                <span
+                  role="img"
+                  aria-label={LOADING.value}
+                  data-testid="vendor-tab-count-skeleton"
+                  className="inline-flex items-center justify-center w-4 h-[15px] align-middle"
+                >
+                  <span className="inline-block w-3.5 h-2 rounded-sm bg-current opacity-25 animate-pulse" />
+                </span>
+              ) : (
+                cmProcucevVendors.length
+              )}
             </span>
           </button>
 
@@ -785,19 +782,39 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
             <UserCheck size={13} />
             <span>2. Self-Onboard & Buyer Added</span>
             <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-sky-200/50 dark:bg-sky-800/50 font-mono">
-              <LoadingValue loading={vendorListLoading} size={BADGE_SPINNER_SIZE}>
-                {selfBuyerVendors.length}
-              </LoadingValue>
+              {vendorListLoading ? (
+                <span
+                  role="img"
+                  aria-label={LOADING.value}
+                  data-testid="vendor-tab-count-skeleton"
+                  className="inline-flex items-center justify-center w-4 h-[15px] align-middle"
+                >
+                  <span className="inline-block w-3.5 h-2 rounded-sm bg-current opacity-25 animate-pulse" />
+                </span>
+              ) : (
+                selfBuyerVendors.length
+              )}
             </span>
           </button>
         </div>
 
         <div className="text-xs text-slate-500 dark:text-gray-400 font-medium shrink-0">
-          <LoadingValue loading={vendorListLoading}>
-            Showing {pagedVendors.length}
-            {vendorsPagination ? ` of ${vendorsPagination.total.toLocaleString()}` : ''} total suppliers ·{' '}
-            {cmProcucevVendors.length} Procucev/CM · {selfBuyerVendors.length} Self/Buyer
-          </LoadingValue>
+          {vendorListLoading ? (
+            <span
+              role="img"
+              aria-label={LOADING.value}
+              data-testid="vendor-summary-skeleton"
+              className="inline-flex items-center h-4 align-middle"
+            >
+              <span className="inline-block w-64 max-w-full h-3 rounded bg-slate-200 dark:bg-gray-700 animate-pulse" />
+            </span>
+          ) : (
+            <>
+              Showing {pagedVendors.length}
+              {vendorsPagination ? ` of ${vendorsPagination.total.toLocaleString()}` : ''} total suppliers ·{' '}
+              {cmProcucevVendors.length} Procucev/CM · {selfBuyerVendors.length} Self/Buyer
+            </>
+          )}
         </div>
       </div>
 
@@ -954,8 +971,6 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* VENDOR TABLE / STATUS STATES */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      {vendorListLoading && <LoadingState message={LOADING.messages.vendors} />}
-
       {!vendorsLoading && vendorsError && (
         <p className="text-[11px] text-rose-500 py-8 text-center">{vendorsError}</p>
       )}
@@ -970,9 +985,20 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
         </div>
       )}
 
-      {/* Rows stay on screen while a refresh, search or filter change re-fetches them. */}
-      {!vendorsError && pagedVendors.length > 0 && (
+      {/* Keep the table chrome and 20 fixed-height skeleton rows mounted during initial load so
+          table height matches the loaded page; rows stay visible during background refreshes. */}
+      {!vendorsError && (vendorListLoading || pagedVendors.length > 0) && (
         <div className="space-y-4">
+          {vendorListLoading && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid={LOADING_INDICATOR_TEST_IDS.state}
+              className="sr-only"
+            >
+              {LOADING.messages.vendors}
+            </div>
+          )}
           <div className="overflow-x-auto w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900 shadow-xs">
             <table className="w-full min-w-max text-xs table-fixed">
               <thead className="bg-slate-50 dark:bg-gray-950/80 text-[10px] uppercase tracking-wider text-slate-500 dark:text-gray-400 font-bold border-b border-slate-200 dark:border-slate-800 select-none">
@@ -1083,7 +1109,63 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-gray-800/80">
-                {displayedVendors.map((v) => {
+                {vendorListLoading &&
+                  Array.from({ length: VENDOR_CARDS_PAGE_SIZE }, (_, idx) => (
+                    <tr
+                      key={`skeleton-${idx}`}
+                      data-testid="vendor-console-skeleton-row"
+                      aria-hidden="true"
+                      className="h-10 border-l-2 border-slate-100 dark:border-gray-800 bg-white dark:bg-gray-900"
+                    >
+                      {isColVisible('company') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <div className="flex items-center gap-2 max-w-[250px]">
+                            <span className="w-6 h-6 rounded bg-slate-200 dark:bg-gray-800 animate-pulse shrink-0" />
+                            <span className="h-3 w-36 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                          </div>
+                        </td>
+                      )}
+                      {isColVisible('contact') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <div className="space-y-1 max-w-[220px]">
+                            <span className="block h-2.5 w-28 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                            <span className="block h-2 w-36 rounded bg-slate-100 dark:bg-gray-800/70 animate-pulse" />
+                          </div>
+                        </td>
+                      )}
+                      {isColVisible('category') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <span className="block h-3 w-28 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                        </td>
+                      )}
+                      {isColVisible('rating') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <span className="inline-block h-4 w-8 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                        </td>
+                      )}
+                      {isColVisible('totalBids') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <span className="inline-block h-3 w-6 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                        </td>
+                      )}
+                      {isColVisible('compliance') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <span className="inline-block h-3 w-10 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                        </td>
+                      )}
+                      {isColVisible('awardedSpend') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap">
+                          <span className="inline-block h-3 w-14 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                        </td>
+                      )}
+                      {isColVisible('actions') && (
+                        <td className="px-3 py-1.5 whitespace-nowrap text-right">
+                          <span className="inline-block h-3 w-28 rounded bg-slate-200 dark:bg-gray-800 animate-pulse" />
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                {!vendorListLoading && displayedVendors.map((v) => {
                   const isSelected = activeVendorId === v.id;
                   const isSelfBuyer = v.classification.section === 'self_onboard_buyer';
                   const missingEmail = !v.email;

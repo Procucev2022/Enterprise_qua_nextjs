@@ -34,8 +34,10 @@ export function getWebCrypto(): Crypto {
   if (typeof window !== 'undefined' && window.crypto?.subtle) {
     return window.crypto;
   }
-  const nodeCrypto = eval('require')('crypto');
-  return (nodeCrypto?.webcrypto ?? globalThis.crypto) as Crypto;
+  if (globalThis.crypto?.subtle) {
+    return globalThis.crypto;
+  }
+  throw new Error('Web Crypto API is not available in this runtime.');
 }
 
 
@@ -104,7 +106,10 @@ export async function encryptClientData(
   const ivBytes = new Uint8Array(AES_CONFIG.IV_LENGTH_BYTES);
   cryptoObj.getRandomValues(ivBytes);
 
-  const keyPassphrase = secretKey || options.secretKey || 'enterprise-qua-ai-client-master-secret-key';
+  const keyPassphrase = secretKey || options.secretKey;
+  if (!keyPassphrase) {
+    throw new Error('An explicit secretKey is required for AES client encryption.');
+  }
   const cryptoKey = await deriveAESKey(keyPassphrase, saltBytes);
 
   const aesParams: AesGcmParams = {
@@ -204,7 +209,10 @@ export async function decryptClientData(
   combinedBuffer.set(ciphertextBytes, 0);
   combinedBuffer.set(tagBytes, ciphertextBytes.length);
 
-  const keyPassphrase = secretKey || options.secretKey || 'enterprise-qua-ai-client-master-secret-key';
+  const keyPassphrase = secretKey || options.secretKey;
+  if (!keyPassphrase) {
+    throw new Error('An explicit secretKey is required for AES client encryption.');
+  }
   const cryptoKey = await deriveAESKey(keyPassphrase, saltBytes);
 
   const aesParams: AesGcmParams = {

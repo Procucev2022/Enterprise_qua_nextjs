@@ -587,8 +587,8 @@ describe('mailerService', () => {
       const email = mailerService.buildRfqFinalComparisonEmail('buyer@example.com', {
         rfq: { rfqNumber: 'RFQ260409000900', title: 'Industrial Valves', category: 'Valves' },
         quotes: [
-          { vendorName: 'Vendor A', unitPrice: 5000, leadTimeDays: 10, warrantyYears: 2, aiMatchScore: 92, complianceStatus: 'Compliant' },
-          { vendorName: 'Vendor B', unitPrice: 4500, leadTimeDays: 12, warrantyYears: 1, aiMatchScore: 88, complianceStatus: 'Compliant' },
+          { vendorName: 'Vendor A', unitPrice: 5000, gstPercent: 0, leadTimeDays: 10, warrantyYears: 2, aiMatchScore: 92, complianceStatus: 'Compliant' },
+          { vendorName: 'Vendor B', unitPrice: 4500, gstPercent: 0, leadTimeDays: 12, warrantyYears: 1, aiMatchScore: 88, complianceStatus: 'Compliant' },
         ],
         recipientName: 'Acme Buyer',
       });

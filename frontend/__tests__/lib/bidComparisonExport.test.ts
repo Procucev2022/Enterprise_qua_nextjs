@@ -182,7 +182,7 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
         ['', 'Basic Amount', '', '', '₹1,400', '', '', '', '', '', '', ''],
         ['', 'Discount Amount', '', '', '', '', '', '', '', '', '', ''],
         ['', 'GST Amount', '', '', '₹252', '', '', '', '', '', '', ''],
-        ['', 'Total Amount', '', '', '₹1,652 (Excl. GST — NM)', '', '', '', '', '', '', ''],
+        ['', 'Total Amount', '', '', '₹1,652', '', '', '', '', '', '', ''],
       ])
     );
   });
@@ -883,7 +883,7 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     downloadFullQuotesExcel(gstRfq, [portalQuote, emailQuote]);
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
-      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L1 - Best Price)', '', '', '', '', '', '', '', 'Eastern Electricals (Not Ranked — Did not submit all line items (2/3 quoted))', '', '', '', '', '', '', ''],
+      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (GST Pending (NM))', '', '', '', '', '', '', '', 'Eastern Electricals (Not Ranked — Did not submit all line items (2/3 quoted))', '', '', '', '', '', '', ''],
       ['', '', '', '', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)'],
       [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, 5000, '5%', '18%', '3 Year(s)', '10 Days', 10000, 9500, 5000, 'NA', 'NA', '18%', '1 Year(s)', '12 Days', 10000, 'NA'],
       [2, 'Drive Unit', 1, 'Nos', 9000, 9000, 'NA', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 'NA', 'NA', '18%', '1 Year(s)', '12 Days', 9000, 'NA'],
@@ -891,7 +891,7 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
       ['', 'Basic Amount', '', '', '₹20,000', '', '', '', '', '', '', '', '₹19,000', '', '', '', '', '', '', ''],
       ['', 'Discount Amount', '', '', '₹500', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
       ['', 'GST Amount', '', '', '₹2,450', '', '', '', '', '', '', '', '₹3,420', '', '', '', '', '', '', ''],
-      ['', 'Total Amount', '', '', '₹21,950', '', '', '', '', '', '', '', '₹22,420 (Excl. GST — NM)', '', '', '', '', '', '', ''],
+      ['', 'Total Amount', '', '', '₹21,950 (Excl. GST — NM)', '', '', '', '', '', '', '', '₹22,420 (Excl. GST — NM)', '', '', '', '', '', '', ''],
       ['', 'Payment Terms', '', '', 'Net 30', '', '', '', '', '', '', '', 'Net 30', '', '', '', '', '', '', ''],
       ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
       ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
@@ -902,10 +902,11 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     expect(builtWs['!rows']).toBeDefined();
     expect(builtWs['!rows']?.[2]?.hpt).toBeGreaterThanOrEqual(50);
 
-    // Top-row-only L1, L2, L3, L4+ colors (no fill on Row 2 sub-headers or Row 3+ data cells)
-    expect(builtWs.C4R0?.s?.fill?.fgColor?.rgb).toBe('DCFCE7');
-    expect(builtWs.C12R0?.s?.fill?.fgColor?.rgb).toBe('DBEAFE');
-    expect(builtWs.C20R0?.s?.fill?.fgColor?.rgb).toBe('FEF3C7');
+    // G-73 + G-41: all 4 fixtures in this block have missing per-line GST or partial lines,
+    // so every unranked vendor header correctly receives neutral gray fill (F1F5F9).
+    expect(builtWs.C4R0?.s?.fill?.fgColor?.rgb).toBe('F1F5F9');
+    expect(builtWs.C12R0?.s?.fill?.fgColor?.rgb).toBe('F1F5F9');
+    expect(builtWs.C20R0?.s?.fill?.fgColor?.rgb).toBe('F1F5F9');
     expect(builtWs.C28R0?.s?.fill?.fgColor?.rgb).toBe('F1F5F9');
     expect(builtWs.C4R1?.s?.fill).toBeUndefined();
     expect(builtWs.C4R2?.s?.fill).toBeUndefined();
@@ -1070,6 +1071,7 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     expect(formatGstPercentLabel(22.224)).toBe('22.22%');
     expect(formatGstPercentLabel(12.5)).toBe('12.5%');
     expect(formatGstPercentLabel(null)).toBe(UI_STRINGS.dataLoad.emptyCell);
-    expect(formatGstPercentLabel(0, '')).toBe('');
+    expect(formatGstPercentLabel(0, '')).toBe('0%'); // G-18: explicit 0% GST is valid, never empty/NM
+    expect(formatGstPercentLabel(-1, '')).toBe('');
   });
 });

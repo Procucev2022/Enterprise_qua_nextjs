@@ -1260,8 +1260,8 @@ async function loadCategorySummaryFromDB({ startDate, endDate } = {}) {
   let buyerAccounts = [];
   if (pool.hasStorage()) {
     const [rfqRes, buyerRes] = await executeQueries([
-      () => pool.query('SELECT id, rfq_number, category, status, created_at, raw FROM rfqs ORDER BY created_at DESC', [], { d1: true, useCache: true, tag: 'rfqs', ttlMs: 15000 }),
-      () => pool.query('SELECT id, corporate_email, raw FROM buyer_accounts', [], { d1: true, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
+      () => pool.query('SELECT id, rfq_number, category, status, created_at, raw FROM rfqs ORDER BY created_at DESC LIMIT 1000', [], { d1: true, useCache: true, tag: 'rfqs', ttlMs: 15000 }),
+      () => pool.query('SELECT id, corporate_email, raw FROM buyer_accounts LIMIT 500', [], { d1: true, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
     ]);
     rfqs = (rfqRes?.rows || []).map((row) => {
       const raw = parseSafeJson(row.raw);

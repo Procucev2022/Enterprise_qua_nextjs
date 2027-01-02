@@ -49,6 +49,7 @@ const apexVendor = {
   location: 'Pune, Maharashtra',
   rating: 4.8,
   source: 'buyer_manual',
+  canManage: true,
   status: 'PREFERRED ENTERPRISE SUPPLIER',
   majorCategory: 'Mechanical',
   minorCategories: ['Valves'],

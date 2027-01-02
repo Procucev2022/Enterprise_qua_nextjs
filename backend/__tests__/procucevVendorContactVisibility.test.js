@@ -416,7 +416,8 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
         const externalBuyer = { role: 'buyer', email: 'procurement@externalcorp.com', emailVerified: true };
 
         const out = rfqController.applyQuotesVisibility(rfq, 'buyer', externalBuyer);
-        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
+        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network');
+        expect(procFollowUp.vendorId).not.toBe(procucevVendor.id);
         expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
         expect(procFollowUp.companyName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
         expect(procFollowUp.vendorCategory).toBe('Procucev Network');
@@ -454,7 +455,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
         verificationStatus: 'PENDING_EMAIL_VERIFICATION',
       };
       const out = rfqController.applyQuotesVisibility(rfq, 'buyer', unverifiedBuyer);
-      const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
+      const procFollowUp = out.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network');
       expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
       expect(procFollowUp.email).toBeNull();
       expect(procFollowUp.phone).toBeNull();
@@ -501,7 +502,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
           null,
           mode3Account
         );
-        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
+        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network');
         expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
         expect(procFollowUp.vendorCategory).toBe('Procucev Network');
         expect(procFollowUp.isProcucevNetwork).toBe(true);
@@ -518,7 +519,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
         { subscriptionPlan: 'version_3', subscriptionStatus: 'expired' },
       ]) {
         const out = rfqController.applyQuotesVisibility(buildTestRfq('mode_3'), 'buyer', externalBuyer, null, sub);
-        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
+        const procFollowUp = out.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network');
         expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
         expect(procFollowUp.vendorEmail).toBeNull();
         expect(procFollowUp.vendorPhone).toBeNull();
@@ -532,7 +533,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
         null,
         mode3Account
       );
-      expect(unverifiedOut.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBeNull();
+      expect(unverifiedOut.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network').vendorEmail).toBeNull();
 
       // applyRfqVisibilityWithMasterContacts resolves buyerAccount for Mode 3 external buyer
       const lookupSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce(mode3Account);
@@ -545,7 +546,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       expect(hydrated[0].followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBe(
         'sales@apexnetwork.in'
       );
-      expect(hydrated[1].followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBeNull();
+      expect(hydrated[1].followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network').vendorEmail).toBeNull();
 
       // Lookup failure falls back cleanly to masked
       lookupSpy.mockRejectedValueOnce(new Error('db timeout'));
@@ -554,7 +555,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
         'buyer',
         externalBuyer
       );
-      expect(fallback.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id).vendorEmail).toBeNull();
+      expect(fallback.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network').vendorEmail).toBeNull();
       lookupSpy.mockRestore();
     });
   });
@@ -1597,7 +1598,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
             null,
             activeMode3Account
           );
-          const procRow = out.followUpData.vendors.find((v) => v.vendorId === dbMasterVendor.id);
+          const procRow = out.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network');
           expect(procRow.vendorName).toMatch(/^Procucev Verified Vendor #/);
           expect(procRow.vendorCategory).toBe('Procucev Network');
           expect(procRow.isProcucevNetwork).toBe(true);
@@ -1616,7 +1617,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
           null,
           freeAccount
         );
-        const freeProc = freeOut.followUpData.vendors.find((v) => v.vendorId === dbMasterVendor.id);
+        const freeProc = freeOut.followUpData.vendors.find((v) => v.vendorCategory === 'Procucev Network');
         expect(freeProc.vendorName).toMatch(/^Procucev Verified Vendor #/);
         expect(freeProc.email).toBeNull();
         expect(freeProc.phone).toBeNull();

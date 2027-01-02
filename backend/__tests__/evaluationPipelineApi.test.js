@@ -717,10 +717,11 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     expect(corsRes.headers['access-control-allow-origin']).toBe('https://qua.procucev.shop');
     expect(corsRes.body.error).toContain('maximum allowed batch size');
 
+    // G-54: Untrusted origins must not receive Access-Control-Allow-Origin: *
     const untrustedRes = await request(corsApp)
       .post('/api/evaluations/analyze-documents')
       .set('Origin', 'https://evil.example');
-    expect(untrustedRes.headers['access-control-allow-origin']).toBe('*');
+    expect(untrustedRes.headers['access-control-allow-origin']).toBeUndefined();
     if (prevAllowed === undefined) delete process.env.CORS_ALLOWED_ORIGINS;
     else process.env.CORS_ALLOWED_ORIGINS = prevAllowed;
 
@@ -1077,14 +1078,14 @@ describe('evaluationController — Pipeline API Endpoints', () => {
     };
     const next = jest.fn();
 
+    // G-19: Hard 55s server deadline responds with HTTP 504 timeout JSON.
     const p = evaluationController.analyzeDocuments(req, res, next);
     await jest.advanceTimersByTimeAsync(56000);
-    expect(res.statusCode).toBe(200);
-    expect(res.jsonBody.success).toBe(true);
-    expect(res.jsonBody.data.timed_out).toBe(true);
-    expect(res.jsonBody.data.verified_overall_score).toBe(0);
-    expect(res.jsonBody.data.manual_review_required).toBe(true);
-    expect(res.jsonBody.data.truncation_notes[0]).toContain('60s time limit');
+    expect(res.statusCode).toBe(504);
+    expect(res.jsonBody.success).toBe(false);
+    expect(res.jsonBody.code).toBe('EVALUATION_SCAN_TIMEOUT');
+    expect(res.jsonBody.timed_out).toBe(true);
+    expect(res.jsonBody.error).toBe(documentParserRegistry.SCAN_LIMIT_MESSAGE);
 
     if (resolveParse) resolveParse([]);
     await p;
@@ -1148,7 +1149,8 @@ describe('evaluationController — Pipeline API Endpoints', () => {
 
     parseSpy.mockRestore();
     jest.useRealTimers();
-    expect(res.jsonBody.data.timed_out).toBe(true);
+    expect(res.statusCode).toBe(504);
+    expect(res.jsonBody.timed_out).toBe(true);
     expect(next).not.toHaveBeenCalled();
   });
 

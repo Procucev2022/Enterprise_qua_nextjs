@@ -1380,11 +1380,15 @@ function computeRFQFollowUpTimes(createdAt) {
   if (createdMs === null) {
     return { sms: null, call: null, whatsapp: null, email: null };
   }
+  const smsMs = Number(CHASER_DELAYS?.SMS_MS) || 5 * MS_PER_MINUTE;
+  const callMinutes = (Number(CHASER_DELAYS?.CALL_MS) || 6 * 60 * MS_PER_MINUTE) / MS_PER_MINUTE;
+  const waMinutes = (Number(CHASER_DELAYS?.WHATSAPP_MS) || 12 * 60 * MS_PER_MINUTE) / MS_PER_MINUTE;
+  const emailMs = Number(CHASER_DELAYS?.EMAIL_MS) || 24 * 60 * MS_PER_MINUTE;
   return {
-    sms: new Date(createdMs + 5 * MS_PER_MINUTE).toISOString(),
-    call: new Date(addIstBusinessMinutes(createdMs, 6 * 60)).toISOString(),
-    whatsapp: new Date(addIstBusinessMinutes(createdMs, 12 * 60)).toISOString(),
-    email: new Date(createdMs + 24 * 60 * MS_PER_MINUTE).toISOString(),
+    sms: new Date(createdMs + smsMs).toISOString(),
+    call: new Date(addIstBusinessMinutes(createdMs, callMinutes)).toISOString(),
+    whatsapp: new Date(addIstBusinessMinutes(createdMs, waMinutes)).toISOString(),
+    email: new Date(createdMs + emailMs).toISOString(),
   };
 }
 

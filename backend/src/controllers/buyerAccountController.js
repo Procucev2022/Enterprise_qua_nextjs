@@ -135,8 +135,8 @@ async function resolveBuyerAccount(identifier, req = null) {
     );
   }
 
-  // 3. If buyer role session and still not found, try session email
-  if (!buyer && req && req.user && req.user.role === 'buyer' && req.user.email) {
+  // 3. Only self-resolve caller's own buyer account for explicit self aliases ('me'/'current').
+  if (!buyer && (identifier === 'me' || identifier === 'current') && req && req.user && req.user.role === 'buyer' && req.user.email) {
     buyer = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
   }
 
@@ -214,15 +214,27 @@ function assertCategoryManagerOrBuyer(req, res, targetBuyer = null) {
   if (user.role === 'category_manager' || user.role === 'admin') return true;
   if (user.role === 'buyer') {
     if (!targetBuyer) return true;
-    const buyerEmail = targetBuyer.corporateEmail || targetBuyer.email;
-    const isOwner =
-      (user.email && buyerEmail && user.email.toLowerCase() === buyerEmail.toLowerCase()) ||
-      (user.buyerAccountId && user.buyerAccountId === targetBuyer.id) ||
-      (user.orgId && user.orgId === targetBuyer.id) ||
-      (user.organizationId && user.organizationId === targetBuyer.id) ||
-      (targetBuyer.userId && targetBuyer.userId === user.id) ||
-      (targetBuyer.id === user.id);
-    if (isOwner) return true;
+    const identityValues = [
+      user.email,
+      user.id,
+      user.sub,
+      user.orgId,
+      user.organizationId,
+      user.buyerAccountId,
+    ]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase());
+    const ownerValues = [
+      targetBuyer.corporateEmail,
+      targetBuyer.email,
+      targetBuyer.id,
+      targetBuyer.userId,
+      targetBuyer.buyerId,
+      targetBuyer.organizationId,
+    ]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase());
+    if (identityValues.some((val) => ownerValues.includes(val))) return true;
   }
   res.status(403).json({ success: false, error: 'You do not have permission to access buyer profile dossier.' });
   return false;
@@ -397,11 +409,17 @@ async function createBuyerAccount(req, res, next) {
     const sessionOrgId = req.user && (req.user.orgId || req.user.organizationId);
     const sessionEmail = String((req.user && req.user.email) || '').trim().toLowerCase();
     const isSelfRegistrationMirrorSync = !body.id && Boolean(sessionUserId) && sessionEmail === normalizedEmail;
+    if (req.user?.role !== 'admin' && !isSelfRegistrationMirrorSync) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only administrators can create buyer accounts for another organization.',
+      });
+    }
     const existing = isSelfRegistrationMirrorSync
       ? await storeService.getBuyerAccountByEmail(normalizedEmail, { user: req.user })
       : null;
     if (existing) {
-      const sanitizedUpdates = sanitizeBuyerAccountUpdates(body, res);
+      const sanitizedUpdates = sanitizeBuyerAccountUpdates(body, res, req.user);
       if (!sanitizedUpdates) return;
       logger.info(`Merging buyer account update into existing mirror: ${body.organizationName}`, { id: existing.id, email: normalizedEmail }, 'BUYER_ACCOUNT_CONTROLLER');
       const mergePayload = {
@@ -418,19 +436,23 @@ async function createBuyerAccount(req, res, next) {
       }
     }
     logger.info(`Creating new buyer account: ${body.organizationName}`, { organizationName: body.organizationName, email: body.corporateEmail }, 'BUYER_ACCOUNT_CONTROLLER');
-    const createPayload = isSelfRegistrationMirrorSync
-      ? {
-          ...body,
-          userId: body.userId || sessionUserId,
-          organizationId: body.organizationId || sessionOrgId || null,
-        }
-      : body;
+    let createPayload = body;
+    if (isSelfRegistrationMirrorSync && req.user?.role !== 'admin') {
+      const sanitizedCreate = sanitizeBuyerAccountUpdates(body, res, req.user);
+      if (!sanitizedCreate) return;
+      createPayload = {
+        ...sanitizedCreate,
+        userId: sanitizedCreate.userId || sessionUserId,
+        organizationId: sanitizedCreate.organizationId || sessionOrgId || null,
+      };
+      delete createPayload.id;
+    }
     let created;
     try {
       created = await storeService.addBuyerAccountDurably(createPayload);
     } catch (createErr) {
       if (createErr?.statusCode === 409 && isSelfRegistrationMirrorSync) {
-        const sanitizedUpdates = sanitizeBuyerAccountUpdates(createPayload, res);
+        const sanitizedUpdates = sanitizeBuyerAccountUpdates(createPayload, res, req.user);
         if (!sanitizedUpdates) return;
         const merged = await storeService.updateBuyerAccountDurably(normalizedEmail, sanitizedUpdates);
         if (merged) {
@@ -458,14 +480,54 @@ async function createBuyerAccount(req, res, next) {
 // subscriptionPlan value with no check at all, letting any buyer/admin
 // grant a paid plan to any buyer account (not even scoped to their own)
 // for free.
-function sanitizeBuyerAccountUpdates(updates, res) {
-  if (!Object.prototype.hasOwnProperty.call(updates, 'subscriptionPlan')) return updates;
-  if (updates.subscriptionPlan === 'free_trial') return updates;
-  res.status(400).json({
-    success: false,
-    error: 'subscriptionPlan can only be reset to free_trial here — paid plans can only be granted via a completed Zoho payment.',
-  });
-  return null;
+const PRIVILEGED_BUYER_ACCOUNT_FIELDS = Object.freeze([
+  'remainingFreeRFQs',
+  'trialActive',
+  'trial_active',
+  'trialStartDate',
+  'trial_start_date',
+  'trialEndDate',
+  'trial_end_date',
+  'trialMode',
+  'trialModes',
+  'trialTier',
+  'unlimitedRfqAccess',
+  'unlimitedAccess',
+  'isUnlimited',
+  'subscriptionStatus',
+  'subscriptionExpiry',
+  'expiresAt',
+  'subscriptions',
+  'sourcingMode',
+  'subscriptionMode',
+  'mode',
+  'billingDuration',
+  'billingCycle',
+]);
+
+function sanitizeBuyerAccountUpdates(updates, res, user = null) {
+  if (!updates || typeof updates !== 'object') return updates;
+  const isPrivilegedRole = Boolean(user && (user.role === 'admin' || user.role === 'category_manager'));
+  if (Object.prototype.hasOwnProperty.call(updates, 'subscriptionPlan') && updates.subscriptionPlan !== 'free_trial') {
+    res.status(400).json({
+      success: false,
+      error: 'subscriptionPlan can only be reset to free_trial here — paid plans can only be granted via a completed Zoho payment.',
+    });
+    return null;
+  }
+  if (!isPrivilegedRole) {
+    const blocked = PRIVILEGED_BUYER_ACCOUNT_FIELDS.filter((field) =>
+      Object.prototype.hasOwnProperty.call(updates, field)
+    );
+    if (blocked.length > 0) {
+      res.status(403).json({
+        success: false,
+        error: `You do not have permission to modify subscription, trial, or credit fields: ${blocked.join(', ')}.`,
+      });
+      return null;
+    }
+  }
+  return updates;
 }
 
 /**
@@ -515,7 +577,7 @@ async function updateBuyerAccount(req, res, next) {
   try {
     const { id } = req.params;
     if (!await assertBuyerAccountAccess(req, res, id)) return;
-    const updates = sanitizeBuyerAccountUpdates(req.body, res);
+    const updates = sanitizeBuyerAccountUpdates(req.body, res, req.user);
     if (!updates) return;
     logger.info(`Updating buyer account ${id}`, { id, updatedFields: Object.keys(updates || {}) }, 'BUYER_ACCOUNT_CONTROLLER');
     const updated = await storeService.updateBuyerAccountDurably(id, updates);
@@ -971,8 +1033,6 @@ async function getCreditHistory(req, res, next) {
       buyer.userId,
       buyer.buyerId,
       buyer.organizationId,
-      id,
-      req.params?.id,
     ].filter(Boolean);
 
     let transactions = [];
@@ -1673,8 +1733,6 @@ async function getBuyerCommunications(req, res, next) {
       buyer.userId,
       buyer.buyerId,
       buyer.organizationId,
-      id,
-      req.params?.id,
     ].filter(Boolean);
     const emails = [buyer.corporateEmail, buyer.email, buyer.contactEmail].filter(Boolean);
     const phones = [buyer.phone, buyer.mobileNumber, buyer.contactPhone].filter(Boolean);
@@ -1953,8 +2011,6 @@ async function getBuyerPaymentHistory(req, res, next) {
       buyer.userId,
       buyer.buyerId,
       buyer.organizationId,
-      id,
-      req.params?.id,
     ].filter(Boolean);
 
     let links = await storeService.getPaymentLinksForBuyer(candidateIds);

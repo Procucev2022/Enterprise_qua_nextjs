@@ -12,9 +12,10 @@ router.post('/upload-history', authenticate, requireRole('admin', 'category_mana
 router.delete('/upload-history/:id', authenticate, requireRole('admin', 'category_manager', 'buyer'), vendorUploadHistoryController.deleteUploadHistory);
 router.post('/bulk-import', authenticate, vendorController.bulkImportVendors);
 router.post('/bulk-import/invitations', authenticate, vendorController.sendBulkImportInvitations);
-router.post('/bulk-delete', authenticate, vendorController.bulkDeleteVendors);
+router.post('/bulk-delete', authenticate, requireRole('admin', 'category_manager', 'buyer'), vendorController.bulkDeleteVendors);
 router.post('/bulk-status', authenticate, vendorController.bulkUpdateVendorStatus);
-router.get('/rfq-credits', authenticate, vendorController.getVendorRfqCredits);
+router.get('/credit-history', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getCreditHistory);
+router.get('/rfq-credits', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getVendorRfqCredits);
 router.get('/presence', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getVendorsPresence);
 router.post('/heartbeat', authenticate, requireRole('vendor'), vendorController.recordVendorHeartbeat);
 router.get('/bulk-import/:sessionId', authenticate, vendorController.getBulkImportSessionStatus);
@@ -28,12 +29,12 @@ router.get('/buyer-dashboard-summary', authenticate, requireRole('admin', 'categ
 router.get('/kpi-stats', authenticate, requireRole('admin', 'category_manager'), vendorController.getSellerDirectoryKPIStats);
 router.get('/analytics', authenticate, requireRole('admin', 'category_manager'), vendorController.getSellerDirectoryKPIStats);
 router.get('/subscription-vendors', authenticate, requireRole('admin', 'category_manager'), vendorController.getSubscriptionVendorsModal);
-router.get('/:id/rfq-credits', authenticate, vendorController.getVendorRfqCredits);
+router.get('/:id/rfq-credits', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getVendorRfqCredits);
 router.get('/:id', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getVendorById);
 router.put('/:id', authenticate, vendorController.updateVendor);
 router.patch('/:id/status', authenticate, vendorController.updateVendorStatus);
 router.post('/:id/status', authenticate, vendorController.updateVendorStatus);
-router.delete('/:id', authenticate, vendorController.deleteVendor);
+router.delete('/:id', authenticate, requireRole('admin', 'category_manager', 'buyer'), vendorController.deleteVendor);
 router.post('/:id/rating-revision', authenticate, vendorController.reviseRating);
 router.post('/:id/request-evaluation', authenticate, vendorController.requestEvaluation);
 router.put('/:id/categories', authenticate, vendorController.updateCategories);
@@ -43,8 +44,7 @@ router.get('/:id/payment-links', authenticate, vendorController.getPaymentLinks)
 router.get('/:id/payment-links/:linkId/invoice', authenticate, vendorController.downloadInvoice);
 router.get('/:id/onboarding-email', authenticate, vendorController.generateOnboardingEmailPreview);
 
-router.get('/credit-history', authenticate, vendorController.getCreditHistory);
-router.get('/:id/credit-history', authenticate, vendorController.getCreditHistory);
+router.get('/:id/credit-history', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getCreditHistory);
 router.post('/:id/add-quote-credits', authenticate, vendorController.addQuoteCredits);
 router.post('/:id/request-credit-approval', authenticate, vendorController.requestCreditApproval);
 router.get('/:id/communications', authenticate, vendorController.getVendorCommunications);

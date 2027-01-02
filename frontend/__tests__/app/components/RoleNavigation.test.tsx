@@ -356,4 +356,63 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     expect(screen.queryByTestId('sidebar-eval-review-badge')).not.toBeInTheDocument();
     expect(mockedFetch).not.toHaveBeenCalled();
   });
+
+  it('hides both the Evaluations badge pill and active dot when count is 0, clears immediately on seen event, persists across remount, and isolates users', async () => {
+    const mockedFetch = fetchPendingEvaluationReviewCount as jest.MockedFunction<typeof fetchPendingEvaluationReviewCount>;
+    mockPathname = '/category-manager/vendor-evaluation-summary';
+    mockStore({
+      currentRole: 'category_manager',
+      currentUserSession: { id: 'cm-a', email: 'cm-a@procucev.com', name: 'CM A', role: 'category_manager' },
+    });
+
+    mockedFetch.mockResolvedValueOnce(15);
+    const { unmount, rerender } = render(<RoleNavigation onLogout={mockOnLogout} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('sidebar-eval-review-badge')).toHaveTextContent('15');
+    });
+    const evalLinkActive = screen.getByRole('link', { name: /Evaluations/i });
+    expect(evalLinkActive.querySelector('span[aria-hidden="true"]')).toBeInTheDocument();
+
+    // Opening/loading Evaluations dispatches detail.pendingReviewCount = 0 -> hides pill AND dot immediately
+    fireEvent(window, new CustomEvent(EVALUATION_REVIEW_UPDATED_EVENT, { detail: { pendingReviewCount: 0 } }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('sidebar-eval-review-badge')).not.toBeInTheDocument();
+      expect(evalLinkActive.querySelector('span[aria-hidden="true"]')).not.toBeInTheDocument();
+    });
+
+    // Switching to another CM/Admin user triggers a fresh scoped count fetch without sharing cleared state
+    mockedFetch.mockResolvedValueOnce(3);
+    mockStore({
+      currentRole: 'category_manager',
+      currentUserSession: { id: 'cm-b', email: 'cm-b@procucev.com', name: 'CM B', role: 'category_manager' },
+    });
+    rerender(<RoleNavigation onLogout={mockOnLogout} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('sidebar-eval-review-badge')).toHaveTextContent('3');
+    });
+
+    // Reload/remount after seen cursor is persisted on server stays cleared (neither pill nor dot rendered)
+    unmount();
+    mockedFetch.mockResolvedValueOnce(0);
+    mockStore({
+      currentRole: 'category_manager',
+      currentUserSession: { id: 'cm-a', email: 'cm-a@procucev.com', name: 'CM A', role: 'category_manager' },
+    });
+    const reloaded = render(<RoleNavigation onLogout={mockOnLogout} />);
+    await waitFor(() => {
+      expect(mockedFetch).toHaveBeenCalled();
+    });
+    expect(screen.queryByTestId('sidebar-eval-review-badge')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Evaluations/i }).querySelector('span[aria-hidden="true"]')).not.toBeInTheDocument();
+
+    // Other active sidebar routes keep their active dot indicator unchanged
+    reloaded.unmount();
+    mockPathname = '/category-manager/buyer-console';
+    mockStore({
+      currentRole: 'category_manager',
+      currentUserSession: { id: 'cm-a', email: 'cm-a@procucev.com', name: 'CM A', role: 'category_manager' },
+    });
+    render(<RoleNavigation onLogout={mockOnLogout} />);
+    expect(screen.getByRole('link', { name: /Buyer RFQ Console/i }).querySelector('span[aria-hidden="true"]')).toBeInTheDocument();
+  });
 });

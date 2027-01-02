@@ -27,6 +27,7 @@ import {
   analyzeEvaluationDocuments,
   fetchEvaluationDocumentBlob,
   fetchVendorEvaluation360Requests,
+  markEvaluationsAsSeen,
   notifyEvaluationReviewUpdated,
   submitCriterionRemarkReview,
 } from '@/lib/vendorEvaluation360Client';
@@ -739,6 +740,10 @@ export default function VendorEvaluationSummary({
       setEval360Summary(evalRes.summary);
       setEval360Records(evalRes.records);
       setIsLoadingEval360(false);
+      // Only mark evaluations seen once the fetch succeeded (never on error or while loading).
+      if (!evalRes.error && typeof markEvaluationsAsSeen === 'function') {
+        void markEvaluationsAsSeen(evalRes.records, evalRes.summary);
+      }
 
       const combined: VendorEntry[] = [];
       if (buyerVendorsRes.success && Array.isArray(buyerVendorsRes.candidates)) {

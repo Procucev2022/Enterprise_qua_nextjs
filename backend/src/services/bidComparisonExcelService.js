@@ -89,6 +89,8 @@ function resolveLineItemFinancials(quote, li, rfqQty) {
   const discPct = finiteNumberOrNull(li?.discountPercent ?? li?.discount) ?? 0;
   const discountAmt = gross * (discPct / 100);
   const taxable = gross - discountAmt;
+  const hasExplicitGstPct =
+    li?.gstPercent != null || li?.taxRate != null || li?.gstRate != null || li?.taxPercent != null;
   const gstPct =
     finiteNumberOrNull(li?.gstPercent ?? li?.taxRate ?? li?.gstRate ?? li?.taxPercent) ??
     0;
@@ -98,7 +100,7 @@ function resolveLineItemFinancials(quote, li, rfqQty) {
     rate: round2(rate),
     qty: safeQty,
     discPct: li?.discountPercent != null ? round2(discPct) : null,
-    gstPct: li?.gstPercent != null || li?.taxRate != null ? round2(gstPct) : null,
+    gstPct: hasExplicitGstPct ? round2(gstPct) : null,
     gross: round2(gross),
     discountAmt: round2(discountAmt),
     gstAmt: round2(gstAmt),
@@ -318,7 +320,10 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
     const endCol = startCol + perVendorCols - 1;
     merges.push({ sr: 0, sc: startCol, er: 0, ec: endCol });
     const vStyle = rankStyleFor(rv.rank);
-    const vName = rv.quote.vendorName || `Vendor ${vIdx + 1}`;
+    const blindMask = options.maskVendorNames === true;
+    const vName = blindMask
+      ? (rv.quote.maskedVendorName || `Procucev Verified Vendor #${vIdx + 1}`)
+      : (rv.quote.vendorName || `Vendor ${vIdx + 1}`);
     headerRow1.push({ value: `${vName} (${rv.rankLabel})`, style: vStyle });
     for (let c = 1; c < perVendorCols; c += 1) {
       headerRow1.push({ value: '', style: vStyle });
@@ -447,7 +452,13 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
     style: 8,
   }));
   pushMergedSummaryRow('Submitted', (rv) => ({
-    value: rv.quote.submittedAt ? String(rv.quote.submittedAt).slice(0, 10) : '—',
+    value: rv.quote.submittedAt
+      ? (() => {
+          const dt = new Date(rv.quote.submittedAt);
+          if (Number.isNaN(dt.getTime())) return String(rv.quote.submittedAt).slice(0, 10);
+          return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(dt);
+        })()
+      : '—',
     style: 8,
   }));
   pushMergedSummaryRow('Remarks', (rv) => ({
@@ -728,16 +739,18 @@ function buildComparisonWorkbookBuffer(rfq, quotes, options = {}) {
 
 const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-function buildComparisonExcelAttachments(rfq, quotes) {
+function buildComparisonExcelAttachments(rfq, quotes, options = {}) {
   const quoteList = Array.isArray(quotes) ? quotes.filter(Boolean) : [];
   if (quoteList.length === 0) return [];
   const rawNumber = String(rfq?.rfqNumber || rfq?.id || 'RFQ').trim();
   const safeBase = rawNumber.replace(/[^A-Za-z0-9._-]+/g, '_') || 'RFQ';
 
   const itemWiseBuffer = buildComparisonWorkbookBuffer(rfq, quoteList, {
+    ...options,
     includeItemWiseWarrantyLeadTime: true,
   });
   const rfqLevelBuffer = buildComparisonWorkbookBuffer(rfq, quoteList, {
+    ...options,
     includeItemWiseWarrantyLeadTime: false,
   });
 

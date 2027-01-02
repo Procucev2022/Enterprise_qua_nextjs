@@ -31,6 +31,7 @@ function statutoryVendor(overrides: Record<string, unknown> = {}) {
     minorCategories: [],
     location: '302, Sharada, AECS Layout, Kundalahalli, Bengaluru - 560038',
     source: 'buyer_uploaded',
+    canManage: true,
     rating: 3.4,
     score: 11,
     status: 'DISQUALIFIED SUPPLIER',
@@ -159,6 +160,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       rating: 4.8,
       score: 96,
       source: 'buyer_manual',
+      canManage: true,
       status: 'PREFERRED ENTERPRISE SUPPLIER',
       evaluated: true,
       majorCategory: 'Mechanical',
@@ -185,6 +187,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       location: 'Vadodara, Gujarat',
       rating: 4.2,
       source: 'buyer_excel',
+      canManage: true,
       status: 'CONDITIONAL / UNDER REVIEW',
       evaluated: true,
       majorCategory: 'Mechanical',
@@ -511,6 +514,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
           location: 'Bengaluru, Karnataka',
           majorCategory: 'Engineering Spares - Mechanical',
           source: 'buyer_uploaded',
+          canManage: true,
           rating: 4.5,
           score: 90,
         },
@@ -1608,6 +1612,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
           id: 'v-fetch-eval-1',
           name: 'Remote Evaluated Co',
           source: 'buyer_uploaded',
+          canManage: true,
           majorCategory: 'Mechanical',
           evaluated: false,
           score: null,
@@ -1667,6 +1672,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
           id: 'v-dummy-score-1',
           name: 'Dummy Score Co',
           source: 'buyer_uploaded',
+          canManage: true,
           majorCategory: 'Mechanical',
           contactPerson: 'Dummy Contact',
           email: 'dummy@test.com',
@@ -1737,7 +1743,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
 
     it('covers all vendor-origin badge classification branches', () => {
       const originVendors = [
-        { ...mockBuyerVendors[0], id: 'v-buyer-o-1', name: 'Dump Vendor', source: 'historical_purchase_dump' },
+        { ...mockBuyerVendors[0], id: 'v-buyer-o-1', name: 'Dump Vendor', source: 'historical_purchase_dump', canManage: true },
         { ...mockBuyerVendors[0], id: 'v-buyer-o-2', name: 'Master Ingestion Vendor', source: 'vendor_master_ingestion' },
         { ...mockBuyerVendors[0], id: 'v-buyer-o-3', name: 'Excel Vendor', source: 'excel' },
         { ...mockBuyerVendors[0], id: 'v-buyer-o-4', name: 'CM Vendor', source: 'category_manager_upload' },
@@ -1796,6 +1802,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Bare Minimum Traders',
         email: 'contact@bareminimum.com',
         source: 'buyer_manual',
+        canManage: true,
         evaluated: false,
       };
 
@@ -1846,6 +1853,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         id: 'sparse-1',
         name: 'Sparse Co',
         source: 'buyer_manual',
+        canManage: true,
         email: 'sparse@co.com',
       };
 
@@ -2487,6 +2495,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Empanelled Active Vendor',
         email: 'empanelled@corp.com',
         source: 'buyer_manual',
+        canManage: true,
         evaluated: true,
       };
 
@@ -2772,6 +2781,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Third Unaffected Supplier',
         email: 'third@unaffected.test',
         source: 'buyer_uploaded',
+        canManage: true,
       };
       const initialList: VendorEntry[] = [mockBuyerVendors[0], mockBuyerVendors[1], thirdVendor];
       const liveMockBulkUpdate = jest.fn(async (ids: string[], isActive: boolean) => {
@@ -3340,6 +3350,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'ISO Low Score Vendor',
         email: 'iso@lowscore.test',
         source: 'buyer_manual',
+        canManage: true,
         evaluated: false,
         iso: true,
         verified: false,
@@ -3433,6 +3444,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         minorCategories: [],
         rating: 4.0,
         source: 'buyer_manual',
+        canManage: true,
       };
 
       (useApp as jest.Mock).mockReturnValue({
@@ -3480,6 +3492,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         minorCategories: [],
         rating: 4.2,
         source: 'buyer_manual',
+        canManage: true,
         evaluationRequested: true,
         evaluationRequestedAt: '2026-11-12T10:00:00.000Z',
       };
@@ -3542,6 +3555,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         city: 'Bengaluru',
         state: 'Karnataka',
         source: 'buyer_uploaded',
+        canManage: true,
         rating: 0,
       };
       const baseStore = (useApp as jest.Mock)();
@@ -3723,6 +3737,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Active Hydraulic Works',
         email: 'active@works.test',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Mechanical',
         evaluated: false,
       };
@@ -3731,6 +3746,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Idle Supply Co',
         email: 'idle@supply.test',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Electrical',
         evaluated: false,
       };
@@ -3801,6 +3817,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         contactPerson: 'Contact Person',
         phone: '+91 99999 00000',
         source: 'buyer_manual',
+        canManage: true,
         majorCategory: 'Mechanical',
       };
 
@@ -4192,6 +4209,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         rating: 4.8,
         status: 'PREFERRED ENTERPRISE SUPPLIER',
         source: 'buyer_uploaded',
+        canManage: true,
       };
 
       (useApp as jest.Mock).mockReturnValue({
@@ -4257,6 +4275,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'No Score Co',
         email: 'noscore@test.com',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Mechanical',
         evaluated: false,
         score: undefined,
@@ -4302,6 +4321,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         id: 'v-buyer-mode2-no-overlap',
         name: 'Mode 2 Vendor',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Mechanical',
         evaluated: false,
         overlap: false,
@@ -4338,6 +4358,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         id: 'v-buyer-eval-no-rating',
         name: 'Eval No Rating Co',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Mechanical',
         evaluated: true,
         score: 90,
@@ -4429,6 +4450,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         id: 'v-buyer-dyn-eval',
         name: 'Dynamic Eval Vendor',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Mechanical',
         evaluated: true,
       };
@@ -4525,6 +4547,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
             id: 'v-no-minors',
             name: 'No Minors Co',
             source: 'buyer_uploaded',
+            canManage: true,
             majorCategory: 'Mechanical',
             minorCategories: [],
             email: 'none@minors.co',
@@ -4538,6 +4561,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
             id: 'v-only-state',
             name: 'Only State Co',
             source: 'buyer_uploaded',
+            canManage: true,
             majorCategory: 'Mechanical',
             minorCategories: undefined,
             email: 'state@minors.co',
@@ -4705,6 +4729,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Network Vendor Only',
         contactPerson: 'Contact Person',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Mechanical',
         minorCategories: ['Valves'],
         email: 'network@supplier.com',
@@ -4787,6 +4812,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
             majorCategory: 'Vendor Master',
             city: '302, Sharada, AECS Layout, Kundalahalli, Bengaluru - 560037',
             source: 'buyer_uploaded',
+            canManage: true,
             rating: 0,
           },
         ],
@@ -4840,6 +4866,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
             location: 'Industrial Plot 99 - 560099',
             majorCategory: 'Mechanical',
             source: 'buyer_uploaded',
+            canManage: true,
           },
         ],
         addBuyerVendor: mockAddBuyerVendor,
@@ -5070,6 +5097,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
           {
             id: 'v-empty-fields',
             source: 'buyer_manual',
+            canManage: true,
             majorCategory: 'Mechanical',
           },
         ],
@@ -5164,6 +5192,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         state: 'Karnataka',
         pincode: '560037',
         source: 'vendor_master_ingestion',
+        canManage: true,
         status: 'REGISTERED / NOT EVALUATED',
       };
       const categorizedBuyerVendor = {
@@ -5175,6 +5204,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         majorCategory: 'Mechanical',
         minorCategories: ['Valves'],
         source: 'buyer_uploaded',
+        canManage: true,
       };
 
       (useApp as jest.Mock).mockReturnValue({
@@ -5238,6 +5268,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         state: 'Karnataka',
         pincode: '560037',
         source: 'vendor_master_ingestion',
+        canManage: true,
       };
 
       (useApp as jest.Mock).mockReturnValue({
@@ -5341,6 +5372,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         majorCategory: 'Mechanical',
         minorCategories: ['Valves'],
         source: 'buyer_uploaded',
+        canManage: true,
       };
 
       (useApp as jest.Mock).mockReturnValue({
@@ -5422,6 +5454,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         majorCategory: 'Vendor Master',
         minorCategories: ['Laptops'],
         source: 'buyer_uploaded',
+        canManage: true,
       };
 
       (useApp as jest.Mock).mockReturnValue({
@@ -5493,6 +5526,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Veera Solutions Pvt LTD',
         email: 'fresh.vendor@company.test',
         source: 'buyer_manual',
+        canManage: true,
         majorCategory: 'Mechanical',
         evaluated: false,
       });
@@ -5501,6 +5535,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Different Name Supplier',
         email: 'matched.email@company.test',
         source: 'buyer_uploaded',
+        canManage: true,
         majorCategory: 'Mechanical',
         evaluated: false,
       });
@@ -5599,6 +5634,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Backdrop Test Supplier',
         email: 'backdrop@supplier.test',
         source: 'buyer_uploaded',
+        canManage: true,
         isActive: true,
       });
 
@@ -5698,6 +5734,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         name: 'Busy Update Supplier',
         email: 'busy@supplier.test',
         source: 'buyer_uploaded',
+        canManage: true,
         isActive: true,
       });
 
@@ -5758,6 +5795,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         majorCategory: 'Mechanical',
         minorCategories: ['Valves'],
         source: 'buyer_manual',
+        canManage: true,
         status: 'PENDING EVALUATION', // Historical or default incoming status
         evaluated: false,
         evaluationRequested: false,
@@ -5772,6 +5810,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         majorCategory: 'Electrical',
         minorCategories: ['Cables'],
         source: 'buyer_manual',
+        canManage: true,
         status: 'PENDING EVALUATION',
         evaluated: false,
         evaluationRequested: true,
@@ -6196,6 +6235,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         majorCategory: 'Mechanical',
         minorCategories: ['Pumps'],
         source: 'buyer_uploaded',
+        canManage: true,
         contactPerson: 'Asha Rao',
         email: 'asha@internal-eval.test',
         phone: '+91 98111 00001',
@@ -6215,6 +6255,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
         majorCategory: 'Mechanical',
         minorCategories: ['Valves'],
         source: 'historical_purchase_dump',
+        canManage: true,
         overlap: true,
         contactPerson: 'Rohan Mehta',
         email: 'rohan@internal-overlap.test',

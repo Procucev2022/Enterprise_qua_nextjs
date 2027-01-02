@@ -1880,8 +1880,9 @@ describe('geminiService.generateJson', () => {
       expect(result.success).toBe(true);
       expect(result.extractionMethod).toBe('template_a_table');
       expect(result.unitRate).toBe(10000);
-      expect(result.discountPercent).toBe(10);
-      expect(result.gstPercent).toBe(18);
+      // Row 1 has 10% discount / 18% GST and Row 2 has 0% / 12%, so quote-level rates stay null (G-42).
+      expect(result.discountPercent).toBeNull();
+      expect(result.gstPercent).toBeNull();
       expect(result.leadTimeDays).toBe(5);
       expect(result.warranty).toBe('2 Years');
       expect(result.warrantyYears).toBe(2);
@@ -1955,8 +1956,8 @@ describe('geminiService.generateJson', () => {
       expect(bracketedResult.unitRate).toBe(500);
       expect(bracketedResult.discountPercent).toBe(0);
       expect(bracketedResult.gstPercent).toBe(18);
-      // Falls back to sampleRfq[0].quantity (4): 4 * 500 * 1.18 = 2360
-      expect(bracketedResult.amount).toBe(2360);
+      // Blank item name no longer positionally matches sampleRfq[0] (G-42), so qty defaults to 1: 1 * 500 * 1.18 = 590.
+      expect(bracketedResult.amount).toBe(590);
       expect(bracketedResult.leadTimeDays).toBeNull();
       expect(bracketedResult.warrantyYears).toBeNull();
       expect(bracketedResult.paymentTerms).toBeNull();

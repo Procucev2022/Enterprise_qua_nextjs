@@ -1,3 +1,4 @@
+import { authClient } from './authClient';
 import { logger } from './logger';
 
 /**
@@ -5,14 +6,23 @@ import { logger } from './logger';
  * Supports single queries, mutations, batched requests, and client caching.
  */
 
-export interface GraphQLResponse<T = any> {
+export interface GraphQLResponse<T = unknown> {
   data?: T;
-  errors?: Array<{ message: string; locations?: any[]; path?: string[] }>;
+  errors?: Array<{ message: string; locations?: unknown[]; path?: string[] }>;
+}
+
+function buildGraphQLHeaders(): Record<string, string> {
+  const token = authClient.getToken();
+  return {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
 }
 
 export class GraphQLClient {
   public endpoint: string;
-  public cache: Map<string, { data: any; expiresAt: number }> = new Map();
+  public cache: Map<string, { data: unknown; expiresAt: number }> = new Map();
   public defaultTTLMs: number = 30000;
 
   constructor(endpoint: string = '/api/graphql', defaultTTLMs: number = 30000) {
@@ -20,13 +30,13 @@ export class GraphQLClient {
     this.defaultTTLMs = defaultTTLMs;
   }
 
-  private generateKey(query: string, variables: Record<string, any> = {}): string {
+  private generateKey(query: string, variables: Record<string, unknown> = {}): string {
     return `${query.trim()}::${JSON.stringify(variables || {})}`;
   }
 
-  public async request<T = any>(
+  public async request<T = unknown>(
     query: string,
-    variables: Record<string, any> = {},
+    variables: Record<string, unknown> = {},
     options: { useCache?: boolean; ttlMs?: number; operationName?: string } = {}
   ): Promise<GraphQLResponse<T>> {
     const useCache = options.useCache || false;
@@ -37,17 +47,14 @@ export class GraphQLClient {
     if (useCache) {
       const cached = this.cache.get(cacheKey);
       if (cached && Date.now() < cached.expiresAt) {
-        return { data: cached.data };
+        return { data: cached.data as T };
       }
     }
 
     try {
       const response = await fetch(this.endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: buildGraphQLHeaders(),
         body: JSON.stringify({
           query,
           variables,
@@ -73,7 +80,7 @@ export class GraphQLClient {
       }
 
       return result;
-    } catch (err: any) {
+    } catch (err: unknown) {
       logger.error('GraphQL Client Request Failed', { error: err, query }, 'GRAPHQL_CLIENT');
       return {
         errors: [{ message: err instanceof Error ? err.message : 'Network request failed' }],
@@ -81,25 +88,25 @@ export class GraphQLClient {
     }
   }
 
-  public async query<T = any>(
+  public async query<T = unknown>(
     query: string,
-    variables: Record<string, any> = {},
+    variables: Record<string, unknown> = {},
     options: { useCache?: boolean; ttlMs?: number; operationName?: string } = {}
   ): Promise<GraphQLResponse<T>> {
     return this.request<T>(query, variables, options);
   }
 
-  public async mutate<T = any>(
+  public async mutate<T = unknown>(
     mutation: string,
-    variables: Record<string, any> = {},
+    variables: Record<string, unknown> = {},
     operationName?: string
   ): Promise<GraphQLResponse<T>> {
     this.clearCache();
     return this.request<T>(mutation, variables, { useCache: false, operationName });
   }
 
-  public async batchQuery<T = any>(
-    operations: Array<{ query: string; variables?: Record<string, any>; operationName?: string }>
+  public async batchQuery<T = unknown>(
+    operations: Array<{ query: string; variables?: Record<string, unknown>; operationName?: string }>
   ): Promise<Array<GraphQLResponse<T>>> {
     if (!operations || operations.length === 0) {
       return [];
@@ -108,10 +115,7 @@ export class GraphQLClient {
     try {
       const response = await fetch(this.endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: buildGraphQLHeaders(),
         body: JSON.stringify(operations),
       });
 
@@ -121,7 +125,7 @@ export class GraphQLClient {
 
       const results: Array<GraphQLResponse<T>> = await response.json();
       return results;
-    } catch (err: any) {
+    } catch (err: unknown) {
       logger.error('GraphQL Batch Client Request Failed', { error: err }, 'GRAPHQL_CLIENT');
       return operations.map(() => ({
         errors: [{ message: err instanceof Error ? err.message : 'Network request failed' }],

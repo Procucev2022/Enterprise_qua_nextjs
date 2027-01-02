@@ -379,9 +379,15 @@ export function computeComparableTotals(
     }
   });
 
-  if (!matchedAny) {
+  if (!matchedAny && lines.length === 0) {
     const explicitTotal = Number(quote?.totalPrice);
     totalAmount = Number.isFinite(explicitTotal) && explicitTotal > 0 ? explicitTotal : 0;
+  }
+
+  const rawDelivery = Number((quote as { deliveryCharges?: unknown })?.deliveryCharges);
+  const deliveryCharges = Number.isFinite(rawDelivery) && rawDelivery > 0 ? round2(rawDelivery) : 0;
+  if (matchedAny || totalAmount > 0) {
+    totalAmount += deliveryCharges;
   }
 
   return {
@@ -403,11 +409,12 @@ export function hasMissingGstOnQuotedRows(
   if (!quote) return false;
   const rfqItems = getCanonicalRfqLineItems(rfq);
   const lines = Array.isArray(quote.lineItemQuotes) ? quote.lineItemQuotes : [];
-  const qExt = quote as { gstPercent?: unknown; taxRate?: unknown; gstAmount?: unknown; taxAmount?: unknown };
+  const qExt = quote as { gstPercent?: unknown; taxRate?: unknown; gstAmount?: unknown; taxAmount?: unknown; taxes?: unknown };
   const quoteHasGstPct = parseOptionalPercentToken(qExt.gstPercent ?? qExt.taxRate).status === 'value';
   const quoteHasTaxAmount =
     (qExt.gstAmount !== null && qExt.gstAmount !== undefined && Number.isFinite(Number(qExt.gstAmount)) && Number(qExt.gstAmount) > 0) ||
-    (qExt.taxAmount !== null && qExt.taxAmount !== undefined && Number.isFinite(Number(qExt.taxAmount)) && Number(qExt.taxAmount) > 0);
+    (qExt.taxAmount !== null && qExt.taxAmount !== undefined && Number.isFinite(Number(qExt.taxAmount)) && Number(qExt.taxAmount) > 0) ||
+    (qExt.taxes !== null && qExt.taxes !== undefined && Number.isFinite(Number(qExt.taxes)) && Number(qExt.taxes) > 0);
 
   if (rfqItems.length === 0) {
     const unit = parseUnitPriceToken(quote.unitPrice);
@@ -432,7 +439,11 @@ export function hasMissingGstOnQuotedRows(
       const lineTaxRaw = m.gstAmount ?? m.taxAmount ?? m.tax;
       const lineHasTaxAmt = lineTaxRaw !== null && lineTaxRaw !== undefined && Number.isFinite(Number(lineTaxRaw)) && Number(lineTaxRaw) > 0;
       if (explicitNull && !lineHasTaxAmt) return true;
-      if (!lineHasGstPct && !lineHasTaxAmt && !quoteHasGstPct && !quoteHasTaxAmount) return true;
+      // When multiple lineItemQuotes are present, require per-row GST so Item 1 / quote-level
+      // aggregates never mask missing GST on Item 2+. Single-line quotes may carry quote-level taxes.
+      if (!lineHasGstPct && !lineHasTaxAmt && (lines.length > 1 || (!quoteHasGstPct && !quoteHasTaxAmount))) {
+        return true;
+      }
     } else if (lines.length === 0) {
       const unit = parseUnitPriceToken(quote.unitPrice);
       if (unit.status === 'quoted' && !quoteHasGstPct && !quoteHasTaxAmount) {

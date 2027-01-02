@@ -47,11 +47,22 @@ function cleanText(value: unknown): string {
 }
 
 function normalizeOtherInfo(value: RfqRemarksSourceLike['otherInformation']): string[] {
-  if (Array.isArray(value)) {
-    return value.map((entry) => cleanText(entry)).filter(Boolean);
+  const rawList = Array.isArray(value)
+    ? value.map((entry) => cleanText(entry)).filter(Boolean)
+    : (() => {
+        const single = cleanText(value);
+        return single ? [single] : [];
+      })();
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const entry of rawList) {
+    const key = entry.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(entry);
+    }
   }
-  const single = cleanText(value);
-  return single ? [single] : [];
+  return deduped;
 }
 
 /**
