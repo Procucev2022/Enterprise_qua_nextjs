@@ -1761,6 +1761,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else if (r === 'admin' && path.startsWith('/admin/infra-control')) {
         tasks.push(loaders.ensureAdminAccounts(reload('adminAccounts')));
+      } else if (
+        path.startsWith('/category-manager/vendor-console') ||
+        path.startsWith('/admin/vendor-console')
+      ) {
+        // Vendor console fetches vendors directly via /api/vendors and only reads rfqs and
+        // categoryTaxonomy from the store, so skip /api/bootstrap (vendors, evaluations,
+        // buyer accounts, audit logs) to avoid contending with the page-1 vendor query.
+        tasks.push(loaders.ensureCategoryTaxonomy());
+        tasks.push(loaders.ensureRFQs(reload('rfqs')));
       } else if (!isStandaloneDbDashboard) {
         // Vendors, evaluations, buyer accounts and audit logs all come from one shared
         // /api/bootstrap read. A separate refreshFromDB() here sent that read a second time.

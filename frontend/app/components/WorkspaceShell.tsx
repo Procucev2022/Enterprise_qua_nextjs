@@ -143,9 +143,9 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
     <div className="flex flex-col lg:flex-row items-stretch min-h-[calc(100vh-4rem)]">
       <RoleNavigation onLogout={handleLogout} />
 
-      <main className="flex-1 min-w-0 lg:pl-[262px] overflow-x-hidden">
+      <div data-testid="workspace-content" className="flex-1 min-w-0 lg:pl-[262px] overflow-x-clip">
         <div className="w-full min-w-0 px-3 sm:px-4 py-2.5 sm:py-3 pb-24">{children}</div>
-      </main>
+      </div>
 
       {role === 'buyer' && <InitialSetupModal />}
       {role === 'buyer' && !initialSetupModalOpen && <BuyerProfileCompletionModal />}
