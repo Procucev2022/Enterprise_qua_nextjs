@@ -2574,31 +2574,30 @@ const EMAIL_INGESTION_CONFIG = {
 // picks which block is active; the backend must be restarted to change it.
 // Read on every access, not once at load. The Worker copies its secrets into
 function getZohoEnv(key, fallback = '') {
-  if (
-    typeof globalThis !== 'undefined' &&
-    globalThis.__CF_ENV__ &&
-    globalThis.__CF_ENV__[key] !== undefined &&
-    globalThis.__CF_ENV__[key] !== ''
-  ) {
-    return globalThis.__CF_ENV__[key];
+  if (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__[key] !== undefined) {
+    const cfValue = globalThis.__CF_ENV__[key];
+    const normalizedCf = typeof cfValue === 'string' ? cfValue.trim() : cfValue;
+    if (normalizedCf !== '') {
+      return normalizedCf;
+    }
   }
-  return process.env[key] !== undefined && process.env[key] !== '' ? process.env[key] : fallback;
+  if (process.env[key] !== undefined) {
+    const envValue = process.env[key];
+    const normalizedEnv = typeof envValue === 'string' ? envValue.trim() : envValue;
+    if (normalizedEnv !== '') {
+      return normalizedEnv;
+    }
+  }
+  return fallback;
 }
 
 function zohoModeFromEnv() {
-  const explicit = (getZohoEnv('ZOHO_MODE', '')).toLowerCase();
+  const explicit = String(getZohoEnv('ZOHO_MODE', '')).trim().toLowerCase();
   const hasLiveToken = !!(getZohoEnv('ZOHO_LIVE_REFRESH_TOKEN') || getZohoEnv('ZOHO_REFRESH_TOKEN'));
   const hasSandboxToken = !!getZohoEnv('ZOHO_SANDBOX_REFRESH_TOKEN');
 
   if (explicit === 'sandbox') return 'sandbox';
-  if (explicit === 'live') {
-    // If live mode is selected in wrangler.jsonc but only sandbox secrets were added to Cloudflare Secrets,
-    // gracefully fall back to sandbox so payment links continue working instead of failing with a 502 error.
-    if (!hasLiveToken && hasSandboxToken) {
-      return 'sandbox';
-    }
-    return 'live';
-  }
+  if (explicit === 'live') return 'live';
   return !hasLiveToken && hasSandboxToken ? 'sandbox' : 'live';
 }
 
@@ -2608,7 +2607,7 @@ function zohoLiveCredentials() {
     CLIENT_SECRET: getZohoEnv('ZOHO_LIVE_CLIENT_SECRET') || getZohoEnv('ZOHO_CLIENT_SECRET'),
     REFRESH_TOKEN: getZohoEnv('ZOHO_LIVE_REFRESH_TOKEN') || getZohoEnv('ZOHO_REFRESH_TOKEN'),
     OAUTH_TOKEN_URL: getZohoEnv('ZOHO_LIVE_OAUTH_TOKEN_URL') || getZohoEnv('ZOHO_OAUTH_TOKEN_URL', 'https://accounts.zoho.in/oauth/v2/token'),
-    PAYMENTS_BASE_URL: getZohoEnv('ZOHO_LIVE_PAYMENTS_BASE_URL', 'https://payments.zoho.in/api/v1'),
+    PAYMENTS_BASE_URL: getZohoEnv('ZOHO_LIVE_PAYMENTS_BASE_URL') || getZohoEnv('ZOHO_PAYMENTS_BASE_URL', 'https://payments.zoho.in/api/v1'),
     ACCOUNT_ID: getZohoEnv('ZOHO_LIVE_PAYMENTS_ACCOUNT_ID') || getZohoEnv('ZOHO_PAYMENTS_ACCOUNT_ID'),
     WEBHOOK_SIGNING_KEY: getZohoEnv('ZOHO_LIVE_WEBHOOK_SIGNING_KEY') || getZohoEnv('ZOHO_WEBHOOK_SIGNING_KEY'),
     RETURN_URL_BASE: String(getZohoEnv('ZOHO_LIVE_RETURN_URL_BASE') || getZohoEnv('ZOHO_PAYMENTS_RETURN_URL_BASE') || getZohoEnv('PUBLIC_FRONTEND_URL', 'http://localhost:3000')).replace(/\/+$/, ''),
@@ -2620,7 +2619,7 @@ function zohoSandboxCredentials() {
     CLIENT_ID: getZohoEnv('ZOHO_SANDBOX_CLIENT_ID') || getZohoEnv('ZOHO_CLIENT_ID'),
     CLIENT_SECRET: getZohoEnv('ZOHO_SANDBOX_CLIENT_SECRET') || getZohoEnv('ZOHO_CLIENT_SECRET'),
     REFRESH_TOKEN: getZohoEnv('ZOHO_SANDBOX_REFRESH_TOKEN') || getZohoEnv('ZOHO_REFRESH_TOKEN'),
-    OAUTH_TOKEN_URL: getZohoEnv('ZOHO_SANDBOX_OAUTH_TOKEN_URL', 'https://accounts.zoho.in/oauth/v2/token'),
+    OAUTH_TOKEN_URL: getZohoEnv('ZOHO_SANDBOX_OAUTH_TOKEN_URL') || getZohoEnv('ZOHO_OAUTH_TOKEN_URL', 'https://accounts.zoho.in/oauth/v2/token'),
     PAYMENTS_BASE_URL: getZohoEnv('ZOHO_SANDBOX_PAYMENTS_BASE_URL', 'https://paymentssandbox.zoho.in/api/v1'),
     ACCOUNT_ID: getZohoEnv('ZOHO_SANDBOX_PAYMENTS_ACCOUNT_ID') || getZohoEnv('ZOHO_PAYMENTS_ACCOUNT_ID'),
     WEBHOOK_SIGNING_KEY: getZohoEnv('ZOHO_SANDBOX_WEBHOOK_SIGNING_KEY'),
@@ -2630,12 +2629,14 @@ function zohoSandboxCredentials() {
 
 function buildZohoConfig() {
   const mode = zohoModeFromEnv();
+  const rawTimeoutMs = Number(getZohoEnv('ZOHO_REQUEST_TIMEOUT_MS', 15000));
   return {
     MODE: mode,
     ...(mode === 'sandbox' ? zohoSandboxCredentials() : zohoLiveCredentials()),
     RECONCILIATION_ENABLED: String(getZohoEnv('ZOHO_RECONCILIATION_ENABLED', '')).toLowerCase() === 'true',
     // 10 minutes, matching the reference app's `0 */10 * * * *` cron.
     RECONCILIATION_INTERVAL_MS: Number(getZohoEnv('ZOHO_RECONCILIATION_INTERVAL_MS', 10 * 60 * 1000)),
+    REQUEST_TIMEOUT_MS: Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0 ? rawTimeoutMs : 15000,
     // Refresh the cached access token this many ms before it actually expires, so
     // a request never races a token that's about to go stale mid-flight.
     TOKEN_REFRESH_BUFFER_MS: 60 * 1000,

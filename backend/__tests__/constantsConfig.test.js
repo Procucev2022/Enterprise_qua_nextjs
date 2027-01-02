@@ -9,6 +9,7 @@ const ZOHO_ENV = [
   'ZOHO_CLIENT_SECRET',
   'ZOHO_REFRESH_TOKEN',
   'ZOHO_OAUTH_TOKEN_URL',
+  'ZOHO_PAYMENTS_BASE_URL',
   'ZOHO_PAYMENTS_ACCOUNT_ID',
   'ZOHO_WEBHOOK_SIGNING_KEY',
   'ZOHO_PAYMENTS_RETURN_URL_BASE',
@@ -30,6 +31,7 @@ const ZOHO_ENV = [
   'ZOHO_SANDBOX_RETURN_URL_BASE',
   'ZOHO_RECONCILIATION_ENABLED',
   'ZOHO_RECONCILIATION_INTERVAL_MS',
+  'ZOHO_REQUEST_TIMEOUT_MS',
 ];
 const CHASER_ENV = ['CHASER_SMS_DELAY_MS', 'CHASER_CALL_DELAY_MS', 'CHASER_WHATSAPP_DELAY_MS', 'CHASER_EMAIL_DELAY_MS'];
 
@@ -587,14 +589,68 @@ describe('VENDOR_ASSIGNMENT_LIMITS and getEnvNumber', () => {
 });
 
 describe('ZOHO_CONFIG Cloudflare env and fallback branches', () => {
-  test('reads from globalThis.__CF_ENV__ when present', () => {
+  test('explicit live mode stays live even when only a sandbox refresh token exists', () => {
     globalThis.__CF_ENV__ = {
       ZOHO_MODE: 'live',
       ZOHO_SANDBOX_REFRESH_TOKEN: 'cf-sb-token',
     };
     const { ZOHO_CONFIG } = loadConstants();
-    // Live mode with only sandbox token gracefully falls back to sandbox
+    expect(ZOHO_CONFIG.MODE).toBe('live');
+    expect(ZOHO_CONFIG.REFRESH_TOKEN).toBe('');
+    delete globalThis.__CF_ENV__;
+  });
+
+  test('trims whitespace on ZOHO_MODE and secret values, and falls back when CF env is whitespace-only', () => {
+    globalThis.__CF_ENV__ = {
+      ZOHO_MODE: '  live  ',
+      ZOHO_LIVE_CLIENT_SECRET: '  trimmed-secret  ',
+      ZOHO_LIVE_REFRESH_TOKEN: '   ',
+      ZOHO_SANDBOX_REFRESH_TOKEN: 'sb-only-token',
+    };
+    process.env.ZOHO_LIVE_REFRESH_TOKEN = '  proc-live-refresh  ';
+    const { ZOHO_CONFIG } = loadConstants();
+    expect(ZOHO_CONFIG.MODE).toBe('live');
+    expect(ZOHO_CONFIG.CLIENT_SECRET).toBe('trimmed-secret');
+    expect(ZOHO_CONFIG.REFRESH_TOKEN).toBe('proc-live-refresh');
+    delete globalThis.__CF_ENV__;
+  });
+
+  test('falls back to sandbox only when ZOHO_MODE is unset and only sandbox token exists', () => {
+    process.env.ZOHO_SANDBOX_REFRESH_TOKEN = 'sb-only-token';
+    const { ZOHO_CONFIG } = loadConstants();
     expect(ZOHO_CONFIG.MODE).toBe('sandbox');
+    expect(ZOHO_CONFIG.REFRESH_TOKEN).toBe('sb-only-token');
+  });
+
+  test('honors shared ZOHO_PAYMENTS_BASE_URL in live only and ZOHO_OAUTH_TOKEN_URL in live and sandbox modes', () => {
+    Object.assign(process.env, {
+      ZOHO_MODE: 'live',
+      ZOHO_OAUTH_TOKEN_URL: 'https://shared-oauth.example/token',
+      ZOHO_PAYMENTS_BASE_URL: 'https://shared-pay.example/api/v1',
+      ZOHO_REQUEST_TIMEOUT_MS: '20000',
+    });
+    expect(loadConstants().ZOHO_CONFIG).toMatchObject({
+      OAUTH_TOKEN_URL: 'https://shared-oauth.example/token',
+      PAYMENTS_BASE_URL: 'https://shared-pay.example/api/v1',
+      REQUEST_TIMEOUT_MS: 20000,
+    });
+
+    process.env.ZOHO_MODE = 'sandbox';
+    process.env.ZOHO_REQUEST_TIMEOUT_MS = 'invalid';
+    expect(loadConstants().ZOHO_CONFIG).toMatchObject({
+      OAUTH_TOKEN_URL: 'https://shared-oauth.example/token',
+      PAYMENTS_BASE_URL: 'https://paymentssandbox.zoho.in/api/v1',
+      REQUEST_TIMEOUT_MS: 15000,
+    });
+  });
+
+  test('handles numeric values in Cloudflare env and falls back to default when process env is blank', () => {
+    globalThis.__CF_ENV__ = {
+      ZOHO_REQUEST_TIMEOUT_MS: 12000,
+      ZOHO_PAYMENTS_ACCOUNT_ID: '   ',
+    };
+    expect(loadConstants().ZOHO_CONFIG.REQUEST_TIMEOUT_MS).toBe(12000);
+    expect(loadConstants().ZOHO_CONFIG.ACCOUNT_ID).toBe('');
     delete globalThis.__CF_ENV__;
   });
 });

@@ -16,6 +16,7 @@ const {
   isTrialActive,
 } = require('../config/constants');
 const identityQueries = require('../db/identityQueries');
+const { normalizePhone } = identityQueries;
 const domainQueries = require('../db/domainQueries');
 const directoryKPIQueries = require('../db/directoryKPIQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
@@ -637,6 +638,7 @@ async function setActiveAccount(req, res, next) {
 const ZOHO_PAYABLE_BUYER_PLANS = ['version_1', 'version_2', 'version_3'];
 
 async function createSubscriptionPaymentLink(req, res, next) {
+  let phoneNormalized = false;
   try {
     if (!assertBuyerAccountRole(req, res)) return;
     const { id } = req.params;
@@ -671,7 +673,16 @@ async function createSubscriptionPaymentLink(req, res, next) {
         // Re-read the winner after a uniqueness conflict so the second request
         // can continue without creating a duplicate or a false failure.
         if (persistError.statusCode === 409) {
-          existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
+          try {
+            existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
+          } catch (rereadError) {
+            const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+            unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+            unavailable.status = 503;
+            unavailable.statusCode = 503;
+            unavailable.cause = rereadError;
+            throw unavailable;
+          }
         } else {
           throw persistError;
         }
@@ -705,12 +716,18 @@ async function createSubscriptionPaymentLink(req, res, next) {
       }
       phone = (identityUser && identityUser.mobile) || '';
     }
+    if (!phone && req.user?.mobile) {
+      phone = req.user.mobile;
+    }
     if (!phone) {
       return res.status(400).json({ success: false, error: 'No mobile number on file for this account. Please update your profile with a mobile number before subscribing.' });
     }
 
 
     const amount = computeZohoBuyerPlanAmount(plan, normalizedDuration);
+    if (!amount || amount <= 0) {
+      return res.status(400).json({ success: false, error: `Invalid pricing for plan ${plan}.` });
+    }
     const durationSuffix = normalizedDuration === '6_months' ? ' (6 Months)' : ' (12 Months)';
     const planLabel = ((BUYER_SUBSCRIPTION_PLANS.find((p) => p.id === plan) || {}).name || plan) + durationSuffix;
 
@@ -765,12 +782,14 @@ async function createSubscriptionPaymentLink(req, res, next) {
     const returnBase = String(ZOHO_CONFIG.RETURN_URL_BASE || '').replace(/\/+$/, '');
     const returnUrl = `${returnBase}/buyer/subscription-center?linkId=${linkId}`;
 
+    const normalizedPhone = normalizePhone(phone) || phone;
+    phoneNormalized = Boolean(normalizedPhone && /^\+[1-9]\d{6,14}$/.test(normalizedPhone));
     const result = await zohoPaymentService.createPaymentLink({
       planId: plan,
       planLabel,
       amountInr: amount,
       email: existing.corporateEmail,
-      phone,
+      phone: normalizedPhone,
       returnUrl,
     });
 
@@ -790,16 +809,30 @@ async function createSubscriptionPaymentLink(req, res, next) {
     logger.info(`Created Zoho payment link for buyer account ${id} (${plan}, ${normalizedDuration})`, { id, plan, billingDuration: normalizedDuration, zohoPaymentLinkId: link.zohoPaymentLinkId }, 'BUYER_ACCOUNT_CONTROLLER');
     res.json({ success: true, data: { paymentUrl: link.paymentUrl, paymentLinkId: link.id, status: link.status } });
   } catch (err) {
-    logger.error(`Error creating Zoho payment link for buyer account ${req.params.id}`, err, 'BUYER_ACCOUNT_CONTROLLER');
+    logger.error(
+      `Error creating Zoho payment link for buyer account ${req.params.id}`,
+      {
+        error: err,
+        zohoMode: ZOHO_CONFIG.MODE,
+        status: err?.status ?? err?.statusCode ?? null,
+        zohoCode: err?.zohoCode ?? null,
+        zohoMessage: err?.zohoMessage ?? null,
+        phoneNormalized,
+      },
+      'BUYER_ACCOUNT_CONTROLLER'
+    );
     const paymentLinkPersistenceFailed = err && err.code === 'PAYMENT_LINK_PERSISTENCE_UNAVAILABLE';
+    const tokenStorageFailed = err && err.code === 'ZOHO_TOKEN_STORAGE_UNAVAILABLE';
     const persistenceUnavailable = err && err.statusCode === 503;
     res.status(persistenceUnavailable ? 503 : 502).json({
       success: false,
       error: paymentLinkPersistenceFailed
         ? PERSISTENCE_MESSAGES.PAYMENT_LINK_TRACKING_FAILED
-        : persistenceUnavailable
-          ? 'Your buyer account could not be saved. No payment link was created; please retry shortly.'
-          : 'Unable to create a payment link right now. Please try again shortly.',
+        : tokenStorageFailed
+          ? 'Payment service storage is temporarily unavailable. Please try again shortly.'
+          : persistenceUnavailable
+            ? 'Your buyer account could not be saved. No payment link was created; please retry shortly.'
+            : 'Unable to create a payment link right now. Please try again shortly.',
     });
   }
 }
