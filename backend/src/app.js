@@ -97,24 +97,13 @@ const largeJsonParser = express.json({ limit: '50mb', verify: captureRawBody });
 const defaultJsonParser = express.json({ limit: '2mb', verify: captureRawBody });
 const largeUrlencodedParser = express.urlencoded({ extended: true, limit: '50mb' });
 const defaultUrlencodedParser = express.urlencoded({ extended: true, limit: '2mb' });
-app.use((req, res, next) => {
-  const reqPath = String(req.path || '');
-  const useLarge =
-    LARGE_BODY_PREFIXES.some((prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`)) ||
-    reqPath.includes('/documents') ||
-    reqPath.includes('/quote-attachments') ||
-    reqPath.includes('/attachments');
-  return (useLarge ? largeJsonParser : defaultJsonParser)(req, res, next);
-});
-app.use((req, res, next) => {
-  const reqPath = String(req.path || '');
-  const useLarge =
-    LARGE_BODY_PREFIXES.some((prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`)) ||
-    reqPath.includes('/documents') ||
-    reqPath.includes('/quote-attachments') ||
-    reqPath.includes('/attachments');
-  return (useLarge ? largeUrlencodedParser : defaultUrlencodedParser)(req, res, next);
-});
+const isLargeBodyPath = (reqPath) =>
+  LARGE_BODY_PREFIXES.some((prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`)) ||
+  reqPath.includes('/documents') ||
+  reqPath.includes('/quote-attachments') ||
+  reqPath.includes('/attachments');
+app.use((req, res, next) => (isLargeBodyPath(req.path) ? largeJsonParser : defaultJsonParser)(req, res, next));
+app.use((req, res, next) => (isLargeBodyPath(req.path) ? largeUrlencodedParser : defaultUrlencodedParser)(req, res, next));
 
 function pathMatchesPrefix(requestPath, prefix) {
   return requestPath === prefix || requestPath.startsWith(`${prefix}/`);

@@ -161,13 +161,13 @@ describe('Unlimited Access Buyer & Vendor Accounts', () => {
             budget: 100000,
             deliveryLocation: 'Mumbai Plant, Maharashtra',
             deliveryPincode: '400001',
-            targetDeliveryDate: '2026-12-31',
+            targetDeliveryDate: '2099-12-01',
             lineItems: [{
               itemName: 'Pump A',
               technicalSpecs: 'Centrifugal, 5 HP, cast iron casing',
               quantity: 10,
               unit: 'Nos',
-              targetDate: '2026-12-31',
+              targetDate: '2099-12-01',
               majorCategory: 'Engineering Spares - Mechanical',
               minorCategory: 'Pumps & Accessories',
             }],
@@ -217,9 +217,9 @@ describe('Unlimited Access Buyer & Vendor Accounts', () => {
         budget: 50000,
         deliveryLocation: 'Mumbai Plant',
         deliveryPincode: '400001',
-        targetDeliveryDate: '2026-12-31',
+        targetDeliveryDate: '2099-12-01',
         assignedVendors: [{ id: unlimitedVendor.id }, { id: standardVendor.id }],
-        lineItems: [{ id: 'item-1', itemName: 'Pump A', quantity: 1, unit: 'Nos', targetDate: '2026-12-31' }],
+        lineItems: [{ id: 'item-1', itemName: 'Pump A', quantity: 1, unit: 'Nos', targetDate: '2099-12-01' }],
       });
 
       const token = authService.generateSessionToken({

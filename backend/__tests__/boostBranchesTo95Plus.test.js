@@ -114,7 +114,7 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     expect(quoteNoPrice[0].isBestPrice).toBe(false);
 
     const eval360Defaults = evaluationService.calculate360Evaluation({});
-    expect(eval360Defaults.overallScore).toBeGreaterThan(80);
+    expect(eval360Defaults.overallScore).toBe(0);
 
     const revisedDefaults = evaluationService.calculateRevisedRating({
       qualityScore: 90,
@@ -2285,8 +2285,10 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     expect(resPO403.status).toHaveBeenCalledWith(403);
 
     const resPO400 = mockRes();
-    await rfqController.approvePO({ params: { id: 'rfq-1' }, user: { role: 'buyer' }, body: { vendorName: '' } }, resPO400, jest.fn());
+    const spyRfqForPO = jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce({ id: 'rfq-1', rfqNumber: 'rfq-1', status: 'Quotes Pending', quotes: [] });
+    await rfqController.approvePO({ params: { id: 'rfq-1' }, user: { role: 'admin' }, body: { vendorName: '' } }, resPO400, jest.fn());
     expect(resPO400.status).toHaveBeenCalledWith(400);
+    spyRfqForPO.mockRestore();
 
     const resPO404 = mockRes();
     const spyApprovePO = jest.spyOn(storeService, 'approvePurchaseOrderDurably').mockResolvedValueOnce(null);

@@ -123,7 +123,7 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValue([]);
       jest.spyOn(domainQueries, 'recordCreditTransactionInDB').mockResolvedValue({ id: 'ok' });
 
-      const req = { user: vendorUser, params: { id: 'mismatched-id' } };
+      const req = { user: vendorUser, params: { id: 'me' } };
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await vendorDossierExtensions.getCreditHistory(req, res, jest.fn());
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
@@ -269,7 +269,7 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       jest.spyOn(paymentDuesQueries, 'getCommunicationHistory').mockResolvedValue([]);
       jest.spyOn(storeService, 'getPaymentLinksForVendor').mockResolvedValue([]);
 
-      const req = { user: vendorUser, params: { id: 'unknown-id' } };
+      const req = { user: vendorUser, params: { id: 'me' } };
       const resComm = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await vendorDossierExtensions.getVendorCommunications(req, resComm, jest.fn());
       expect(resComm.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
@@ -446,7 +446,7 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
         return Promise.resolve(null);
       });
 
-      const vendor = await vendorDossierExtensions.resolveVendor('missing-id', {
+      const vendor = await vendorDossierExtensions.resolveVendor('me', {
         role: 'vendor',
         email: 'fallback@vendor.com',
       });

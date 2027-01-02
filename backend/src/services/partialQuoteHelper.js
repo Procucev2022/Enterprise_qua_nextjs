@@ -450,9 +450,9 @@ function hasMissingGstOnQuotedRows(quote, rfq) {
       const lineTaxRaw = matched.gstAmount ?? matched.taxAmount ?? matched.tax;
       const lineHasTaxAmt = lineTaxRaw !== null && lineTaxRaw !== undefined && Number.isFinite(Number(lineTaxRaw)) && Number(lineTaxRaw) > 0;
       if (explicitNull && !lineHasTaxAmt) return true;
-      // When lineItemQuotes are present, require per-row GST so Item 1 / quote-level
-      // aggregates never mask missing GST on Item 2+.
-      if (!lineHasGstPct && !lineHasTaxAmt && (lines.length > 0 || (!quoteHasGstPct && !quoteHasTaxAmount))) {
+      // When multiple lineItemQuotes are present, require per-row GST so Item 1 / quote-level
+      // aggregates never mask missing GST on Item 2+. Single-line quotes may carry quote-level taxes.
+      if (!lineHasGstPct && !lineHasTaxAmt && (lines.length > 1 || (!quoteHasGstPct && !quoteHasTaxAmount))) {
         return true;
       }
     } else if (lines.length === 0) {

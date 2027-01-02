@@ -33,6 +33,24 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
   describe('encryptClientData and decryptClientData', () => {
     test('rejects encryption/decryption when no explicit secretKey is provided', async () => {
       await expect(encryptClientData(samplePlaintext)).rejects.toThrow('An explicit secretKey is required');
+      const encrypted = await encryptClientData(samplePlaintext, customSecret);
+      await expect(decryptClientData(encrypted)).rejects.toThrow('An explicit secretKey is required');
+    });
+
+    test('getWebCrypto throws when Web Crypto API is unavailable', () => {
+      const origWindowCrypto = Object.getOwnPropertyDescriptor(window, 'crypto');
+      const origGlobalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+      const { webcrypto } = require('crypto');
+      try {
+        Object.defineProperty(window, 'crypto', { value: undefined, configurable: true });
+        Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+        expect(() => getWebCrypto()).toThrow('Web Crypto API is not available');
+      } finally {
+        if (origWindowCrypto) Object.defineProperty(window, 'crypto', origWindowCrypto);
+        else Object.defineProperty(window, 'crypto', { value: webcrypto, configurable: true });
+        if (origGlobalCrypto) Object.defineProperty(globalThis, 'crypto', origGlobalCrypto);
+        else Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+      }
     });
 
     test('should encrypt and decrypt plaintext using explicit secret', async () => {

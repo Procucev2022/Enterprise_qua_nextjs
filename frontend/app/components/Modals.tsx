@@ -362,14 +362,15 @@ export function PurchaseOrderModal({
   const rawTaxAmount = finiteOrNull(quote?.taxes ?? quote?.gstAmount ?? (quote as { taxAmount?: unknown })?.taxAmount);
   const rawDeliveryCharges = Math.max(0, finiteOrNull(quote?.deliveryCharges) ?? 0);
 
+  const positiveTotal = totalAmount !== null && totalAmount > 0 ? totalAmount : null;
   let subTotal: number | null = rawSubtotal;
   if (subTotal === null) {
-    if (totalAmount !== null && rawTaxAmount !== null && totalAmount >= rawTaxAmount) {
-      subTotal = round2(totalAmount - rawTaxAmount - rawDeliveryCharges);
-    } else if (totalAmount !== null && rawTaxRate !== null && rawTaxRate >= 0) {
-      subTotal = round2((totalAmount - rawDeliveryCharges) / (1 + rawTaxRate / 100));
+    if (positiveTotal !== null && rawTaxAmount !== null && positiveTotal >= rawTaxAmount) {
+      subTotal = round2(positiveTotal - rawTaxAmount - rawDeliveryCharges);
+    } else if (positiveTotal !== null && rawTaxRate !== null && rawTaxRate >= 0) {
+      subTotal = round2((positiveTotal - rawDeliveryCharges) / (1 + rawTaxRate / 100));
     } else {
-      subTotal = lineTotalSum ?? totalAmount ?? null;
+      subTotal = lineTotalSum ?? positiveTotal ?? null;
     }
   }
   const discountPercent: number | null = rawDiscountPct;
@@ -387,7 +388,7 @@ export function PurchaseOrderModal({
   const grandTotal: number | null =
     taxableBase !== null && gstAmount !== null
       ? round2(taxableBase + gstAmount + rawDeliveryCharges)
-      : (totalAmount !== null ? round2(totalAmount) : null);
+      : (positiveTotal !== null ? round2(positiveTotal) : null);
 
   const rfqCurrency = normalizeCurrencyCode(rfq?.currency || quote?.currency);
   const grandTotalInWords =

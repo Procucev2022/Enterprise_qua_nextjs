@@ -7,7 +7,7 @@ jest.setTimeout(30000);
 describe('Transactional Email HTTP Routes', () => {
   describe('GET /api/transactional-emails/templates', () => {
     test('returns the list of 13 templates', async () => {
-      const res = await request(app).get('/api/transactional-emails/templates');
+      const res = await request(app).get('/api/transactional-emails/templates').set(authHeader('category_manager'));
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.total).toBe(13);
@@ -18,7 +18,7 @@ describe('Transactional Email HTTP Routes', () => {
 
   describe('GET /api/transactional-emails/templates/:id', () => {
     test('returns template metadata by template number without body or placeholder fields', async () => {
-      const res = await request(app).get('/api/transactional-emails/templates/1');
+      const res = await request(app).get('/api/transactional-emails/templates/1').set(authHeader('category_manager'));
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.templateNumber).toBe(1);
@@ -29,7 +29,7 @@ describe('Transactional Email HTTP Routes', () => {
     });
 
     test('returns 404 for non-existent template', async () => {
-      const res = await request(app).get('/api/transactional-emails/templates/999');
+      const res = await request(app).get('/api/transactional-emails/templates/999').set(authHeader('category_manager'));
       expect(res.status).toBe(404);
       expect(res.body.success).toBe(false);
     });
@@ -39,6 +39,7 @@ describe('Transactional Email HTTP Routes', () => {
     test('returns rendered HTML and text for valid template', async () => {
       const res = await request(app)
         .post('/api/transactional-emails/preview')
+        .set(authHeader('category_manager'))
         .send({
           templateId: 'EMAIL_4_NEW_RFQ_TO_QUOTE',
           params: {
@@ -60,6 +61,7 @@ describe('Transactional Email HTTP Routes', () => {
     test('returns 400 naming the missing field when required template data is absent', async () => {
       const res = await request(app)
         .post('/api/transactional-emails/preview')
+        .set(authHeader('category_manager'))
         .send({
           templateId: 'EMAIL_4_NEW_RFQ_TO_QUOTE',
           params: { first_name: 'Harish', rfq_title: 'Centrifugal Compressors' },
@@ -73,6 +75,7 @@ describe('Transactional Email HTTP Routes', () => {
     test('returns 400 for invalid body payload', async () => {
       const res = await request(app)
         .post('/api/transactional-emails/preview')
+        .set(authHeader('category_manager'))
         .send({});
 
       expect(res.status).toBe(400);
@@ -82,6 +85,7 @@ describe('Transactional Email HTTP Routes', () => {
     test('returns 404 for invalid templateId', async () => {
       const res = await request(app)
         .post('/api/transactional-emails/preview')
+        .set(authHeader('category_manager'))
         .send({ templateId: 'does_not_exist' });
 
       expect(res.status).toBe(404);

@@ -51,8 +51,8 @@ function buildEffectiveBuyerModeSql(dialect, alias = 'b') {
     ? `(${jt('trialActive')} IN (1, 'true'))`
     : `(${lowerClean('trialActive')} IN ('true', '1'))`;
 
-  const d1SafeDatetime = (field, dateOnlySuffix = '') =>
-    `CASE WHEN length(trim(${jt(field)})) = 10 THEN datetime(trim(${jt(field)})${dateOnlySuffix ? ` || '${dateOnlySuffix}'` : ''}) ELSE datetime(trim(${jt(field)})) END`;
+  const d1SafeDatetime = (field, dateOnlySuffix) =>
+    `CASE WHEN length(trim(${jt(field)})) = 10 THEN datetime(trim(${jt(field)}) || '${dateOnlySuffix}') ELSE datetime(trim(${jt(field)})) END`;
 
   const trialStartOk = isD1
     ? `(${clean('trialStartDate')} IS NULL OR (${d1SafeDatetime('trialStartDate', ' 00:00:00')}) <= datetime('now'))`

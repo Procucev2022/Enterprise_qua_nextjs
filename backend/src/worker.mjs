@@ -155,8 +155,8 @@ async function scheduled(controller, workerEnv, ctx) {
     globalThis.__CF_ENV__ = workerEnv;
     try {
       for (const [k, v] of Object.entries(workerEnv)) {
-        if (typeof v === 'string' || typeof v === 'number') {
-          process.env[k] = String(v);
+        if (typeof v === 'string') {
+          process.env[k] = v;
         }
       }
     } catch (error) {
@@ -328,8 +328,8 @@ httpHandler.fetch = async function (request, workerEnv, ctx) {
     globalThis.__CF_ENV__ = workerEnv;
     try {
       for (const [k, v] of Object.entries(workerEnv)) {
-        if (typeof v === 'string' || typeof v === 'number') {
-          process.env[k] = String(v);
+        if (typeof v === 'string') {
+          process.env[k] = v;
         }
       }
     } catch (error) {
@@ -350,6 +350,7 @@ httpHandler.fetch = async function (request, workerEnv, ctx) {
       url: request?.url || null,
       method: request?.method || null,
     }));
+    const allowedOrigin = resolveAllowedCorsOrigin(request);
     return new Response(JSON.stringify({
       success: false,
       error: 'The server encountered an unexpected error while processing your request. Please retry or upload smaller batches of files.',
@@ -357,7 +358,7 @@ httpHandler.fetch = async function (request, workerEnv, ctx) {
       status: 500,
       headers: {
         'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': resolveAllowedCorsOrigin(request),
+        ...(allowedOrigin ? { 'Access-Control-Allow-Origin': allowedOrigin } : {}),
         'Access-Control-Allow-Methods': WORKER_CORS_HEADERS['Access-Control-Allow-Methods'],
         'Access-Control-Allow-Headers': WORKER_CORS_HEADERS['Access-Control-Allow-Headers'],
         'Access-Control-Expose-Headers': WORKER_CORS_HEADERS['Access-Control-Expose-Headers'],
