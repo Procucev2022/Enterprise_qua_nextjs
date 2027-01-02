@@ -9,7 +9,6 @@ const registrationQueries = require('../db/registrationQueries');
 const storeService = require('../services/storeService');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
 const { logger } = require('../services/loggerService');
-const actionCenterNotificationService = require('../services/actionCenterNotificationService');
 const {
   AUTH_MESSAGES,
   CREDIT_APPROVER_ROLES,
@@ -43,13 +42,6 @@ function requireSessionUser(req, res) {
     return null;
   }
   return req.user;
-}
-
-/**
- * Approver mailbox for credit approval notices. Read only from configuration.
- */
-function configuredApproverEmail() {
-  return process.env.CREDIT_APPROVER_EMAIL || process.env.ADMIN_NOTIFICATION_EMAIL || null;
 }
 
 /**
@@ -210,56 +202,8 @@ async function createTask(req, res) {
     if (!actor) return;
     const task = await internalTaskQueries.createInternalTask(req.body, actor);
 
-    // Notify assigned employee if assigned
-    if (task && task.assigned_to_name && task.assigned_to_name !== 'Unassigned') {
-      try {
-        const assignees = await internalTaskQueries.getInternalAssignees();
-        const targetMember = (assignees ?? []).find(
-          (m) => (m.id && m.id === task.assigned_to_user_id) || m.name.toLowerCase() === task.assigned_to_name.toLowerCase()
-        );
-        if (targetMember && targetMember.email) {
-          await actionCenterNotificationService.dispatchActionCenterCommunication(
-            {
-              entityType: 'internal_task',
-              entityId: task.id,
-              channel: 'EMAIL',
-              recipientEmail: targetMember.email,
-              recipientName: targetMember.name,
-              subject: `[Task Assigned] ${task.task_number}: ${task.title}`,
-              message: `You have been assigned internal task ${task.task_number} (${task.title}). Priority: ${task.priority}. Due: ${task.due_date || 'No deadline'}.`,
-            },
-            actor
-          );
-        }
-      } catch (err) {
-        logger.warn('Failed to dispatch task assignment notification', { error: err.message }, 'INTERNAL_TASK_CONTROLLER');
-      }
-    }
-
-    // Notify approver if Credit task in Pending Approval
-    if (task && (task.task_category === 'CREDIT_MANAGEMENT' || task.status === 'Pending Approval')) {
-      const approverEmail = configuredApproverEmail();
-      if (!approverEmail) {
-        logger.warn('Credit approval notice not sent: no approver mailbox is configured', { taskId: task.id }, 'INTERNAL_TASK_CONTROLLER');
-      }
-      try {
-        if (approverEmail) await actionCenterNotificationService.dispatchActionCenterCommunication(
-          {
-            entityType: 'internal_task',
-            entityId: task.id,
-            channel: 'EMAIL',
-            recipientEmail: approverEmail,
-            recipientName: 'Administrator / Credit Approver',
-            subject: `[Approval Required] Credit Request ${task.task_number}`,
-            message: `A new credit allocation/deduction request (${task.task_number}) requires your approval. Target Account: ${task.credit_account_name || 'Not recorded'}. Quantity: ${task.credit_quantity ?? 'Not recorded'}. Reason: ${task.credit_reason || 'Not recorded'}.`,
-          },
-          actor
-        );
-      } catch (err) {
-        logger.warn('Failed to dispatch credit approval notification', { error: err.message }, 'INTERNAL_TASK_CONTROLLER');
-      }
-    }
-
+    // Automatic Action Center emails ([Task Assigned], [Approval Required]) are disabled.
+    // Manual Action Center sends remain available via actionCenterCommController.
     return res.status(201).json({ success: true, task });
   } catch (error) {
     logger.error('Failed to create internal task', { error: error.message });
@@ -311,27 +255,7 @@ async function updateTask(req, res) {
       return res.status(404).json({ success: false, error: 'Task not found to update.' });
     }
 
-    // Notify the requester only when the task records the requester's email address.
-    const requesterEmail = updated?.raw?.created_by_email || null;
-    if (updated && updated.created_by_user_id && requesterEmail) {
-      try {
-        await actionCenterNotificationService.dispatchActionCenterCommunication(
-          {
-            entityType: 'internal_task',
-            entityId: updated.id,
-            channel: 'EMAIL',
-            recipientEmail: requesterEmail,
-            recipientName: updated.created_by_name || requesterEmail,
-            subject: `[Task Status Update] ${updated.task_number}: ${updated.status}`,
-            message: `Task ${updated.task_number} ("${updated.title}") status updated to ${updated.status}.`,
-          },
-          actor
-        );
-      } catch (err) {
-        logger.warn('Failed to dispatch task status update notification', { error: err.message }, 'INTERNAL_TASK_CONTROLLER');
-      }
-    }
-
+    // Automatic [Task Status Update] emails are disabled.
     return res.status(200).json({ success: true, task: updated });
   } catch (error) {
     logger.error('Failed to update internal task', { error: error.message });
@@ -460,58 +384,16 @@ async function checkReminders(req, res) {
   try {
     const actor = requireSessionUser(req, res);
     if (!actor) return;
-    const [tasks, assignees] = await Promise.all([
-      internalTaskQueries.getOverdueAndUpcomingTasks(),
-      internalTaskQueries.getInternalAssignees(),
-    ]);
+    const tasks = await internalTaskQueries.getOverdueAndUpcomingTasks();
+    const taskList = tasks ?? [];
 
-    const assigneeMap = new Map();
-    for (const member of (assignees ?? [])) {
-      if (member.name) assigneeMap.set(member.name.toLowerCase().trim(), member);
-      if (member.id) assigneeMap.set(member.id.toLowerCase().trim(), member);
-    }
-
-    const eligibleTasks = (tasks ?? []).filter(
-      (t) => t.assigned_to_name && t.assigned_to_name !== 'Unassigned'
-    );
-
-    const dispatchResults = await Promise.all(
-      eligibleTasks.map(async (t) => {
-        try {
-          const member =
-            assigneeMap.get((t.assigned_to_name || '').toLowerCase().trim()) ||
-            (t.assigned_to_user_id ? assigneeMap.get(t.assigned_to_user_id.toLowerCase().trim()) : null);
-          if (member && member.email) {
-            await actionCenterNotificationService.dispatchActionCenterCommunication(
-              {
-                entityType: 'internal_task',
-                entityId: t.id,
-                channel: 'EMAIL',
-                recipientEmail: member.email,
-                recipientName: member.name,
-                subject: `[Task Reminder] ${t.task_number}: ${t.title} Deadline Alert`,
-                message: `Reminder: Internal task ${t.task_number} ("${t.title}") has an approaching or overdue deadline (Due: ${t.due_date || 'N/A'}). Please review and update progress.`,
-              },
-              actor
-            );
-            return true;
-          }
-          return false;
-        } catch (err) {
-          logger.warn('Failed to dispatch reminder notification', { error: err.message }, 'INTERNAL_TASK_CONTROLLER');
-          return false;
-        }
-      })
-    );
-
-    const remindersDispatched = dispatchResults.filter(Boolean).length;
-
+    // Automatic [Task Reminder] Deadline Alert emails are disabled.
     return res.status(200).json({
       success: true,
-      message: `Reminder check completed. Evaluated ${(tasks ?? []).length} tasks, dispatched ${remindersDispatched} reminders.`,
-      count: (tasks ?? []).length,
-      dispatched: remindersDispatched,
-      tasks: tasks ?? [],
+      message: `Reminder check completed. Evaluated ${taskList.length} tasks, dispatched 0 reminders.`,
+      count: taskList.length,
+      dispatched: 0,
+      tasks: taskList,
     });
   } catch (error) {
     logger.error('Failed to check task reminders', { error: error.message });

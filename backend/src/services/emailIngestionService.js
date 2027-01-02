@@ -82,7 +82,12 @@ function flattenHtmlBody(html) {
 
   let cleaned = String(html).replace(/<\s*(script|style)[\s\S]*?<\s*\/\s*\1\s*>/gi, '');
 
-  // 1. Convert each table row into "cell1 | cell2 | cell3", keeping each row on a single line.
+  // 1. Extract each HTML table into a collision-safe placeholder BEFORE stripping
+  //    remaining non-table tags. Previously, `&lt;` inside a table cell (e.g.
+  //    "moisture content &lt; 1%") was decoded to literal `<` inside step 1, and
+  //    step 2's `/<[^>]+>/g` then swallowed the rest of the row, subsequent rows,
+  //    and text up to the next `>` in the HTML below the table.
+  const extractedTables = [];
   cleaned = cleaned.replace(/<table\b[^>]*>([\s\S]*?)(?:<\/table>|$)/gi, (match, tableBody) => {
     const rowRegex = /<tr\b[^>]*>([\s\S]*?)(?=<\/tr>|<tr\b|<\/table>|$)/gi;
     const cellRegex = /<t[dh]\b[^>]*>([\s\S]*?)(?=<\/t[dh]>|<t[dh]\b|<\/tr>|<tr\b|<\/table>|$)/gi;
@@ -95,14 +100,14 @@ function flattenHtmlBody(html) {
       let cellMatch;
       while ((cellMatch = cellRegex.exec(rowContent)) !== null) {
         const cleanCell = cellMatch[1]
-          .replace(/<[^>]+>/g, ' ')
+          .replace(/<[a-zA-Z/!?][^>]*>/g, ' ')
           .replace(/&nbsp;/gi, ' ')
-          .replace(/&amp;/gi, '&')
           .replace(/&lt;/gi, '<')
           .replace(/&gt;/gi, '>')
           .replace(/&quot;/gi, '"')
           .replace(/&#39;/gi, "'")
           .replace(/&apos;/gi, "'")
+          .replace(/&amp;/gi, '&')
           .replace(/\s+/g, ' ')
           .trim();
         cells.push(cleanCell);
@@ -112,13 +117,17 @@ function flattenHtmlBody(html) {
       }
     }
 
-    return parsedRows.length > 0 ? '\n\n' + parsedRows.join('\n') + '\n\n' : '';
+    if (parsedRows.length === 0) return '';
+    const idx = extractedTables.length;
+    extractedTables.push(parsedRows.join('\n'));
+    return `\n\n\u0000PROCUCEV_TABLE_${idx}\u0000\n\n`;
   });
 
-  // 2. Format remaining non-table HTML
+  // 2. Format remaining non-table HTML (strip valid tags BEFORE decoding entities;
+  //    match `<[a-zA-Z/!?]` so literal `< 1%` or `<30` operators are never eaten).
   cleaned = cleaned
     .replace(/<\s*(br|\/p|\/div|\/h[1-6]|\/li)\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
+    .replace(/<[a-zA-Z/!?][^>]*>/g, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
@@ -130,6 +139,10 @@ function flattenHtmlBody(html) {
     .replace(/^\s+$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  // 3. Restore pre-flattened table blocks with a function replacer so `$&` / `$$`
+  //    inside prices or cells are preserved verbatim.
+  cleaned = cleaned.replace(/\u0000PROCUCEV_TABLE_(\d+)\u0000/g, (_m, idxStr) => extractedTables[Number(idxStr)] || '');
 
   return cleaned;
 }

@@ -470,6 +470,42 @@ function buildEmail2_RfqCreated(params = {}) {
   const quoteDeadline = optionalText(params.quote_deadline);
   const suppliersInvited = requireCount(params.suppliers_invited, 'suppliers_invited', templateId);
   const rfqSummaryUrl = params.rfq_summary_url || `${getPublicFrontendUrl()}/buyer/rfq-summary`;
+  const pendingConfirmation = Boolean(params.pendingBuyerConfirmation);
+
+  const commercialEntries = [];
+  const paymentTermsText = typeof params.paymentTerms === 'string' ? params.paymentTerms.trim() : '';
+  const termsText = typeof params.termsAndConditions === 'string' ? params.termsAndConditions.trim() : '';
+  const remarksText = typeof params.remarks === 'string' ? params.remarks.trim() : '';
+  const otherInfoList = Array.isArray(params.otherInformation)
+    ? params.otherInformation.map((v) => (v != null ? String(v).trim() : '')).filter(Boolean)
+    : (typeof params.otherInformation === 'string' && params.otherInformation.trim() ? [params.otherInformation.trim()] : []);
+  if (paymentTermsText) commercialEntries.push({ label: 'Payment Terms', value: paymentTermsText });
+  if (termsText) commercialEntries.push({ label: 'Terms & Conditions', value: termsText });
+  if (remarksText) commercialEntries.push({ label: 'Remarks', value: remarksText });
+  if (otherInfoList.length > 0) commercialEntries.push({ label: 'Other Information', value: otherInfoList.join('\n') });
+
+  const commercialText = commercialEntries.length > 0
+    ? `\n\nRemarks / Other Information:\n${commercialEntries.map((e) => `${e.label}: ${e.value}`).join('\n')}`
+    : '';
+  const commercialHtml = commercialEntries.length > 0
+    ? `
+    <!-- Remarks / Commercial Details -->
+    <h3 style="margin: 20px 0 10px 0; font-size: 15px; color: #0f172a;">Remarks / Other Information</h3>
+    <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 22px; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px;">
+      ${commercialEntries.map((e, idx) => `
+      <tr${idx < commercialEntries.length - 1 ? ' style="border-bottom: 1px solid #e2e8f0;"' : ''}>
+        <td style="padding: 8px 14px; font-weight: 600; width: 35%; color: #64748b; vertical-align: top;">${escapeHtml(e.label)}</td>
+        <td style="padding: 8px 14px; color: #0f172a; white-space: pre-line;">${escapeHtml(e.value)}</td>
+      </tr>`).join('')}
+    </table>`
+    : '';
+
+  const leadText = pendingConfirmation
+    ? `Your RFQ ${rfqId} has been created and is currently held pending your confirmation within 1 hour before going out to matched suppliers.`
+    : `Congratulations! Your RFQ is live and has gone out to ${suppliersInvited} matched suppliers.`;
+  const leadHtml = pendingConfirmation
+    ? `Your RFQ <strong>${escapeHtml(rfqId)}</strong> has been created and is currently held pending your confirmation within 1 hour before going out to matched suppliers.`
+    : `Congratulations! Your RFQ is live and has gone out to <strong>${escapeHtml(suppliersInvited)} matched suppliers</strong>.`;
 
   const subject = `Congratulations, RFQ ${rfqId} is live. Qua AI is on it`;
 
@@ -479,7 +515,7 @@ function buildEmail2_RfqCreated(params = {}) {
 
   const text = `Hi ${firstName},
 
-Congratulations! Your RFQ is live and has gone out to ${suppliersInvited} matched suppliers.
+${leadText}
 
 Now sit back and relax. Qua AI follows up with every supplier by email, SMS and WhatsApp, so you don't have to. As soon as quotations come in, we'll share them with you in a side-by-side comparison.
 
@@ -495,7 +531,7 @@ Quotes due: ${quoteDeadline}
 Suppliers invited: ${suppliersInvited}
 
 Items requested:
-${itemsText}
+${itemsText}${commercialText}
 
 Spotted something to change? You can edit the RFQ until the first quote arrives.
 
@@ -527,7 +563,7 @@ ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
       Hi <strong>${escapeHtml(firstName)}</strong>,
     </p>
     <p style="font-size: 15px; margin: 0 0 16px 0; color: #334155;">
-      Congratulations! Your RFQ is live and has gone out to <strong>${escapeHtml(suppliersInvited)} matched suppliers</strong>.
+      ${leadHtml}
     </p>
     <p style="font-size: 14px; margin: 0 0 20px 0; color: #475569;">
       Now sit back and relax. Qua AI follows up with every supplier by email, SMS and WhatsApp, so you don't have to. As soon as quotations come in, we'll share them with you in a side-by-side comparison.
@@ -586,6 +622,7 @@ ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
         ${itemsRows}
       </tbody>
     </table>
+    ${commercialHtml}
 
     <p style="font-size: 13px; color: #64748b; margin: 16px 0;">
       Spotted something to change? You can edit the RFQ until the first quote arrives.

@@ -3774,6 +3774,11 @@ function buildRfqAcknowledgementEmail(params = {}) {
     suppliers_invited: suppliersInvited,
     items: normalizedItems,
     rfq_summary_url: rfqSummaryUrl || `${getPublicFrontendUrl()}/buyer/rfq-summary`,
+    pendingBuyerConfirmation: Boolean(params.pendingBuyerConfirmation),
+    paymentTerms: params.paymentTerms,
+    termsAndConditions: params.termsAndConditions,
+    remarks: params.remarks,
+    otherInformation: params.otherInformation,
   });
 
   if (params.pendingBuyerConfirmation) {

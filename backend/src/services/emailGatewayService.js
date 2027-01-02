@@ -5303,6 +5303,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
             deadline: created.deadline,
             suppliersInvited: resolvedSuppliersCount,
             items: normalizedLineItems,
+            ...pickOptionalCommercialFields(created),
             ...(hasMissingQuantity ? { pendingBuyerConfirmation: true } : {}),
           };
 

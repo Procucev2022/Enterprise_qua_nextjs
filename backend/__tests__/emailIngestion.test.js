@@ -99,6 +99,41 @@ describe('emailIngestionService.flattenHtmlBody', () => {
   test('tolerates an absent body', () => {
     expect(emailIngestionService.flattenHtmlBody(undefined)).toBe('');
   });
+
+  test('preserves all 5 rows, literal < 1% operator, and trailing Remarks block below table', () => {
+    const html = [
+      '<p>Dear Procurement Team,</p>',
+      '<table>',
+      '<tr><th>S.No</th><th>Item Description</th><th>Division / Category</th><th>Specification</th><th>Quantity</th><th>Unit</th></tr>',
+      '<tr><td>1</td><td>Grinding Materials</td><td>Engineering Spares - Mechanical</td><td>Aluminum oxide grinding discs</td><td>25</td><td>Nos</td></tr>',
+      '<tr><td>2</td><td>Powder Coating Machines</td><td>CAPEX - Equipment &amp; Machinery</td><td>Portable electrostatic powder coating machine</td><td>50</td><td>Nos</td></tr>',
+      '<tr><td>3</td><td>Appliances Services</td><td>New Category-Service</td><td>Preventive maintenance and servicing</td><td>100</td><td>Units</td></tr>',
+      '<tr><td>4</td><td>Ash</td><td>Raw Material</td><td>Industrial processed fly ash, Class F, fine mesh, moisture content &lt; 1%, bulk packed</td><td>200</td><td>Kg</td></tr>',
+      '<tr><td>5</td><td>Back filing</td><td>Civil Works</td><td>Backfilling work with compacted murrum</td><td>500</td><td>Nos</td></tr>',
+      '</table>',
+      '<p><b>Remarks:</b> All five items must be supplied on or before 2027-01-21, payment terms Net 30 Days.</p>',
+      '<p>Regards,</p>',
+    ].join('\n');
+
+    const flattened = emailIngestionService.flattenHtmlBody(html);
+    expect(flattened).toContain('1 | Grinding Materials | Engineering Spares - Mechanical | Aluminum oxide grinding discs | 25 | Nos');
+    expect(flattened).toContain('2 | Powder Coating Machines | CAPEX - Equipment & Machinery | Portable electrostatic powder coating machine | 50 | Nos');
+    expect(flattened).toContain('3 | Appliances Services | New Category-Service | Preventive maintenance and servicing | 100 | Units');
+    expect(flattened).toContain('4 | Ash | Raw Material | Industrial processed fly ash, Class F, fine mesh, moisture content < 1%, bulk packed | 200 | Kg');
+    expect(flattened).toContain('5 | Back filing | Civil Works | Backfilling work with compacted murrum | 500 | Nos');
+    expect(flattened).toMatch(/\n\s*Remarks:\s*All five items must be supplied on or before 2027-01-21, payment terms Net 30 Days\./);
+  });
+
+  test('preserves &lt;, literal < operators in non-table text, and $& / $100 in table cells', () => {
+    const html = [
+      '<table><tr><td>Price Note</td><td>$&amp; literal $100 USD $$</td></tr></table>',
+      '<p><b>Remarks:</b> Lead time &lt; 30 days and moisture < 1% required.</p>',
+    ].join('');
+
+    const flattened = emailIngestionService.flattenHtmlBody(html);
+    expect(flattened).toContain('Price Note | $& literal $100 USD $$');
+    expect(flattened).toContain('Remarks: Lead time < 30 days and moisture < 1% required.');
+  });
 });
 
 describe('emailIngestionService.resolveBodyText', () => {
