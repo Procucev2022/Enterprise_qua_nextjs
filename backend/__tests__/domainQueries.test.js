@@ -2245,15 +2245,18 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       await expect(domainQueries.upsertZohoOAuthTokenInDB({ accessToken: 'x', expiryTime: 'y' })).resolves.toBeNull();
     });
 
-    test('getZohoOAuthTokenFromDB reads the single default row', async () => {
+    test('getZohoOAuthTokenFromDB reads the single default row with cache bypassed', async () => {
       pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ access_token: 'tok', expiry_time: '2026-01-01T00:00:00Z' }] }) };
+      const poolQuerySpy = jest.spyOn(pool, 'query');
 
       await expect(domainQueries.getZohoOAuthTokenFromDB()).resolves.toEqual({
         access_token: 'tok',
         expiry_time: '2026-01-01T00:00:00Z',
       });
-      const [sql] = pool.pool.query.mock.calls[0];
+      const [sql, , options] = poolQuerySpy.mock.calls[0];
       expect(sql).toContain("id = 'default'");
+      expect(options).toMatchObject({ d1: true, useCache: false, tag: 'zoho_token' });
+      poolQuerySpy.mockRestore();
     });
 
     test('getZohoOAuthTokenFromDB returns null when no row exists yet', async () => {
