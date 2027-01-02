@@ -16,6 +16,7 @@
     "db:view": "npm run db:view --prefix backend",
     "email:check": "npm run email:check --prefix backend",
     "email:scheduler": "npm run email:scheduler --prefix backend",
+    "logs:download": "python3 scripts/download-prod-logs.py",
     "test": "npm test --prefix backend && npm test --prefix frontend",
     "test:backend": "npm test --prefix backend",
     "test:frontend": "npm test --prefix frontend",
