@@ -831,4 +831,330 @@ describe('Batch Chaser & Purchase Order API', () => {
       expect(await storeService.triggerBatchChaser('missing-async-rfq', ['email'])).toBeNull();
     });
   });
+
+  describe('approvePO and findVendorOnRfq edge branch coverage', () => {
+    function makeRes() {
+      return {
+        statusCode: 200,
+        body: null,
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; return this; },
+      };
+    }
+
+    test('covers quoteId/vendorId matching, masked vendor rejection, finalized conflict 409, and null save result', async () => {
+      const next = jest.fn();
+      const baseRfq = {
+        id: 'rfq-po-cov-1',
+        rfqNumber: 'RFQ-PO-COV-1',
+        buyerAccountId: testBuyerAccount.id,
+        buyerEmail: TEST_USERS.buyer.email,
+        status: 'Closed',
+        quotes: [
+          { id: 'q-unreg-1', vendorId: null, vendorName: 'Unreg Supplier Co', totalAmount: 1000 },
+          { id: 'q-reg-2', vendorId: 'v-reg-2', vendorName: 'Reg Supplier Co', totalAmount: 2000 },
+        ],
+      };
+
+      // Vendor role rejected (403)
+      const resVendorRole = makeRes();
+      await rfqController.approvePO({ params: { id: baseRfq.id }, user: TEST_USERS.vendor, body: {} }, resVendorRole, next);
+      expect(resVendorRole.statusCode).toBe(403);
+
+      // Missing RFQ (404)
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(null);
+      const resMissing = makeRes();
+      await rfqController.approvePO({ params: { id: 'missing-po-rfq' }, user: TEST_USERS.admin, body: { vendorName: 'X', totalAmount: 100 } }, resMissing, next);
+      expect(resMissing.statusCode).toBe(404);
+
+      // Invalid body (400)
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(baseRfq);
+      const resInvalid = makeRes();
+      await rfqController.approvePO({ params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { totalAmount: -10 } }, resInvalid, next);
+      expect(resInvalid.statusCode).toBe(400);
+
+      // Unmatched vendorId against existing quotes (400)
+      const resUnmatched = makeRes();
+      await rfqController.approvePO({ params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { vendorId: 'v-nope', vendorName: 'Nope', totalAmount: 500 } }, resUnmatched, next);
+      expect(resUnmatched.statusCode).toBe(400);
+
+      // Masked vendor name without matching quote (400)
+      const resMasked = makeRes();
+      await rfqController.approvePO({ params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { vendorName: 'Procucev Verified Vendor #1', totalAmount: 500 } }, resMasked, next);
+      expect(resMasked.statusCode).toBe(400);
+
+      // Unregistered quote matched by vendorId === q.id
+      const approveSpy = jest.spyOn(storeService, 'approvePurchaseOrderDurably').mockResolvedValue({ success: true, rfq: baseRfq });
+      const resUnregByVendorId = makeRes();
+      await rfqController.approvePO(
+        { params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { vendorId: 'q-unreg-1', vendorName: 'Procucev Verified Vendor #1', totalAmount: 1000 } },
+        resUnregByVendorId,
+        next
+      );
+      expect(resUnregByVendorId.statusCode).toBe(200);
+      expect(approveSpy).toHaveBeenCalledWith(baseRfq.id, 'q-unreg-1', 'Unreg Supplier Co', 1000, undefined, TEST_USERS.admin.email);
+
+      // Registered quote matched by quoteId
+      const resRegByQuoteId = makeRes();
+      await rfqController.approvePO(
+        { params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { quoteId: 'q-reg-2', totalAmount: 2000 } },
+        resRegByQuoteId,
+        next
+      );
+      expect(resRegByQuoteId.statusCode).toBe(200);
+      expect(approveSpy).toHaveBeenLastCalledWith(baseRfq.id, 'v-reg-2', 'Reg Supplier Co', 2000, undefined, TEST_USERS.admin.email);
+
+      // Already finalized PO with vendor mismatch (409) and amount mismatch (409)
+      const finalizedRfq = { ...baseRfq, poFinalised: true, awardedVendorId: 'v-reg-2', awardedAmount: 2000 };
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(finalizedRfq);
+
+      const resVendorConflict = makeRes();
+      await rfqController.approvePO(
+        { params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { vendorId: 'q-unreg-1', totalAmount: 2000 } },
+        resVendorConflict,
+        next
+      );
+      expect(resVendorConflict.statusCode).toBe(409);
+
+      const resAmtConflict = makeRes();
+      await rfqController.approvePO(
+        { params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { vendorId: 'v-reg-2', totalAmount: 2500 } },
+        resAmtConflict,
+        next
+      );
+      expect(resAmtConflict.statusCode).toBe(409);
+
+      // Idempotent retry succeeds when vendor & amount match, and returns 404 if durable save returns null
+      approveSpy.mockResolvedValueOnce(null);
+      const resSaveNull = makeRes();
+      await rfqController.approvePO(
+        { params: { id: baseRfq.id }, user: TEST_USERS.admin, body: { vendorId: 'v-reg-2', totalAmount: 2000 } },
+        resSaveNull,
+        next
+      );
+      expect(resSaveNull.statusCode).toBe(404);
+    });
+
+    test('covers initiateVendorCall masked Procucev Verified Vendor #N lookup across Mode 2 and Mode 3', async () => {
+      const obdVoiceService = require('../src/services/obdVoiceService');
+      const next = jest.fn();
+      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: true, callId: 'call-masked-1' });
+      jest.spyOn(obdVoiceService, 'recordCallAttempt').mockImplementation(() => {});
+      jest.spyOn(storeService, 'applyRfqCallUpdate').mockImplementation(async (_id, fn) => { fn({}); return true; });
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((id) =>
+        id === 'v-own-1' ? { id: 'v-own-1', buyerId: testBuyerAccount.id, isBuyerUploaded: true } : { id, name: 'Master Vendor', mobile: '9999988888' }
+      );
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({ id: 'v-proc-1', name: 'Master Procucev', phone: '9888877777' });
+
+      const mode2Rfq = {
+        id: 'rfq-call-m2',
+        buyerAccountId: testBuyerAccount.id,
+        buyerEmail: TEST_USERS.buyer.email,
+        sourcingMode: 'mode_2',
+        notificationMode: 'fast',
+        status: 'Open',
+        assignedVendors: [{ id: 'v-proc-skip', name: 'Assigned Skip' }],
+        followUpData: {
+          vendors: [
+            null,
+            { vendorId: 'v-own-1', vendorName: 'Own Vendor', isBuyerUploaded: true },
+            { vendorId: 'v-proc-1', vendorName: 'Procucev Supplier' },
+            { vendorId: 'v-proc-1', vendorName: 'Procucev Supplier Dup' },
+          ],
+        },
+      };
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(mode2Rfq);
+      const resMode2 = makeRes();
+      await rfqController.initiateVendorCall(
+        { params: { id: mode2Rfq.id }, user: TEST_USERS.buyer, body: { vendorName: 'Procucev Verified Vendor #1' } },
+        resMode2,
+        next
+      );
+      expect(resMode2.statusCode).toBe(200);
+
+      // Mode 3 with empty vendorName match miss returns 404
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce({ ...mode2Rfq, sourcingMode: 'mode_3' });
+      const resMiss = makeRes();
+      await rfqController.initiateVendorCall(
+        { params: { id: mode2Rfq.id }, user: TEST_USERS.buyer, body: { vendorName: 'Procucev Verified Vendor #9' } },
+        resMiss,
+        next
+      );
+      expect(resMiss.statusCode).toBe(404);
+
+      // Mode 3 with empty entry and missing key in followUpData
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce({
+        ...mode2Rfq,
+        sourcingMode: 'mode_3',
+        assignedVendors: [null, {}],
+        followUpData: { vendors: [{ vendorName: '' }, { vendorId: 'v-proc-1', vendorName: 'Procucev Supplier' }] },
+      });
+      const resMode3Hit = makeRes();
+      await rfqController.initiateVendorCall(
+        { params: { id: mode2Rfq.id }, user: TEST_USERS.buyer, body: { vendorName: 'Procucev Verified Vendor #1' } },
+        resMode3Hit,
+        next
+      );
+      expect(resMode3Hit.statusCode).toBe(200);
+    });
+
+    test('covers getAllRFQs quote enrichment, addQuote Mode 2 download gate, and plan exhaustion messages', async () => {
+      const next = jest.fn();
+      const rfqWithQuotes = {
+        id: 'rfq-all-cov-1',
+        rfqNumber: 'RFQ-ALL-COV-1',
+        title: 'All RFQs Enrichment',
+        category: 'IT',
+        status: 'Closed',
+        sourcingMode: 'mode_1',
+        currency: 'USD',
+        currencyName: 'US Dollar',
+        buyerAccountId: testBuyerAccount.id,
+        buyerEmail: TEST_USERS.buyer.email,
+        createdAt: new Date().toISOString(),
+        assignedVendors: [{ id: 'v-a1', name: 'A1 Corp', email: 'a1@corp.test' }],
+        quotes: [
+          { vendorId: 'v-a1', vendorName: 'A1 Corp', unitPrice: 100, totalAmount: 100 },
+          { vendorId: null, vendorName: 'Unreg Co', unitPrice: 200, totalPrice: 200 },
+        ],
+      };
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([rfqWithQuotes]);
+      const resAll = makeRes();
+      await rfqController.getAllRFQs({ user: TEST_USERS.admin, query: {} }, resAll, next);
+      expect(resAll.statusCode).toBe(200);
+      expect(resAll.body.data).toHaveLength(1);
+
+      // Cover getAllRFQs assignedVendors fallback fields (1925), applyQuotesVisibility Mode 2 quote redaction (1137),
+      // applyRfqVisibilityWithMasterContacts enrichment (781/790), and scopedRfqList sharedBuyerAccountIds (1681)
+      jest.spyOn(storeService, 'getRFQs').mockReturnValueOnce([
+        {
+          ...rfqWithQuotes,
+          assignedVendors: [{ vendorId: 'v-a2', companyName: 'Comp A2', corporateEmail: 'a2@corp.test' }],
+          quotes: [{ vendorId: 'v-a2', vendorName: 'Comp A2', totalAmount: 100 }],
+        },
+      ]);
+      const resAllAlt = makeRes();
+      await rfqController.getAllRFQs({ user: TEST_USERS.admin, query: {} }, resAllAlt, next);
+      expect(resAllAlt.statusCode).toBe(200);
+
+      const redactedM2 = rfqController.applyQuotesVisibility(
+        {
+          id: 'rfq-m2-redact-cov',
+          sourcingMode: 'mode_2',
+          status: 'Closed',
+          buyerAccountId: 'ba-m2-ext',
+          quotes: [
+            null,
+            {
+              id: 'q-m2-1',
+              vendorId: 'v-m2-secret',
+              vendorName: 'Secret Name',
+              remarks: 'Call 9876543210',
+              attachments: [null, { id: 'a1', fileName: 'SecretCo-Quote.pdf' }],
+            },
+          ],
+        },
+        'buyer',
+        { role: 'buyer', email: 'buyer@external.test' }
+      );
+      expect(redactedM2.quotes[1].attachments[1].fileName).toBe('Bid-Attachment-2');
+
+      const enrichedAdmin = await rfqController.applyRfqVisibilityWithMasterContacts(
+        {
+          id: 'rfq-master-cov',
+          sourcingMode: 'mode_2',
+          status: 'Closed',
+          assignedVendors: [{ vendorId: 'v-m-cov', name: 'Procucev Verified Vendor #1', companyName: 'Procucev Verified Vendor #1' }],
+          followUpData: { vendors: [{ vendorId: 'v-m-cov', email: { status: 'sent', address: 'fu@sup.test' } }] },
+          quotes: [],
+        },
+        'admin',
+        TEST_USERS.admin
+      );
+      expect(enrichedAdmin.assignedVendors).toHaveLength(1);
+
+      const buyerDashboardQueries = require('../src/db/buyerDashboardQueries');
+      jest.spyOn(buyerDashboardQueries, 'resolveBuyerScope').mockResolvedValueOnce(null);
+      jest.spyOn(storeService, 'getRFQs').mockReturnValueOnce([
+        { id: 'rfq-shared-cov', buyerAccountId: 'ba-other', sharedBuyerAccountIds: ['ba-shared-1'], status: 'Closed', createdAt: new Date().toISOString(), quotes: [] },
+        { id: 'rfq-unshared-cov', buyerAccountId: 'ba-other', status: 'Closed', createdAt: new Date().toISOString(), quotes: [] },
+      ]);
+      jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({ id: 'ba-shared-1' });
+      const resShared = makeRes();
+      await rfqController.getRFQs({ user: { role: 'buyer', email: 'shared@buyer.test' }, query: {} }, resShared, next);
+      expect(resShared.statusCode).toBe(200);
+
+      // addQuote Mode 2 download required (403) and exhausted connect/select/free messages (403)
+      const mode2Open = {
+        id: 'rfq-q-m2-1',
+        rfqNumber: 'RFQ-Q-M2-1',
+        sourcingMode: 'mode_2',
+        status: 'Open',
+        buyerAccountId: 'ba-other-q',
+        deadline: new Date(Date.now() + 86400000).toISOString(),
+        assignedVendors: [{ id: 'v-q-1', name: 'VQ1', email: 'vq1@sup.test', isBuyerUploaded: false }],
+        quotes: [],
+      };
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(mode2Open);
+      jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValue({ id: 'v-q-1', name: 'VQ1', email: 'vq1@sup.test' });
+      jest.spyOn(storeService, 'isRfqUnlockedForVendor').mockReturnValue(false);
+      jest.spyOn(storeService, 'isVendorMappedToRfqBuyer').mockReturnValue(false);
+
+      const resNeedDl = makeRes();
+      await rfqController.addQuote(
+        { params: { id: mode2Open.id }, user: { role: 'vendor', email: 'vq1@sup.test' }, body: { unitPrice: 500, totalAmount: 500 } },
+        resNeedDl,
+        next
+      );
+      expect(resNeedDl.statusCode).toBe(403);
+      expect(resNeedDl.body.downloadRequired).toBe(true);
+
+      jest.spyOn(storeService, 'isRfqUnlockedForVendor').mockReturnValue(true);
+      for (const plan of ['connect', 'select', 'free']) {
+        jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValueOnce({
+          eligible: false,
+          freeCreditsRemaining: 0,
+          subscriptionPlan: plan,
+        });
+        const resQuota = makeRes();
+        await rfqController.addQuote(
+          { params: { id: mode2Open.id }, user: { role: 'vendor', email: 'vq1@sup.test' }, body: { unitPrice: 500, totalAmount: 500 } },
+          resQuota,
+          next
+        );
+        expect(resQuota.statusCode).toBe(403);
+        expect(resQuota.body.upgradeRequired).toBe(true);
+      }
+
+      // createRFQ with source=email_gateway and no configured gateway address -> 503
+      const { EMAIL_GATEWAY_CONFIG } = require('../src/config/constants');
+      const prevAddr = EMAIL_GATEWAY_CONFIG.GATEWAY_ADDRESS;
+      try {
+        // Only exercise missing targetGatewayEmail branch if config allows mutation or via error check
+        if (Object.isExtensible(EMAIL_GATEWAY_CONFIG)) {
+          EMAIL_GATEWAY_CONFIG.GATEWAY_ADDRESS = '';
+          const resNoGw = makeRes();
+          await rfqController.createRFQ(
+            {
+              user: TEST_USERS.buyer,
+              body: {
+                title: 'Gateway Missing Test',
+                category: 'IT',
+                source: 'email_gateway',
+                extractedEntities: [{ name: 'Widget', quantity: 1 }],
+              },
+            },
+            resNoGw,
+            next
+          );
+          expect([400, 503]).toContain(resNoGw.statusCode);
+        }
+      } finally {
+        if (Object.isExtensible(EMAIL_GATEWAY_CONFIG)) {
+          EMAIL_GATEWAY_CONFIG.GATEWAY_ADDRESS = prevAddr;
+        }
+      }
+    });
+  });
 });

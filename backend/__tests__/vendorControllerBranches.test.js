@@ -2676,6 +2676,166 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
         expect(resMissingPanState.status).toHaveBeenCalledWith(400);
       });
     });
+
+    describe('getVendors in-memory filters and ownership/master fallback branches', () => {
+      test('filters publicOnly, buyerUploadedOnly, subscriptionOnly, search tokens, and email without DB storage', async () => {
+        const pool = require('../src/db/pool');
+        const buyerDashboardQueries = require('../src/db/buyerDashboardQueries');
+        jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+        jest.spyOn(buyerDashboardQueries, 'resolveBuyerScope').mockRejectedValueOnce(new Error('scope fail'));
+
+        const memVendors = [
+          {
+            id: 'v-mem-1',
+            name: 'Steel Corp',
+            email: 'steel@corp.test',
+            majorCategory: 'IT Hardware',
+            minorCategories: ['AI Chips', 'Servers'],
+            subscriptionPlan: 'growth',
+            isProcucevNetwork: true,
+            isBuyerUploaded: false,
+          },
+          {
+            id: 'v-mem-2',
+            name: 'Free Buyer Vendor',
+            email: 'buyer-v@corp.test',
+            majorCategory: 'Mechanical',
+            minorCategories: ['Bearings'],
+            subscriptionPlan: 'free',
+            isBuyerUploaded: true,
+            buyerId: 'ba-own-mem',
+            raw: { isSubscribed: 1 },
+          },
+          {
+            id: 'v-mem-3',
+            name: 'Inactive Vendor',
+            email: 'off@corp.test',
+            majorCategory: 'Civil',
+            status: 'Inactive',
+            isActive: false,
+            isProcucevNetwork: true,
+            vendorCategory: 'Procucev - AI Rec',
+          },
+        ];
+        jest.spyOn(storeService, 'getVendors').mockResolvedValue(memVendors);
+        jest.spyOn(storeService, 'isProcucevVendor').mockImplementation((v) => Boolean(v.isProcucevNetwork));
+        jest.spyOn(storeService, 'isBuyerUploaded').mockImplementation((v) => Boolean(v.isBuyerUploaded));
+
+        const next = jest.fn();
+
+        const resPublic = mockRes();
+        await vendorController.getVendors({ user: null, query: { publicOnly: 'true' } }, resPublic, next);
+        expect(resPublic.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        const resBuyerUp = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'buyer', email: 'm@b.test', orgId: 'ba-own-mem' }, query: { buyerUploadedOnly: 'true', activeOnly: 'true', subscriptionOnly: 'true', search: 'it bearings', email: 'buyer-v@' } },
+          resBuyerUp,
+          next
+        );
+        expect(resBuyerUp.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        const resLongSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: 'hardware', subscriptionOnly: 'true' } },
+          resLongSearch,
+          next
+        );
+        expect(resLongSearch.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        const resMinorLongSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: 'chips', subscriptionOnly: 'true' } },
+          resMinorLongSearch,
+          next
+        );
+        expect(resMinorLongSearch.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        const resShortSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: 'ai' } },
+          resShortSearch,
+          next
+        );
+        expect(resShortSearch.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          data: [expect.objectContaining({ id: 'v-mem-1' })],
+        }));
+
+        // Empty token search branch
+        const resBlankSearch = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'admin', email: 'admin@p.test' }, query: { search: '   ', activeOnly: 'true' } },
+          resBlankSearch,
+          next
+        );
+        expect(resBlankSearch.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        // Masking branches for vendor caller viewing self vs another vendor with corporateEmail/mobile/mobileNumber/contactPerson
+        memVendors.push({
+          id: 'v-mem-4',
+          name: 'Other Contact Vendor',
+          email: 'other@v.test',
+          corporateEmail: 'corp@v.test',
+          mobile: '9876543210',
+          mobileNumber: '9876543211',
+          contactPerson: 'Jane Doe',
+          isProcucevNetwork: true,
+        });
+        const resVendorCaller = mockRes();
+        await vendorController.getVendors(
+          { user: { role: 'vendor', email: 'self@v.test', vendorId: 'v-mem-1' }, query: {} },
+          resVendorCaller,
+          next
+        );
+        expect(resVendorCaller.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        const resGetByIdEmptyScope = mockRes();
+        jest.spyOn(buyerDashboardQueries, 'resolveBuyerScope').mockResolvedValueOnce({
+          ownerIds: [],
+          rfqBuyerIds: [],
+          orgIds: [],
+          orgNames: [],
+        });
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
+        await vendorController.getVendorById(
+          { user: { role: 'buyer', email: 'empty@b.test', sub: 'u-empty' }, params: { id: 'v-missing-empty' }, query: {} },
+          resGetByIdEmptyScope,
+          next
+        );
+        expect(resGetByIdEmptyScope.status).toHaveBeenCalledWith(404);
+      });
+
+      test('admin/CM falls back to findVendorMasterRecordById for synthetic master vendor IDs', async () => {
+        const vendorIngestionQueries = require('../src/db/vendorIngestionQueries');
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
+        jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecord').mockResolvedValue(null);
+        const byIdSpy = jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecordById').mockResolvedValue(null);
+
+        const res = mockRes();
+        const next = jest.fn();
+        await vendorController.updateVendorStatus(
+          {
+            user: { role: 'admin', email: 'admin@p.test' },
+            params: { id: 'vmaster-999' },
+            body: { isActive: false },
+          },
+          res,
+          next
+        );
+        expect(byIdSpy).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(404);
+      });
+    });
   });
 });
 

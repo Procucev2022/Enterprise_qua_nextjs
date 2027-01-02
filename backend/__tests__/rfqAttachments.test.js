@@ -779,3 +779,241 @@ describe('RFQ attachment storage service (Workers R2 binding path)', () => {
     process.env.R2_ACCOUNT_ID = originalAccountId;
   });
 });
+
+describe('downloadRFQAttachment access and legacy fallback coverage', () => {
+  const rfqController = require('../src/controllers/rfqController');
+  const storeService = require('../src/services/storeService');
+  const domainQueries = require('../src/db/domainQueries');
+  const pool = require('../src/db/pool');
+
+  function makeRes() {
+    const res = {
+      statusCode: 200,
+      headers: {},
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+      setHeader(k, v) { this.headers[k] = v; },
+      send(buf) { this.body = buf; return this; },
+    };
+    return res;
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('enforces access.rfqId, ownerEmail, and buyerAccountId metadata checks', async () => {
+    const next = jest.fn();
+    const content = Buffer.from('%PDF-1.4 meta-test');
+    const attId = '11111111111111111111111111111111';
+    const buyerAccount = { id: 'ba-att-1', corporateEmail: 'owner-att@buyer.test', organizationName: 'AttBuyer' };
+    const ownRfq = { id: 'rfq-att-own', rfqNumber: 'RFQ-ATT-1', buyerAccountId: 'ba-att-1', buyerEmail: 'owner-att@buyer.test', status: 'Open', quotes: [] };
+
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockImplementation(async (email) =>
+      String(email).toLowerCase() === 'owner-att@buyer.test' ? buyerAccount : { id: 'ba-other', corporateEmail: email }
+    );
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockImplementation(async (user) =>
+      String(user?.email || '').toLowerCase() === 'owner-att@buyer.test' ? buyerAccount : { id: 'ba-other', corporateEmail: user?.email }
+    );
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([]);
+
+    // access.rfqId allowed
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({
+      content,
+      meta: { fileName: 'rfq.pdf', mimeType: 'application/pdf' },
+      access: { rfqId: ownRfq.id },
+    });
+    jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(ownRfq);
+    const resAllowed = makeRes();
+    await rfqController.downloadRFQAttachment(
+      { params: { attachmentId: attId }, user: { role: 'buyer', email: 'owner-att@buyer.test' } },
+      resAllowed,
+      next
+    );
+    expect(resAllowed.statusCode).toBe(200);
+    expect(resAllowed.headers['Content-Disposition']).toContain('rfq.pdf');
+
+    // access.rfqId denied when RFQ missing or inaccessible
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({
+      content,
+      meta: { fileName: 'rfq.pdf', mimeType: 'application/pdf' },
+      access: { rfqId: 'missing-rfq' },
+    });
+    jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(null);
+    const resDeniedRfq = makeRes();
+    await rfqController.downloadRFQAttachment(
+      { params: { attachmentId: attId }, user: { role: 'buyer', email: 'owner-att@buyer.test' } },
+      resDeniedRfq,
+      next
+    );
+    expect(resDeniedRfq.statusCode).toBe(404);
+
+    // access.ownerEmail match & mismatch
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({
+      content,
+      meta: { fileName: 'owner.pdf', mimeType: 'application/pdf' },
+      access: { ownerEmail: 'owner-att@buyer.test' },
+    });
+    const resOwnerOk = makeRes();
+    await rfqController.downloadRFQAttachment(
+      { params: { attachmentId: attId }, user: { role: 'buyer', email: 'owner-att@buyer.test' } },
+      resOwnerOk,
+      next
+    );
+    expect(resOwnerOk.statusCode).toBe(200);
+
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({
+      content,
+      meta: { fileName: 'owner.pdf', mimeType: 'application/pdf' },
+      access: { ownerEmail: 'owner-att@buyer.test' },
+    });
+    const resOwnerDeny = makeRes();
+    await rfqController.downloadRFQAttachment(
+      { params: { attachmentId: attId }, user: { role: 'buyer', email: 'other@buyer.test' } },
+      resOwnerDeny,
+      next
+    );
+    expect(resOwnerDeny.statusCode).toBe(404);
+
+    // access.buyerAccountId match & mismatch
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({
+      content,
+      meta: { fileName: 'ba.pdf', mimeType: 'application/pdf' },
+      access: { buyerAccountId: 'ba-att-1' },
+    });
+    const resBaOk = makeRes();
+    await rfqController.downloadRFQAttachment(
+      { params: { attachmentId: attId }, user: { role: 'buyer', email: 'owner-att@buyer.test' } },
+      resBaOk,
+      next
+    );
+    expect(resBaOk.statusCode).toBe(200);
+
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({
+      content,
+      meta: { fileName: 'ba.pdf', mimeType: 'application/pdf' },
+      access: { buyerAccountId: 'ba-other-999' },
+    });
+    const resBaDeny = makeRes();
+    await rfqController.downloadRFQAttachment(
+      { params: { attachmentId: attId }, user: { role: 'buyer', email: 'owner-att@buyer.test' } },
+      resBaDeny,
+      next
+    );
+    expect(resBaDeny.statusCode).toBe(404);
+  });
+
+  test('resolves legacy attachments without access metadata from memory and DB fallback', async () => {
+    const next = jest.fn();
+    const content = Buffer.from('%PDF-1.4 legacy');
+    const attRfq = '22222222222222222222222222222222';
+    const attBroadcast = '33333333333333333333333333333333';
+    const attQuote = '44444444444444444444444444444444';
+    const attDb = '55555555555555555555555555555555';
+    const attMissing = '66666666666666666666666666666666';
+
+    const buyerAccount = { id: 'ba-legacy-1', corporateEmail: 'legacy@buyer.test' };
+    const futureIso = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+    const memRfqs = [
+      null,
+      {
+        id: 'rfq-leg-1',
+        rfqNumber: 'RFQ-LEG-1',
+        buyerAccountId: 'ba-legacy-1',
+        buyerEmail: 'legacy@buyer.test',
+        sourcingMode: 'mode_1',
+        status: 'Open',
+        deadline: futureIso,
+        createdAt: new Date().toISOString(),
+        attachments: [{ id: attRfq }],
+        broadcasts: [{ attachments: [{ id: attBroadcast }] }],
+        quotes: [{ id: 'q-leg-1', vendorId: 'v-leg-1', attachments: [{ id: attQuote }] }],
+      },
+    ];
+
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockImplementation(async (email) =>
+      email === 'legacy@buyer.test' ? buyerAccount : { id: 'ba-stranger', corporateEmail: email }
+    );
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockImplementation(async (user) =>
+      user?.email === 'legacy@buyer.test' ? buyerAccount : { id: 'ba-stranger', corporateEmail: user?.email }
+    );
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([]);
+    jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) =>
+      idOrEmail === 'v1@legacy.test' ? { id: 'v-leg-1', email: 'v1@legacy.test' } : { id: 'v-other', email: 'v2@legacy.test' }
+    );
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementation(async (idOrEmail) =>
+      idOrEmail === 'v1@legacy.test' ? { id: 'v-leg-1', email: 'v1@legacy.test' } : { id: 'v-other', email: 'v2@legacy.test' }
+    );
+    jest.spyOn(storeService, 'getRFQs').mockReturnValue(memRfqs);
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+    // RFQ attachment allowed for owner buyer
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'leg.pdf', mimeType: 'application/pdf' }, access: null });
+    const resLegOk = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attRfq }, user: { role: 'buyer', email: 'legacy@buyer.test' } }, resLegOk, next);
+    expect(resLegOk.statusCode).toBe(200);
+
+    // Broadcast attachment allowed for owner buyer, denied for stranger
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'bc.pdf', mimeType: 'application/pdf' }, access: null });
+    const resBcOk = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attBroadcast }, user: { role: 'buyer', email: 'legacy@buyer.test' } }, resBcOk, next);
+    expect(resBcOk.statusCode).toBe(200);
+    expect(resBcOk.headers['Content-Disposition']).toContain('bc.pdf');
+
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'bc.pdf', mimeType: 'application/pdf' }, access: null });
+    const resBcDeny = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attBroadcast }, user: { role: 'buyer', email: 'stranger@buyer.test' } }, resBcDeny, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(resBcDeny.statusCode).toBe(404);
+
+    // Quote attachment: owning vendor allowed, wrong vendor denied, buyer while quotesHidden denied
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'q.pdf', mimeType: 'application/pdf' }, access: null });
+    const resVendorOk = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attQuote }, user: { role: 'vendor', email: 'v1@legacy.test' } }, resVendorOk, next);
+    expect(resVendorOk.statusCode).toBe(200);
+
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'q.pdf', mimeType: 'application/pdf' }, access: null });
+    const resVendorDeny = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attQuote }, user: { role: 'vendor', email: 'v2@legacy.test' } }, resVendorDeny, next);
+    expect(resVendorDeny.statusCode).toBe(404);
+
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'q.pdf', mimeType: 'application/pdf' }, access: null });
+    const resBuyerHidden = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attQuote }, user: { role: 'buyer', email: 'legacy@buyer.test' } }, resBuyerHidden, next);
+    expect(resBuyerHidden.statusCode).toBe(404);
+
+    // Quote attachment visible to buyer when quotes are revealed (Closed RFQ)
+    memRfqs[1].status = 'Closed';
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'q.pdf', mimeType: 'application/pdf' }, access: null });
+    const resBuyerShown = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attQuote }, user: { role: 'buyer', email: 'legacy@buyer.test' } }, resBuyerShown, next);
+    expect(resBuyerShown.statusCode).toBe(200);
+
+    // Cold-isolate DB fallback with string raw and missing fileName -> defaults to 'attachment'
+    jest.spyOn(pool, 'query').mockResolvedValueOnce({
+      rows: [{ id: 'rfq-db-1', rfq_number: 'RFQ-DB-1', raw: JSON.stringify({ buyerAccountId: 'ba-legacy-1', attachments: [{ id: attDb }] }) }],
+    });
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: {}, access: null });
+    const resDbOk = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attDb }, user: { role: 'buyer', email: 'legacy@buyer.test' } }, resDbOk, next);
+    expect(resDbOk.statusCode).toBe(200);
+    expect(resDbOk.headers['Content-Disposition']).toContain('attachment');
+
+    // Cold-isolate DB fallback with object raw that does not match attachmentId
+    jest.spyOn(pool, 'query').mockResolvedValueOnce({
+      rows: [{ id: 'rfq-db-2', rfq_number: 'RFQ-DB-2', raw: { buyerAccountId: 'ba-legacy-1', attachments: [] } }],
+    });
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'none.pdf' }, access: null });
+    const resDbMiss = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attMissing }, user: { role: 'buyer', email: 'legacy@buyer.test' } }, resDbMiss, next);
+    expect(resDbMiss.statusCode).toBe(404);
+
+    // Cold-isolate DB fallback error path is swallowed and fails closed (404)
+    jest.spyOn(pool, 'query').mockRejectedValueOnce(new Error('DB lookup error'));
+    jest.spyOn(attachments, 'loadAttachment').mockResolvedValueOnce({ content, meta: { fileName: 'err.pdf' }, access: null });
+    const resDbErr = makeRes();
+    await rfqController.downloadRFQAttachment({ params: { attachmentId: attMissing }, user: { role: 'buyer', email: 'legacy@buyer.test' } }, resDbErr, next);
+    expect(resDbErr.statusCode).toBe(404);
+  });
+});

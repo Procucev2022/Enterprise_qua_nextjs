@@ -54,12 +54,12 @@ describe('Reports Controller & Endpoints Suite', () => {
       expect(fromDate.getTime()).toBeLessThan(toDate.getTime());
 
       const res1 = parseDateRange('2026-01-01', 'invalid-end');
-      expect(res1.fromDate.getFullYear()).toBe(2026);
+      expect(res1.fromDate.toISOString()).toBe('2025-12-31T18:30:00.000Z');
       expect(res1.toDate).toBeInstanceOf(Date);
 
       const res2 = parseDateRange('invalid-start', '2026-01-10');
       expect(res2.fromDate).toBeInstanceOf(Date);
-      expect(res2.toDate.getDate()).toBe(10);
+      expect(res2.toDate.toISOString()).toBe('2026-01-10T18:29:59.999Z');
     });
 
     test('parseDateRange with undefined params', () => {
