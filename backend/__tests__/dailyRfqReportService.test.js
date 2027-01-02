@@ -260,6 +260,66 @@ describe('dailyRfqReportService Suite', () => {
       storeService.syncRFQsFromDB = origSync;
     });
 
+    test('uses indexed D1 rfqs query for Asia/Kolkata single-day report and falls back on error', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'rfq-d1-str',
+            rfq_number: 'RFQ-D1-1',
+            created_at: '2026-11-03T06:00:00.000Z',
+            raw: JSON.stringify({ title: 'D1 String Raw', sourcingMode: RFQ_MODES.MODE_1, source: 'web_portal' }),
+          },
+          {
+            id: 'rfq-d1-obj',
+            rfq_number: 'RFQ-D1-2',
+            created_at: '2026-11-03T07:00:00.000Z',
+            raw: { title: 'D1 Object Raw', createdAt: '2026-11-03T07:00:00.000Z', sourcingMode: RFQ_MODES.MODE_0 },
+          },
+          {
+            id: 'rfq-d1-empty',
+            rfq_number: 'RFQ-D1-3',
+            created_at: '2026-11-03T08:00:00.000Z',
+            raw: null,
+          },
+        ],
+      });
+      const report = await dailyRfqReportService.getDailyRfqReportData({
+        targetDate: '2026-11-03',
+        timezone: 'Asia/Kolkata',
+      });
+      expect(querySpy).toHaveBeenCalled();
+      expect(report.summary.totalRFQs).toBe(3);
+
+      // Query failure falls back to in-memory store snapshot
+      querySpy.mockRejectedValueOnce(new Error('D1 transient error'));
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([
+        { id: 'rfq-fb', rfqNumber: 'RFQ-FB', createdAt: '2026-11-03T09:00:00.000Z' },
+      ]);
+      const fallbackReport = await dailyRfqReportService.getDailyRfqReportData({
+        targetDate: '2026-11-03',
+        timezone: 'Asia/Kolkata',
+      });
+      expect(fallbackReport.summary.totalRFQs).toBe(1);
+    });
+
+    test('logs warning and continues when syncRFQsFromDB rejects on non-indexed path', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      jest.spyOn(storeService, 'syncRFQsFromDB').mockRejectedValueOnce(new Error('sync failed'));
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([]);
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+      const report = await dailyRfqReportService.getDailyRfqReportData({
+        targetDate: '2026-11-03',
+        timezone: 'UTC',
+      });
+      expect(report.summary.totalRFQs).toBe(0);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to sync RFQs'),
+        expect.objectContaining({ error: 'sync failed' }),
+        expect.any(String)
+      );
+    });
+
     test('supports fromDate and toDate range filtering with valid and invalid timestamps', async () => {
       const fromDate = new Date('2026-11-03T00:00:00.000Z');
       const toDate = new Date('2026-11-03T23:59:59.999Z');
@@ -691,6 +751,14 @@ describe('dailyRfqReportService Suite', () => {
       await expect(dailyRfqReportService.checkAndTriggerScheduledReport(scheduledTime, 'Asia/Kolkata', 6, 0))
         .resolves.toMatchObject({ triggered: true, dispatchResult: { queued: true } });
       expect(queued).toHaveBeenCalledTimes(2);
+    });
+
+    test('throws when durable event outbox returns no confirmation id', async () => {
+      const scheduledTime = new Date('2026-11-04T00:30:00.000Z');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(eventOutboxService, 'enqueueEventOutbox').mockResolvedValueOnce({});
+      await expect(dailyRfqReportService.checkAndTriggerScheduledReport(scheduledTime, 'Asia/Kolkata', 6, 0))
+        .rejects.toThrow('Daily RFQ report was not confirmed in the durable event outbox.');
     });
 
     test('startDailyReportScheduler executes timer tick and handles errors inside setInterval', async () => {

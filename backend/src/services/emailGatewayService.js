@@ -2741,6 +2741,7 @@ async function retryPendingAcknowledgements({
           requiredBy: ackRetry.requiredBy,
           quoteDeadline: ackRetry.quoteDeadline,
           suppliersInvited: ackRetry.suppliersInvited,
+          ...(ackRetry.pendingBuyerConfirmation || saved?.pendingBuyerConfirmation ? { pendingBuyerConfirmation: true } : {}),
           items: ackRetry.items,
         }), 'RFQ acknowledgement retry');
       }
@@ -4349,7 +4350,6 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     !alreadySentGstAck &&
     message.fromAddress
   ) {
-    if (missingGstAckKey) missingGstAckSentKeys.add(missingGstAckKey);
     try {
       await mailerService.sendMissingGstAcknowledgementEmail(message.fromAddress, {
         rfq: targetRfq,
@@ -4360,12 +4360,19 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
         inReplyTo: message.messageId || undefined,
         references: [message.references, message.messageId].filter(Boolean).join(' ') || undefined,
       });
+      if (missingGstAckKey) {
+        if (missingGstAckSentKeys.size >= 5000) {
+          const oldest = missingGstAckSentKeys.values().next().value;
+          missingGstAckSentKeys.delete(oldest);
+        }
+        missingGstAckSentKeys.add(missingGstAckKey);
+      }
       if (missingGstAckKey && pool.hasStorage() && typeof emailGatewayQueries.recordProcessed === 'function') {
         await emailGatewayQueries.recordProcessed({
           messageId: missingGstAckKey,
           fromAddress: message.fromAddress,
           subject: message.subject || '',
-          status: 'GST_NM_ACK_SENT',
+          status: INGESTION_OUTCOME.GST_NM_ACK_SENT || 'GST_NM_ACK_SENT',
           rfqNumber: targetRfq.rfqNumber,
           detail: `Sent missing-GST acknowledgment for ${missingGstItems.length} item(s).`,
         }).catch(() => {});

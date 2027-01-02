@@ -21,8 +21,7 @@ function parseDateRange(startDateStr, endDateStr) {
   if (hasEnd) {
     const s = String(endDateStr).trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-      const [y, m, d] = s.split('-').map(Number);
-      toDate = new Date(y, m - 1, d, 23, 59, 59, 999);
+      toDate = new Date(`${s}T23:59:59.999+05:30`);
     } else {
       const parsed = new Date(s);
       toDate = !isNaN(parsed.getTime()) ? parsed : new Date(now);
@@ -37,8 +36,7 @@ function parseDateRange(startDateStr, endDateStr) {
   if (hasStart) {
     const s = String(startDateStr).trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-      const [y, m, d] = s.split('-').map(Number);
-      fromDate = new Date(y, m - 1, d, 0, 0, 0, 0);
+      fromDate = new Date(`${s}T00:00:00.000+05:30`);
     } else {
       const parsed = new Date(s);
       fromDate = !isNaN(parsed.getTime()) ? parsed : new Date(0);
@@ -69,13 +67,31 @@ function formatMode(mode) {
 function formatDateISO(dateVal) {
   if (!dateVal) return '';
   const d = new Date(dateVal);
-  return isNaN(d.getTime()) ? '' : d.toISOString().split('T')[0];
+  if (isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
 }
 
 function formatDateTimeISO(dateVal) {
   if (!dateVal) return '';
   const d = new Date(dateVal);
-  return isNaN(d.getTime()) ? '' : d.toISOString().replace('T', ' ').substring(0, 19);
+  if (isNaN(d.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(d);
+  const pick = (type) => parts.find((p) => p.type === type)?.value || '00';
+  return `${pick('year')}-${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}:${pick('second')}`;
 }
 
 function str(val, fallback = '') {

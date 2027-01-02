@@ -177,23 +177,45 @@ export async function fetchReportData(
   }
 }
 
-export function exportReportToExcel(rows: Record<string, any>[], fileName: string, sheetName: string = 'ReportData'): void {
+export function sanitizeCsvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  return /^[\t\r ]*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
+}
+
+export function escapeCsvCell(value: unknown): string {
+  const safe = sanitizeCsvCell(value);
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function sanitizeExcelSheetName(sheetName: string): string {
+  return String(sheetName || 'ReportData').replace(/[:\\/?*[\]]/g, '_').slice(0, 31) || 'ReportData';
+}
+
+export function exportReportToExcel(rows: Record<string, unknown>[], fileName: string, sheetName: string = 'ReportData'): void {
   if (!rows || rows.length === 0) return;
   const worksheet = XLSX.utils.json_to_sheet(rows);
+  const safeSheetName = sanitizeExcelSheetName(sheetName);
   const workbook: XLSX.WorkBook = {
-    Sheets: { [sheetName.slice(0, 31)]: worksheet },
-    SheetNames: [sheetName.slice(0, 31)],
+    Sheets: { [safeSheetName]: worksheet },
+    SheetNames: [safeSheetName],
   };
   const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   downloadBlob(blob, `${fileName}.xlsx`);
 }
 
-export function exportReportToCsv(rows: Record<string, any>[], fileName: string): void {
+export function exportReportToCsv(rows: Record<string, unknown>[], fileName: string): void {
   if (!rows || rows.length === 0) return;
-  const worksheet = XLSX.utils.json_to_sheet(rows);
-  const csvContent = XLSX.utils.sheet_to_csv(worksheet);
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const sanitizedRows = rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = typeof v === 'number' || typeof v === 'boolean' ? v : sanitizeCsvCell(v);
+    }
+    return out;
+  });
+  const worksheet = XLSX.utils.json_to_sheet(sanitizedRows);
+  const csvContent = XLSX.utils.sheet_to_csv(worksheet, { RS: '\r\n' });
+  const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
   downloadBlob(blob, `${fileName}.csv`);
 }
 

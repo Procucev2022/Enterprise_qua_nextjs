@@ -1,6 +1,8 @@
 import { authClient } from './authClient';
+import { USER_PREFERENCE_KEYS } from './constants';
 import { logger } from './logger';
 import { exportReportToCsv } from './reportsClient';
+import { saveUserPreference } from './userPreferencesClient';
 import { UI_STRINGS, formatString } from './uiStrings';
 import type {
   CriterionReviewRecord,
@@ -14,6 +16,21 @@ import type {
 
 const LOG_CATEGORY = 'VENDOR_EVALUATION_360_CLIENT';
 const RESOURCES = UI_STRINGS.dataLoad.resources;
+const PENDING_EVAL_COUNT_TTL_MS = 10_000;
+
+let pendingEvalCountInFlight: Promise<number | null> | null = null;
+let pendingEvalCountCachedValue: number | null = null;
+let pendingEvalCountCachedAt = 0;
+let pendingEvalCountEpoch = 0;
+const inFlightEvalRequests = new Map<string, Promise<FetchVendorEvaluation360Result>>();
+
+export function resetPendingEvaluationReviewCountCache(): void {
+  pendingEvalCountEpoch += 1;
+  pendingEvalCountInFlight = null;
+  pendingEvalCountCachedValue = null;
+  pendingEvalCountCachedAt = 0;
+  inFlightEvalRequests.clear();
+}
 
 export interface FetchVendorEvaluation360Result {
   records: VendorEvaluation360Record[];
@@ -43,28 +60,42 @@ export async function fetchVendorEvaluation360Requests(
 
     const qs = query.toString();
     const url = qs ? `/api/evaluations/requests?${qs}` : '/api/evaluations/requests';
-    const res = await fetch(url, { headers: getAuthHeaders() });
-
-    if (!res.ok) {
-      const errBody = await res.json().catch((): { error?: string } => ({}));
-      const message =
-        errBody.error ||
-        formatString(UI_STRINGS.dataLoad.failedWithStatus, { resource, status: res.status });
-      logger.error('Failed to fetch 360 vendor evaluation requests', { status: res.status, message }, LOG_CATEGORY);
-      return { records: [], summary: null, error: message };
+    const existing = inFlightEvalRequests.get(url);
+    if (existing) {
+      return await existing;
     }
+    const reqPromise = (async (): Promise<FetchVendorEvaluation360Result> => {
+      const res = await fetch(url, { headers: getAuthHeaders() });
 
-    const json = await res.json();
-    if (!json || json.success !== true || !Array.isArray(json.data)) {
-      const message = formatString(UI_STRINGS.dataLoad.unexpectedResponse, { resource });
-      logger.error('Unexpected 360 vendor evaluation response shape', { json }, LOG_CATEGORY);
-      return { records: [], summary: null, error: message };
+      if (!res.ok) {
+        const errBody = await res.json().catch((): { error?: string } => ({}));
+        const message =
+          errBody.error ||
+          formatString(UI_STRINGS.dataLoad.failedWithStatus, { resource, status: res.status });
+        logger.error('Failed to fetch 360 vendor evaluation requests', { status: res.status, message }, LOG_CATEGORY);
+        return { records: [], summary: null, error: message };
+      }
+
+      const json = await res.json();
+      if (!json || json.success !== true || !Array.isArray(json.data)) {
+        const message = formatString(UI_STRINGS.dataLoad.unexpectedResponse, { resource });
+        logger.error('Unexpected 360 vendor evaluation response shape', { json }, LOG_CATEGORY);
+        return { records: [], summary: null, error: message };
+      }
+
+      return {
+        records: json.data as VendorEvaluation360Record[],
+        summary: (json.summary as VendorEvaluation360Summary) ?? null,
+      };
+    })();
+    inFlightEvalRequests.set(url, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      if (inFlightEvalRequests.get(url) === reqPromise) {
+        inFlightEvalRequests.delete(url);
+      }
     }
-
-    return {
-      records: json.data as VendorEvaluation360Record[],
-      summary: (json.summary as VendorEvaluation360Summary) ?? null,
-    };
   } catch (err: unknown) {
     const message = formatString(UI_STRINGS.dataLoad.networkFailed, { resource });
     logger.error(
@@ -273,25 +304,134 @@ export interface CriterionRemarkReviewResult {
   error?: string;
 }
 
-export async function fetchPendingEvaluationReviewCount(): Promise<number | null> {
-  try {
-    const res = await fetch('/api/evaluations/pending-review-count', {
-      headers: getAuthHeaders(),
-    });
-    if (!res.ok) return null;
-    const json = await res.json().catch((): { success?: boolean; data?: { pendingReviewCount?: unknown } } => ({}));
-    if (!json || json.success !== true) return null;
-    const n = Number(json.data?.pendingReviewCount);
-    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
-  } catch {
-    return null;
+export async function fetchPendingEvaluationReviewCount(
+  options: { force?: boolean } = {}
+): Promise<number | null> {
+  const now = Date.now();
+  if (
+    !options.force &&
+    pendingEvalCountCachedValue !== null &&
+    now - pendingEvalCountCachedAt < PENDING_EVAL_COUNT_TTL_MS
+  ) {
+    return pendingEvalCountCachedValue;
+  }
+  if (!options.force && pendingEvalCountInFlight) {
+    return pendingEvalCountInFlight;
+  }
+  const epoch = pendingEvalCountEpoch;
+  let reqPromise: Promise<number | null> | null = null;
+  reqPromise = (async (): Promise<number | null> => {
+    try {
+      const res = await fetch('/api/evaluations/pending-review-count', {
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) return null;
+      const json = await res.json().catch((): { success?: boolean; data?: { pendingReviewCount?: unknown } } => ({}));
+      if (!json || json.success !== true) return null;
+      const n = Number(json.data?.pendingReviewCount);
+      const parsed = Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+      if (parsed !== null && epoch === pendingEvalCountEpoch) {
+        pendingEvalCountCachedValue = parsed;
+        pendingEvalCountCachedAt = Date.now();
+      }
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      if (pendingEvalCountInFlight === reqPromise) {
+        pendingEvalCountInFlight = null;
+      }
+    }
+  })();
+  pendingEvalCountInFlight = reqPromise;
+  return reqPromise;
+}
+
+export function notifyEvaluationReviewUpdated(detail?: { pendingReviewCount?: number }): void {
+  pendingEvalCountEpoch += 1;
+  pendingEvalCountInFlight = null;
+  if (typeof detail?.pendingReviewCount === 'number' && Number.isFinite(detail.pendingReviewCount)) {
+    pendingEvalCountCachedValue = Math.max(0, Math.floor(detail.pendingReviewCount));
+    pendingEvalCountCachedAt = Date.now();
+  } else {
+    pendingEvalCountCachedValue = null;
+    pendingEvalCountCachedAt = 0;
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(EVALUATION_REVIEW_UPDATED_EVENT, detail ? { detail } : undefined));
   }
 }
 
-export function notifyEvaluationReviewUpdated(): void {
-  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-    window.dispatchEvent(new CustomEvent(EVALUATION_REVIEW_UPDATED_EVENT));
+const EVAL_ID_EPOCH_PATTERN = /^eval-(\d{13})(?:\D|$)/;
+const ISO_HAS_TIME_PATTERN = /[T\s]\d{2}:\d{2}/;
+const MAX_SEEN_EVAL_IDS = 100;
+
+function parseSubmissionMs(value?: string | null): number {
+  if (typeof value !== 'string' || !value.trim()) return 0;
+  const ms = new Date(value.trim()).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function resolveRecordSubmissionMs(rec: VendorEvaluation360Record): number {
+  const ev = rec.evaluation as (VendorEvaluationRecord & { createdAt?: string }) | null | undefined;
+  const subRaw = typeof ev?.submissionDate === 'string' ? ev.submissionDate.trim() : '';
+  if (subRaw && ISO_HAS_TIME_PATTERN.test(subRaw)) {
+    const ms = parseSubmissionMs(subRaw);
+    if (ms > 0) return ms;
   }
+  const createdMs = parseSubmissionMs(ev?.createdAt);
+  if (createdMs > 0) return createdMs;
+  const idStr = typeof ev?.id === 'string' ? ev.id.trim() : '';
+  const idMatch = EVAL_ID_EPOCH_PATTERN.exec(idStr);
+  if (idMatch) {
+    const idMs = Number(idMatch[1]);
+    if (Number.isFinite(idMs) && idMs > 0) return idMs;
+  }
+  return parseSubmissionMs(subRaw || rec.evaluatedAt);
+}
+
+/**
+ * Persists the signed-in CM/Admin user's Evaluations seen cursor via the existing
+ * per-user `user_preferences` API (no schema change). Ignores `updatedAt` so admin
+ * review edits never re-trigger the sidebar badge.
+ */
+export async function markEvaluationsAsSeen(
+  records: VendorEvaluation360Record[],
+  summary?: VendorEvaluation360Summary | null
+): Promise<boolean> {
+  const submitted = (Array.isArray(records) ? records : []).filter((r) => r && r.hasEvaluation);
+  // Avoid advancing lastSeenAt to Date.now() when the caller received an empty page/filter
+  // while the server reports completed evaluations exist elsewhere.
+  if (submitted.length === 0 && (summary?.completed ?? 0) > 0) {
+    return false;
+  }
+  let latestSubmissionMs = 0;
+  const seenIds: string[] = [];
+  const seenSet = new Set<string>();
+
+  for (const rec of submitted) {
+    const ms = resolveRecordSubmissionMs(rec);
+    if (ms > latestSubmissionMs) latestSubmissionMs = ms;
+    const evId = typeof rec.evaluation?.id === 'string' ? rec.evaluation.id.trim() : '';
+    if (evId && !seenSet.has(evId) && seenIds.length < MAX_SEEN_EVAL_IDS) {
+      seenSet.add(evId);
+      seenIds.push(evId);
+    }
+  }
+
+  const lastSeenAt =
+    latestSubmissionMs > 0
+      ? new Date(latestSubmissionMs).toISOString()
+      : new Date(Date.now()).toISOString();
+
+  const saved = await saveUserPreference(USER_PREFERENCE_KEYS.EVAL_REVIEW_LAST_SEEN_AT, {
+    lastSeenAt,
+    seenIds,
+  });
+  if (saved) {
+    notifyEvaluationReviewUpdated({ pendingReviewCount: 0 });
+  }
+  return saved;
 }
 
 export async function submitCriterionRemarkReview(

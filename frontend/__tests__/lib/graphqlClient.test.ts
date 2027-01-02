@@ -38,6 +38,7 @@ describe('Frontend GraphQLClient Unit Tests', () => {
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          Authorization: 'Bearer test-session-token',
         },
       })
     );

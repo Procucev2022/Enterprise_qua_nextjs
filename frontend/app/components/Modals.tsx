@@ -343,23 +343,51 @@ export function PurchaseOrderModal({
     }];
   }, [quote, lineItems, totalAmount, unitPrice, rfqTitle]);
 
-  // Taxes and totals. The subtotal is the recorded total, or the sum of the line totals that are known.
-  // It stays null when neither exists, so it is never shown as zero.
+  // Taxes and totals (G-15): preserve explicit 0% GST/discount with ??, avoid double-counting
+  // GST on GST-inclusive totalPrice, include gstAmount & deliveryCharges, and round GST% to 2 decimals.
   const knownLineTotals = itemsWithPricing
     .map((item) => item.totalPrice)
     .filter((total): total is number => total !== null);
-  const subTotal: number | null = quote?.subtotal || totalAmount || (knownLineTotals.length > 0 ? knownLineTotals.reduce((sum, total) => sum + total, 0) : null);
+  const finiteOrNull = (val: unknown): number | null => {
+    if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+    const num = Number(val);
+    return Number.isFinite(num) ? num : null;
+  };
+  const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+  const lineTotalSum = knownLineTotals.length > 0 ? round2(knownLineTotals.reduce((sum, total) => sum + total, 0)) : null;
+  const rawSubtotal = finiteOrNull(quote?.subtotal ?? quote?.taxableAmount);
+  const rawDiscountPct = finiteOrNull(quote?.discountPercent);
+  const rawDiscountAmt = finiteOrNull(quote?.discountAmount);
+  const rawTaxRate = finiteOrNull(quote?.taxRate ?? quote?.gstPercent);
+  const rawTaxAmount = finiteOrNull(quote?.taxes ?? quote?.gstAmount ?? (quote as { taxAmount?: unknown })?.taxAmount);
+  const rawDeliveryCharges = Math.max(0, finiteOrNull(quote?.deliveryCharges) ?? 0);
 
-  const discountPercent: number | null = quote?.discountPercent || null;
-  const discountAmount: number | null = quote?.discountAmount || (discountPercent && subTotal ? (subTotal * discountPercent) / 100 : null);
-  const taxableBase: number | null = quote?.taxableAmount || (subTotal && discountAmount ? subTotal - discountAmount : subTotal);
+  let subTotal: number | null = rawSubtotal;
+  if (subTotal === null) {
+    if (totalAmount !== null && rawTaxAmount !== null && totalAmount >= rawTaxAmount) {
+      subTotal = round2(totalAmount - rawTaxAmount - rawDeliveryCharges);
+    } else if (totalAmount !== null && rawTaxRate !== null && rawTaxRate >= 0) {
+      subTotal = round2((totalAmount - rawDeliveryCharges) / (1 + rawTaxRate / 100));
+    } else {
+      subTotal = lineTotalSum ?? totalAmount ?? null;
+    }
+  }
+  const discountPercent: number | null = rawDiscountPct;
+  const discountAmount: number | null = rawDiscountAmt ?? (discountPercent !== null && subTotal !== null ? round2((subTotal * discountPercent) / 100) : null);
+  const taxableBase: number | null =
+    finiteOrNull(quote?.taxableAmount) ??
+    (subTotal !== null && discountAmount !== null ? round2(subTotal - discountAmount) : subTotal);
 
-  const rawTaxRate = quote?.taxRate || quote?.gstPercent || null;
-  const rawTaxAmount = quote?.taxes || (quote as any)?.taxAmount || null;
-
-  const gstRate: number | null = rawTaxRate || (rawTaxAmount && taxableBase ? Math.round((rawTaxAmount / taxableBase) * 100) : null);
-  const gstAmount: number | null = rawTaxAmount || (gstRate && taxableBase ? (taxableBase * gstRate) / 100 : null);
-  const grandTotal: number | null = gstAmount && taxableBase ? taxableBase + gstAmount : (totalAmount || null);
+  const gstRate: number | null =
+    rawTaxRate ??
+    (rawTaxAmount !== null && taxableBase !== null && taxableBase > 0 ? round2((rawTaxAmount / taxableBase) * 100) : null);
+  const gstAmount: number | null =
+    rawTaxAmount ??
+    (gstRate !== null && taxableBase !== null ? round2((taxableBase * gstRate) / 100) : null);
+  const grandTotal: number | null =
+    taxableBase !== null && gstAmount !== null
+      ? round2(taxableBase + gstAmount + rawDeliveryCharges)
+      : (totalAmount !== null ? round2(totalAmount) : null);
 
   const rfqCurrency = normalizeCurrencyCode(rfq?.currency || quote?.currency);
   const grandTotalInWords =
@@ -373,13 +401,14 @@ export function PurchaseOrderModal({
   const issueDate = approvedPo?.issueDate || rfq?.poIssueDate || null;
 
   const handleApprove = async () => {
-    if (!vendorName || !totalAmount) {
+    const stableVendorId = vendorId || (quote as { id?: string } | null | undefined)?.id || '';
+    if ((!vendorName && !stableVendorId) || !totalAmount) {
       showToast('Validation Error', 'Vendor name and total amount are required.', 'warning');
       return;
     }
     setApproving(true);
     const poTotal = grandTotal || totalAmount;
-    const result = await approvePO(rfqNumber, vendorId, vendorName, poTotal, approverNotes);
+    const result = await approvePO(rfqNumber, stableVendorId, vendorName, poTotal, approverNotes);
     setApproving(false);
     if (result.success) {
       setPoSigned(true);
@@ -408,7 +437,14 @@ export function PurchaseOrderModal({
   };
 
   const handleExportPDF = () => {
-    const printWindow = window.open('', '_blank', 'width=900,height=1100');
+    const esc = (val: unknown): string =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    const printWindow = window.open('', '_blank', 'width=900,height=1100,noopener,noreferrer');
     if (!printWindow) {
       window.print();
       return;
@@ -418,7 +454,7 @@ export function PurchaseOrderModal({
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Pre-Purchase Order - ${displayPoNumber}</title>
+  <title>Pre-Purchase Order - ${esc(displayPoNumber)}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 32px; color: #0f172a; line-height: 1.5; font-size: 13px; }
     .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0284c7; padding-bottom: 16px; margin-bottom: 24px; }
@@ -453,30 +489,30 @@ export function PurchaseOrderModal({
       <div class="po-badge">OFFICIAL PRE-PURCHASE ORDER</div>
     </div>
     <div style="text-align: right;">
-      <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${displayPoNumber}</div>
-      <div style="font-size: 11px; color: #64748b; margin-top: 2px;">Linked RFQ: <strong>${rfqNumber}</strong></div>
-      <div style="font-size: 11px; color: #64748b; margin-top: 2px;">Issue Date: <strong>${issueDate || UI_STRINGS.modals.purchaseOrder.notIssuedYet}</strong></div>
+      <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${esc(displayPoNumber)}</div>
+      <div style="font-size: 11px; color: #64748b; margin-top: 2px;">Linked RFQ: <strong>${esc(rfqNumber)}</strong></div>
+      <div style="font-size: 11px; color: #64748b; margin-top: 2px;">Issue Date: <strong>${esc(issueDate || UI_STRINGS.modals.purchaseOrder.notIssuedYet)}</strong></div>
     </div>
   </div>
 
   <div class="grid-2">
     <div class="card">
       <div class="card-title">BUYER / ISSUING ENTITY</div>
-      <div class="card-text" style="font-weight: 700; font-size: 13px;">${buyerOrg || UI_STRINGS.recordPlaceholders.notRecorded}</div>
-      ${buyerContactPerson ? `<div class="card-text">Attn: ${buyerContactPerson}</div>` : ''}
-      ${buyerEmail ? `<div class="card-text">Email: ${buyerEmail}</div>` : ''}
-      ${buyerPhone ? `<div class="card-text">Phone: ${buyerPhone}</div>` : ''}
-      ${buyerAddress ? `<div class="card-text">Address: ${buyerAddress}</div>` : ''}
-      ${buyerGstin ? `<div class="card-text">GSTIN: <strong>${buyerGstin}</strong></div>` : ''}
+      <div class="card-text" style="font-weight: 700; font-size: 13px;">${esc(buyerOrg || UI_STRINGS.recordPlaceholders.notRecorded)}</div>
+      ${buyerContactPerson ? `<div class="card-text">Attn: ${esc(buyerContactPerson)}</div>` : ''}
+      ${buyerEmail ? `<div class="card-text">Email: ${esc(buyerEmail)}</div>` : ''}
+      ${buyerPhone ? `<div class="card-text">Phone: ${esc(buyerPhone)}</div>` : ''}
+      ${buyerAddress ? `<div class="card-text">Address: ${esc(buyerAddress)}</div>` : ''}
+      ${buyerGstin ? `<div class="card-text">GSTIN: <strong>${esc(buyerGstin)}</strong></div>` : ''}
     </div>
     <div class="card">
       <div class="card-title">VENDOR / CONTRACTOR</div>
-      <div class="card-text" style="font-weight: 700; font-size: 13px;">${awardedVendorName || UI_STRINGS.recordPlaceholders.notRecorded}</div>
-      ${awardedVendorContact ? `<div class="card-text">Contact: ${awardedVendorContact}</div>` : ''}
-      ${awardedVendorEmail ? `<div class="card-text">Email: ${awardedVendorEmail}</div>` : ''}
-      ${awardedVendorPhone ? `<div class="card-text">Phone: ${awardedVendorPhone}</div>` : ''}
-      ${awardedVendorAddress ? `<div class="card-text">Address: ${awardedVendorAddress}</div>` : ''}
-      ${awardedVendorGstin ? `<div class="card-text">GSTIN: <strong>${awardedVendorGstin}</strong></div>` : ''}
+      <div class="card-text" style="font-weight: 700; font-size: 13px;">${esc(awardedVendorName || UI_STRINGS.recordPlaceholders.notRecorded)}</div>
+      ${awardedVendorContact ? `<div class="card-text">Contact: ${esc(awardedVendorContact)}</div>` : ''}
+      ${awardedVendorEmail ? `<div class="card-text">Email: ${esc(awardedVendorEmail)}</div>` : ''}
+      ${awardedVendorPhone ? `<div class="card-text">Phone: ${esc(awardedVendorPhone)}</div>` : ''}
+      ${awardedVendorAddress ? `<div class="card-text">Address: ${esc(awardedVendorAddress)}</div>` : ''}
+      ${awardedVendorGstin ? `<div class="card-text">GSTIN: <strong>${esc(awardedVendorGstin)}</strong></div>` : ''}
     </div>
   </div>
 
@@ -487,8 +523,8 @@ export function PurchaseOrderModal({
         <th>Item Description & Specification</th>
         <th class="center" style="width: 80px;">Qty</th>
         <th class="center" style="width: 70px;">Unit</th>
-        <th class="right" style="width: 120px;">Unit Rate (${rfqCurrency})</th>
-        <th class="right" style="width: 130px;">Total (${rfqCurrency})</th>
+        <th class="right" style="width: 120px;">Unit Rate (${esc(rfqCurrency)})</th>
+        <th class="right" style="width: 130px;">Total (${esc(rfqCurrency)})</th>
       </tr>
     </thead>
     <tbody>
@@ -496,13 +532,13 @@ export function PurchaseOrderModal({
         <tr>
           <td class="center">${idx + 1}</td>
           <td>
-            <strong>${item.description}</strong>
-            ${item.specs ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">Specs: ${item.specs}</div>` : ''}
+            <strong>${esc(item.description)}</strong>
+            ${item.specs ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">Specs: ${esc(item.specs)}</div>` : ''}
           </td>
-          <td class="center font-mono">${item.quantity ?? UI_STRINGS.recordPlaceholders.notRecorded}</td>
-          <td class="center">${item.unit}</td>
-          <td class="right font-mono">${item.unitPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.unitPrice, rfqCurrency)}</td>
-          <td class="right font-mono" style="font-weight: 700;">${item.totalPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.totalPrice, rfqCurrency)}</td>
+          <td class="center font-mono">${esc(item.quantity ?? UI_STRINGS.recordPlaceholders.notRecorded)}</td>
+          <td class="center">${esc(item.unit)}</td>
+          <td class="right font-mono">${esc(item.unitPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.unitPrice, rfqCurrency))}</td>
+          <td class="right font-mono" style="font-weight: 700;">${esc(item.totalPrice === null ? UNQUOTED_DISPLAY_TOKEN : formatPoAmount(item.totalPrice, rfqCurrency))}</td>
         </tr>
       `).join('')}
     </tbody>
@@ -511,29 +547,29 @@ export function PurchaseOrderModal({
   <table class="totals-table">
     <tr>
       <td style="color: #64748b;">Subtotal (Base Value):</td>
-      <td class="right font-mono" style="font-weight: 600;">${formatPoAmount(subTotal, rfqCurrency)}</td>
+      <td class="right font-mono" style="font-weight: 600;">${esc(formatPoAmount(subTotal, rfqCurrency))}</td>
     </tr>
     ${discountAmount ? `
     <tr>
-      <td style="color: #64748b;">Discount (${discountPercent ? `${discountPercent}%` : ''}):</td>
-      <td class="right font-mono" style="font-weight: 600; color: #d97706;">-${formatPoAmount(discountAmount, rfqCurrency)}</td>
+      <td style="color: #64748b;">Discount (${discountPercent ? `${esc(discountPercent)}%` : ''}):</td>
+      <td class="right font-mono" style="font-weight: 600; color: #d97706;">-${esc(formatPoAmount(discountAmount, rfqCurrency))}</td>
     </tr>
     <tr>
       <td style="color: #64748b;">Final Quote Price (Taxable Base):</td>
-      <td class="right font-mono" style="font-weight: 600;">${formatPoAmount(taxableBase, rfqCurrency)}</td>
+      <td class="right font-mono" style="font-weight: 600;">${esc(formatPoAmount(taxableBase, rfqCurrency))}</td>
     </tr>` : ''}
     <tr>
-      <td style="color: #64748b;">GST / Taxes (${gstRate !== null ? `${gstRate}%` : UI_STRINGS.recordPlaceholders.notAvailable}):</td>
-      <td class="right font-mono" style="font-weight: 600;">${gstAmount !== null ? formatPoAmount(gstAmount, rfqCurrency) : UI_STRINGS.recordPlaceholders.notAvailable}</td>
+      <td style="color: #64748b;">GST / Taxes (${gstRate !== null ? `${esc(gstRate)}%` : esc(UI_STRINGS.recordPlaceholders.notAvailable)}):</td>
+      <td class="right font-mono" style="font-weight: 600;">${esc(gstAmount !== null ? formatPoAmount(gstAmount, rfqCurrency) : UI_STRINGS.recordPlaceholders.notAvailable)}</td>
     </tr>
     <tr class="grand-total">
-      <td>Grand Total (${rfqCurrency}):</td>
-      <td class="right font-mono">${grandTotal !== null ? formatPoAmount(grandTotal, rfqCurrency) : UI_STRINGS.recordPlaceholders.notAvailable}</td>
+      <td>Grand Total (${esc(rfqCurrency)}):</td>
+      <td class="right font-mono">${esc(grandTotal !== null ? formatPoAmount(grandTotal, rfqCurrency) : UI_STRINGS.recordPlaceholders.notAvailable)}</td>
     </tr>
     ${grandTotalInWords ? `
     <tr>
       <td colspan="2" style="font-size: 11px; color: #334155; padding-top: 8px; text-align: right;">
-        <strong>Amount in Words:</strong> <em>${grandTotalInWords}</em>
+        <strong>Amount in Words:</strong> <em>${esc(grandTotalInWords)}</em>
       </td>
     </tr>` : ''}
   </table>
@@ -541,11 +577,11 @@ export function PurchaseOrderModal({
   <div class="terms-card">
     <div style="font-weight: 700; color: #166534; margin-bottom: 6px;">COMMERCIAL TERMS & LOGISTICS CONDITIONS</div>
     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-      <div>• <strong>Payment Terms:</strong> ${paymentTerms}</div>
-      <div>• <strong>Delivery Lead Time:</strong> ${effectiveLeadTime ? `${effectiveLeadTime} Days from PO Acceptance` : UI_STRINGS.recordPlaceholders.notRecorded}</div>
-      ${deliveryLocation ? `<div>• <strong>Delivery Location:</strong> ${deliveryLocation}</div>` : ''}
-      ${warranty ? `<div>• <strong>Warranty / Guarantee:</strong> ${warranty}</div>` : ''}
-      ${targetDeliveryDate ? `<div>• <strong>Target Delivery Date:</strong> ${targetDeliveryDate}</div>` : ''}
+      <div>• <strong>Payment Terms:</strong> ${esc(paymentTerms)}</div>
+      <div>• <strong>Delivery Lead Time:</strong> ${esc(effectiveLeadTime ? `${effectiveLeadTime} Days from PO Acceptance` : UI_STRINGS.recordPlaceholders.notRecorded)}</div>
+      ${deliveryLocation ? `<div>• <strong>Delivery Location:</strong> ${esc(deliveryLocation)}</div>` : ''}
+      ${warranty ? `<div>• <strong>Warranty / Guarantee:</strong> ${esc(warranty)}</div>` : ''}
+      ${targetDeliveryDate ? `<div>• <strong>Target Delivery Date:</strong> ${esc(targetDeliveryDate)}</div>` : ''}
     </div>
   </div>
 
@@ -566,15 +602,15 @@ export function PurchaseOrderModal({
     <div>
       <div class="sig-line">
         <strong>Authorized Signatory — Buyer</strong><br />
-        ${buyerContactPerson ? `${buyerContactPerson}<br />` : ''}
-        ${buyerOrg || UI_STRINGS.recordPlaceholders.notRecorded}
+        ${buyerContactPerson ? `${esc(buyerContactPerson)}<br />` : ''}
+        ${esc(buyerOrg || UI_STRINGS.recordPlaceholders.notRecorded)}
       </div>
     </div>
     <div>
       <div class="sig-line" style="text-align: right;">
         <strong>Accepted & Acknowledged — Vendor</strong><br />
-        ${awardedVendorContact ? `${awardedVendorContact}<br />` : ''}
-        ${awardedVendorName || UI_STRINGS.recordPlaceholders.notRecorded}
+        ${awardedVendorContact ? `${esc(awardedVendorContact)}<br />` : ''}
+        ${esc(awardedVendorName || UI_STRINGS.recordPlaceholders.notRecorded)}
       </div>
     </div>
   </div>
@@ -1256,6 +1292,7 @@ function classifyOutreachVendor(
   if (candidateName.startsWith(MASKED_CONFIDENTIAL_VENDOR_PREFIX)) return 'procucev';
   const rawMode = String(rfq.sourcingMode || '').trim().toLowerCase();
   if (
+    rawMode === 'mode_0' || rawMode === 'v0' || rawMode === 'version_0' ||
     rawMode === 'mode_2' || rawMode === 'v2' || rawMode === 'version_2' ||
     rawMode === 'mode_3' || rawMode === 'v3' || rawMode === 'version_3'
   ) {
@@ -1550,7 +1587,11 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
       'WhatsApp (12 hr)',
       '24h Reminder',
     ];
-    const escapeCsv = (val: string) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const escapeCsv = (val: string) => {
+      const raw = String(val ?? '');
+      const safe = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const csvLines = [
       headers.map(escapeCsv).join(','),
       ...filteredRows.map((r, i) =>
@@ -1570,7 +1611,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
           .join(',')
       ),
     ];
-    const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([`\uFEFF${csvLines.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

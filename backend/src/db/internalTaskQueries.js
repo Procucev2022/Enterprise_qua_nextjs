@@ -498,7 +498,12 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
     pIdx++;
   }
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
   const overdueParamIdx = pIdx++;
   params.push(today);
 
@@ -508,18 +513,18 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
   const buildSummarySql = (clause) => `
     SELECT
       count(*) as total,
-      sum(case when status IN ('New', 'Open', 'open') then 1 else 0 end) as new_tasks,
-      sum(case when status = 'Assigned' then 1 else 0 end) as assigned_tasks,
-      sum(case when status = 'In Progress' then 1 else 0 end) as in_progress,
-      sum(case when status = 'Pending Approval' then 1 else 0 end) as pending_approval,
-      sum(case when status IN ('Completed', 'Closed', 'closed') then 1 else 0 end) as completed,
-      sum(case when status = 'Rejected' then 1 else 0 end) as rejected,
-      sum(case when status = 'Cancelled' then 1 else 0 end) as cancelled,
-      sum(case when status IN ('Pending', 'pending') then 1 else 0 end) as pending,
-      sum(case when status = 'Blocked' then 1 else 0 end) as blocked,
-      sum(case when status = 'Escalated' then 1 else 0 end) as escalated,
-      sum(case when priority = 'Critical' and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end) as critical_count,
-      sum(case when due_date < $${overdueParamIdx} and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end) as overdue_count
+      COALESCE(sum(case when status IN ('New', 'Open', 'open') then 1 else 0 end), 0) as new_tasks,
+      COALESCE(sum(case when status = 'Assigned' then 1 else 0 end), 0) as assigned_tasks,
+      COALESCE(sum(case when status = 'In Progress' then 1 else 0 end), 0) as in_progress,
+      COALESCE(sum(case when status = 'Pending Approval' then 1 else 0 end), 0) as pending_approval,
+      COALESCE(sum(case when status IN ('Completed', 'Closed', 'closed') then 1 else 0 end), 0) as completed,
+      COALESCE(sum(case when status = 'Rejected' then 1 else 0 end), 0) as rejected,
+      COALESCE(sum(case when status = 'Cancelled' then 1 else 0 end), 0) as cancelled,
+      COALESCE(sum(case when status IN ('Pending', 'pending') then 1 else 0 end), 0) as pending,
+      COALESCE(sum(case when status = 'Blocked' then 1 else 0 end), 0) as blocked,
+      COALESCE(sum(case when status = 'Escalated' then 1 else 0 end), 0) as escalated,
+      COALESCE(sum(case when priority = 'Critical' and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end), 0) as critical_count,
+      COALESCE(sum(case when due_date < $${overdueParamIdx} and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end), 0) as overdue_count
     FROM internal_tasks
     ${clause}
   `;

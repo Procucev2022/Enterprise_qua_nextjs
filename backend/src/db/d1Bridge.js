@@ -529,6 +529,15 @@ async function batchD1(db, statements) {
       invalidatedTables.add(table);
       try {
         queryCache.invalidate(table);
+        // Mirror pool.js mapped secondary cache tags so batchD1() never leaves stale reads.
+        if (table === 'vendors') queryCache.invalidate('buyer_vendors');
+        if (table === 'vendor_master_records' || table === 'vendor_category_mappings') {
+          queryCache.invalidate('buyer_vendors');
+          queryCache.invalidate('vendor_upload_history');
+        }
+        if (table === 'vendor_ingestion_sessions') queryCache.invalidate('vendor_upload_history');
+        if (table === 'vendor_catalogue') queryCache.invalidate('catalogue');
+        if (table === 'category_division' || table === 'org_division_category') queryCache.invalidate('taxonomy');
       } catch (cacheErr) {
         logger.warn('Failed to invalidate query cache after D1 batch write', {
           table,

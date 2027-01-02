@@ -31,6 +31,7 @@ import { LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   exportVendorEvaluation360Csv,
   fetchVendorEvaluation360Requests,
+  markEvaluationsAsSeen,
 } from '@/lib/vendorEvaluation360Client';
 import type { VendorEvaluation360Record, VendorEvaluation360Summary } from '@/lib/types';
 import ColumnSettingsPopup, { type ColumnDef } from './ColumnSettingsPopup';
@@ -136,6 +137,9 @@ export default function VendorEvaluation360Dashboard() {
       setRecords(res.records);
       setSummary(res.summary);
       setLoadError(res.error ?? null);
+      if (!res.error && typeof markEvaluationsAsSeen === 'function') {
+        void markEvaluationsAsSeen(res.records, res.summary);
+      }
     } finally {
       setIsLoading(false);
       if (refreshing) setIsRefreshing(false);

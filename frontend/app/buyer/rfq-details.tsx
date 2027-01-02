@@ -3441,16 +3441,17 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 </thead>
                 <tbody>
                   {quotes.map((quote: QuoteComparison, index: number) => {
+                    const quoteKey = (quote as QuoteComparison & { id?: string }).id || quote.vendorId || `${quote.vendorName || 'quote'}-${index}`;
                     const pricePts = quote.scoreBreakdown?.price?.weighted ?? Math.round((quote.isBestPrice ? 100 : 80) * 0.45);
-                    const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays || 14) * 2)) * 0.3);
+                    const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays ?? 14) * 2)) * 0.3);
                     const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round((typeof quote.warrantyYears === 'number' && Number.isFinite(quote.warrantyYears) ? Math.min(100, Math.max(0, 50 + quote.warrantyYears * 10)) : 50) * 0.25);
                     const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                     const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
-                    const isExpanded = expandedQuoteIds.has(quote.vendorId);
+                    const isExpanded = expandedQuoteIds.has(quote.vendorId || quoteKey);
                     const qCompleteness = computeQuoteCompleteness(quote, activeRfq);
 
                     return (
-                      <React.Fragment key={quote.vendorId}>
+                      <React.Fragment key={quoteKey}>
                         <tr
                           className={`border-t border-slate-100 dark:border-gray-800/70 ${
                             qCompleteness.isPartialQuote
@@ -3591,17 +3592,18 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
             {/* Mobile: one card per vendor. */}
             <div className="md:hidden border-t border-slate-200 dark:border-gray-800 divide-y divide-slate-100 dark:divide-gray-800/70">
-              {quotes.map((quote: QuoteComparison) => {
+              {quotes.map((quote: QuoteComparison, index: number) => {
+                const quoteKey = (quote as QuoteComparison & { id?: string }).id || quote.vendorId || `${quote.vendorName || 'quote'}-${index}`;
                 const pricePts = quote.scoreBreakdown?.price?.weighted ?? Math.round((quote.isBestPrice ? 100 : 80) * 0.45);
-                const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays || 14) * 2)) * 0.3);
+                const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays ?? 14) * 2)) * 0.3);
                 const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round((typeof quote.warrantyYears === 'number' && Number.isFinite(quote.warrantyYears) ? Math.min(100, Math.max(0, 50 + quote.warrantyYears * 10)) : 50) * 0.25);
                 const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                 const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
-                const isExpanded = expandedQuoteIds.has(quote.vendorId);
+                const isExpanded = expandedQuoteIds.has(quote.vendorId || quoteKey);
                 const qCompleteness = computeQuoteCompleteness(quote, activeRfq);
 
                 return (
-                  <div key={quote.vendorId} className={`p-4 space-y-2.5 ${qCompleteness.isPartialQuote ? 'bg-amber-50/40 dark:bg-amber-950/15' : ''}`}>
+                  <div key={quoteKey} className={`p-4 space-y-2.5 ${qCompleteness.isPartialQuote ? 'bg-amber-50/40 dark:bg-amber-950/15' : ''}`}>
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">{quote.vendorName}</span>
                       {qCompleteness.isPartialQuote && qCompleteness.warningLabel && (

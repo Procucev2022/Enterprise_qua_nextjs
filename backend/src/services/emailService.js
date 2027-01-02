@@ -2,6 +2,9 @@
  * Enterprise Email Template & Notification Engine
  */
 
+const { isVendorOwnedByRfqBuyer, redactBlindRfqText } = require('./blindRedaction');
+const { isMode3SourcingMode } = require('../config/constants');
+
 // Labels and messages stay in this module until they move to backend/src/config/constants.js.
 const EMAIL_MESSAGES = Object.freeze({
   NOT_SPECIFIED: 'Not specified',
@@ -92,23 +95,11 @@ function generateStandardRFQEmail(rfq, vendor) {
     )
     .join('');
 
-  const subject = `[OFFICIAL RFQ] ${rfqNumber} - Request for Quotation: ${title}`;
+  const isBlindMode3 = isMode3SourcingMode(rfq);
+  const safeRfqTitle = isBlindMode3 ? redactBlindRfqText(title, rfq) : title;
+  const subject = `[OFFICIAL RFQ] ${rfqNumber} - Request for Quotation: ${safeRfqTitle}`;
 
-  const isBuyerVendor = Boolean(
-    vendor && (
-      vendor.isBuyerUploaded === true ||
-      vendor.addedByBuyerCompany ||
-      vendor.buyerAccountId ||
-      vendor.buyerId ||
-      (vendor.source && String(vendor.source).toLowerCase().includes('buyer')) ||
-      (vendor.id && (
-        String(vendor.id).startsWith('v-hist-') ||
-        String(vendor.id).startsWith('vm-') ||
-        String(vendor.id).startsWith('v-ingest-') ||
-        String(vendor.id).startsWith('v-buyer-')
-      ))
-    )
-  );
+  const isBuyerVendor = isVendorOwnedByRfqBuyer(vendor, rfq);
 
   const htmlBody = `
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="email-wrapper" style="width: 100%; min-width: 100%; margin: 0; padding: 0; background-color: #ffffff; border-collapse: collapse;">

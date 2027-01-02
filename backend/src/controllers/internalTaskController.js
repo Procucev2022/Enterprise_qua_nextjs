@@ -597,28 +597,33 @@ async function exportTasks(req, res) {
       'Notes',
     ];
 
-    const csvRows = [headers.join(',')];
+    const escapeCsv = (val) => {
+      const raw = String(val ?? '');
+      const safe = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const csvRows = [headers.map(escapeCsv).join(',')];
 
     for (const task of result.rows) {
       const row = [
-        task.task_number || task.id,
-        `"${(task.title || '').replace(/"/g, '""')}"`,
-        `"${(task.description || '').replace(/"/g, '""')}"`,
-        `"${(task.task_type_name || task.task_type || task.task_type_id || '').replace(/"/g, '""')}"`,
-        task.priority ?? '',
-        task.status ?? '',
-        `"${(task.assigned_to_name || 'Unassigned').replace(/"/g, '""')}"`,
-        task.related_entity_type ?? 'GENERAL',
-        `"${(task.related_entity_label || '').replace(/"/g, '""')}"`,
-        task.due_date || '',
-        task.created_at || '',
-        `"${(task.notes || '').replace(/"/g, '""')}"`,
+        escapeCsv(task.task_number || task.id),
+        escapeCsv(task.title || ''),
+        escapeCsv(task.description || ''),
+        escapeCsv(task.task_type_name || task.task_type || task.task_type_id || ''),
+        escapeCsv(task.priority ?? ''),
+        escapeCsv(task.status ?? ''),
+        escapeCsv(task.assigned_to_name || 'Unassigned'),
+        escapeCsv(task.related_entity_type ?? 'GENERAL'),
+        escapeCsv(task.related_entity_label || ''),
+        escapeCsv(task.due_date || ''),
+        escapeCsv(task.created_at || ''),
+        escapeCsv(task.notes || ''),
       ];
       csvRows.push(row.join(','));
     }
 
-    const csvContent = csvRows.join('\n');
-    res.setHeader('Content-Type', 'text/csv');
+    const csvContent = `\uFEFF${csvRows.join('\r\n')}`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="internal_tasks_${new Date().toISOString().slice(0, 10)}.csv"`

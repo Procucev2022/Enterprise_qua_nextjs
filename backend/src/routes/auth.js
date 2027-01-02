@@ -2,14 +2,18 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const { authenticate, requireRole } = require('../middleware/auth');
+const { createEndpointRateLimiter } = require('../middleware/rateLimiter');
+
+const authRateLimiter = createEndpointRateLimiter({ maxRequests: 30, devMaxRequests: 600, message: 'Too many authentication attempts. Please wait a minute and try again.' });
+const otpRateLimiter = createEndpointRateLimiter({ maxRequests: 15, devMaxRequests: 300, message: 'Too many OTP requests. Please wait a minute and try again.' });
 
 // Authentication routes
-router.post('/login', authController.login);
-router.post('/request-otp', authController.requestOtp);
-router.post('/verify-otp', authController.verifyOtp);
-router.post('/register', authController.register);
-router.post('/vendor-directory/request-otp', authController.requestVendorDirectoryOtp);
-router.post('/vendor-directory/verify-otp', authController.verifyVendorDirectoryOtp);
+router.post('/login', authRateLimiter, authController.login);
+router.post('/request-otp', otpRateLimiter, authController.requestOtp);
+router.post('/verify-otp', authRateLimiter, authController.verifyOtp);
+router.post('/register', authRateLimiter, authController.register);
+router.post('/vendor-directory/request-otp', otpRateLimiter, authController.requestVendorDirectoryOtp);
+router.post('/vendor-directory/verify-otp', authRateLimiter, authController.verifyVendorDirectoryOtp);
 router.get('/session', authController.getSession);
 router.get('/me', authController.getSession);
 router.post('/logout', authController.logout);

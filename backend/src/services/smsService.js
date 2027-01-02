@@ -419,7 +419,14 @@ async function sendRFQChaserSms({
   rfqNumber,
   rfqTitle,
   bidLink,
+  sourcingMode = null,
+  rfq = null,
 }) {
+  const { redactBlindRfqText } = require('./blindRedaction');
+  const { isMode3SourcingMode } = require('../config/constants');
+  if (rfqTitle && isMode3SourcingMode(rfq || { sourcingMode })) {
+    rfqTitle = redactBlindRfqText(String(rfqTitle), rfq);
+  }
   const formattedNumber = formatMobileNumber(mobile);
 
   if (!formattedNumber || formattedNumber.length !== 10) {

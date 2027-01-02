@@ -148,7 +148,10 @@ function _extractSendmsgMessageId(firstItem) {
  * @param {object} params
  * @returns {object} keyed placeholders dict { "0": val0, ... }
  */
-function _buildRfqTemplatePlaceholders({ vendorName, contactPerson, rfqNumber, rfqTitle, deliveryDate, deliveryLocation, portalLink }) {
+const { redactBlindRfqText } = require('./blindRedaction');
+const { isMode3SourcingMode } = require('../config/constants');
+
+function _buildRfqTemplatePlaceholders({ vendorName, contactPerson, rfqNumber, rfqTitle, deliveryDate, deliveryLocation, portalLink, rfq = null, sourcingMode = null }) {
   const defaultFrontend = process.env.PUBLIC_FRONTEND_URL || 'https://procucev-enterprise-frontend.procucev-enterprise.workers.dev';
   const resolvedPortalLink = portalLink || `${defaultFrontend}/vendor/quotation-form?rfq=${encodeURIComponent(rfqNumber || '')}`;
 
@@ -162,10 +165,13 @@ function _buildRfqTemplatePlaceholders({ vendorName, contactPerson, rfqNumber, r
   //   *Description:* {{4}}
   //
   //   Click on the Procucev Portal {{5}} link to view or submit your quote.
+  const isBlindMode3 = isMode3SourcingMode(rfq || { sourcingMode });
+  const safeLocation = isBlindMode3 && deliveryLocation ? redactBlindRfqText(String(deliveryLocation), rfq) : deliveryLocation;
+  const safeTitle = isBlindMode3 && rfqTitle ? redactBlindRfqText(String(rfqTitle), rfq) : rfqTitle;
   const lp1 = String(rfqNumber);
   const lp2 = deliveryDate ? String(deliveryDate) : WHATSAPP_MESSAGES.NOT_SPECIFIED;
-  const lp3 = deliveryLocation ? String(deliveryLocation) : WHATSAPP_MESSAGES.NOT_SPECIFIED;
-  const lp4 = rfqTitle ? String(rfqTitle) : WHATSAPP_MESSAGES.NOT_SPECIFIED;
+  const lp3 = safeLocation ? String(safeLocation) : WHATSAPP_MESSAGES.NOT_SPECIFIED;
+  const lp4 = safeTitle ? String(safeTitle) : WHATSAPP_MESSAGES.NOT_SPECIFIED;
   const lp5 = resolvedPortalLink;
 
   return {

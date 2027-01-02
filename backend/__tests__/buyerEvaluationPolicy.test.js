@@ -488,7 +488,8 @@ describe('Buyer Vendor Evaluation Policy & Quota Enforcement', () => {
       expect(buyerEvaluationPolicy.assertBuyerOwnsVendor(ctx, { id: 'v-a', buyerEmail: 'buyer@acme.com' }).ok).toBe(true);
       expect(buyerEvaluationPolicy.assertBuyerOwnsVendor(ctx, { id: 'v-b', addedByBuyerCompany: 'Acme Corp' }).ok).toBe(true);
       expect(buyerEvaluationPolicy.assertBuyerOwnsVendor(ctx, { id: 'v-c', buyerEmail: 'other@other.com' }).ok).toBe(false);
-      expect(buyerEvaluationPolicy.assertBuyerOwnsVendor(ctx, { id: 'v-hist-123', source: 'buyer_uploaded' }).ok).toBe(true);
+      // G-03: Bare synthetic prefix with no owner metadata fails closed.
+      expect(buyerEvaluationPolicy.assertBuyerOwnsVendor(ctx, { id: 'v-hist-123', source: 'buyer_uploaded' }).ok).toBe(false);
       expect(buyerEvaluationPolicy.assertBuyerOwnsVendor(ctx, { id: 'v-unknown' }).ok).toBe(false);
     });
 
@@ -748,13 +749,13 @@ describe('Buyer Vendor Evaluation Policy & Quota Enforcement', () => {
       expect(
         buyerEvaluationPolicy.assertBuyerOwnsVendor({ buyerId: 'org-1' }, { id: 'v-net-unowned', source: 'procucev_network' }).ok
       ).toBe(false);
-      // Vendor attributed by buyerEmail with stale organizationId and no conflicting buyerId/buyerAccountId
+      // G-03 / G-25: Conflicting non-null organizationId fails closed even when buyerEmail matches.
       expect(
         buyerEvaluationPolicy.assertBuyerOwnsVendor(
           { buyerId: 'acc-1', resolvedOrgId: 'org-new', uEmail: 'buyer@acme.com' },
           { id: 'v-legacy-email', source: 'buyer_uploaded', organizationId: 'org-old', buyerEmail: 'buyer@acme.com' }
         ).ok
-      ).toBe(true);
+      ).toBe(false);
       // Explicit conflicting buyerId must still be denied even when buyerEmail matches
       expect(
         buyerEvaluationPolicy.assertBuyerOwnsVendor(

@@ -446,14 +446,15 @@ export function isDummyPincode(pincode: unknown): boolean {
  */
 export const PAN_PATTERN = /^[A-Z]{5}[0-9]{4}[A-Z]$/i;
 
-export const DUMMY_PANS = new Set<string>();
+export const DUMMY_PANS = new Set<string>(['ABCDE1234F', 'ABCPE1234F', 'AAACL1234F']);
+const REPEATED_LETTER_PAN_REGEX = /^([A-Z])\1{4}[0-9]{4}\1$/;
 
-/** True for a placeholder PAN. Empty set ensures no dummy PAN restrictions. */
+/** True for a placeholder/sample PAN that does not represent a real business tax registration. */
 export function isDummyPan(pan: unknown): boolean {
   if (!pan || typeof pan !== 'string') return false;
   const clean = pan.trim().toUpperCase();
   if (!clean) return false;
-  return DUMMY_PANS.has(clean);
+  return DUMMY_PANS.has(clean) || REPEATED_LETTER_PAN_REGEX.test(clean);
 }
 
 /**

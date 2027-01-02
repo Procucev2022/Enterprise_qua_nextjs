@@ -820,4 +820,131 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
     expect(nullMemRes.status).toBe(200);
     expect(nullMemRes.body.data.pendingReviewCount).toBe(0);
   });
+
+  test('GET /api/evaluations/pending-review-count filters unseen pending submissions per user using user_preferences cursor and ignores updatedAt', async () => {
+    const evalCtrl = require('../src/controllers/evaluationController');
+    const evaluationEvidenceQueries = require('../src/db/evaluationEvidenceQueries');
+    const userPreferencesQueries = require('../src/db/userPreferencesQueries');
+
+    // Helper checks for submission timestamp resolution and cursor parsing
+    expect(evalCtrl.resolveEvaluationSubmissionMs(null)).toBe(0);
+    expect(evalCtrl.resolveEvaluationSubmissionMs({
+      id: 'ev-iso',
+      submissionDate: '2026-12-31T14:50:00.000Z',
+      updatedAt: '2027-01-02T23:59:59.000Z',
+    })).toBe(Date.parse('2026-12-31T14:50:00.000Z'));
+    expect(evalCtrl.resolveEvaluationSubmissionMs({
+      id: 'ev-created',
+      submissionDate: '2026-12-31',
+      createdAt: '2026-12-31T08:15:00.000Z',
+    })).toBe(Date.parse('2026-12-31T08:15:00.000Z'));
+    expect(evalCtrl.resolveEvaluationSubmissionMs({
+      id: 'eval-1798800000000',
+      submissionDate: '2027-01-01',
+    })).toBe(1798800000000);
+    expect(evalCtrl.resolveEvaluationSubmissionMs({
+      id: 'ev-date-only',
+      submissionDate: '2026-12-30',
+    })).toBe(Date.parse('2026-12-30'));
+
+    expect(evalCtrl.parseEvalReviewSeenCursor(null).lastSeenMs).toBe(0);
+    expect(evalCtrl.parseEvalReviewSeenCursor('2026-12-31T14:50:00.000Z').lastSeenMs).toBe(Date.parse('2026-12-31T14:50:00.000Z'));
+    expect(evalCtrl.parseEvalReviewSeenCursor({ lastSeenAt: '2026-12-31T14:50:00.000Z', seenIds: ['ev-1', '  ', 42] }).seenIds.has('ev-1')).toBe(true);
+    expect(evalCtrl.parseEvalReviewSeenCursor({ lastSeenAt: 'not-a-date', seenIds: 'bad' }).seenIds.size).toBe(0);
+
+    const evalOld = {
+      id: 'ev-seen-1',
+      vendorId: 'v-seen-1',
+      vendorName: 'Seen Vendor',
+      overallScore: 60,
+      submissionDate: '2026-12-30T10:00:00.000Z',
+      updatedAt: '2027-01-02T12:00:00.000Z', // Admin edit must NOT re-trigger badge
+      questionBreakdown: [{ refId: 'M1-Q1', remark_status: 'PENDING_REVIEW' }],
+    };
+    const evalDone = {
+      id: 'ev-done-1',
+      vendorId: 'v-done-1',
+      vendorName: 'Approved Vendor',
+      overallScore: 95,
+      submissionDate: '2027-01-01T10:00:00.000Z',
+      questionBreakdown: [{ refId: 'M1-Q1', remark_status: 'APPROVED' }],
+    };
+    const evalNew = {
+      id: 'ev-new-2',
+      vendorId: 'v-new-2',
+      vendorName: 'Fresh Vendor',
+      overallScore: 70,
+      submissionDate: '2027-01-02T07:00:00.000Z',
+      questionBreakdown: [{ refId: 'M1-Q1', remark_status: 'PENDING_REVIEW' }],
+    };
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(evaluationEvidenceQueries, 'getCriterionReviewsByEvaluationIds').mockResolvedValue(
+      new Map([['ev-done-1', { 'M1-Q1': { remark_status: 'APPROVED' } }]])
+    );
+    const evalAncientUnseenId = {
+      id: 'ev-older-other-id',
+      vendorId: 'v-older-other',
+      vendorName: 'Older Other Vendor',
+      overallScore: 65,
+      submissionDate: '2026-12-20T10:00:00.000Z',
+      questionBreakdown: [{ refId: 'M1-Q1', remark_status: 'PENDING_REVIEW' }],
+    };
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([evalOld, evalDone, evalAncientUnseenId]);
+
+    // Admin has already seen up to 2026-12-30T10:00:00Z (with evalOld id), while CM has never opened Evaluations
+    const prefsSpy = jest.spyOn(userPreferencesQueries, 'getPreferencesForUser').mockImplementation(async (userKey) => {
+      if (userKey === 'admin@procucev.com') {
+        return { eval_review_last_seen_at: { lastSeenAt: '2026-12-30T10:00:00.000Z', seenIds: ['ev-seen-1'] } };
+      }
+      return {};
+    });
+
+    const adminSeen = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(adminSeen.status).toBe(200);
+    expect(adminSeen.body.data.pendingReviewCount).toBe(0);
+    expect(adminSeen.body.data.totalPendingReviewCount).toBe(2);
+
+    // Per-user isolation: CM still sees 2 unseen pending reviews (and NOT completed/approved evalDone)
+    const cmUnseen = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('category_manager'));
+    expect(cmUnseen.status).toBe(200);
+    expect(cmUnseen.body.data.pendingReviewCount).toBe(2);
+
+    // A new vendor submission after lastSeenAt makes Admin's badge reappear with count 1
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([evalOld, evalDone, evalNew]);
+    const adminReappear = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(adminReappear.status).toBe(200);
+    expect(adminReappear.body.data.pendingReviewCount).toBe(1);
+    expect(adminReappear.body.data.latestSubmissionAt).toBe('2027-01-02T07:00:00.000Z');
+
+    // seenIds-only cursor excludes seen eval and keeps unseen eval counted
+    prefsSpy.mockResolvedValueOnce({ eval_review_last_seen_at: { seenIds: ['ev-seen-1'] } });
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([evalOld, evalDone, evalNew]);
+    const idsOnly = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(idsOnly.body.data.pendingReviewCount).toBe(1);
+
+    // Reused eval-<epochMs> ID present in seenIds with a strictly newer submissionDate MUST still reappear as 1
+    prefsSpy.mockResolvedValueOnce({
+      eval_review_last_seen_at: { lastSeenAt: '2026-12-30T10:00:00.000Z', seenIds: ['eval-1798624800000'] },
+    });
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([
+      {
+        id: 'eval-1798624800000',
+        vendorId: 'v-resub-1',
+        vendorName: 'Resub Vendor',
+        overallScore: 72,
+        submissionDate: '2027-01-02T09:00:00.000Z',
+        questionBreakdown: [{ refId: 'M1-Q1', remark_status: 'PENDING_REVIEW' }],
+      },
+    ]);
+    const resubRes = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(resubRes.status).toBe(200);
+    expect(resubRes.body.data.pendingReviewCount).toBe(1);
+
+    // Preference storage failure degrades gracefully without hiding pending count
+    prefsSpy.mockRejectedValueOnce(new Error('prefs down'));
+    const prefErr = await request(app).get('/api/evaluations/pending-review-count').set(authHeader('admin'));
+    expect(prefErr.status).toBe(200);
+    expect(prefErr.body.data.pendingReviewCount).toBe(2);
+  });
 });

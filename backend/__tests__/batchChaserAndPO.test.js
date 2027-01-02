@@ -47,7 +47,7 @@ describe('Batch Chaser & Purchase Order API', () => {
     poRfqNumber = storeService.createRFQ({
       title: 'RFQ pending pre-purchase order approval',
       category: 'Engineering Spares - Mechanical',
-    }).rfqNumber;
+    }, testBuyerAccount).rfqNumber;
   });
 
   beforeEach(() => {
@@ -447,6 +447,18 @@ describe('Batch Chaser & Purchase Order API', () => {
       .set(authHeader('vendor'))
       .send({ vendorName: 'Apex', totalAmount: 1000 });
     expect(res.statusCode).toBe(403);
+  });
+
+  test('POST /api/rfqs/:id/approve-po denies a buyer who does not own the RFQ (G-09)', async () => {
+    const otherRfqNumber = storeService.createRFQ({
+      title: 'Unowned RFQ for PO check',
+      category: 'Engineering Spares - Mechanical',
+    }).rfqNumber;
+    const res = await request(app)
+      .post(`/api/rfqs/${otherRfqNumber}/approve-po`)
+      .set(authHeader('buyer'))
+      .send({ vendorName: 'Apex', totalAmount: 1000 });
+    expect(res.statusCode).toBe(404);
   });
 
   test('POST /api/rfqs/:id/approve-po returns 404 for an invalid RFQ id', async () => {

@@ -1413,7 +1413,7 @@ export default function SharedBidComparisonMatrix({
           isOpen={poModalOpen}
           onClose={() => setPoModalOpen(false)}
           rfqNumber={currentRFQ.rfqNumber}
-          vendorId={selectedVendorForPO.vendorId}
+          vendorId={selectedVendorForPO.vendorId || (selectedVendorForPO as { id?: string }).id || ''}
           vendorName={selectedVendorForPO.vendorName}
           totalAmount={selectedVendorForPO.totalPrice}
           unitPrice={selectedVendorForPO.unitPrice}
@@ -1429,25 +1429,28 @@ export default function SharedBidComparisonMatrix({
           lineItems={lineItems.map((ent) => {
             const matchedLi = (selectedVendorForPO.lineItemQuotes || []).find(
               (li) =>
-                li.lineItemId === ent.id ||
-                (li.itemName || '').trim().toLowerCase() === (ent.itemName || '').trim().toLowerCase()
+                (li.lineItemId && ent.id && li.lineItemId === ent.id) ||
+                ((li.itemName || '').trim() !== '' && (li.itemName || '').trim().toLowerCase() === (ent.itemName || '').trim().toLowerCase())
             );
+            const hasLineQuotes = Array.isArray(selectedVendorForPO.lineItemQuotes) && selectedVendorForPO.lineItemQuotes.length > 0;
+            const isUnquotedRow = matchedLi ? matchedLi.isQuoted === false : hasLineQuotes;
             return {
               id: ent.id,
               description: ent.itemName || QM.defaultItemName,
               technicalSpecs: ent.technicalSpecs,
               quantity: ent.quantity,
               unit: ent.unit || BID_COMPARISON_DEFAULT_UOM,
-              unitPrice: matchedLi?.isQuoted === false ? 0 : (matchedLi?.unitPrice ?? selectedVendorForPO.unitPrice),
-              totalPrice: matchedLi?.isQuoted === false ? 0 : (matchedLi?.totalPrice ?? selectedVendorForPO.unitPrice * (ent.quantity || 1)),
-              discountPercent: matchedLi?.discountPercent ?? selectedVendorForPO.discountPercent,
+              unitPrice: isUnquotedRow ? undefined : (matchedLi?.unitPrice ?? selectedVendorForPO.unitPrice),
+              totalPrice: isUnquotedRow ? undefined : (matchedLi?.totalPrice ?? (selectedVendorForPO.unitPrice * (ent.quantity || 1))),
+              discountPercent: isUnquotedRow ? undefined : (matchedLi?.discountPercent ?? selectedVendorForPO.discountPercent),
               discountAmount: matchedLi?.discountAmount ?? undefined,
               taxableAmount: matchedLi?.taxableAmount ?? undefined,
-              taxRate:
-                matchedLi?.taxRate ??
-                matchedLi?.gstPercent ??
-                selectedVendorForPO.taxRate ??
-                selectedVendorForPO.gstPercent,
+              taxRate: isUnquotedRow
+                ? undefined
+                : (matchedLi?.taxRate ??
+                  matchedLi?.gstPercent ??
+                  selectedVendorForPO.taxRate ??
+                  selectedVendorForPO.gstPercent),
               taxAmount: matchedLi?.taxAmount ?? matchedLi?.gstAmount ?? undefined,
             };
           })}

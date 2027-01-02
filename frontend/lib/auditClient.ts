@@ -120,7 +120,7 @@ export async function fetchAuditLogs(params: AuditLogsQueryParams = {}): Promise
 }
 
 function csvField(value: string): string {
-  const safeValue = /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
+  const safeValue = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(value) ? `'${value}` : value;
   return `"${safeValue.replaceAll('"', '""')}"`;
 }
 
@@ -137,6 +137,6 @@ export function buildAuditCsvDataUrl(logs: AuditLogEntry[]): string {
     entry.previousHash || '',
     entry.ipAddress || '',
   ]);
-  const csv = [columns, ...rows].map((row) => row.map((value) => csvField(String(value))).join(',')).join('\r\n');
+  const csv = `\uFEFF${[columns, ...rows].map((row) => row.map((value) => csvField(String(value))).join(',')).join('\r\n')}`;
   return `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`;
 }

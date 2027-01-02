@@ -15,13 +15,28 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
   const samplePlaintext = 'Confidential Vendor Bank Account: AC-9876543210';
   const customSecret = 'my-custom-client-secret-passphrase-32b';
 
+  beforeAll(() => {
+    // JSDOM omits crypto.subtle; attach Node's built-in Web Crypto without using eval('require') in app code.
+    if (!globalThis.crypto?.subtle) {
+      const { webcrypto } = require('crypto');
+      Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+      if (typeof window !== 'undefined') {
+        Object.defineProperty(window, 'crypto', { value: webcrypto, configurable: true });
+      }
+    }
+  });
+
   beforeEach(() => {
     localStorage.clear();
   });
 
   describe('encryptClientData and decryptClientData', () => {
-    test('should encrypt and decrypt plaintext using default client secret', async () => {
-      const encrypted = await encryptClientData(samplePlaintext);
+    test('rejects encryption/decryption when no explicit secretKey is provided', async () => {
+      await expect(encryptClientData(samplePlaintext)).rejects.toThrow('An explicit secretKey is required');
+    });
+
+    test('should encrypt and decrypt plaintext using explicit secret', async () => {
+      const encrypted = await encryptClientData(samplePlaintext, customSecret);
 
       expect(encrypted).toHaveProperty('ciphertext');
       expect(encrypted).toHaveProperty('iv');
@@ -31,15 +46,15 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
       expect(encrypted.version).toBe(AES_CONFIG.VERSION);
       expect(encrypted.encoded).toMatch(/^enc:v1:aes-256-gcm:/);
 
-      const decrypted = await decryptClientData(encrypted);
+      const decrypted = await decryptClientData(encrypted, customSecret);
       expect(decrypted).toBe(samplePlaintext);
     });
 
     test('should encrypt and decrypt using compact string token', async () => {
-      const encrypted = await encryptClientData(samplePlaintext);
+      const encrypted = await encryptClientData(samplePlaintext, customSecret);
       expect(encrypted.encoded).toBeDefined();
 
-      const decrypted = await decryptClientData(encrypted.encoded ?? '');
+      const decrypted = await decryptClientData(encrypted.encoded ?? '', customSecret);
       expect(decrypted).toBe(samplePlaintext);
     });
 
@@ -91,24 +106,24 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
     });
 
     test('should reject tampered ciphertext or auth tag', async () => {
-      const encrypted = await encryptClientData(samplePlaintext);
+      const encrypted = await encryptClientData(samplePlaintext, customSecret);
       const tamperedCiphertext = encrypted.ciphertext.slice(0, -2) + (encrypted.ciphertext.endsWith('0') ? '1' : '0');
       const tamperedPayload = { ...encrypted, ciphertext: tamperedCiphertext };
 
-      await expect(decryptClientData(tamperedPayload)).rejects.toThrow();
+      await expect(decryptClientData(tamperedPayload, customSecret)).rejects.toThrow();
     });
   });
 
   describe('safeDecryptClientData, Storage Encryption & Form Payload', () => {
     test('safeDecryptClientData should return success: true for string and parsed JSON data', async () => {
-      const strEnc = await encryptClientData('Hello Secure World');
-      const resStr = await safeDecryptClientData(strEnc);
+      const strEnc = await encryptClientData('Hello Secure World', customSecret);
+      const resStr = await safeDecryptClientData(strEnc, customSecret);
       expect(resStr.success).toBe(true);
       expect(resStr.data).toBe('Hello Secure World');
 
       const jsonPayload = { taxId: '29ABCDE1234F1Z5', score: 98 };
-      const jsonEnc = await encryptClientData(JSON.stringify(jsonPayload));
-      const resJson = await safeDecryptClientData<typeof jsonPayload>(jsonEnc);
+      const jsonEnc = await encryptClientData(JSON.stringify(jsonPayload), customSecret);
+      const resJson = await safeDecryptClientData<typeof jsonPayload>(jsonEnc, customSecret);
       expect(resJson.success).toBe(true);
       expect(resJson.data).toEqual(jsonPayload);
     });
@@ -164,11 +179,11 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
     });
 
     test('should handle payload object with undefined salt and 3-part serialized string format', async () => {
-      const encrypted = await encryptClientData('Three Part Text');
+      const encrypted = await encryptClientData('Three Part Text', customSecret);
       const threePartToken = `${encrypted.iv}:${encrypted.authTag}:${encrypted.ciphertext}`;
       
       // Attempting to decrypt 3-part token without correct salt derivation should reject cleanly
-      await expect(decryptClientData(threePartToken)).rejects.toThrow();
+      await expect(decryptClientData(threePartToken, customSecret)).rejects.toThrow();
 
       // Object with undefined salt
       const noSaltPayload = {
@@ -178,7 +193,7 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
         algorithm: 'AES-GCM',
         version: 'v1',
       };
-      await expect(decryptClientData(noSaltPayload)).rejects.toThrow();
+      await expect(decryptClientData(noSaltPayload, customSecret)).rejects.toThrow();
 
       // Missing iv, authTag, or ciphertext individual branches
       // @ts-expect-error test missing iv
@@ -190,9 +205,9 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
     });
 
     test('should decrypt serialized token without enc:v1: prefix', async () => {
-      const enc = await encryptClientData('Direct token without prefix');
+      const enc = await encryptClientData('Direct token without prefix', customSecret);
       const tokenWithoutPrefix = `${enc.iv}:${enc.authTag}:${enc.salt}:${enc.ciphertext}`;
-      const dec = await decryptClientData(tokenWithoutPrefix);
+      const dec = await decryptClientData(tokenWithoutPrefix, customSecret);
       expect(dec).toBe('Direct token without prefix');
     });
 
@@ -214,7 +229,7 @@ describe('Frontend AES-256-GCM Web Crypto Library', () => {
         algorithm: 'AES-GCM',
         version: 'v1',
       };
-      const resStringThrow = await safeDecryptClientData(validPayload);
+      const resStringThrow = await safeDecryptClientData(validPayload, customSecret);
       expect(resStringThrow.success).toBe(false);
       expect(resStringThrow.error).toBe('Decryption error');
       importSpy.mockRestore();

@@ -155,8 +155,8 @@ async function scheduled(controller, workerEnv, ctx) {
     globalThis.__CF_ENV__ = workerEnv;
     try {
       for (const [k, v] of Object.entries(workerEnv)) {
-        if (typeof v === 'string') {
-          process.env[k] = v;
+        if (typeof v === 'string' || typeof v === 'number') {
+          process.env[k] = String(v);
         }
       }
     } catch (error) {
@@ -276,14 +276,18 @@ const WORKER_CORS_HEADERS = Object.freeze({
   'Access-Control-Expose-Headers': 'Content-Disposition',
 });
 
+const LOCAL_WORKER_ORIGINS = ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:4000'];
+
 function resolveAllowedCorsOrigin(request) {
   const origin = request?.headers?.get?.('Origin');
-  if (!origin) return '*';
-  const allowlist = String(process.env.CORS_ALLOWED_ORIGINS || '')
+  const configuredAllowlist = String(process.env.CORS_ALLOWED_ORIGINS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  return allowlist.includes(origin) ? origin : '*';
+  if (configuredAllowlist.length === 0) return '*';
+  if (!origin) return null;
+  const effectiveAllowlist = [...LOCAL_WORKER_ORIGINS, ...configuredAllowlist];
+  return effectiveAllowlist.includes(origin) ? origin : null;
 }
 
 function withWorkerCorsHeaders(response, request) {
@@ -291,8 +295,14 @@ function withWorkerCorsHeaders(response, request) {
   try {
     const headers = new Headers(response.headers);
     if (!headers.has('Access-Control-Allow-Origin')) {
-      headers.set('Access-Control-Allow-Origin', resolveAllowedCorsOrigin(request));
+      const allowedOrigin = resolveAllowedCorsOrigin(request);
+      if (allowedOrigin) {
+        headers.set('Access-Control-Allow-Origin', allowedOrigin);
+      }
     }
+    if (!headers.has('X-Content-Type-Options')) headers.set('X-Content-Type-Options', 'nosniff');
+    if (!headers.has('X-Frame-Options')) headers.set('X-Frame-Options', 'DENY');
+    if (!headers.has('Referrer-Policy')) headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (!headers.has('Access-Control-Allow-Methods')) {
       headers.set('Access-Control-Allow-Methods', WORKER_CORS_HEADERS['Access-Control-Allow-Methods']);
     }
@@ -318,8 +328,8 @@ httpHandler.fetch = async function (request, workerEnv, ctx) {
     globalThis.__CF_ENV__ = workerEnv;
     try {
       for (const [k, v] of Object.entries(workerEnv)) {
-        if (typeof v === 'string') {
-          process.env[k] = v;
+        if (typeof v === 'string' || typeof v === 'number') {
+          process.env[k] = String(v);
         }
       }
     } catch (error) {

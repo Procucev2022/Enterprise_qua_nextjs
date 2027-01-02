@@ -209,7 +209,8 @@ describe('partialQuoteHelper (frontend)', () => {
     expect(computeComparableTotals({ unitPrice: 1000, discountAmount: 100, gstAmount: 162 } as QuoteComparison, { lineItems: [] } as unknown as RFQItem).totalAmount).toBe(1000);
     expect(computeComparableTotals({ unitPrice: 0, totalPrice: 0 } as QuoteComparison, { lineItems: [] } as unknown as RFQItem).totalAmount).toBe(0);
     expect(computeComparableTotals({ unitPrice: 100, discountPercent: 5, gstPercent: 18, lineItemQuotes: [] } as unknown as QuoteComparison, singleRfq).totalAmount).toBeGreaterThan(0);
-    expect(computeComparableTotals({ totalPrice: 777, lineItemQuotes: [{ itemName: 'Other', quantity: 1, unitPrice: 10, totalPrice: 10 }] } as QuoteComparison, singleRfq).totalAmount).toBe(777);
+    // G-84: when lineItemQuotes is non-empty but no rows match/are quoted, do not fall back to stale totalPrice.
+    expect(computeComparableTotals({ totalPrice: 777, lineItemQuotes: [{ itemName: 'Other', quantity: 1, unitPrice: 10, totalPrice: 10 }] } as QuoteComparison, singleRfq).totalAmount).toBe(0);
 
     // Tie-breaks in full and partial rankings
     const fullTie1 = { ...makeFull('ft1', 'FT1', 100000), leadTimeDays: 14 };

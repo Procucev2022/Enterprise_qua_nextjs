@@ -112,7 +112,12 @@ async function zohoAuthHeader() {
  */
 async function createPaymentLink({ planId, planLabel, amountInr, email, phone, returnUrl }) {
   const authHeader = await zohoAuthHeader();
-  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const tomorrow = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(Date.now() + 24 * 60 * 60 * 1000));
 
   const requestBody = {
     amount: amountInr,

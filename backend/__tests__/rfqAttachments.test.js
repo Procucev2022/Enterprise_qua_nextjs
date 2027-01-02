@@ -509,13 +509,32 @@ describe('RFQ attachment HTTP routes', () => {
         },
       });
 
-      const res = await request(app)
+      // G-23: Unlinked legacy attachment without ownership metadata fails closed with 404.
+      const denied = await request(app)
         .get(`/api/rfqs/attachments/${id}`)
         .set(authHeader('buyer'));
+      expect(denied.statusCode).toBe(404);
 
-      expect(res.statusCode).toBe(200);
-      expect(res.headers['content-type']).toContain('message/rfc822');
-      expect(res.headers['content-disposition']).toBe('inline; filename="smaple rfq email.eml"');
+      // Once linked on an accessible RFQ, legacy attachment resolves safely for its owner.
+      const storeService = require('../src/services/storeService');
+      const ensureBuyerSpy = jest
+        .spyOn(storeService, 'ensureBuyerAccountForUser')
+        .mockResolvedValue({ id: 'buyer-att-legacy', corporateEmail: 'buyer@procucev.com' });
+      const rfqSpy = jest.spyOn(storeService, 'getRFQs').mockReturnValue([
+        { id: 'rfq-legacy-eml', buyerAccountId: 'buyer-att-legacy', attachments: [{ id }] },
+      ]);
+      try {
+        const res = await request(app)
+          .get(`/api/rfqs/attachments/${id}`)
+          .set(authHeader('buyer'));
+
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['content-type']).toContain('message/rfc822');
+        expect(res.headers['content-disposition']).toBe('inline; filename="smaple rfq email.eml"');
+      } finally {
+        rfqSpy.mockRestore();
+        ensureBuyerSpy.mockRestore();
+      }
     });
 
     test('falls back to application/octet-stream when extension and declared type are unknown', async () => {
@@ -531,13 +550,25 @@ describe('RFQ attachment HTTP routes', () => {
         Metadata: undefined,
       });
 
-      const res = await request(app)
-        .get(`/api/rfqs/attachments/${id}`)
-        .set(authHeader('buyer'));
+      const storeService = require('../src/services/storeService');
+      const ensureBuyerSpy = jest
+        .spyOn(storeService, 'ensureBuyerAccountForUser')
+        .mockResolvedValue({ id: 'buyer-att-legacy', corporateEmail: 'buyer@procucev.com' });
+      const rfqSpy = jest.spyOn(storeService, 'getRFQs').mockReturnValue([
+        { id: 'rfq-legacy-octet', buyerAccountId: 'buyer-att-legacy', attachments: [{ id }] },
+      ]);
+      try {
+        const res = await request(app)
+          .get(`/api/rfqs/attachments/${id}`)
+          .set(authHeader('buyer'));
 
-      expect(res.statusCode).toBe(200);
-      expect(res.headers['content-type']).toContain('application/octet-stream');
-      expect(res.headers['content-disposition']).toBe('inline; filename="attachment"');
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['content-type']).toContain('application/octet-stream');
+        expect(res.headers['content-disposition']).toBe('inline; filename="attachment"');
+      } finally {
+        rfqSpy.mockRestore();
+        ensureBuyerSpy.mockRestore();
+      }
     });
 
     test('requires a session', async () => {
@@ -684,6 +715,43 @@ describe('RFQ attachment storage service (Workers R2 binding path)', () => {
     expect(loaded.meta.fileName).toBe('binding-roundtrip.pdf');
     expect(loaded.meta.mimeType).toBe('application/pdf');
     expect(loaded.content.toString()).toBe(Buffer.from(pdfBody(), 'base64').toString());
+  });
+
+  test('loadAttachment returns access metadata through the R2 binding when present', async () => {
+    globalThis.__CF_ENV__ = { R2_BUCKET: fakeBinding() };
+
+    const saved = await attachments.saveAttachment(
+      {
+        fileName: 'binding-scoped.pdf',
+        mimeType: 'application/pdf',
+        content: pdfBody(),
+      },
+      undefined,
+      {
+        rfqId: 'rfq-bind-1',
+        vendorId: 'v-bind-1',
+        buyerAccountId: 'ba-bind-1',
+        ownerEmail: 'owner@buyer.test',
+      }
+    );
+
+    const loaded = await attachments.loadAttachment(saved.attachment.id);
+    expect(loaded).not.toBeNull();
+    expect(loaded.access).toEqual({
+      rfqId: 'rfq-bind-1',
+      vendorId: 'v-bind-1',
+      buyerAccountId: 'ba-bind-1',
+      ownerEmail: 'owner@buyer.test',
+    });
+
+    // Partial access metadata branch (only rfqId set)
+    const partialOnly = await attachments.saveAttachment(
+      { fileName: 'binding-rfq-only.pdf', mimeType: 'application/pdf', content: pdfBody() },
+      undefined,
+      { rfqId: 'rfq-only-2' }
+    );
+    const loadedPartial = await attachments.loadAttachment(partialOnly.attachment.id);
+    expect(loadedPartial.access).toEqual({ rfqId: 'rfq-only-2' });
   });
 
   test('loadAttachment returns null through the binding when the object is missing', async () => {

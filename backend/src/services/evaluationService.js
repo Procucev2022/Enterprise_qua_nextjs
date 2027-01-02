@@ -7,48 +7,104 @@
  * @param {Array} quotes - Array of vendor quotes
  * @returns {Array} - Ranked and enriched quotes
  */
-function evaluateQuotes(quotes = []) {
+function evaluateQuotes(quotes = [], rfq = null) {
   if (!Array.isArray(quotes) || quotes.length === 0) return [];
+  const { partitionAndRankQuotes, hasMissingGstOnQuotedRows, computeQuoteCompleteness, computeComparableTotals } = require('./partialQuoteHelper');
 
-  // Comparable total quotation amount including applicable taxes and charges
+  const safeNumber = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  // GST-inclusive comparable total without double-counting taxes.
+  // For legacy quotes that provide subtotal + taxes (and no totalPrice), add taxes to subtotal.
   const getComparableAmount = (q) => {
-    const base = Number(q.totalPrice) > 0 ? Number(q.totalPrice) : Number(q.unitPrice || 0);
-    const taxes = Number(q.taxes || 0);
-    const delivery = Number(q.deliveryCharges || 0);
+    if (rfq) {
+      const totals = computeComparableTotals(q, rfq);
+      if (totals.totalAmount > 0) return totals.totalAmount;
+    }
+    const total = safeNumber(q?.totalPrice ?? q?.totalAmount);
+    const delivery = safeNumber(q?.deliveryCharges);
+    if (total > 0) {
+      const subtotal = safeNumber(q?.subtotal ?? q?.taxableAmount);
+      const taxes = safeNumber(q?.taxes ?? q?.gstAmount ?? q?.taxAmount);
+      // Only add taxes if total clearly equals pre-tax subtotal (legacy GST-exclusive quote).
+      const isLegacyExclusive = subtotal > 0 && taxes > 0 && Math.abs(total - subtotal) <= 0.05;
+      return isLegacyExclusive ? total + taxes + delivery : total + delivery;
+    }
+    const base = safeNumber(q?.subtotal ?? q?.unitPrice);
+    const taxes = safeNumber(q?.taxes ?? q?.gstAmount ?? q?.taxAmount);
     return base + taxes + delivery;
   };
 
-  const validPrices = quotes.map(getComparableAmount).filter((p) => p > 0);
-  const minPrice = validPrices.length > 0 ? Math.min(...validPrices) : 0;
-
-  // Rank in ascending order of comparable total quotation amount (L1 = lowest price, L2 = 2nd lowest)
-  const sortedQuotes = [...quotes].sort((a, b) => {
-    const diff = getComparableAmount(a) - getComparableAmount(b);
-    if (diff !== 0) return diff;
-    return (Number(a.leadTimeDays) || 0) - (Number(b.leadTimeDays) || 0);
-  });
-
-  const quoteRanks = new Map();
-  sortedQuotes.forEach((q, idx) => {
-    const key = q.vendorId || q.id || q.vendorName || String(idx);
-    quoteRanks.set(key, {
-      rank: idx + 1,
-      rankLabel: `L${idx + 1}`,
+  // Partition full quotes ahead of NM / partial quotes when RFQ context is available.
+  const rankByIndex = new Map();
+  let minRankedPrice = 0;
+  if (rfq) {
+    const { orderedQuotes } = partitionAndRankQuotes(rfq, quotes);
+    orderedQuotes.forEach((entry) => {
+      const origIdx = quotes.indexOf(entry.quote);
+      if (origIdx >= 0) {
+        rankByIndex.set(origIdx, {
+          rank: entry.rank,
+          rankLabel: entry.completeness?.isPartialQuote
+            ? 'Not Ranked'
+            : entry.hasMissingGst
+            ? 'Not Ranked — GST Pending (NM)'
+            : entry.rank ? `L${entry.rank}` : 'Not Ranked',
+          isPartialQuote: Boolean(entry.completeness?.isPartialQuote),
+          hasMissingGst: Boolean(entry.hasMissingGst),
+          totalAmount: entry.totals?.totalAmount || getComparableAmount(entry.quote),
+        });
+      }
     });
-  });
+    const rankedTotals = orderedQuotes
+      .filter((e) => !e.completeness?.isPartialQuote && !e.hasMissingGst && e.rank === 1)
+      .map((e) => e.totals?.totalAmount || 0)
+      .filter((v) => v > 0);
+    minRankedPrice = rankedTotals.length > 0 ? Math.min(...rankedTotals) : 0;
+  } else {
+    const rankedCandidates = quotes
+      .map((q, idx) => ({
+        q,
+        idx,
+        price: getComparableAmount(q),
+        missingGst: Boolean(q && q.gstPercent === null && !safeNumber(q.taxRate ?? q.gstAmount ?? q.taxAmount ?? q.taxes)),
+        partial: computeQuoteCompleteness(q, null).isPartialQuote,
+      }))
+      .filter((item) => item.price > 0 && !item.missingGst && !item.partial)
+      .sort((a, b) => {
+        if (a.price !== b.price) return a.price - b.price;
+        return (Number(a.q?.leadTimeDays) || 0) - (Number(b.q?.leadTimeDays) || 0);
+      });
+    minRankedPrice = rankedCandidates.length > 0 ? rankedCandidates[0].price : 0;
+    rankedCandidates.forEach((item, rIdx) => {
+      rankByIndex.set(item.idx, {
+        rank: rIdx + 1,
+        rankLabel: `L${rIdx + 1}`,
+        isPartialQuote: false,
+        hasMissingGst: false,
+        totalAmount: item.price,
+      });
+    });
+  }
 
   return quotes.map((q, idx) => {
-    const currentPrice = getComparableAmount(q);
-    const isBestPrice = currentPrice === minPrice && minPrice > 0;
-    const key = q.vendorId || q.id || q.vendorName || String(idx);
-    const rankInfo = quoteRanks.get(key) || { rank: 1, rankLabel: 'L1' };
+    const rankInfo = rankByIndex.get(idx);
+    const currentPrice = rankInfo ? rankInfo.totalAmount : getComparableAmount(q);
+    const isEligible = Boolean(rankInfo && rankInfo.rank !== null && !rankInfo.isPartialQuote && !rankInfo.hasMissingGst && currentPrice > 0);
+    const isBestPrice = isEligible && rankInfo.rank === 1 && minRankedPrice > 0;
+    const rank = isEligible ? rankInfo.rank : null;
+    const rankLabel = rankInfo
+      ? rankInfo.rankLabel
+      : (hasMissingGstOnQuotedRows(q, rfq) ? 'Not Ranked — GST Pending (NM)' : 'Not Ranked');
 
-    // Price Score: Inverse ratio to minimum price
-    const priceScore = currentPrice > 0 ? Math.min(100, Math.round((minPrice / currentPrice) * 100)) : 80;
-    
+    // Price Score: Inverse ratio to minimum eligible price
+    const priceScore = isEligible && minRankedPrice > 0 ? Math.min(100, Math.round((minRankedPrice / currentPrice) * 100)) : 0;
+
     // Lead time score (faster is better; decays to 0 for excessive delays)
     const leadTime = Number(q.leadTimeDays !== undefined && q.leadTimeDays !== null ? q.leadTimeDays : 14);
-    const leadTimeScore = Math.max(0, Math.min(100, Math.round(100 - leadTime * 2)));
+    const leadTimeScore = Number.isFinite(leadTime) ? Math.max(0, Math.min(100, Math.round(100 - leadTime * 2))) : 0;
 
     // Warranty score (more years of coverage yields higher score; missing warranty gets baseline score)
     const hasWarranty = q.warrantyYears !== undefined && q.warrantyYears !== null && q.warrantyYears !== '' && Number.isFinite(Number(q.warrantyYears));
@@ -64,8 +120,8 @@ function evaluateQuotes(quotes = []) {
     return {
       ...q,
       isBestPrice,
-      rank: rankInfo.rank,
-      rankLabel: rankInfo.rankLabel,
+      rank,
+      rankLabel,
       comparableTotal: currentPrice,
       aiMatchScore,
       scoreBreakdown: {
@@ -94,12 +150,16 @@ function calculate360Evaluation(moduleScores = {}) {
   const overallMax = meta.overall_max_weight > 0 ? meta.overall_max_weight : 100;
   const fallbackWeight = (key) => Number(modWeights[key] ?? 0);
 
-  const commercial = Number(moduleScores.commercial?.score ?? 90);
-  const technical = Number(moduleScores.technical?.score ?? 88);
-  const quality = Number(moduleScores.quality?.score ?? 92);
-  const delivery = Number(moduleScores.delivery?.score ?? 90);
-  const financial = Number(moduleScores.financial?.score ?? 85);
-  const governance = Number(moduleScores.governance?.score ?? 90);
+  const clampScore = (val) => {
+    const num = Number(val);
+    return Number.isFinite(num) ? Math.max(0, Math.min(100, num)) : 0;
+  };
+  const commercial = clampScore(moduleScores.commercial?.score ?? 0);
+  const technical = clampScore(moduleScores.technical?.score ?? 0);
+  const quality = clampScore(moduleScores.quality?.score ?? 0);
+  const delivery = clampScore(moduleScores.delivery?.score ?? 0);
+  const financial = clampScore(moduleScores.financial?.score ?? 0);
+  const governance = clampScore(moduleScores.governance?.score ?? 0);
 
   const breakdown = {
     commercial: { score: commercial, maxScore: 100, weight: fallbackWeight('commercial'), weightedScore: commercial * (fallbackWeight('commercial') / overallMax) },
@@ -150,10 +210,21 @@ function calculate360Evaluation(moduleScores = {}) {
  * @returns {object} - Revised score and rating
  */
 function calculateRevisedRating({ qualityScore, costScore, deliveryScore, previousScore = 85.0 }) {
-  const buyerAverage = parseFloat(((qualityScore + costScore + deliveryScore) / 3).toFixed(2));
+  const clampScore = (val, label) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) {
+      throw new Error(`${label} must be a finite number between 0 and 100.`);
+    }
+    return Math.max(0, Math.min(100, num));
+  };
+  const q = clampScore(qualityScore, 'qualityScore');
+  const c = clampScore(costScore, 'costScore');
+  const d = clampScore(deliveryScore, 'deliveryScore');
+  const prev = clampScore(previousScore, 'previousScore');
+  const buyerAverage = parseFloat(((q + c + d) / 3).toFixed(2));
   // 60% historical platform weight + 40% latest buyer audit weight
-  const newCompositeScore = parseFloat((previousScore * 0.6 + buyerAverage * 0.4).toFixed(2));
-  const newRating = parseFloat((Math.min(5.0, (newCompositeScore / 100) * 5)).toFixed(1));
+  const newCompositeScore = parseFloat((prev * 0.6 + buyerAverage * 0.4).toFixed(2));
+  const newRating = parseFloat((Math.min(5.0, Math.max(0, (newCompositeScore / 100) * 5))).toFixed(1));
 
   return {
     buyerAverage,

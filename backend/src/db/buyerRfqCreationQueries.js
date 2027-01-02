@@ -245,13 +245,24 @@ function d1IsSubscriptionExpiredExpr(rawExpression = 'raw') {
     lower(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionStatus'), json_extract(${rawExpression}, '$.status'), ''))) IN ('expired', 'inactive')
     OR (
       COALESCE(json_extract(${rawExpression}, '$.subscriptionExpiry'), json_extract(${rawExpression}, '$.expiresAt')) IS NOT NULL
-      AND datetime(COALESCE(json_extract(${rawExpression}, '$.subscriptionExpiry'), json_extract(${rawExpression}, '$.expiresAt'))) <= datetime('now')
+      AND (
+        CASE
+          WHEN length(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionExpiry'), json_extract(${rawExpression}, '$.expiresAt')))) = 10
+            THEN datetime(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionExpiry'), json_extract(${rawExpression}, '$.expiresAt'))) || ' 18:29:59')
+          ELSE datetime(COALESCE(json_extract(${rawExpression}, '$.subscriptionExpiry'), json_extract(${rawExpression}, '$.expiresAt')))
+        END
+      ) <= datetime('now')
     )
   )`;
 }
 
 function d1ActivePaidPlanExpr(rawExpression = 'raw') {
-  const planExpr = `lower(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionPlan'), 'free_trial')))`;
+  const planExpr = `lower(trim(COALESCE(
+    NULLIF(trim(COALESCE(json_extract(${rawExpression}, '$.subscriptionPlan'), '')), ''),
+    NULLIF(trim(COALESCE(json_extract(${rawExpression}, '$.plan'), '')), ''),
+    NULLIF(trim(COALESCE(json_extract(${rawExpression}, '$.activeSubscription.plan'), '')), ''),
+    'free_trial'
+  )))`;
   return `(CASE
     WHEN ${d1IsSubscriptionExpiredExpr(rawExpression)} THEN NULL
     WHEN ${planExpr} IN ('version_1', 'v1', 'mode_1') THEN 'version_1'
@@ -383,7 +394,7 @@ function makeD1Statements({ rfq, buyerId, transactionId, idempotencyKey }) {
   const ledgerCharge = d1ChargeExpression('mode_ctx.target_mode', 'buyer_accounts.raw');
   const buyerCharge = d1ChargeExpression('buyer_ctx.target_mode', 'buyer_ctx.raw');
   const buyerEntitled = d1EntitledExpression('buyer_ctx.target_mode', 'buyer_ctx.raw');
-  const remaining = `MAX(0, COALESCE(CAST(json_extract(raw, '$.remainingFreeRFQs') AS INTEGER), ${BUYER_FREE_TRIAL_RFQ_CREDITS}))`;
+  const remaining = `MAX(0, CASE WHEN json_type(raw, '$.remainingFreeRFQs') = 'null' THEN 0 ELSE COALESCE(CAST(json_extract(raw, '$.remainingFreeRFQs') AS INTEGER), ${BUYER_FREE_TRIAL_RFQ_CREDITS}) END)`;
   return [
     { text: 'SELECT raw FROM buyer_accounts WHERE id = $1 LIMIT 1', params },
     { text: 'SELECT raw FROM rfqs WHERE id = $2 LIMIT 1', params },

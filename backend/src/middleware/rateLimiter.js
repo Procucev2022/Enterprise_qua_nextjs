@@ -10,11 +10,52 @@ const WINDOW_MS = 60 * 1000; // 1 minute
 const DEFAULT_MAX_REQUESTS = 30; // 30 requests per minute per IP
 
 function getClientIp(req) {
+  const cfIp = req.headers && req.headers['cf-connecting-ip'];
+  if (cfIp && typeof cfIp === 'string' && cfIp.trim()) {
+    return cfIp.trim();
+  }
   const forwarded = req.headers && req.headers['x-forwarded-for'];
   if (forwarded && typeof forwarded === 'string') {
     return forwarded.split(',')[0].trim();
   }
   return req.ip || (req.connection && req.connection.remoteAddress) || 'unknown-client';
+}
+
+function isLocalhostIp(ip) {
+  const clean = String(ip || '').trim().toLowerCase();
+  return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1' || clean === 'localhost';
+}
+
+/**
+ * Reusable lightweight per-IP rate limiter (generous on localhost/dev so local testing never hits 429).
+ */
+function createEndpointRateLimiter({ maxRequests = 60, devMaxRequests = 600, windowMs = WINDOW_MS, message = 'Too many requests. Please slow down.' } = {}) {
+  const bucket = new Map();
+  const limiter = (req, res, next) => {
+    const ip = getClientIp(req);
+    const isDev = process.env.NODE_ENV !== 'production' || isLocalhostIp(ip);
+    const effectiveMax = isDev ? Math.max(maxRequests, devMaxRequests) : maxRequests;
+    const now = Date.now();
+    let record = bucket.get(ip);
+    if (!record || now - record.windowStart > windowMs) {
+      record = { windowStart: now, count: 1 };
+      bucket.set(ip, record);
+    } else {
+      record.count += 1;
+    }
+    if (bucket.size > 1000) {
+      for (const [k, v] of bucket.entries()) {
+        if (now - v.windowStart > windowMs * 2) bucket.delete(k);
+      }
+    }
+    if (record.count > effectiveMax) {
+      res.setHeader('Retry-After', String(Math.ceil(windowMs / 1000)));
+      return res.status(429).json({ success: false, error: message });
+    }
+    next();
+  };
+  limiter.reset = () => bucket.clear();
+  return limiter;
 }
 
 function clientErrorRateLimiter(req, res, next) {
@@ -167,6 +208,7 @@ function validateClientError(req, res, next) {
 
 module.exports = {
   clientErrorRateLimiter,
+  createEndpointRateLimiter,
   validateClientError,
   rateLimiter: clientErrorRateLimiter,
 };

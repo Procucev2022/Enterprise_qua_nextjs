@@ -952,12 +952,33 @@ describe('rfqController Comprehensive Branch Coverage', () => {
         meta: { mimeType: 'application/pdf', fileName: 'sample.pdf' },
         content: Buffer.from('pdf data'),
       });
+      // G-23: Unauthenticated/unlinked attachment fails closed with 404 even when blob exists.
+      const resUnlinked = mockRes();
+      await rfqController.downloadRFQAttachment({ params: { attachmentId: 'att-1' } }, resUnlinked, next);
+      expect(resUnlinked.statusCode).toBe(404);
+
+      // Authenticated admin with customMetadata-linked RFQ streams the attachment.
+      rfqAttachmentService.loadAttachment.mockResolvedValue({
+        meta: { mimeType: 'application/pdf', fileName: 'sample.pdf', customMetadata: { rfqId: 'rfq-att-1' } },
+        content: Buffer.from('pdf data'),
+      });
+      const rfqSpy = jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce({ id: 'rfq-att-1', attachments: [{ id: 'att-1' }] });
       const resStream = mockRes();
-      await rfqController.downloadRFQAttachment({ params: { attachmentId: 'att-1' } }, resStream, next);
+      await rfqController.downloadRFQAttachment(
+        { params: { attachmentId: 'att-1' }, user: { role: 'admin', email: 'admin@procucev.com' } },
+        resStream,
+        next
+      );
       expect(resStream.headers['Content-Type']).toBe('application/pdf');
 
+      rfqSpy.mockResolvedValueOnce({ id: 'rfq-att-1', attachments: [{ id: 'att-1' }] });
       rfqAttachmentService.loadAttachment.mockRejectedValue(new Error('load err'));
-      await rfqController.downloadRFQAttachment({ params: { attachmentId: 'att-1' } }, mockRes(), next);
+      await rfqController.downloadRFQAttachment(
+        { params: { attachmentId: 'att-1' }, user: { role: 'admin', email: 'admin@procucev.com' } },
+        mockRes(),
+        next
+      );
+      rfqSpy.mockRestore();
       expect(next).toHaveBeenCalledWith(expect.any(Error));
 
       rfqAttachmentService.saveAttachment.mockRestore();
@@ -1369,14 +1390,16 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       );
       expect(resDlBuyer.statusCode).toBe(200);
 
-      // generateEmailPreview credits exhausted
+      // G-86: generateEmailPreview is strictly read-only and must never deduct/unlock credits on GET.
+      storeService.unlockRFQForVendor.mockClear();
       const resPrevEx = mockRes();
       await rfqController.generateEmailPreview(
         { user: { role: 'vendor', id: 'v-dl-1', email: 'v@dl.com' }, params: { id: 'rfq-dl-1' }, query: {} },
         resPrevEx,
         next
       );
-      expect(resPrevEx.statusCode).toBe(403);
+      expect(resPrevEx.statusCode).toBe(200);
+      expect(storeService.unlockRFQForVendor).not.toHaveBeenCalled();
 
       // Permission failures and missing durable unlock state must not return an RFQ payload.
       storeService.unlockRFQForVendor.mockResolvedValue({
@@ -1395,8 +1418,8 @@ describe('rfqController Comprehensive Branch Coverage', () => {
 
       storeService.unlockRFQForVendor.mockResolvedValue({ success: false, notFound: true, error: 'RFQ is unavailable.' });
       const resMissingUnlock = mockRes();
-      await rfqController.generateEmailPreview(
-        { user: { role: 'vendor', id: 'v-dl-1', email: 'v@dl.com' }, params: { id: 'rfq-dl-1' }, query: {} },
+      await rfqController.downloadRFQ(
+        { user: { role: 'vendor', id: 'v-dl-1', email: 'v@dl.com' }, params: { id: 'rfq-dl-1' } },
         resMissingUnlock,
         next
       );
@@ -2666,20 +2689,56 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       expect(resChaserNoChannels.data).toMatchObject({ success: false });
       expect(chaserSpy).not.toHaveBeenCalled();
 
-      // Line 1895: approvePO success
-      jest.spyOn(storeService, 'approvePurchaseOrder').mockReturnValue({ success: true, poNumber: 'PO-2026-001' });
+      // Line 1895: approvePO resolves canonical vendorName server-side even when client sends masked Mode 0/3 label
+      storeService.getRFQByIdAsync.mockResolvedValueOnce({
+        id: 'rfq-po-ok',
+        buyerAccountId: 'buyer-acc-po',
+        quotes: [{ id: 'q-po-1', vendorId: 'v-po-1', vendorName: 'Canonical Vendor Pvt Ltd' }],
+      });
+      const poOwnerSpy = jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({ id: 'buyer-acc-po' });
+      const approveDurableSpy = jest
+        .spyOn(storeService, 'approvePurchaseOrderDurably')
+        .mockResolvedValueOnce({ success: true, poNumber: 'PO-2026-001' });
       const resPoOk = mockRes();
       await rfqController.approvePO(
         {
           params: { id: 'rfq-po-ok' },
           user: { role: 'buyer', email: 'b@po.com' },
-          body: { vendorName: 'Best Vendor', totalAmount: 15000 },
+          body: { vendorId: 'v-po-1', vendorName: 'Procucev Verified Vendor #1', totalAmount: 15000 },
         },
         resPoOk,
         next
       );
+      poOwnerSpy.mockRestore();
       expect(resPoOk.statusCode).toBe(200);
       expect(resPoOk.data.poNumber).toBe('PO-2026-001');
+      expect(approveDurableSpy).toHaveBeenCalledWith(
+        'rfq-po-ok',
+        'v-po-1',
+        'Canonical Vendor Pvt Ltd',
+        15000,
+        undefined,
+        'b@po.com'
+      );
+
+      // G-09/G-11: Rejects masked vendorName when no matchingQuote resolves canonical identity
+      storeService.getRFQByIdAsync.mockResolvedValueOnce({
+        id: 'rfq-po-masked',
+        buyerAccountId: 'buyer-acc-po',
+        quotes: [],
+      });
+      jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({ id: 'buyer-acc-po' });
+      const resPoMasked = mockRes();
+      await rfqController.approvePO(
+        {
+          params: { id: 'rfq-po-masked' },
+          user: { role: 'buyer', email: 'b@po.com' },
+          body: { vendorName: 'Procucev Verified Vendor #1', totalAmount: 15000 },
+        },
+        resPoMasked,
+        next
+      );
+      expect(resPoMasked.statusCode).toBe(400);
 
       // Line 1939: addInquiry with rejected sendVendorIssueAcknowledgementEmail
       storeService.getRFQByIdAsync.mockResolvedValue({ id: 'rfq-inq-ack', rfqNumber: 'RFQ-INQ-001', title: 'Inq RFQ', buyerAccountId: 'ba-inq' });
@@ -2813,7 +2872,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       rfqIngestionService.isMinorUnderMajor.mockRestore();
       storeService.updateRFQDurably.mockRestore();
       storeService.triggerBatchChaser.mockRestore();
-      storeService.approvePurchaseOrder.mockRestore();
+      storeService.approvePurchaseOrderDurably.mockRestore();
       storeService.addInquiryToRFQ.mockRestore();
       mailerService.sendVendorIssueAcknowledgementEmail.mockRestore();
     });
@@ -2974,9 +3033,9 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       expect(m0Closed.quotesHidden).toBe(false);
       expect(m0Closed.quotes).toHaveLength(1);
       expect(m0Closed.quotes[0]).toMatchObject({
-        vendorName: 'V0 Co',
-        vendorEmail: 'v0@co.in',
-        vendorPhone: '9876543210',
+        vendorName: 'Procucev Verified Vendor #1',
+        vendorEmail: null,
+        vendorPhone: null,
         unitPrice: 125,
       });
 
